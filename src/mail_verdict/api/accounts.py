@@ -62,7 +62,11 @@ from mail_verdict.postimap.actions import delete_account as postimap_delete_acco
 from mail_verdict.postimap.actions import force_reconnect
 from mail_verdict.postimap.actions import update_account as postimap_update_account
 from mail_verdict.postimap.commands import request_sync_now
-from mail_verdict.postimap.contract import read_postimap_info, supports_account_delete
+from mail_verdict.postimap.contract import (
+    read_postimap_info,
+    supports_account_delete,
+    supports_imap_user_update,
+)
 from mail_verdict.settings import get_settings_service
 
 logger = logging.getLogger(__name__)
@@ -223,7 +227,7 @@ async def update_account(
                 detail=f"Set the orders {' and '.join(unset)} model in Settings first",
             )
 
-    credentials_changed = "imap_password" in account_values or "smtp_password" in account_values
+    new_imap_user = account_values.pop("imap_user", None)
 
     if "glacier_enabled" in prefs_values:
         async with db.session() as session:
@@ -278,6 +282,17 @@ async def update_account(
             raise HTTPException(status_code=404, detail="Account not found")
         was_active = account.is_active
 
+        # Naming the login the account already has is no change, so a client
+        # sending its whole form is not refused on a PostIMAP that cannot
+        # update it.
+        if new_imap_user is not None and new_imap_user != account.imap_user:
+            await require_imap_user_update_support(session)
+            account_values["imap_user"] = new_imap_user
+
+        credentials_changed = any(
+            key in account_values for key in ("imap_user", "imap_password", "smtp_password")
+        )
+
         if "name" in account_values:
             # Renamed inside the owner's own namespace (auth/ownership.py).
             owner = await owner_of_account(session, account_id)
@@ -289,8 +304,11 @@ async def update_account(
     if credentials_changed and was_active:
         # A credential rewritten on an already-running account is not
         # re-encrypted or used to reconnect until that account restarts --
-        # without this, a corrected password shows no error and nothing
-        # changes, which reads as the app ignoring the user.
+        # without this, a corrected password or login shows no error and
+        # nothing changes, which reads as the app ignoring the user.
+        # PostIMAP from 1.12.0 restarts the sync itself for imap_user and
+        # imap_password; the bounce is harmless there and the only restart
+        # on an older one.
         await force_reconnect(db, account_id)
 
     # Update prefs if any prefs fields were provided. AccountPrefs is
@@ -342,6 +360,20 @@ async def delete_account(account_id: uuid.UUID) -> None:
 
     for order_id, change in order_changes:
         await announce_order(get_event_ring(), owner, order_id, change)
+
+
+async def require_imap_user_update_support(session: AsyncSession) -> None:
+    """501 unless PostIMAP grants updating an account's IMAP login (service_version >= 1.12.0)."""
+    info = await read_postimap_info(session)
+    if info is None or not supports_imap_user_update(info):
+        raise HTTPException(
+            status_code=501,
+            detail=(
+                "Changing the IMAP user requires PostIMAP service_version >= 1.12.0; "
+                f"the running instance reports "
+                f"{info.service_version if info else 'unknown'}."
+            ),
+        )
 
 
 async def require_account_delete_support(session: AsyncSession) -> None:
