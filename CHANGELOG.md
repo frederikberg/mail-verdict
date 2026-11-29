@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [9.8.0] - 2026-11-29
+
 ### Added
 
 - An account's IMAP user can be changed in the account settings, for a mailbox whose login changed
   while its server stayed the same; sync restarts with the new login. It needs PostIMAP 1.12.0,
   and an older one refuses the change with a message naming the version. The tests run against
-  PostIMAP 1.12.0.
+  PostIMAP 1.12.0, and the compose files pin it.
 
 ## [9.7.1] - 2026-11-27
 
