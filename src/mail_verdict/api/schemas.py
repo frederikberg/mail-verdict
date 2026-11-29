@@ -575,12 +575,14 @@ class AccountUpdateRequest(BaseModel):
     """
     Request to update an account.
 
-    imap_host/imap_port/imap_user are insert-only under PostIMAP's contract
-    (its grant on `accounts` has no UPDATE on those columns) -- changing the
-    IMAP host requires deleting and re-adding the account.
+    imap_host/imap_port are insert-only under PostIMAP's contract (its grant
+    on `accounts` has no UPDATE on those columns) -- changing the IMAP host
+    requires deleting and re-adding the account. imap_user is updatable on a
+    PostIMAP that grants it; the request is refused with 501 on an older one.
     """
 
     name: str | None = None
+    imap_user: str | None = Field(default=None, min_length=1)
     imap_password: str | None = None
     smtp_host: str | None = None
     smtp_port: int | None = None

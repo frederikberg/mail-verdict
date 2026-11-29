@@ -710,7 +710,7 @@
         "type": "object"
       },
       "AccountUpdateRequest": {
-        "description": "Request to update an account.\n\nimap_host/imap_port/imap_user are insert-only under PostIMAP's contract\n(its grant on `accounts` has no UPDATE on those columns) -- changing the\nIMAP host requires deleting and re-adding the account.",
+        "description": "Request to update an account.\n\nimap_host/imap_port are insert-only under PostIMAP's contract (its grant\non `accounts` has no UPDATE on those columns) -- changing the IMAP host\nrequires deleting and re-adding the account. imap_user is updatable on a\nPostIMAP that grants it; the request is refused with 501 on an older one.",
         "properties": {
           "emoji": {
             "anyOf": [
@@ -756,6 +756,18 @@
               }
             ],
             "title": "Imap Password"
+          },
+          "imap_user": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imap User"
           },
           "is_active": {
             "anyOf": [

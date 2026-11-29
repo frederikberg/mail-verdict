@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
+    Account,
     DavAccount,
     DavObject,
     Folder,
@@ -197,6 +198,37 @@ async def test_writing_a_read_only_column_is_denied(
     async with migrated_db.session() as session:
         result = await session.execute(select(Message.subject).where(Message.id == message_id))
         assert result.scalar_one() == "Original subject"
+
+
+@pytest.mark.asyncio
+async def test_imap_user_is_updatable_but_imap_host_is_not(
+    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection,
+) -> None:
+    """imap_user takes an UPDATE under the grant; imap_host and imap_port stay insert-only.
+
+    The pair keeps the grant's reach honest: the login became writable
+    because a mailbox's login can change under an unchanged server, while
+    changing the server is still a new account.
+    """
+    async with migrated_db.session() as session:
+        account_id, _folder_id, _message_id = await _seed_account_folder_message(session)
+        await session.commit()
+
+    async with restricted_db.session() as session:
+        await update_account(session, account_id, imap_user="new-login@example.com")
+        await session.commit()
+
+    async with migrated_db.session() as session:
+        result = await session.execute(
+            select(Account.imap_user).where(Account.id == account_id)
+        )
+        assert result.scalar_one() == "new-login@example.com"
+
+    with pytest.raises(DBAPIError) as exc_info:
+        async with restricted_db.session() as session:
+            await update_account(session, account_id, imap_host="other.example.com")
+            await session.commit()
+    assert "permission denied" in str(exc_info.value).lower()
 
 
 @pytest.mark.asyncio

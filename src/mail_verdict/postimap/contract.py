@@ -68,6 +68,11 @@ MIN_INLINE_ATTACHMENT_SERVICE_VERSION = (1, 7, 0)
 # once that is known.
 MIN_MESSAGE_APPEND_SERVICE_VERSION = (1, 11, 0)
 
+# accounts.imap_user is updatable -- insert-only before this PostIMAP service
+# version, so an older one refuses the write with a permission error.
+# imap_host and imap_port stay insert-only.
+MIN_IMAP_USER_UPDATE_SERVICE_VERSION = (1, 12, 0)
+
 
 class ContractMismatchError(Exception):
     """Raised when the running PostIMAP's contract_version does not match."""
@@ -244,3 +249,18 @@ def supports_message_append(info: PostimapVersionInfo) -> bool:
         True if service_version >= MIN_MESSAGE_APPEND_SERVICE_VERSION
     """
     return _parse_service_version(info.service_version) >= MIN_MESSAGE_APPEND_SERVICE_VERSION
+
+
+def supports_imap_user_update(info: PostimapVersionInfo) -> bool:
+    """
+    Whether the running PostIMAP grants UPDATE on accounts.imap_user.
+
+    Args:
+        info: Version info read from postimap_info
+
+    Returns:
+        True if service_version >= MIN_IMAP_USER_UPDATE_SERVICE_VERSION
+    """
+    return (
+        _parse_service_version(info.service_version) >= MIN_IMAP_USER_UPDATE_SERVICE_VERSION
+    )

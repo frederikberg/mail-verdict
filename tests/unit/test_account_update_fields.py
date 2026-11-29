@@ -1,8 +1,9 @@
 """Insert-only IMAP connection fields must never reach the account UPDATE.
 
 PostIMAP's grant on `accounts` only permits UPDATE on
-(is_active, imap_password, smtp_host, smtp_port, smtp_user, smtp_password,
-name) -- imap_host/imap_port/imap_user are insert-only. Both compose files
+(is_active, imap_user from service version 1.12.0, imap_password, smtp_host,
+smtp_port, smtp_user, smtp_password, name) -- imap_host/imap_port are
+insert-only. Both compose files
 run the app as the table owner, so a stray write to those columns never
 fails locally; it only surfaces as `permission denied` on a deployment
 where the app and PostIMAP hold separate, narrower roles.
@@ -59,7 +60,7 @@ def client() -> TestClient:
 def test_update_account_never_forwards_insert_only_imap_fields(
     client: TestClient,
 ) -> None:
-    """A request naming imap_host/imap_port/imap_user must not pass them through."""
+    """A request naming imap_host/imap_port must not pass them through."""
     account_id = uuid.uuid4()
     owner = uuid.uuid4()
     account = _make_account(account_id)
@@ -91,7 +92,6 @@ def test_update_account_never_forwards_insert_only_imap_fields(
                 "name": "renamed",
                 "imap_host": "evil.example.com",
                 "imap_port": 1234,
-                "imap_user": "attacker",
             },
         )
 
@@ -100,7 +100,6 @@ def test_update_account_never_forwards_insert_only_imap_fields(
     _args, kwargs = mocked_update.await_args
     assert "imap_host" not in kwargs
     assert "imap_port" not in kwargs
-    assert "imap_user" not in kwargs
     # Stored inside the owner's namespace (auth/ownership.py).
     assert kwargs.get("name") == f"{owner}/renamed"
 
@@ -112,4 +111,3 @@ def test_account_update_request_has_no_insert_only_imap_fields() -> None:
     fields = set(AccountUpdateRequest.model_fields)
     assert "imap_host" not in fields
     assert "imap_port" not in fields
-    assert "imap_user" not in fields
