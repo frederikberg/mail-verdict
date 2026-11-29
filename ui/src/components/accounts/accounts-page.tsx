@@ -448,9 +448,14 @@ function AccountForm({
     const glacier_auto_days = glacierAutoRaw ? Number(glacierAutoRaw) : null;
 
     if (isEditing) {
-      // imap_host/imap_port/imap_user are insert-only -- not part of this payload.
+      // imap_host/imap_port are insert-only -- not part of this payload. The
+      // login is sent only when it was edited: a PostIMAP too old to update it
+      // refuses the field, so an untouched form must not carry it.
+      const imap_user = ((form.get("imap_user") as string) ?? "").trim();
       const data: AccountUpdateRequest = {
         name,
+        imap_user:
+          imap_user && imap_user !== account.imap_user ? imap_user : undefined,
         imap_password,
         smtp_host,
         smtp_port,
@@ -625,7 +630,6 @@ function AccountForm({
               id="imap_user"
               name="imap_user"
               required={!isEditing}
-              disabled={isEditing}
               defaultValue={account?.imap_user}
               placeholder="user@example.com"
             />

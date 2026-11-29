@@ -244,11 +244,13 @@ export interface AccountCreateRequest {
 }
 
 /**
- * imap_host/imap_port/imap_user are insert-only under PostIMAP's contract --
- * changing the IMAP host requires deleting and re-adding the account.
+ * imap_host/imap_port are insert-only under PostIMAP's contract -- changing
+ * the IMAP host requires deleting and re-adding the account. imap_user is
+ * updatable; a PostIMAP too old to grant it answers 501.
  */
 export interface AccountUpdateRequest {
   name?: string;
+  imap_user?: string;
   imap_password?: string;
   smtp_host?: string;
   smtp_port?: number;
