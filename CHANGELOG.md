@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [9.8.1] - 2026-11-30
+
 ### Fixed
 
 - Buttons and bands that a mail paints with a table's `bgcolor` attribute show their colour
