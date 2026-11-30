@@ -66,9 +66,14 @@ ALLOWED_ATTRIBUTES: dict[str, set[str]] = {
     # can turn it into data-x-bg. Stripping it outright would block the
     # remote fetch too, but would also lose it permanently -- an allowlisted
     # sender could never get their background back.
-    "td": {"colspan", "rowspan", "align", "valign", "width", "background"},
-    "th": {"colspan", "rowspan", "align", "valign", "width", "background"},
-    "table": {"border", "cellpadding", "cellspacing", "width", "align", "background"},
+    #
+    # bgcolor is a colour, never a fetch, and table-built templates paint
+    # their buttons and bands with it -- dropping it leaves a button's white
+    # label on the white background behind it.
+    "td": {"colspan", "rowspan", "align", "valign", "width", "background", "bgcolor"},
+    "th": {"colspan", "rowspan", "align", "valign", "width", "background", "bgcolor"},
+    "tr": {"bgcolor"},
+    "table": {"border", "cellpadding", "cellspacing", "width", "align", "background", "bgcolor"},
     "font": {"color", "size", "face"},
     "div": {"align"},
     "p": {"align"},

@@ -611,7 +611,7 @@ export function EmailRenderer({
           // background only ever arrives as an http(s) URL the server
           // restored for an allowlisted sender -- anyone else's is parked
           // under a data-x-bg attribute this list does not name.
-          "align", "alt", "background", "border", "cellpadding", "cellspacing", "class",
+          "align", "alt", "background", "bgcolor", "border", "cellpadding", "cellspacing", "class",
           "color", "colspan", "dir", "face", "height", "href", "hspace",
           "id", "lang", "media", "role", "rowspan", "size", "src", "style",
           "summary", "target", "title", "type", "valign", "vspace", "width",

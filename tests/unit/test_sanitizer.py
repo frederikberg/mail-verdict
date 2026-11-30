@@ -42,6 +42,19 @@ class TestRemoteImageBlocking:
         assert "data-x-bg=" in result
         assert 'background=' not in result
 
+    @pytest.mark.parametrize(
+        "html",
+        [
+            '<table bgcolor="#FF6633"><tr><td>x</td></tr></table>',
+            '<table><tr bgcolor="#FF6633"><td>x</td></tr></table>',
+            '<table><tr><td bgcolor="#FF6633">x</td></tr></table>',
+            '<table><tr><th bgcolor="#FF6633">x</th></tr></table>',
+        ],
+    )
+    def test_keeps_bgcolor(self, html: str) -> None:
+        """A table-built button keeps the colour its white label sits on."""
+        assert 'bgcolor="#FF6633"' in sanitize_email_html(html)
+
     def test_single_quoted_src(self) -> None:
         """Single-quoted src is also rewritten."""
         html = "<img src='http://tracker.example.com/pixel.gif'>"
