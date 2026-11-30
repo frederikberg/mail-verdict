@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Buttons and bands that a mail paints with a table's `bgcolor` attribute show their colour
+  again. The attribute was dropped, so a button's white label sat invisible on a white background.
+
 ## [9.8.0] - 2026-11-29
 
 ### Added
