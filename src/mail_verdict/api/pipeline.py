@@ -224,14 +224,21 @@ async def get_pipeline(scope: Scope = Depends(current_scope)) -> PipelineDocumen
 async def replace_pipeline(
     request: PipelineWriteRequest, scope: Scope = Depends(current_scope),
 ) -> PipelineDocumentOut:
-    """Replace the whole document. A syntax or vocabulary problem is 400;
-    a stale base_revision is 409."""
+    """Replace the whole document, or only its `enabled` flag when `stages`
+    is omitted. A syntax or vocabulary problem is 400; a stale base_revision
+    is 409."""
     db = get_db_connection()
     repo = PipelineRevisionRepository(db)
     current = await _current(repo, scope)
     _check_base_revision(current, request.base_revision)
 
-    document = {"enabled": request.enabled, "stages": request.stages}
+    document = {
+        "enabled": request.enabled,
+        "stages": (
+            definition_to_document(current)["stages"]
+            if request.stages is None else request.stages
+        ),
+    }
     try:
         stages = validate_document(document, scope=scope)
     except DocumentValidationError as exc:

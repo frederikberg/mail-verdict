@@ -271,6 +271,37 @@ def test_put_is_optimistic_about_base_revision(
     assert resp.status_code == 409
 
 
+def test_put_with_only_enabled_keeps_the_rules(
+    client: TestClient, migrated_db: DatabaseConnection,
+) -> None:
+    """Pause all and Resume in the web UI send nothing but enabled and
+    base_revision; the rule list must come through them untouched."""
+    stage_id = f"keep-{uuid.uuid4().hex[:8]}"
+    baseline = _put(client, migrated_db, {
+        "enabled": True, "stages": [
+            {"stage_id": stage_id, "type": "match", "config": {"when": {}, "effects": []}},
+        ],
+    })
+
+    with patch("mail_verdict.api.pipeline.get_db_connection", return_value=migrated_db):
+        paused = client.put(
+            "/pipeline", json={"enabled": False, "base_revision": baseline["revision"]},
+        )
+        assert paused.status_code == 200, paused.text
+        assert paused.json()["enabled"] is False
+        assert [s["stage_id"] for s in paused.json()["stages"]] == [stage_id]
+
+        resumed = client.put(
+            "/pipeline", json={"enabled": True, "base_revision": paused.json()["revision"]},
+        )
+        assert resumed.status_code == 200, resumed.text
+        assert [s["stage_id"] for s in resumed.json()["stages"]] == [stage_id]
+
+        stored = client.get("/pipeline").json()
+    assert stored["enabled"] is True
+    assert [s["stage_id"] for s in stored["stages"]] == [stage_id]
+
+
 def test_create_update_delete_a_stage(client: TestClient, migrated_db: DatabaseConnection) -> None:
     stage_id = f"s-{uuid.uuid4().hex[:8]}"
     with patch("mail_verdict.api.pipeline.get_db_connection", return_value=migrated_db):

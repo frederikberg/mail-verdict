@@ -1430,11 +1430,15 @@ class PipelineWriteRequest(BaseModel):
     base_revision makes the write optimistic: omit it to overwrite
     unconditionally, or supply the revision this edit was based on to get
     a 409 instead of silently clobbering a concurrent writer.
+
+    Omitting `stages` keeps the current rules, so a request carrying only
+    `enabled` pauses or resumes them; `"stages": []` is the way to empty
+    the list.
     """
 
     base_revision: int | None = None
     enabled: bool = True
-    stages: list[dict[str, Any]] = Field(default_factory=list)
+    stages: list[dict[str, Any]] | None = None
 
 
 class StageCreateRequest(BaseModel):

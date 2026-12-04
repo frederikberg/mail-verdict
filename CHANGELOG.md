@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Closing a new event nobody typed into no longer asks whether to discard it; the calendar's
   default reminder no longer counted as an edit.
+- Pause all and Resume on the Rules page no longer empty the rule list. `PUT /api/pipeline` keeps
+  the current rules when the request carries no `stages`; `"stages": []` still empties them.
 
 ## [9.8.1] - 2026-11-30
 
