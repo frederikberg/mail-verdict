@@ -1,0 +1,69 @@
+# Android parity
+
+[mail-verdict-android](https://github.com/frederikberg/mail-verdict-android) is a native Android
+client for this server. Like the iPhone app ([IOS_PARITY.md](IOS_PARITY.md)) it mirrors two things
+this repository owns: the API contract (the Kotlin models are checked against
+[`api-contract/`](api-contract/)) and the web UI's behaviour, which is the reference for what the
+app does. Nothing regenerates the Kotlin side. This file is how a change here reaches a decision
+about the Android app without anyone reading its code first.
+
+It lives in the tracked tree so it is present in every checkout and every worktree, at the moment
+someone is editing one of the files it names.
+
+## Does this concern Android
+
+Answer in order, stop at the first match.
+
+- Did the change touch any of these? **No** → stop, nothing below applies.
+  - `src/mail_verdict/api/schemas.py`
+  - a route in `src/mail_verdict/api/*.py`
+  - `docs/api-contract/*`
+  - `SSE_EVENT_TYPES` or an SSE payload
+  - `src/mail_verdict/push/envelope.py`, or a Web Push message `src/mail_verdict/push/send.py` builds
+  - a `settings/defaults.py` key the app exposes
+  - a screen flow under `ui/src/app/` or `ui/src/components/` in the areas the app covers
+- Look the area up in the table below. **Absent from the table, or marked `n/a`** → stop, it was
+  already decided this stays web-only.
+- **Marked `ported` or `partial`** → port it now in the app's `:kit` module, which builds and
+  tests without a device, or, when it needs a screen or an Android framework, name it in the
+  app's own backlog.
+
+**One exception to the deferral above, always**: a field, an enum case or a model property is
+never deferred. It costs minutes and compiles anywhere; clients drift because these get deferred
+anyway. Only a screen flow, or something needing a device to verify, belongs in a backlog.
+
+The app receives notifications two ways, and a change to push reaches both: Google's push service
+through the push relay (the sealed envelope of `push/envelope.py`, the same one the iPhone app
+opens), or, without Google services, a UnifiedPush helper app that delivers this server's Web Push
+messages. The second path is a `webpush` row in `push_subscriptions`, the same transport as a
+browser; the app parses the message as `{title, body, url, tag}`, so a new message type on that
+transport needs the app to learn it before the server sends it.
+
+## Status vocabulary
+
+- **ported** — the app has this, verified against the current shape.
+- **partial** — the app has some of this; the gap is named in the row.
+- **absent** — the app should have this and does not yet.
+- **n/a** — the app will never have this. A route existing is not itself a reason to port it.
+
+## Verifying a row is still current
+
+Every row names a `Synced at` sha — the commit of this repository its status was last checked
+against. Check it with:
+
+```bash
+git log <synced-at-sha>..origin/main -- <anchor paths>
+```
+
+Nothing printed means the row is current. Commits printed name what to re-check; update the row's
+status and sha once resolved.
+
+## Parity table
+
+Web anchors are relative to `ui/src/`.
+
+| Area | Anchor | Status | Synced at | Notes |
+|---|---|---|---|---|
+| Composer and outbox | `components/mail/compose-form.tsx`, `components/mail/reply-box.tsx`, `components/mail/draft-editor.tsx`, `components/mail/undo-send-banner.tsx`, `components/contacts/recipient-field.tsx`, `lib/reply.ts` | partial | `8854c3d` | Plain-text editor (web drafts keep formatting until their text is edited); no pasted/inline images; a reopened draft carries its attachments. |
+| Alerts, System tab, read-sync | `components/layout/notification-bell.tsx`, `hooks/use-alerts.ts`, `src/mail_verdict/push/send.py`, `src/mail_verdict/push/relay.py` | partial | `7eab01e` | The System tab lists PostIMAP write failures. Mail read elsewhere is withdrawn from the notifications the phone shows when it resumes and on live events; through the relay a silent `background` push wakes it to do the same. The `read-sync` Web Push message (`{"type": "read-sync", "resolved": [alert ids]}`) is what the helper-app path needs to learn: until the app handles it, a message of that type shows as a bare notification there. |
+| Accounts, identities, rules, sign-ins | `components/accounts/`, `components/rules/`, `components/settings/categories/sign-ins.tsx`, `lib/account-presets.ts`, `lib/rule-summary.ts` | partial | `7eab01e` | Accounts with the Gmail and iCloud presets, sending identities, rules as sentences in the web's groups (switch, move, delete, folder warnings, pause all, history), per-account spam and orders switches, the person's own settings, and their sign-ins with revoke. The rule form editor is not listed as part of this port. `PUT /api/pipeline` without `stages` keeps the current rules, so Pause all and Resume need only `enabled` and `base_revision`. |
