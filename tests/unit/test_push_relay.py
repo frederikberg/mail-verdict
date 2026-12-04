@@ -324,11 +324,11 @@ class TestReadSyncThrottle:
         assert sends == [("a", 1000.0), ("b", 1010.0)]
 
     @pytest.mark.asyncio
-    async def test_nothing_is_scheduled_while_native_push_is_unavailable(
+    async def test_nothing_is_scheduled_without_an_encryption_key(
         self, fake_time: _FakeTime, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         client = RelayClient(
-            encryption_key=_KEY, config=_config(relay_urls=[]),
+            encryption_key="", config=_config(),
             clock=fake_time.clock, sleep=fake_time.sleep,
         )
         sends: list[float] = []
