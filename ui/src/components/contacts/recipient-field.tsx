@@ -5,9 +5,15 @@
  * by the server-filtered contact search (`filter={null}`, the server does
  * the matching), and creatable -- a typed address matching nothing becomes
  * a chip on Enter, comma, Tab or blur.
+ *
+ * A chip is a thing of its own: dragged onto another recipient field it
+ * moves there, a right click (or a long press) offers copy, cut, edit,
+ * moving to another field and removing, and once clicked or reached with
+ * the arrow keys Ctrl+C copies its address and Ctrl+X cuts it. Double-click
+ * or Enter puts the address back into the text field for editing.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Combobox,
   ComboboxChip,
@@ -17,19 +23,41 @@ import {
   ComboboxInput,
   ComboboxItem,
 } from "@/components/ui/combobox";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Truncate } from "@/components/ui/truncate";
 import { useContactSearch } from "@/hooks/use-contacts";
 import { useToast } from "@/hooks/use-toast";
-import { getInitials, isValidEmail, parseAddressList } from "@/lib/format";
+import { formatRelativeDate, getInitials, isValidEmail, parseAddressList } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+export type RecipientKind = "to" | "cc" | "bcc";
+
+const KIND_LABEL: Record<RecipientKind, string> = { to: "To", cc: "Cc", bcc: "Bcc" };
+
+/** What a dragged chip carries between fields of the same composer. Any
+ * other drag (an address dragged in as text) arrives as `text/plain`. */
+const CHIP_MIME = "application/x-mailverdict-recipient";
+
+/** Names learned from search hits, by address -- a chip outlives the search
+ * that found it (and can move to another field), so its name is kept here
+ * rather than looked up in the current results. */
+const knownNames = new Map<string, string>();
 
 interface RecipientFieldProps {
   value: string[];
   onChange: (emails: string[]) => void;
   placeholder?: string;
+  /** Which field this is, so a chip dragged out of it, or moved by its
+   * menu, says where it came from. */
+  kind: RecipientKind;
+  /** Moves one address from one field to another; the composer owns all
+   * three lists, so the move is one change there. */
+  onMove: (email: string, from: RecipientKind, to: RecipientKind) => void;
 }
 
-export function RecipientField({ value, onChange, placeholder }: RecipientFieldProps) {
+export function RecipientField({ value, onChange, placeholder, kind, onMove }: RecipientFieldProps) {
   const [query, setQuery] = useState("");
   // Which suggestion, if any, the list is currently highlighting -- while
   // one is, Enter belongs to the combobox itself (commit that suggestion),
@@ -41,22 +69,28 @@ export function RecipientField({ value, onChange, placeholder }: RecipientFieldP
   // field, and -- like any popup -- still takes the rest of the form out
   // of the accessibility tree for as long as it is open.
   const [listRequested, setListRequested] = useState(false);
+  const [dropTarget, setDropTarget] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const { results } = useContactSearch(query);
   const { push: pushToast } = useToast();
+
+  useEffect(() => {
+    for (const hit of results) if (hit.name) knownNames.set(hit.email, hit.name);
+  }, [results]);
 
   const items = results.map((r) => r.email);
 
   /** Returns whatever it could not turn into a chip, so the caller can
    * leave it in the field instead of discarding it. Neither silently
    * accepted nor silently dropped: named in a toast either way. */
-  const addAddresses = (raw: string): string => {
+  const addAddresses = (raw: string, base: string[] = value): string => {
     const parsed = parseAddressList(raw);
-    if (parsed.length === 0) return "";
     const valid = parsed.filter(isValidEmail);
     const invalid = parsed.filter((a) => !isValidEmail(a));
-    if (valid.length > 0) {
-      onChange(Array.from(new Set([...value, ...valid])));
+    if (valid.length > 0 || base !== value) {
+      onChange(Array.from(new Set([...base, ...valid])));
     }
+    if (parsed.length === 0) return "";
     if (invalid.length > 0) {
       pushToast(
         `Not a valid email address: ${invalid.join(", ")}`,
@@ -64,6 +98,33 @@ export function RecipientField({ value, onChange, placeholder }: RecipientFieldP
       );
     }
     return invalid.join(", ");
+  };
+
+  // Focus goes to the text field before a chip leaves: a focused element
+  // that is removed hands focus to the dialog around the composer, and the
+  // field's blur would then turn whatever it holds back into a chip.
+  const remove = (email: string) => {
+    inputRef.current?.focus();
+    onChange(value.filter((v) => v !== email));
+  };
+
+  const copy = (email: string, then?: () => void) => {
+    const written = navigator.clipboard?.writeText(email) ?? Promise.reject();
+    written.then(
+      () => {
+        then?.();
+        pushToast(then ? `Cut ${email}` : `Copied ${email}`, "info", 2000);
+      },
+      () => pushToast("Could not copy to the clipboard", "error"),
+    );
+  };
+
+  /** The chip goes back to being text in the field, with the caret after
+   * it; whatever was typed there already becomes a chip first. */
+  const edit = (email: string) => {
+    inputRef.current?.focus();
+    const leftover = addAddresses(query, value.filter((v) => v !== email));
+    setQuery(leftover ? `${leftover}, ${email}` : email);
   };
 
   return (
@@ -94,17 +155,95 @@ export function RecipientField({ value, onChange, placeholder }: RecipientFieldP
       onOpenChange={setListRequested}
       filter={null}
     >
-      <ComboboxChips>
+      <ComboboxChips
+        data-recipient-field={kind}
+        className={cn(dropTarget && "border-ring ring-3 ring-ring/50")}
+        onDragOver={(e) => {
+          const types = e.dataTransfer.types;
+          if (!types.includes(CHIP_MIME) && !types.includes("text/plain")) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = types.includes(CHIP_MIME) ? "move" : "copy";
+          setDropTarget(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget(false);
+        }}
+        onDrop={(e) => {
+          setDropTarget(false);
+          const chip = e.dataTransfer.getData(CHIP_MIME);
+          e.preventDefault();
+          if (chip) {
+            const { email, from } = JSON.parse(chip) as { email: string; from: RecipientKind };
+            if (from !== kind) onMove(email, from, kind);
+            return;
+          }
+          const leftover = addAddresses(e.dataTransfer.getData("text/plain"));
+          if (leftover) setQuery(leftover);
+        }}
+      >
         {value.map((email) => {
-          const name = results.find((r) => r.email === email)?.name;
+          const name = knownNames.get(email);
+          const others = (["to", "cc", "bcc"] as const).filter((k) => k !== kind);
           return (
-            <ComboboxChip key={email}>
-              <Truncate text={name || email} tail={name ? 0 : 12} />
-              <ComboboxChipRemove onClick={() => onChange(value.filter((v) => v !== email))} />
-            </ComboboxChip>
+            <ContextMenu key={email}>
+              <ContextMenuTrigger
+                render={
+                  <ComboboxChip
+                    draggable
+                    data-recipient-chip={email}
+                    title={name ? `${name} <${email}>` : email}
+                    aria-label={name ? `${name} <${email}>` : email}
+                    className="cursor-grab outline-none focus-visible:ring-2 focus-visible:ring-ring focus:ring-2 focus:ring-ring"
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(CHIP_MIME, JSON.stringify({ email, from: kind }));
+                      e.dataTransfer.setData("text/plain", email);
+                      e.dataTransfer.effectAllowed = "copyMove";
+                    }}
+                    // The chips container turns any press into focusing the
+                    // text field, and so cancels the press -- which would
+                    // also cancel every drag. A chip takes its own presses:
+                    // it is focused, so the copy keys reach it.
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onDoubleClick={() => edit(email)}
+                    onKeyDown={(e) => {
+                      const mod = e.ctrlKey || e.metaKey;
+                      if (mod && e.key.toLowerCase() === "c") {
+                        e.preventDefault();
+                        copy(email);
+                      } else if (mod && e.key.toLowerCase() === "x") {
+                        e.preventDefault();
+                        copy(email, () => remove(email));
+                      } else if (e.key === "Enter" || e.key === "F2") {
+                        e.preventDefault();
+                        edit(email);
+                      }
+                    }}
+                  />
+                }
+              >
+                <Truncate text={name || email} tail={name ? 0 : 12} />
+                <ComboboxChipRemove aria-label={`Remove ${email}`} onClick={() => remove(email)} />
+              </ContextMenuTrigger>
+              <ContextMenuContent>
+                <DropdownMenuItem onClick={() => copy(email)}>Copy address</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => copy(email, () => remove(email))}>Cut</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => edit(email)}>Edit</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {others.map((target) => (
+                  <DropdownMenuItem key={target} onClick={() => onMove(email, kind, target)}>
+                    Move to {KIND_LABEL[target]}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onClick={() => remove(email)}>
+                  Remove
+                </DropdownMenuItem>
+              </ContextMenuContent>
+            </ContextMenu>
           );
         })}
         <ComboboxInput
+          ref={inputRef}
           // The visible placeholder is only shown while there are no chips
           // yet (a chip beside it would read oddly) -- but the input's
           // accessible name has to survive that, or a screen reader (and
@@ -151,6 +290,12 @@ export function RecipientField({ value, onChange, placeholder }: RecipientFieldP
               <Truncate text={hit.name || hit.email} tail={hit.name ? 0 : 12} />
               {hit.name && (
                 <Truncate text={hit.email} tail={12} className="text-xs text-muted-foreground" />
+              )}
+              {hit.source === "recent" && (
+                <span className="text-xs text-muted-foreground">
+                  Not in contacts
+                  {hit.last_exchanged_at && ` · last mail ${formatRelativeDate(hit.last_exchanged_at)}`}
+                </span>
               )}
             </div>
           </ComboboxItem>

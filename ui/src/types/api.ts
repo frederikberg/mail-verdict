@@ -1233,6 +1233,8 @@ export interface RespondRequest {
   identity_id: string;
   partstat: "accepted" | "declined" | "tentative";
   comment?: string;
+  /** false records the answer without mailing the organizer. */
+  send_reply?: boolean;
 }
 
 export type InvitationStatus =
@@ -1370,10 +1372,13 @@ export interface ContactGroupsResponse {
 }
 
 export interface ContactSearchHit {
-  contact_id: string;
+  /** null for a "recent" hit, which no contact carries. */
+  contact_id: string | null;
   name: string;
   email: string;
   source: "contact" | "recent" | "typed";
+  /** When mail last went to or came from a "recent" hit's address. */
+  last_exchanged_at?: string | null;
 }
 
 export interface ContactCreateRequest {

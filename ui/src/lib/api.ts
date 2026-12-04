@@ -1137,9 +1137,10 @@ export const api = {
       return request(`/contacts/groups${qs({ addressbook_id: addressbookId })}`);
     },
     /** One row per email address, so a person with several addresses is
-     * several choices in the compose autocomplete. */
+     * several choices in the compose autocomplete -- followed by people
+     * mailed with who are not contacts (`source: "recent"`). */
     search(q: string): Promise<ContactSearchHit[]> {
-      return request(`/contacts/search${qs({ q })}`);
+      return request(`/contacts/search${qs({ q, recent: "true" })}`);
     },
     /** The one contact carrying this address, or null -- what a sender's
      * avatar/name lookup resolves against. */

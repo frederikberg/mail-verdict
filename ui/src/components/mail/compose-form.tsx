@@ -14,7 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { RecipientField } from "@/components/contacts/recipient-field";
+import { RecipientField, type RecipientKind } from "@/components/contacts/recipient-field";
 import { MailEditorLazy } from "@/components/mail/editor/mail-editor-lazy";
 import { buildQuotedMessageHtml } from "@/components/mail/editor/quoted-message-node";
 import { rewriteInlineImageSrcs } from "@/components/mail/editor/inline-image";
@@ -161,6 +161,15 @@ export function ComposeForm({
   const [cc, setCc] = useState<string[]>(defaultCc);
   const [bcc, setBcc] = useState<string[]>(defaultBcc);
   const [showCcBcc, setShowCcBcc] = useState(defaultCc.length > 0 || defaultBcc.length > 0);
+
+  /** One address out of one recipient list and into another -- a chip
+   * dragged between fields or moved from its menu. */
+  const moveRecipient = (email: string, from: RecipientKind, to: RecipientKind) => {
+    const setters = { to: setTo, cc: setCc, bcc: setBcc };
+    setters[from]((list) => list.filter((e) => e !== email));
+    setters[to]((list) => (list.includes(email) ? list : [...list, email]));
+    if (to !== "to") setShowCcBcc(true);
+  };
   const [subject, setSubject] = useState(defaultSubject);
   const [attachments, setAttachments] = useState<File[]>(initialAttachments);
   const [identityId, setIdentityId] = useState("");
@@ -414,11 +423,15 @@ export function ComposeForm({
           {unrestoredAttachments.length === 1 ? "it" : "them"} again before sending.
         </p>
       )}
-      {!compact && <RecipientField value={to} onChange={setTo} placeholder="To" />}
+      {!compact && (
+        <RecipientField kind="to" value={to} onChange={setTo} onMove={moveRecipient} placeholder="To" />
+      )}
       {compact && (
         <div className="grid grid-cols-[auto_1fr] items-center gap-2">
           <span className="text-xs text-muted-foreground">To</span>
-          <RecipientField value={to} onChange={setTo} placeholder="Recipients" />
+          <RecipientField
+            kind="to" value={to} onChange={setTo} onMove={moveRecipient} placeholder="Recipients"
+          />
         </div>
       )}
 
@@ -434,8 +447,8 @@ export function ComposeForm({
       )}
       {showCcBcc && (
         <>
-          <RecipientField value={cc} onChange={setCc} placeholder="Cc" />
-          <RecipientField value={bcc} onChange={setBcc} placeholder="Bcc" />
+          <RecipientField kind="cc" value={cc} onChange={setCc} onMove={moveRecipient} placeholder="Cc" />
+          <RecipientField kind="bcc" value={bcc} onChange={setBcc} onMove={moveRecipient} placeholder="Bcc" />
         </>
       )}
 
