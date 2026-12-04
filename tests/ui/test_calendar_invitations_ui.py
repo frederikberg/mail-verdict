@@ -260,6 +260,10 @@ class TestCalendarInvitationsUi:
         accept_button = page.get_by_role("button", name="Accept", exact=True)
         expect(accept_button).to_be_visible(timeout=10_000)
         accept_button.click()
+        # The answer is mailed to the organizer, so it is confirmed first.
+        confirm = page.get_by_test_id("rsvp-confirm")
+        expect(confirm.get_by_text("bob@example.com", exact=False)).to_be_visible(timeout=10_000)
+        confirm.get_by_role("button", name="Send reply", exact=True).click()
         expect(page.get_by_text("Reply sent", exact=True)).to_be_visible(timeout=20_000)
 
         mailpit_message = wait_for_mailpit_message(mailpit_http_url, f"Accepted: {summary}")

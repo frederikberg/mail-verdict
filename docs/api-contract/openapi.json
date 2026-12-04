@@ -8200,6 +8200,11 @@
               }
             ],
             "title": "Recurrence Id"
+          },
+          "send_reply": {
+            "default": true,
+            "title": "Send Reply",
+            "type": "boolean"
           }
         },
         "required": [
@@ -13486,7 +13491,7 @@
     },
     "/calendar/events/{object_id}/respond": {
       "post": {
-        "description": "Accept, decline or tentatively accept an invitation: updates PARTSTAT\non the stored object immediately, and sends the REPLY over the\nidentity's own outbox. A failing send does not roll the PARTSTAT\nback -- calling respond again inserts a fresh outbox row, matching\nhow a failed send already behaves everywhere else in this\napplication.",
+        "description": "Accept, decline or tentatively accept an invitation: updates PARTSTAT\non the stored object immediately, and sends the REPLY over the\nidentity's own outbox unless `send_reply` is false. The note travels\nboth as the REPLY's COMMENT and in the mail's text, which is what a\nperson reading the reply sees. A failing send does not roll the\nPARTSTAT back -- calling respond again inserts a fresh outbox row,\nmatching how a failed send already behaves everywhere else in this\napplication.",
         "operationId": "respond_to_event_calendar_events__object_id__respond_post",
         "parameters": [
           {
