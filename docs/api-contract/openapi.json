@@ -2818,13 +2818,32 @@
       "ContactSearchHitOut": {
         "properties": {
           "contact_id": {
-            "format": "uuid",
-            "title": "Contact Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Id"
           },
           "email": {
             "title": "Email",
             "type": "string"
+          },
+          "last_exchanged_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Exchanged At"
           },
           "name": {
             "title": "Name",
@@ -14159,7 +14178,7 @@
     },
     "/contacts/search": {
       "get": {
-        "description": "One row per email address -- a contact with three addresses is\nthree choices in the compose autocomplete.",
+        "description": "One row per email address -- a contact with three addresses is\nthree choices in the compose autocomplete. With `recent`, the\naddress-book hits are followed by people the caller's mail accounts\nhave exchanged mail with who are not among them (source \"recent\",\nno contact_id); a client asks for those explicitly, since an older\none requires every hit to name a contact.",
         "operationId": "search_contacts_contacts_search_get",
         "parameters": [
           {
@@ -14170,6 +14189,16 @@
               "minLength": 1,
               "title": "Q",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "recent",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Recent",
+              "type": "boolean"
             }
           }
         ],
