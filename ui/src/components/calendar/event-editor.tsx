@@ -31,7 +31,8 @@ import {
 } from "@/components/ui/sheet";
 import { DateTimeField } from "@/components/ui/date-time-field";
 import { RecurrenceScopeDialog } from "@/components/calendar/recurrence-scope-dialog";
-import { eventDeletionNotice, isEventOrganizedBySelf } from "@/components/calendar/layout";
+import { RecurrenceField } from "@/components/calendar/recurrence-field";
+import { allDayInstant, eventDeletionNotice, isEventOrganizedBySelf } from "@/components/calendar/layout";
 import { useCalendars } from "@/hooks/use-calendars";
 import { useDefaultCalendarId, useDefaultEventDurationMinutes } from "@/hooks/use-calendar-settings";
 import { useCreateEvent, useDeleteEvent, useUpdateEvent } from "@/hooks/use-events";
@@ -74,41 +75,6 @@ function nextReminderPresetMinutes(existing: EventReminder[]): number {
     REMINDER_PRESETS_MINUTES.find((m) => !used.has(m)) ??
     REMINDER_PRESETS_MINUTES[REMINDER_PRESETS_MINUTES.length - 1]
   );
-}
-
-// The Select primitive treats an empty item value as "no selection", so
-// "Does not repeat" is represented on the wire as well as here: sending
-// rrule="" is what actually removes an existing RRULE (see the comment on
-// buildCommonPayload) -- rrule left out of the request entirely leaves
-// whatever the event already had untouched, per ical.py's
-// _apply_field_overrides.
-const RECURRENCE_PRESETS: { label: string; rrule: string }[] = [
-  { label: "Does not repeat", rrule: "" },
-  { label: "Daily", rrule: "FREQ=DAILY" },
-  { label: "Weekly", rrule: "FREQ=WEEKLY" },
-  { label: "Monthly", rrule: "FREQ=MONTHLY" },
-  { label: "Yearly", rrule: "FREQ=YEARLY" },
-];
-
-/** What a preset is offered under in the Select -- "Does not repeat" needs
- * a name of its own, since an empty item value reads as no selection. */
-function presetItemValue(preset: { rrule: string }): string {
-  return preset.rrule === "" ? "none" : preset.rrule;
-}
-
-/** A preset's own value is bare ("FREQ=WEEKLY") but a real event's rrule
- * almost always carries more (COUNT, UNTIL, BYDAY -- every server this
- * app syncs against writes one of those onto an ordinary weekly event).
- * Matching the Select's controlled value by exact string equality would
- * fail on every such event and fall back to the raw RRULE text, so this
- * matches on FREQ alone -- the one axis the four presets actually offer.
- * An unrecognised FREQ (not one of the four) still falls back to the raw
- * value, same as an unmatched value always has. */
-function presetSelectValue(rrule: string): string {
-  if (rrule === "") return "none";
-  const freq = /(?:^|;)FREQ=([A-Z]+)/.exec(rrule)?.[1];
-  const preset = freq && RECURRENCE_PRESETS.find((p) => p.rrule === `FREQ=${freq}`);
-  return preset ? preset.rrule : rrule;
 }
 
 /** A range dragged out on the grid, in preference to the rounded default
@@ -347,7 +313,11 @@ export function EventEditor({
   useEffect(() => {
     if (!open || mode !== "create" || remindersTouched.current) return;
     const minutes = calendar?.resolved_default_reminder_minutes;
-    setReminders(typeof minutes === "number" ? [{ offset_minutes: -minutes, at: null }] : []);
+    const prefilled = typeof minutes === "number" ? [{ offset_minutes: -minutes, at: null }] : [];
+    setReminders(prefilled);
+    // Filled in by the calendar, not by the person: closing a form that
+    // holds nothing else is not leaving work behind.
+    initialSnapshot.current.reminders = JSON.stringify(prefilled);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, calendarId, calendars]);
 
@@ -358,6 +328,7 @@ export function EventEditor({
   // one mails every guest, so anything that does either says so first.
   const eventCalendar = calendars?.find((c) => c.id === event?.calendar_id);
   const eventIdentityEmail = identities?.find((i) => i.id === eventCalendar?.identity_id)?.address;
+  const calendarIdentityAddress = identities?.find((i) => i.id === calendar?.identity_id)?.address;
   const isOrganizerWithGuests =
     mode === "edit" &&
     event !== undefined &&
@@ -457,7 +428,7 @@ export function EventEditor({
       setScopeDialog("save");
       return;
     }
-    if (isOrganizerWithGuests) {
+    if (isOrganizerWithGuests || (mode === "create" && attendeeCount > 0)) {
       setConfirmUpdateNotice(true);
       return;
     }
@@ -620,26 +591,13 @@ export function EventEditor({
               />
             </div>
 
-            <div className="grid gap-1.5">
-              <Label>Repeats</Label>
-              <Select
-                value={presetSelectValue(rrule)}
-                onValueChange={(v) => setRrule(v === "none" ? "" : (v as string))}
-              >
-                <SelectTrigger>
-                  <SelectValue>
-                    {(v: string) => RECURRENCE_PRESETS.find((p) => presetItemValue(p) === v)?.label ?? v}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {RECURRENCE_PRESETS.map((p) => (
-                    <SelectItem key={p.label} value={presetItemValue(p)}>
-                      {p.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            <RecurrenceField
+              value={rrule}
+              onChange={setRrule}
+              start={allDay ? allDayInstant(range.start) : new Date(range.start)}
+              allDay={allDay}
+              disabled={readOnly}
+            />
 
             <div className="flex items-center justify-between">
               <Label htmlFor="event-busy">Show as busy</Label>
@@ -851,11 +809,16 @@ export function EventEditor({
       <ConfirmDialog
         open={confirmUpdateNotice}
         onOpenChange={setConfirmUpdateNotice}
-        title="Save this change?"
-        description={`An update will be sent to ${attendeeCount} guest${attendeeCount === 1 ? "" : "s"}.`}
-        confirmLabel="Save and notify"
+        title={mode === "create" ? "Send invitations?" : "Save this change?"}
+        description={
+          mode === "create"
+            ? `Saving mails an invitation to ${parseAddressList(attendees).join(", ")}` +
+              (calendarIdentityAddress ? ` from ${calendarIdentityAddress}.` : ".")
+            : `An update will be mailed to ${parseAddressList(attendees).join(", ")}.`
+        }
+        confirmLabel={mode === "create" ? "Save and send" : "Save and notify"}
         confirmVariant="default"
-        isConfirming={updateEvent.isPending}
+        isConfirming={createEvent.isPending || updateEvent.isPending}
         onConfirm={() => {
           setConfirmUpdateNotice(false);
           doSave();

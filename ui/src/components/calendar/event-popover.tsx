@@ -1,22 +1,28 @@
 "use client";
 
 /**
- * The quick view opened by clicking an event chip anywhere in the calendar:
- * times, calendar, attendees, RSVP, Edit, Delete. Anchored to the chip's
- * bounding rect captured at click time (`eventPopoverAnchorAtom`), since
- * chips live in several different views.
+ * The event's details, opened by clicking an event chip anywhere in the
+ * calendar: times, how it repeats, location and description with their
+ * links live (and a button for a video meeting), calendar, organizer,
+ * attendees with their answers, RSVP, Edit, Delete -- everything readable
+ * without opening the editor. Anchored to the chip's bounding rect
+ * captured at click time (`eventPopoverAnchorAtom`), since chips live in
+ * several different views; taller than the room below it, it scrolls.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Loader2, MapPin, Pencil, Trash2, Users, X } from "lucide-react";
+import {
+  AlertTriangle, Check, CircleHelp, Loader2, MapPin, Pencil, Repeat, Trash2, User, Users, Video, X,
+} from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { RecurrenceScopeDialog } from "@/components/calendar/recurrence-scope-dialog";
 import { EventEditor } from "@/components/calendar/event-editor";
 import { RsvpControl } from "@/components/calendar/rsvp-control";
+import { LinkedText } from "@/components/common/linked-text";
 import { useCalendars } from "@/hooks/use-calendars";
 import { useDeleteEvent, useEventDetail } from "@/hooks/use-events";
 import { resolveCalendarColor } from "@/components/calendar/colors";
@@ -35,7 +41,20 @@ import {
 } from "@/lib/atoms";
 import { format } from "@/lib/dates";
 import { getInitials } from "@/lib/format";
-import type { RecurrenceScope } from "@/types/api";
+import { findMeetingLink } from "@/lib/links";
+import { describeRrule } from "@/lib/recurrence";
+import type { Partstat, RecurrenceScope } from "@/types/api";
+
+/** Wide enough for a description to read as text, narrow enough for a phone. */
+const WIDTH = 368;
+/** The room the popover asks for below its chip before it moves up. */
+const WANTED_HEIGHT = 480;
+
+const ANSWER: Partial<Record<Partstat, { label: string; icon: typeof Check; className: string }>> = {
+  accepted: { label: "Accepted", icon: Check, className: "text-emerald-600 dark:text-emerald-400" },
+  tentative: { label: "Maybe", icon: CircleHelp, className: "text-amber-600 dark:text-amber-400" },
+  declined: { label: "Declined", icon: X, className: "text-destructive" },
+};
 
 export function EventPopover() {
   const router = useRouter();
@@ -47,6 +66,7 @@ export function EventPopover() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [rsvpLayer, setRsvpLayer] = useState(false);
 
   const { data: event, isLoading, error } = useEventDetail(
     selected?.objectId ?? null,
@@ -76,7 +96,7 @@ export function EventPopover() {
   // any press inside the layer would otherwise read as an outside press
   // and unmount the popover, taking the layer down with it before its own
   // click ever completes. Each layer dismisses itself.
-  const hasLayerAbove = editorOpen || scopeOpen || confirmDelete;
+  const hasLayerAbove = editorOpen || scopeOpen || confirmDelete || rsvpLayer;
 
   useEffect(() => {
     if (hasLayerAbove) return;
@@ -109,13 +129,27 @@ export function EventPopover() {
 
   if (!selected) return null;
 
+  const width = Math.min(WIDTH, window.innerWidth - 16);
+  const top = anchor
+    ? Math.max(8, Math.min(anchor.bottom + 6, window.innerHeight - Math.min(WANTED_HEIGHT, window.innerHeight - 16) - 8))
+    : Math.round(window.innerHeight * 0.2);
   const style: React.CSSProperties = anchor
     ? {
         position: "fixed",
-        top: Math.min(anchor.bottom + 6, window.innerHeight - 320),
-        left: Math.min(anchor.left, window.innerWidth - 340),
+        top,
+        left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)),
+        width,
+        maxHeight: window.innerHeight - top - 8,
       }
-    : { position: "fixed", top: "20%", left: "50%", transform: "translateX(-50%)" };
+    : {
+        position: "fixed", top, left: "50%", transform: "translateX(-50%)", width,
+        maxHeight: window.innerHeight - top - 8,
+      };
+  const meeting = event ? findMeetingLink(event.location, event.description) : null;
+  const repeats = event
+    ? describeRrule(event.rrule, event.all_day ? allDayInstant(event.dtstart) : new Date(event.dtstart))
+    : null;
+  const organizerIsSelf = event ? isEventOrganizedBySelf(event.organizer, calendarIdentityEmail) : false;
 
   const doDelete = (scope?: RecurrenceScope) => {
     if (!event) return;
@@ -130,7 +164,8 @@ export function EventPopover() {
       <div
         ref={ref}
         style={style}
-        className="z-50 flex w-80 flex-col gap-2 rounded-lg border bg-popover p-3 shadow-lg"
+        data-testid="event-popover"
+        className="z-50 flex flex-col gap-2 overflow-y-auto overscroll-contain rounded-lg border bg-popover p-3 shadow-lg"
       >
         {isLoading ? (
           <div className="flex items-center justify-center py-6">
@@ -185,10 +220,29 @@ export function EventPopover() {
               </Button>
             </div>
 
+            {repeats && (
+              <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                <Repeat className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{repeats}</span>
+              </div>
+            )}
+
+            {meeting && (
+              <a
+                href={meeting.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={buttonVariants({ size: "sm", className: "w-fit" })}
+              >
+                <Video className="mr-1 h-3.5 w-3.5" />
+                {meeting.label}
+              </a>
+            )}
+
             {event.location && (
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <MapPin className="h-3.5 w-3.5 shrink-0" />
-                {event.location}
+              <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <LinkedText text={event.location} className="min-w-0 break-words" />
               </div>
             )}
 
@@ -196,25 +250,54 @@ export function EventPopover() {
               <div className="text-xs text-muted-foreground">{calendar.display_name}</div>
             )}
 
+            {event.organizer && !organizerIsSelf && (
+              <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                <User className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0 break-words">
+                  Organized by {event.organizer.cn || event.organizer.email}
+                </span>
+              </div>
+            )}
+
             {event.attendees.length > 0 && (
               <div className="flex items-start gap-1.5 text-xs">
                 <Users className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <div className="flex flex-wrap gap-1">
-                  {event.attendees.map((a) => (
-                    <div key={a.email} className="flex items-center gap-1">
-                      <Avatar size="sm">
-                        <AvatarFallback>{getInitials(a.cn || a.email)}</AvatarFallback>
-                      </Avatar>
-                      <span className="text-muted-foreground">{a.cn || a.email}</span>
-                    </div>
-                  ))}
+                <div className="flex min-w-0 flex-col gap-1">
+                  {event.attendees.map((a) => {
+                    const answer = ANSWER[a.partstat];
+                    return (
+                      <div key={a.email} className="flex min-w-0 items-center gap-1.5">
+                        <Avatar size="sm">
+                          <AvatarFallback>{getInitials(a.cn || a.email)}</AvatarFallback>
+                        </Avatar>
+                        <span className="min-w-0 truncate text-muted-foreground" title={a.email}>
+                          {a.cn || a.email}
+                        </span>
+                        {answer && (
+                          <span className={`flex shrink-0 items-center gap-0.5 ${answer.className}`}>
+                            <answer.icon className="h-3 w-3" aria-hidden />
+                            {answer.label}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
+              </div>
+            )}
+
+            {event.description && (
+              <div
+                data-testid="event-description"
+                className="whitespace-pre-wrap break-words border-t pt-2 text-xs"
+              >
+                <LinkedText text={event.description} />
               </div>
             )}
 
             {event.partstat !== null && (
               <div className="border-t pt-2">
-                <RsvpControl event={event} />
+                <RsvpControl event={event} onLayerChange={setRsvpLayer} />
               </div>
             )}
 

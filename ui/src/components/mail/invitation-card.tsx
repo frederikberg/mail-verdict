@@ -12,8 +12,9 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSetAtom } from "jotai";
-import { CalendarDays, Loader2, Users } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { CalendarDays, Loader2, Users, Video } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { LinkedText } from "@/components/common/linked-text";
 import {
   Select,
   SelectContent,
@@ -28,6 +29,7 @@ import { useEventDetail } from "@/hooks/use-events";
 import { useImportInvitation, useInvitation } from "@/hooks/use-invitation";
 import { calendarDateAtom, selectedEventAtom } from "@/lib/atoms";
 import { format } from "@/lib/dates";
+import { findMeetingLink } from "@/lib/links";
 import { cn } from "@/lib/utils";
 
 interface InvitationCardProps {
@@ -56,6 +58,7 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
   const calendar = calendars?.find((c) => c.id === invitation.calendar_id);
   const writableCalendars = (calendars ?? []).filter((c) => !c.read_only);
   const isForwarded = invitation.own_address === null && invitation.method === "REQUEST";
+  const meeting = findMeetingLink(invitation.location, fullEvent?.description);
 
   const openInCalendar = () => {
     setCalendarDate(new Date(invitation.dtstart));
@@ -90,7 +93,9 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
               : `${format(new Date(invitation.dtstart), "EEE, d MMM · HH:mm")}–${format(new Date(invitation.dtend), "HH:mm")}`}
           </p>
           {invitation.location && (
-            <p className="text-xs text-muted-foreground">{invitation.location}</p>
+            <p className="break-words text-xs text-muted-foreground">
+              <LinkedText text={invitation.location} />
+            </p>
           )}
           {invitation.organizer && (
             <p className="text-xs text-muted-foreground">
@@ -106,6 +111,18 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
           )}
         </div>
       </div>
+
+      {meeting && invitation.status !== "cancelled" && (
+        <a
+          href={meeting.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={buttonVariants({ size: "sm", className: "w-fit" })}
+        >
+          <Video className="mr-1 h-3.5 w-3.5" />
+          {meeting.label}
+        </a>
+      )}
 
       {(invitation.status === "imported" || invitation.status === "updated") && calendar && (
         <div className="text-xs">

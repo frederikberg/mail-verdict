@@ -13,6 +13,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   book, after the contacts and marked as such. Mailing lists, newsletters and no-reply senders are
   left out. The list is built in the background from the mirrored mail, Sent folders first, so a
   large mailbox fills it over a few minutes after the upgrade.
+- Recipient chips in the composer can be dragged between To, Cc and Bcc, and copied, cut,
+  edited, moved or removed from a right-click menu; Ctrl+C and Ctrl+X work on a clicked chip.
+- An event's details open without the editor: description and location with clickable links, a
+  join button for video meetings, how the event repeats, the organizer and each guest's answer.
+  The invitation card in a mail links its location and offers the same join button.
+- Answering an invitation shows the reply that goes to the organizer, with the note, before it is
+  sent, and can record the answer without sending anything. The note now also appears in the
+  reply's text.
+- Repeating events: presets named for the event's day and a custom rule (interval, weekdays,
+  monthly by day or nth weekday, ending on a day or after a number of times).
+
+### Changed
+
+- Saving a new event with guests asks first and names who gets the invitation; the notices for
+  updating an event name its guests rather than counting them.
+
+### Fixed
+
+- Closing a new event nobody typed into no longer asks whether to discard it; the calendar's
+  default reminder no longer counted as an edit.
 
 ## [9.8.1] - 2026-11-30
 
