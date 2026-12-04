@@ -7773,7 +7773,7 @@
         "type": "object"
       },
       "PipelineWriteRequest": {
-        "description": "Replace the whole pipeline document.\n\nbase_revision makes the write optimistic: omit it to overwrite\nunconditionally, or supply the revision this edit was based on to get\na 409 instead of silently clobbering a concurrent writer.",
+        "description": "Replace the whole pipeline document.\n\nbase_revision makes the write optimistic: omit it to overwrite\nunconditionally, or supply the revision this edit was based on to get\na 409 instead of silently clobbering a concurrent writer.\n\nOmitting `stages` keeps the current rules, so a request carrying only\n`enabled` pauses or resumes them; `\"stages\": []` is the way to empty\nthe list.",
         "properties": {
           "base_revision": {
             "anyOf": [
@@ -7792,12 +7792,19 @@
             "type": "boolean"
           },
           "stages": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Stages",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stages"
           }
         },
         "title": "PipelineWriteRequest",
@@ -16875,7 +16882,7 @@
         ]
       },
       "put": {
-        "description": "Replace the whole document. A syntax or vocabulary problem is 400;\na stale base_revision is 409.",
+        "description": "Replace the whole document, or only its `enabled` flag when `stages`\nis omitted. A syntax or vocabulary problem is 400; a stale base_revision\nis 409.",
         "operationId": "replace_pipeline_pipeline_put",
         "requestBody": {
           "content": {
