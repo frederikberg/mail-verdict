@@ -91,6 +91,16 @@ def _two_consecutive_days() -> tuple[datetime, datetime]:
         day1 += timedelta(days=1)
 
 
+def _agenda_event_times(days_ahead: int) -> dict[str, str]:
+    """dtstart and dtend of a one-hour event at 10:00 UTC `days_ahead` days
+    from today: always inside the Agenda's window, which starts today, and
+    clear of the events other tests put on today itself."""
+    start = datetime.now(timezone.utc).replace(
+        hour=10, minute=0, second=0, microsecond=0,
+    ) + timedelta(days=days_ahead)
+    return {"dtstart": start.isoformat(), "dtend": (start + timedelta(hours=1)).isoformat()}
+
+
 def _put_hour_event(
     dav_client: httpx.Client, calendar_url: str, dtstart: datetime, label: str,
 ) -> str:
@@ -1061,8 +1071,7 @@ class TestCalendarUi:
             json={
                 "calendar_id": calendar_collection["id"],
                 "summary": summary,
-                "dtstart": "2026-09-16T10:00:00Z",
-                "dtend": "2026-09-16T11:00:00Z",
+                **_agenda_event_times(1),
                 "attendees": [{"email": "guest@example.com"}],
             },
         )
@@ -1107,8 +1116,7 @@ class TestCalendarUi:
             json={
                 "calendar_id": calendar_collection["id"],
                 "summary": summary,
-                "dtstart": "2026-09-17T10:00:00Z",
-                "dtend": "2026-09-17T11:00:00Z",
+                **_agenda_event_times(2),
             },
         )
         assert resp.status_code == 201, resp.text
@@ -1161,8 +1169,7 @@ class TestCalendarUi:
             json={
                 "calendar_id": calendar_collection["id"],
                 "summary": summary,
-                "dtstart": "2026-09-18T10:00:00Z",
-                "dtend": "2026-09-18T11:00:00Z",
+                **_agenda_event_times(3),
                 "rrule": "FREQ=WEEKLY;COUNT=2",
             },
         )
@@ -1206,8 +1213,7 @@ class TestCalendarUi:
             json={
                 "calendar_id": calendar_collection["id"],
                 "summary": summary,
-                "dtstart": "2026-09-19T10:00:00Z",
-                "dtend": "2026-09-19T11:00:00Z",
+                **_agenda_event_times(4),
                 "attendees": [{"email": "guest@example.com"}],
             },
         )
