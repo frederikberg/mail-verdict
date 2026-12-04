@@ -2397,6 +2397,15 @@ class PushSubscriptionRepository:
             )
             return list((await session.execute(stmt)).scalars().all())
 
+    async def list_webpush(self, audience: str) -> list[PushSubscription]:
+        """The Web Push devices (browsers, UnifiedPush helper apps) of an
+        audience -- what a read-sync goes to besides the native ones."""
+        async with self._db.session() as session:
+            stmt = select(PushSubscription).where(
+                PushSubscription.transport == "webpush", _subscribers_of(audience),
+            )
+            return list((await session.execute(stmt)).scalars().all())
+
     async def list_for_user(self, user_id: uuid.UUID) -> list[PushSubscription]:
         """A user's registered devices, newest first -- the Settings page's
         own device list."""

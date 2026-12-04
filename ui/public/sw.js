@@ -1,10 +1,11 @@
 // MailVerdict's service worker.
 //
-// Two jobs, and nothing else: raise a notification for a push message,
-// and focus (or open) the app when that notification is clicked. It
-// caches nothing -- offline support is a separate decision, and every
-// "rebuild needs a restart" trap this application already has would be
-// far worse layered under a cache this file does not manage.
+// Two jobs, and nothing else: raise a notification for a push message (or
+// withdraw the ones a read-sync names), and focus (or open) the app when that
+// notification is clicked. It caches nothing -- offline support is a
+// separate decision, and every "rebuild needs a restart" trap this
+// application already has would be far worse layered under a cache this
+// file does not manage.
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -20,6 +21,16 @@ self.addEventListener("push", (event) => {
     payload = event.data ? event.data.json() : {};
   } catch {
     payload = {};
+  }
+  if (payload.type === "read-sync") {
+    // Mail read elsewhere: withdraw its notifications, raise nothing.
+    const resolved = new Set(payload.resolved || []);
+    event.waitUntil(
+      self.registration
+        .getNotifications()
+        .then((shown) => shown.filter((n) => resolved.has(n.tag)).forEach((n) => n.close())),
+    );
+    return;
   }
   const title = payload.title || "MailVerdict";
   const options = {

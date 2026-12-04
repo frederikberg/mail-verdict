@@ -18,6 +18,10 @@ A phone app ("native") is sent an envelope sealed with its own content key
 user's badge (alerts/badge.py) and that user's mail alerts recently
 resolved, so the phone can withdraw those banners. Each transport's credential is fetched
 only when a row of that transport is about to be sent to.
+
+Read-sync: a browser or UnifiedPush helper app is sent `{"type": "read-sync",
+"resolved": [alert ids]}` over Web Push (send_read_sync_webpush), the ids being the
+tags of the notifications it should withdraw.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ import json
 import logging
 import uuid
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from pywebpush import WebPushException, webpush_async
@@ -155,12 +159,8 @@ async def send_to_subscription(
 async def _send_webpush(
     vapid_repo: VapidKeyRepository, alert: Alert, sub: PushSubscription,
 ) -> RelayOutcome:
-    try:
-        vapid = await vapid_repo.get_or_create()
-    except VapidUnavailableError as exc:
-        raise PushUnavailableError(str(exc)) from exc
-
-    payload = json.dumps(
+    return await _post_webpush(
+        vapid_repo, sub,
         {
             "title": alert.title or "MailVerdict", "body": alert.body, "url": alert.url,
             # The same id the SSE-driven in-app notification tags itself
@@ -170,8 +170,66 @@ async def _send_webpush(
             # replace one another and that page raises its own through
             # this service worker for exactly that reason.
             "tag": str(alert.id),
-        }
+        },
     )
+
+
+async def send_read_sync_webpush(
+    db: DatabaseConnection, vapid_repo: VapidKeyRepository, audience: str,
+) -> None:
+    """
+    Tell every Web Push device of an audience which alerts were read
+    elsewhere, so it withdraws their notifications. Each device gets its
+    own user's recently resolved mail alerts; a failed send is stamped on
+    its row and a gone one deleted, as for an alert.
+    """
+    repo = PushSubscriptionRepository(db)
+    rows = await repo.list_webpush(audience)
+    if not rows:
+        return
+    alerts = AlertRepository(db)
+    resolved_by_user: dict[uuid.UUID | None, list[uuid.UUID]] = {}
+    for sub in rows:
+        if sub.user_id not in resolved_by_user:
+            scope = (
+                await Scope.for_user(db, sub.user_id)
+                if sub.user_id is not None else Scope.system()
+            )
+            resolved_by_user[sub.user_id] = await alerts.recently_resolved_mail(
+                scope, limit=MAX_RESOLVED_IDS, within=_RESOLVED_WITHIN,
+            )
+    outcomes = await asyncio.gather(
+        *(
+            _post_webpush(
+                vapid_repo, sub,
+                {"type": "read-sync", "resolved": [str(a) for a in resolved_by_user[sub.user_id]]},
+            )
+            for sub in rows
+        ),
+        return_exceptions=True,
+    )
+    for sub, outcome in zip(rows, outcomes):
+        if isinstance(outcome, PushUnavailableError):
+            continue
+        if isinstance(outcome, BaseException):
+            logger.warning("Unexpected error sending read-sync to a subscription: %s", outcome)
+        elif outcome is RelayOutcome.DELIVERED:
+            await repo.mark_seen(sub.id)
+        elif outcome is RelayOutcome.GONE:
+            await repo.delete(sub.id)
+        else:
+            await repo.mark_failed(sub.id)
+
+
+async def _post_webpush(
+    vapid_repo: VapidKeyRepository, sub: PushSubscription, message: dict[str, Any],
+) -> RelayOutcome:
+    try:
+        vapid = await vapid_repo.get_or_create()
+    except VapidUnavailableError as exc:
+        raise PushUnavailableError(str(exc)) from exc
+
+    payload = json.dumps(message)
     try:
         async with aiohttp.ClientSession(connector=PublicOnlyConnector()) as session:
             await webpush_async(

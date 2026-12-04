@@ -15,7 +15,8 @@ sent to, so emptying that list stops all traffic to relays.
 
 Read-sync: when alerts are dismissed or resolved, every native device of
 whoever they were for is sent one silent push so it can clear banners for
-mail read elsewhere -- at most once per push.read_sync_min_interval_seconds
+mail read elsewhere, and every Web Push device the matching message
+(push/send.py) -- at most once per push.read_sync_min_interval_seconds
 for each audience (alerts/audience.py), with a change inside that window
 sent once at its end.
 """
@@ -170,7 +171,8 @@ class RelayClient:
         minimum interval ago, otherwise once at the end of that interval.
         Calls inside a pending window fold into it.
         """
-        if self.unavailable_reason() is not None:
+        # Web Push devices need no relay, only the key that protects VAPID.
+        if not self._encryption_key:
             return
         trailing = self._trailing_read_sync.get(audience)
         if trailing is not None and not trailing.done():
@@ -192,8 +194,16 @@ class RelayClient:
         await self._read_sync(db, audience)
 
     async def _read_sync(self, db: DatabaseConnection, audience: str) -> None:
-        """One silent push to every native device of the audience whose
-        relay is allowed."""
+        """One read-sync to every Web Push device of the audience, and one
+        silent push to every native device whose relay is allowed."""
+        # Imported here: push.send imports this module for RelayOutcome.
+        from mail_verdict.push.send import send_read_sync_webpush
+        from mail_verdict.push.vapid import get_vapid_key_repo
+
+        try:
+            await send_read_sync_webpush(db, get_vapid_key_repo(), audience)
+        except Exception:
+            logger.exception("Web Push read-sync failed")
         try:
             repo = PushSubscriptionRepository(db)
             rows = [s for s in await repo.list_native(audience) if self.allows(s.relay_url)]

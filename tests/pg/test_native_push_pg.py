@@ -348,6 +348,51 @@ class TestReadSync:
         assert len(fake_relay.for_ticket(mine.ticket)) == 1
         assert fake_relay.for_ticket(theirs.ticket) == []
 
+    @pytest.mark.asyncio
+    async def test_a_read_sync_also_reaches_the_audiences_web_push_rows(
+        self, migrated_db: DatabaseConnection, fake_relay: _FakeRelay,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A UnifiedPush helper app is a Web Push row: it is told which
+        alerts were read elsewhere, and a stranger's browser is not."""
+        account_id, inbox_id, _junk = await _inbox_and_junk(migrated_db)
+        alerts = AlertRepository(migrated_db)
+        read_elsewhere = await alerts.create_mail_alert(
+            account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}",
+            title="read", body=None, folder_id=inbox_id,
+        )
+        assert read_elsewhere is not None
+        await alerts.dismiss(owner_scope(), read_elsewhere.id)
+
+        push_repo = PushSubscriptionRepository(migrated_db)
+        mine = await push_repo.upsert(
+            OWNER_USER_ID, endpoint=f"https://push.example/{uuid.uuid4()}",
+            p256dh="p", auth="a", label=None,
+        )
+        someone = await insert_user(migrated_db)
+        theirs = await push_repo.upsert(
+            someone, endpoint=f"https://push.example/{uuid.uuid4()}",
+            p256dh="p", auth="a", label=None,
+        )
+        sent: dict[str, dict[str, Any]] = {}
+
+        async def fake_webpush(**kwargs: Any) -> None:
+            sent[kwargs["subscription_info"]["endpoint"]] = json.loads(kwargs["data"])
+
+        monkeypatch.setattr(
+            "mail_verdict.push.send.webpush_async", AsyncMock(side_effect=fake_webpush),
+        )
+        monkeypatch.setattr(
+            "mail_verdict.push.vapid._vapid_repo",
+            VapidKeyRepository(migrated_db, _ENCRYPTION_KEY),
+        )
+
+        await fake_relay.client._read_sync(migrated_db, _OWNER_DEVICES)
+
+        assert sent[mine.endpoint]["type"] == "read-sync"  # type: ignore[index]
+        assert str(read_elsewhere.id) in sent[mine.endpoint]["resolved"]  # type: ignore[index]
+        assert theirs.endpoint not in sent
+
 
 class TestBadge:
     @pytest.mark.asyncio

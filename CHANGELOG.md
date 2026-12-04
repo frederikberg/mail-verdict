@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Closing a new event nobody typed into no longer asks whether to discard it; the calendar's
   default reminder no longer counted as an edit.
+- A notification for mail read elsewhere is withdrawn on Web Push devices too (a browser, an Android
+  phone using a UnifiedPush helper app), not only on native ones. The server sends them a
+  `read-sync` message naming the alerts to withdraw, under the same throttle as the native one.
 - Pause all and Resume on the Rules page no longer empty the rule list. `PUT /api/pipeline` keeps
   the current rules when the request carries no `stages`; `"stages": []` still empties them.
 
