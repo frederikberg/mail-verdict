@@ -2069,10 +2069,14 @@ class ContactGroupsResponse(BaseModel):
 
 
 class ContactSearchHitOut(BaseModel):
-    contact_id: uuid.UUID
+    # None for a "recent" hit: an address mail was exchanged with, which
+    # no contact carries.
+    contact_id: uuid.UUID | None
     name: str
     email: str
     source: Literal["contact", "recent", "typed"]
+    # When mail last went to or came from a "recent" hit's address.
+    last_exchanged_at: datetime | None = None
 
 
 # A generous cap on the data: URI's own string length, not a target size --

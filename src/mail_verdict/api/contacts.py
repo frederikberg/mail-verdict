@@ -2,7 +2,8 @@
 Contact API endpoints -- dav_objects of kind='addressbook'.
 
 GET    /api/contacts              -- list, paged, optional address-book filter and search
-GET    /api/contacts/search       -- one row per email address, for compose autocomplete
+GET    /api/contacts/search       -- one row per email address, for compose autocomplete;
+                                     `recent` adds people mailed with
 GET    /api/contacts/:id          -- structured detail, parsed from the vCard body
 POST   /api/contacts              -- create
 PATCH  /api/contacts/:id          -- edit (full replacement per given field)
@@ -42,6 +43,7 @@ from mail_verdict.api.schemas import (
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import vcard
 from mail_verdict.calendar.repository import CollectionRepository, DavObjectRepository
+from mail_verdict.correspondents.index import suggest as suggest_correspondents
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import DavCollection, DavObject
 from mail_verdict.postimap.actions import create_object, delete_object, replace_object_data
@@ -61,6 +63,9 @@ _UNSUPPORTED_DETAIL = (
 # offset-in-a-string is the simplest cursor that still hides the
 # implementation from the client.
 _DEFAULT_PAGE_SIZE = 50
+
+# Correspondents offered after the address-book hits of one search.
+_RECENT_LIMIT = 8
 
 
 async def _require_support() -> None:
@@ -230,12 +235,17 @@ async def list_contacts(
 
 @router.get("/search", response_model=list[ContactSearchHitOut])
 async def search_contacts(
-    q: str = Query(min_length=1), scope: Scope = Depends(current_scope),
+    q: str = Query(min_length=1), scope: Scope = Depends(current_scope), recent: bool = False,
 ) -> list[ContactSearchHitOut]:
     """One row per email address -- a contact with three addresses is
-    three choices in the compose autocomplete."""
+    three choices in the compose autocomplete. With `recent`, the
+    address-book hits are followed by people the caller's mail accounts
+    have exchanged mail with who are not among them (source "recent",
+    no contact_id); a client asks for those explicitly, since an older
+    one requires every hit to name a contact."""
     await _require_support()
-    repo = DavObjectRepository(get_db_connection())
+    db = get_db_connection()
+    repo = DavObjectRepository(db)
     hits = await repo.search_email_hits(q, scope, limit=20)
     results: list[ContactSearchHitOut] = []
     for obj in hits:
@@ -246,6 +256,17 @@ async def search_contacts(
                     contact_id=obj.id, name=parsed.summary, email=email.email, source="contact",
                 )
             )
+    if recent:
+        suggestions = await suggest_correspondents(
+            db, scope, q, exclude=[hit.email for hit in results], limit=_RECENT_LIMIT,
+        )
+        results.extend(
+            ContactSearchHitOut(
+                contact_id=None, name=s.name or "", email=s.address, source="recent",
+                last_exchanged_at=s.last_at,
+            )
+            for s in suggestions
+        )
     return results
 
 

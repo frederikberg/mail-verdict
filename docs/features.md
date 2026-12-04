@@ -63,6 +63,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   account's starred default for a fresh message. It is shown, and changeable, in one From control
   spanning every account, which always names the exact address (`Name <address>`), not just the
   account.
+- **Recipients:** typing suggests address-book contacts first, then people you have mailed or
+  heard from (lists, newsletters and no-reply senders left out), each marked "Not in contacts"
+  with the date of the last mail.
 - Reopening a draft continues editing it in place, and sending one leaves no draft behind.
 - **Send exactly once:** pressing Send takes the message out of the composer at once and sends it
   exactly once — the server refuses a repeat whatever the browser does — and a failure brings the

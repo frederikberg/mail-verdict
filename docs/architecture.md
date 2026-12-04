@@ -876,6 +876,23 @@ lands. A range rather than "the next N live rows", because PostIMAP has two `(fo
 imap_uid)` indexes and the planner may use either — its unique constraint's index still holds
 expunged rows, so a count of live rows through it would read every expunged row in between.
 
+## Correspondents
+
+The compose autocomplete offers, after the address book, people an account has exchanged mail
+with (`correspondents/`). An owned table holds one row per account and address — the display name
+last seen, how many messages went to it and came from it, and when last — filled by a periodic,
+advisory-locked harvest rather than by scanning mail while someone types: `messages` has no index
+that would serve a substring match on recipients, and none can be added. The harvest walks each
+folder upwards from a stored cursor (`correspondent_cursors`, reset when UIDVALIDITY changes)
+through the `(folder_id, imap_uid)` index, a bounded number of rows per tick, Sent folders first;
+a folder whose `uidnext` shows nothing new is skipped without a query. A Sent folder contributes
+recipients, any other folder its senders — except list and newsletter mail (`List-Id`,
+`List-Unsubscribe`, `Precedence: bulk`, `Auto-Submitted`) and unanswerable addresses (`noreply`,
+`mailer-daemon`) — and Drafts, Trash and Junk contribute nothing. The caller's own addresses are
+left out when suggestions are read, not when they are harvested, so a newly added identity takes
+effect at once. A message moved to another folder is counted again there, so the counts rank
+suggestions and are not shown as a tally. An account's rows go with the account.
+
 ## Folders
 
 Creating a folder is an insert; IMAP has no parent concept, so the full path is built by joining

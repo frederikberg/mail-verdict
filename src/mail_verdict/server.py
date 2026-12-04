@@ -90,6 +90,7 @@ _order_auto_closer: Any | None = None
 _order_file_pruner: Any | None = None
 _glacier_sweeper: Any | None = None
 _read_state_reconciler: Any | None = None
+_correspondent_harvester: Any | None = None
 _contract_ok: bool = False
 _liveness_server: ThreadingHTTPServer | None = None
 _liveness_thread: Thread | None = None
@@ -155,6 +156,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global _embedding_components, _calendar_intake_handler
     global _liveness_server, _liveness_thread, _pending_send_timer
     global _mail_alert_finalizer, _retention_sweeper, _read_state_reconciler, _glacier_sweeper
+    global _correspondent_harvester
     global _order_auto_closer
     global _order_file_pruner
     global _stalled_outbox_timer, _action_submission_pruner, _provider_alert_timer
@@ -383,6 +385,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _read_state_reconciler = build_read_state_timer(db, event_ring, settings_service)
     await _read_state_reconciler.start()
 
+    from mail_verdict.correspondents.index import build_harvest_timer
+
+    _correspondent_harvester = build_harvest_timer(db)
+    await _correspondent_harvester.start()
+
     async def _on_postimap_event(event: Any) -> None:
         """Dispatch a parsed postimap_events payload to EventRing, the
         pipeline's live-arrival enqueue, the spam feedback listener, and
@@ -554,6 +561,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await _order_file_pruner.stop()
     if _read_state_reconciler:
         await _read_state_reconciler.stop()
+    if _correspondent_harvester:
+        await _correspondent_harvester.stop()
     if _embedding_components:
         await _embedding_components.stop()
     if _queue_manager:
@@ -581,6 +590,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _order_auto_closer = None
     _order_file_pruner = None
     _read_state_reconciler = None
+    _correspondent_harvester = None
     _contract_ok = False
 
     from mail_verdict.core.anthropic_provider import reset_anthropic_provider

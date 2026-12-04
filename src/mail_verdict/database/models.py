@@ -2620,3 +2620,36 @@ class UsageExportState(Base):
     )
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Correspondent(Base):
+    """An address an account has exchanged mail with, harvested from its
+    mirrored mail by correspondents/index.py: how many messages went to it
+    and came from it, and when last. The counts rank suggestions; they are
+    not exact, since a message seen in two folders is counted in both."""
+
+    __tablename__ = "correspondents"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    address: Mapped[str] = mapped_column(Text, primary_key=True)
+    display_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sent_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    received_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_received_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+
+
+class CorrespondentCursor(Base):
+    """How far correspondents/index.py has read one folder: the highest
+    UID harvested, valid for the UIDVALIDITY it was read under."""
+
+    __tablename__ = "correspondent_cursors"
+
+    folder_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    uidvalidity: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    last_uid: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    __table_args__ = (Index("idx_correspondent_cursors_account", "account_id"),)

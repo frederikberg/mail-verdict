@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Recipient suggestions include people you have exchanged mail with who are not in the address
+  book, after the contacts and marked as such. Mailing lists, newsletters and no-reply senders are
+  left out. The list is built in the background from the mirrored mail, Sent folders first, so a
+  large mailbox fills it over a few minutes after the upgrade.
+
 ## [9.8.1] - 2026-11-30
 
 ### Fixed
