@@ -859,9 +859,10 @@ this server ──sealed envelope + ticket──► relay ──► APNs or FCM 
   (`POST /api/alerts/lookup` for the notifications it still shows), in the `resolved` list of the
   next push, and through a silent push that `announce_alerts_dismissed` schedules to every phone of
   the alerts' owner, at most once per `push.read_sync_min_interval_seconds` for each owner. The same
-  tick sends every Web Push device of the owner (a browser, a UnifiedPush helper app) the message
-  `{"type": "read-sync", "resolved": [alert ids]}`; the ids are the tags of the notifications it
-  withdraws, and `ui/public/sw.js` closes them.
+  tick sends every Web Push device of the owner that registered with `read_sync` (the Android app
+  on a UnifiedPush helper app; never a browser, which may show a notice for a push that raises
+  nothing) the message `{"type": "read-sync", "resolved": [alert ids]}`; the ids are the tags of
+  the notifications it withdraws.
 - **Opting out.** Only relays listed in `push.relay_urls` are registered against or sent to;
   an empty list turns native push off entirely.
 

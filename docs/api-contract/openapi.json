@@ -7885,6 +7885,12 @@
               }
             ],
             "title": "Label"
+          },
+          "read_sync": {
+            "default": false,
+            "description": "True from an app that handles the silent `read-sync` message (`{\"type\": \"read-sync\", \"resolved\": [alert ids]}`); a browser leaves it false and is never sent one.",
+            "title": "Read Sync",
+            "type": "boolean"
           }
         },
         "required": [
