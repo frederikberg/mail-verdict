@@ -66,6 +66,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - **Recipients:** typing suggests address-book contacts first, then people you have mailed or
   heard from (lists, newsletters and no-reply senders left out), each marked "Not in contacts"
   with the date of the last mail.
+- Recipient chips can be dragged between To, Cc and Bcc. A right click (or a long press) copies,
+  cuts, edits, moves or removes one; a clicked chip takes Ctrl+C and Ctrl+X, and a double click or
+  Enter turns it back into text to edit.
 - Reopening a draft continues editing it in place, and sending one leaves no draft behind.
 - **Send exactly once:** pressing Send takes the message out of the composer at once and sends it
   exactly once — the server refuses a repeat whatever the browser does — and a failure brings the
@@ -244,6 +247,17 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   RSVPs and per-occurrence editing, and address books with compose autocomplete.
 - An emailed invitation is parsed and offered for import on its own, and a reply goes back over
   the identity's own outbox rather than the server's scheduling engine.
+- Answering an invitation (Accept, Tentative, Decline) first shows the reply that will be mailed —
+  to whom, from which address, the subject and text — with a note to add, and can instead record
+  the answer without telling the organizer. Saving a new event with guests, saving a change to
+  one, and deleting one say whom they mail before they do.
+- Clicking an event shows everything about it without opening the editor: when and how it
+  repeats, location and description with their links clickable, a button for a Google Meet,
+  Zoom, Teams, Webex, Jitsi or Whereby link, organizer, and each guest's answer.
+- Repeats offers the common rules named for the event's day ("every month on the first
+  Thursday") and a custom rule: every n days, weeks on chosen weekdays, months on a day or an nth
+  weekday, or years, ending never, on a day or after a number of times. A rule from another
+  client the form cannot show is described and kept unchanged.
 - Every user sees only the CalDAV and CardDAV accounts they added: their calendars, events,
   address books and contacts, and an identity-to-calendar mapping of their own. An invitation
   that arrives in someone's mailbox is imported only into that user's calendars.

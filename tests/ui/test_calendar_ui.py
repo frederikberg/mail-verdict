@@ -1131,7 +1131,8 @@ class TestCalendarUi:
         expect(sheet).to_be_visible()
 
         repeat_select.click()
-        page.get_by_role("option", name="Weekly", exact=True).click()
+        # 17 Sep 2026 is a Thursday; the presets are named for the start day.
+        page.get_by_role("option", name="Every week on Thursday", exact=True).click()
         expect(sheet).to_be_visible()
 
         page.get_by_role("button", name="Save", exact=True).click()
@@ -1179,7 +1180,10 @@ class TestCalendarUi:
         sheet = page.locator('[data-slot="sheet-content"]')
         expect(sheet).to_be_visible(timeout=15_000)
         expect(sheet.get_by_text("Work", exact=True)).to_be_visible(timeout=10_000)
-        expect(sheet.get_by_text("Weekly", exact=True)).to_be_visible(timeout=10_000)
+        # 18 Sep 2026 is a Friday.
+        expect(sheet.get_by_text("Every week on Friday, 2 times", exact=True)).to_be_visible(
+            timeout=10_000,
+        )
         expect(sheet.get_by_text(calendar_collection["id"], exact=False)).to_have_count(0)
         expect(sheet.get_by_text("FREQ=", exact=False)).to_have_count(0)
 
@@ -1237,7 +1241,7 @@ class TestCalendarUi:
         title_input.fill(f"{summary} revised")
         page.get_by_role("button", name="Save", exact=True).click()
         expect(
-            page.get_by_text("An update will be sent to 1 guest.", exact=True)
+            page.get_by_text("An update will be mailed to guest@example.com.", exact=True)
         ).to_be_visible(timeout=10_000)
         page.get_by_role("button", name="Save and notify", exact=True).click()
         expect(page.get_by_text("Event updated")).to_be_visible(timeout=10_000)
