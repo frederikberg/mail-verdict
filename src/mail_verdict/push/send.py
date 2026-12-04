@@ -19,9 +19,10 @@ user's badge (alerts/badge.py) and that user's mail alerts recently
 resolved, so the phone can withdraw those banners. Each transport's credential is fetched
 only when a row of that transport is about to be sent to.
 
-Read-sync: a browser or UnifiedPush helper app is sent `{"type": "read-sync",
-"resolved": [alert ids]}` over Web Push (send_read_sync_webpush), the ids being the
-tags of the notifications it should withdraw.
+Read-sync: a UnifiedPush helper-app device (a webpush row registered with
+`read_sync`, never a browser) is sent `{"type": "read-sync", "resolved": [alert
+ids]}` over Web Push (send_read_sync_webpush), the ids being the tags of the
+notifications it should withdraw.
 """
 
 from __future__ import annotations
@@ -178,7 +179,7 @@ async def send_read_sync_webpush(
     db: DatabaseConnection, vapid_repo: VapidKeyRepository, audience: str,
 ) -> None:
     """
-    Tell every Web Push device of an audience which alerts were read
+    Tell every read-sync Web Push device of an audience which alerts were read
     elsewhere, so it withdraws their notifications. Each device gets its
     own user's recently resolved mail alerts; a failed send is stamped on
     its row and a gone one deleted, as for an alert.

@@ -2292,6 +2292,7 @@ class PushSubscriptionRepository:
         auth: str,
         label: str | None,
         sign_in_id: uuid.UUID | None = None,
+        read_sync: bool = False,
     ) -> PushSubscription:
         """
         Register a subscription, or refresh one already registered at
@@ -2300,7 +2301,7 @@ class PushSubscriptionRepository:
         unchanged registration, both look like this rather than a
         second device appearing. A browser someone else signs in on
         becomes theirs. `sign_in_id` is the sign-in registering it
-        (auth/sign_ins.py), recorded on every refresh.
+        (auth/sign_ins.py), recorded on every refresh; so is `read_sync`.
 
         Returns:
             The subscription row, existing or newly inserted
@@ -2311,6 +2312,7 @@ class PushSubscriptionRepository:
                 .values(
                     endpoint=endpoint, p256dh=p256dh, auth=auth, label=label,
                     last_seen_at=func.now(), user_id=user_id, sign_in_id=sign_in_id,
+                    read_sync=read_sync,
                 )
                 .on_conflict_do_update(
                     index_elements=["endpoint"],
@@ -2321,6 +2323,7 @@ class PushSubscriptionRepository:
                         "last_seen_at": func.now(),
                         "user_id": user_id,
                         "sign_in_id": sign_in_id,
+                        "read_sync": read_sync,
                     },
                 )
                 .returning(PushSubscription)
@@ -2398,11 +2401,14 @@ class PushSubscriptionRepository:
             return list((await session.execute(stmt)).scalars().all())
 
     async def list_webpush(self, audience: str) -> list[PushSubscription]:
-        """The Web Push devices (browsers, UnifiedPush helper apps) of an
-        audience -- what a read-sync goes to besides the native ones."""
+        """The Web Push devices of an audience that handle a read-sync (the
+        Android helper-app path, not a browser) -- what a read-sync goes to
+        besides the native ones."""
         async with self._db.session() as session:
             stmt = select(PushSubscription).where(
-                PushSubscription.transport == "webpush", _subscribers_of(audience),
+                PushSubscription.transport == "webpush",
+                PushSubscription.read_sync.is_(True),
+                _subscribers_of(audience),
             )
             return list((await session.execute(stmt)).scalars().all())
 

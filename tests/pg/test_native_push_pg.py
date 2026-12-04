@@ -349,12 +349,13 @@ class TestReadSync:
         assert fake_relay.for_ticket(theirs.ticket) == []
 
     @pytest.mark.asyncio
-    async def test_a_read_sync_also_reaches_the_audiences_web_push_rows(
+    async def test_a_read_sync_reaches_only_the_audiences_helper_app_rows(
         self, migrated_db: DatabaseConnection, fake_relay: _FakeRelay,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A UnifiedPush helper app is a Web Push row: it is told which
-        alerts were read elsewhere, and a stranger's browser is not."""
+        """A UnifiedPush helper app is a Web Push row registered with
+        read_sync: it is told which alerts were read elsewhere. The same
+        user's browser row and a stranger's helper app are not."""
         account_id, inbox_id, _junk = await _inbox_and_junk(migrated_db)
         alerts = AlertRepository(migrated_db)
         read_elsewhere = await alerts.create_mail_alert(
@@ -367,12 +368,16 @@ class TestReadSync:
         push_repo = PushSubscriptionRepository(migrated_db)
         mine = await push_repo.upsert(
             OWNER_USER_ID, endpoint=f"https://push.example/{uuid.uuid4()}",
+            p256dh="p", auth="a", label=None, read_sync=True,
+        )
+        browser = await push_repo.upsert(
+            OWNER_USER_ID, endpoint=f"https://push.example/{uuid.uuid4()}",
             p256dh="p", auth="a", label=None,
         )
         someone = await insert_user(migrated_db)
         theirs = await push_repo.upsert(
             someone, endpoint=f"https://push.example/{uuid.uuid4()}",
-            p256dh="p", auth="a", label=None,
+            p256dh="p", auth="a", label=None, read_sync=True,
         )
         sent: dict[str, dict[str, Any]] = {}
 
@@ -391,6 +396,7 @@ class TestReadSync:
 
         assert sent[mine.endpoint]["type"] == "read-sync"  # type: ignore[index]
         assert str(read_elsewhere.id) in sent[mine.endpoint]["resolved"]  # type: ignore[index]
+        assert browser.endpoint not in sent
         assert theirs.endpoint not in sent
 
 

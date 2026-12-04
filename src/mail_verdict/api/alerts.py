@@ -204,7 +204,7 @@ async def register_push_subscription(
     repo = get_push_subscription_repo()
     row = await repo.upsert(
         scope.require_user(), endpoint=body.endpoint, p256dh=body.keys.p256dh, auth=body.keys.auth,
-        label=body.label, sign_in_id=_caller_sign_in(),
+        label=body.label, sign_in_id=_caller_sign_in(), read_sync=body.read_sync,
     )
     return PushSubscriptionResponse.model_validate(row)
 

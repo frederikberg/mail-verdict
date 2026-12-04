@@ -822,6 +822,14 @@ class PushSubscriptionCreate(BaseModel):
     endpoint: str
     keys: PushSubscriptionKeys
     label: str | None = None
+    read_sync: bool = Field(
+        default=False,
+        description=(
+            "True from an app that handles the silent `read-sync` message "
+            '(`{"type": "read-sync", "resolved": [alert ids]}`); a browser leaves it false '
+            "and is never sent one."
+        ),
+    )
 
 
 class PushSubscriptionUpdate(BaseModel):

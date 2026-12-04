@@ -2040,6 +2040,12 @@ class PushSubscription(Base):
         ARRAY(Uuid), nullable=True,
     )
     reminders_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # A webpush device that handles the silent `read-sync` message (the
+    # Android helper-app path); a browser registers without it and is never
+    # sent one, since it would show a notice for a push that raises nothing.
+    read_sync: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
     )
