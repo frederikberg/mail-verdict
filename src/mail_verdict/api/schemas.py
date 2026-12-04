@@ -1858,6 +1858,8 @@ class RespondRequest(BaseModel):
     partstat: Literal["accepted", "declined", "tentative"]
     comment: str | None = None
     recurrence_id: str | None = None
+    # False records the answer in the calendar without mailing the organizer.
+    send_reply: bool = True
 
 
 # "ignored" -- a CANCEL or REPLY naming a UID this application never held:

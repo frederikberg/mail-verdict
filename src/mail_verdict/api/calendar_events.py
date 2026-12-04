@@ -889,6 +889,13 @@ async def delete_event(
         await delete_object(session, object_id)
 
 
+def _reply_text(address: str, partstat: str, comment: str | None) -> str:
+    """The text part of an RSVP reply: the answer, then the note if any."""
+    text = f"{address} has {partstat} the invitation."
+    note = (comment or "").strip()
+    return f"{text}\n\n{note}" if note else text
+
+
 @router.post("/{object_id}/respond", response_model=EventInstanceOut)
 async def respond_to_event(
     object_id: uuid.UUID, request: RespondRequest, scope: Scope = Depends(current_scope),
@@ -896,9 +903,11 @@ async def respond_to_event(
     """
     Accept, decline or tentatively accept an invitation: updates PARTSTAT
     on the stored object immediately, and sends the REPLY over the
-    identity's own outbox. A failing send does not roll the PARTSTAT
-    back -- calling respond again inserts a fresh outbox row, matching
-    how a failed send already behaves everywhere else in this
+    identity's own outbox unless `send_reply` is false. The note travels
+    both as the REPLY's COMMENT and in the mail's text, which is what a
+    person reading the reply sees. A failing send does not roll the
+    PARTSTAT back -- calling respond again inserts a fresh outbox row,
+    matching how a failed send already behaves everywhere else in this
     application.
     """
     await _require_support()
@@ -941,7 +950,7 @@ async def respond_to_event(
         comment=request.comment, recurrence_id=request.recurrence_id,
     )
     organizer_email = target.organizer.email if target.organizer else None
-    if organizer_email:
+    if organizer_email and request.send_reply:
         reply_type = "text/calendar; method=REPLY; charset=utf-8"
         attachment = ("invite.ics", reply_type, reply_ics.encode())
         async with db.session() as session:
@@ -949,7 +958,7 @@ async def respond_to_event(
                 session, account_id=identity.account_id, kind="send", from_addr=identity.email,
                 to_addrs=[organizer_email],
                 subject=f"{request.partstat.capitalize()}: {target.summary}",
-                body_text=f"{identity.email} has {request.partstat} the invitation.",
+                body_text=_reply_text(identity.email, request.partstat, request.comment),
                 attachments=[attachment],
             )
         await CalendarReplyRepository(db).create(

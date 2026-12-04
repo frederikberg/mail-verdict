@@ -1509,6 +1509,46 @@ class TestRespond:
         assert from_addr == "freddy@work.example"
         assert to_addrs == ["anna@example.com"]
 
+    def test_the_note_reaches_the_reply_text(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        _calendar_id, object_id, identity_id = client.portal.call(
+            self._seed_invitation, migrated_db,
+        )
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.post(
+                f"/calendar/events/{object_id}/respond",
+                json={
+                    "identity_id": str(identity_id), "partstat": "tentative",
+                    "comment": "Might be ten minutes late",
+                },
+            )
+        assert resp.status_code == 200, resp.text
+
+        async def _body(db: DatabaseConnection) -> str:
+            async with db.session() as session:
+                return (await session.execute(
+                    text("SELECT body_text FROM outbox WHERE id = :id"),
+                    {"id": uuid.UUID(resp.json()["own_reply"]["outbox_id"])},
+                )).scalar_one()
+
+        assert "Might be ten minutes late" in client.portal.call(_body, migrated_db)
+
+    def test_respond_without_a_reply_records_the_answer_and_mails_nobody(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        _calendar_id, object_id, identity_id = client.portal.call(
+            self._seed_invitation, migrated_db,
+        )
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.post(
+                f"/calendar/events/{object_id}/respond",
+                json={"identity_id": str(identity_id), "partstat": "declined", "send_reply": False},
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["partstat"] == "declined"
+        assert resp.json()["own_reply"] is None
+
     def test_respond_from_a_non_attendee_is_refused(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
