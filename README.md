@@ -279,6 +279,7 @@ to those relays.
   releasing
 - [charts/mail-verdict/README.md](charts/mail-verdict/README.md): the Helm chart
 - [docs/IOS_PARITY.md](docs/IOS_PARITY.md): which web features the iPhone app has
+- [docs/ANDROID_PARITY.md](docs/ANDROID_PARITY.md): the same for the Android app
 
 Built with FastAPI, SQLAlchemy and Alembic on the server, React and Next.js on the client, and
 FastMCP for the tool interface.
