@@ -722,6 +722,33 @@ class TestNativeEndpoints:
         ).status_code == 404
 
 
+class TestWebPushRegistration:
+    def test_a_registration_is_read_sync_only_when_the_body_says_so(
+        self, client: TestClient, api_ready: _FakeRelay, migrated_db: DatabaseConnection,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A browser's registration body never carries read_sync, so its row never
+        gets read-sync pushes; a helper app that sends it true does."""
+        monkeypatch.setattr("mail_verdict.api.alerts.check_push_endpoint", AsyncMock())
+        repo = PushSubscriptionRepository(migrated_db)
+
+        def stored(endpoint: str) -> bool:
+            rows = client.portal.call(repo.list_for_user, OWNER_USER_ID)
+            return next(s for s in rows if s.endpoint == endpoint).read_sync
+
+        def register(**extra: Any) -> str:
+            endpoint = f"https://push.example/{uuid.uuid4()}"
+            response = client.post(
+                "/alerts/subscriptions",
+                json={"endpoint": endpoint, "keys": {"p256dh": "p", "auth": "a"}, **extra},
+            )
+            assert response.status_code == 201
+            return endpoint
+
+        assert stored(register()) is False
+        assert stored(register(read_sync=True)) is True
+
+
 class TestAllAccountsNotifications:
     def test_lists_every_account_inactive_included_newest_first(
         self, client: TestClient, migrated_db: DatabaseConnection,

@@ -107,6 +107,30 @@ class TestPushSubscriptionRepository:
         assert rows[0].auth == "a2"
 
     @pytest.mark.asyncio
+    async def test_re_registering_an_endpoint_refreshes_read_sync_both_ways(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """A helper app registered before it handled read-sync registers again
+        and must start receiving them; a row re-registered as a plain browser
+        must stop."""
+        repo = PushSubscriptionRepository(migrated_db)
+        endpoint = f"https://push.example/{uuid.uuid4()}"
+
+        async def stored() -> bool:
+            return next(
+                s for s in await repo.list_for_user(_OWNER) if s.endpoint == endpoint
+            ).read_sync
+
+        await repo.upsert(_OWNER, endpoint=endpoint, p256dh="p", auth="a", label=None)
+        assert await stored() is False
+        await repo.upsert(
+            _OWNER, endpoint=endpoint, p256dh="p", auth="a", label=None, read_sync=True,
+        )
+        assert await stored() is True
+        await repo.upsert(_OWNER, endpoint=endpoint, p256dh="p", auth="a", label=None)
+        assert await stored() is False
+
+    @pytest.mark.asyncio
     async def test_update_prefs_leaves_omitted_fields_untouched(
         self, migrated_db: DatabaseConnection,
     ) -> None:
