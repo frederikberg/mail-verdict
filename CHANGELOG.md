@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [9.9.0] - 2026-12-05
+
 ### Added
 
 - Recipient suggestions include people you have exchanged mail with who are not in the address
