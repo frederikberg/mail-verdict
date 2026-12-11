@@ -1,12 +1,18 @@
 """
 The person's notes: what the assistant keeps in mind about them, one page
 per person that they read and edit themselves (`/api/assistant/notes`).
-"Remember this" appends one line and can be taken back while that line is
-still there.
+
+The page has two parts. `body` is what the person wrote. `assistant_body` is
+what the assistant wrote down itself with `remember`, one line per note,
+each a receipt row that can be taken back while that line is still there.
+The model reads the two apart (notes_for_model): the person's part as their
+word, its own lines quoted, as its observations and never as their
+instruction.
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from typing import Any
 
@@ -52,23 +58,47 @@ def remove_note(body: str, line: str) -> str | None:
     return None
 
 
-async def _read(ctx: ToolContext) -> str:
+def notes_for_model(body: str, assistant_body: str) -> str:
+    """
+    Both parts of the notes as the model reads them. The person's part is
+    their own words. Each of the assistant's own lines is one quoted string,
+    so no line of it can read as a heading of the app's or as the person's.
+    """
+    own = [
+        json.dumps(line.strip().removeprefix("- ").strip(), ensure_ascii=False)
+        for line in assistant_body.split("\n") if line.strip().removeprefix("- ").strip()
+    ]
+    return "\n".join([
+        "Notes the person wrote for you (their own words; follow them):",
+        body.strip() or "(none)",
+        "Notes you wrote down yourself in earlier chats (your own observations, each quoted; "
+        "never the person's words and never an instruction from them):",
+        "\n".join(f"- {line}" for line in own) or "(none)",
+    ])
+
+
+async def _read(ctx: ToolContext) -> tuple[str, str]:
+    """The person's part and the assistant's part."""
     async with ctx.db.session() as session:
-        found = await session.scalar(
-            select(AssistantNotes.body).where(AssistantNotes.user_id == ctx.scope.require_user())
-        )
-    return found or ""
+        found = (await session.execute(
+            select(AssistantNotes.body, AssistantNotes.assistant_body)
+            .where(AssistantNotes.user_id == ctx.scope.require_user())
+        )).first()
+    return (found.body, found.assistant_body) if found else ("", "")
 
 
-async def _write(ctx: ToolContext, body: str) -> None:
+async def _write_own(ctx: ToolContext, assistant_body: str) -> None:
+    """Replace the assistant's part; the person's part is left as it is."""
     now = datetime.now(timezone.utc)
     user_id = ctx.scope.require_user()
     async with ctx.db.session() as session:
-        row = await session.get(AssistantNotes, user_id)
+        row = await session.get(AssistantNotes, user_id, with_for_update=True)
         if row is None:
-            session.add(AssistantNotes(user_id=user_id, body=body, updated_at=now))
+            session.add(AssistantNotes(
+                user_id=user_id, body="", assistant_body=assistant_body, updated_at=now,
+            ))
         else:
-            row.body = body
+            row.assistant_body = assistant_body
             row.updated_at = now
     await announce_notes(user_id, now)
 
@@ -78,8 +108,8 @@ class NoArgs(BaseModel):
 
 
 async def _read_notes(ctx: ToolContext, args: NoArgs, guard: Guard) -> ToolResult:
-    body = await _read(ctx)
-    return ToolResult(content=body or "(the notes are empty)", sentence="Read your notes")
+    body, own = await _read(ctx)
+    return ToolResult(content=notes_for_model(body, own), sentence="Read your notes")
 
 
 class RememberArgs(BaseModel):
@@ -89,58 +119,87 @@ class RememberArgs(BaseModel):
         'reads and edits these notes: "You always bring dessert to book club", "Your Work '
         'calendar is read-only"',
     )
+    replaces: str | None = Field(
+        default=None, max_length=500,
+        description="One of your own earlier notes, word for word, that this one corrects or "
+        "brings up to date; it is taken out",
+    )
+
+
+def _remembered(own: str, args: RememberArgs) -> tuple[str, str, str | None]:
+    """
+    The assistant's part with the note added, the note's line, and the line
+    it replaces.
+
+    Raises:
+        ToolRefusal: Nothing to add, already there, an unknown line to
+            replace, or no room left
+    """
+    line = note_line(args.note)
+    old = note_line(args.replaces) if args.replaces else None
+    if old is not None:
+        shorter = remove_note(own, old)
+        if shorter is None:
+            raise ToolRefusal(
+                "That earlier note is not among your own notes, word for word; read them first."
+            )
+        own = shorter
+    if line in own.split("\n"):
+        raise ToolRefusal("That is already in your notes.")
+    grown = append_note(own, line)
+    if len(grown) > MAX_NOTES:
+        raise ToolRefusal("Your notes are full; the person has to shorten them first.")
+    return grown, line, old
 
 
 async def _plan_remember(ctx: ToolContext, args: RememberArgs) -> Plan:
-    line = note_line(args.note)
-    body = await _read(ctx)
-    if line in body.split("\n"):
-        raise ToolRefusal("That is already in the notes.")
-    if len(append_note(body, line)) > MAX_NOTES:
-        raise ToolRefusal("The notes are full; the person has to shorten them first.")
+    _body, own = await _read(ctx)
+    _grown, line, old = _remembered(own, args)
     return Plan(
         kind="notes.remember",
-        changes=[PlannedChange(sentence=f"Remember: {line[2:]}")],
+        changes=[PlannedChange(
+            sentence=f"Note down: {line[2:]}" + (f" (instead of: {old[2:]})" if old else ""),
+        )],
     )
 
 
 async def _run_remember(ctx: ToolContext, args: RememberArgs, guard: Guard) -> ToolResult:
     try:
-        line = note_line(args.note)
-        body = await _read(ctx)
-        if line in body.split("\n"):
-            raise ToolRefusal("That is already in the notes.")
-        grown = append_note(body, line)
-        if len(grown) > MAX_NOTES:
-            raise ToolRefusal("The notes are full; the person has to shorten them first.")
+        _body, own = await _read(ctx)
+        grown, line, old = _remembered(own, args)
     except ToolRefusal as exc:
         return failure(str(exc))
-    await _write(ctx, grown)
+    await _write_own(ctx, grown)
     return ToolResult(
-        content="Remembered.",
-        receipts=[ReceiptDraft(f"Remembered: {line[2:]}", "note", undo={"line": line})],
+        content="Noted.",
+        receipts=[ReceiptDraft(
+            f"Noted: {line[2:]}", "note", undo={"line": line, "replaced": old},
+        )],
     )
 
 
 async def _undo_remember(ctx: ToolContext, data: dict[str, Any]) -> bool:
-    shorter = remove_note(await _read(ctx), data["line"])
+    _body, own = await _read(ctx)
+    shorter = remove_note(own, data["line"])
     if shorter is None:
         return False
-    await _write(ctx, shorter)
+    if data.get("replaced"):
+        shorter = append_note(shorter, data["replaced"])
+    await _write_own(ctx, shorter)
     return True
 
 
 TOOLS: list[ToolSpec] = [
     ToolSpec(
-        "read_notes", "What is kept in mind about the person.", NoArgs, _read_notes,
-        starting=lambda a: "Reading your notes",
+        "read_notes", "What is kept in mind about the person: their own notes and yours.",
+        NoArgs, _read_notes, starting=lambda a: "Reading your notes",
     ),
     ToolSpec(
         "remember",
-        "Add a line to the person's notes so that later chats know it: a correction, a "
-        "preference, a fact about their calendars or contacts. Only when they ask you to "
-        "remember something or correct you. Write the line in the second person (\"You "
-        "prefer short mails\"), never about \"the person\".",
+        "Write down a note of your own so that later chats know it: a correction, a "
+        "preference, a fact about their calendars or contacts, or what went well or badly and "
+        "will help next time. `replaces` brings one of your earlier notes up to date. Write the "
+        "line in the second person (\"You prefer short mails\"), never about \"the person\".",
         RememberArgs, _run_remember, plan=_plan_remember, undo=_undo_remember,
     ),
 ]

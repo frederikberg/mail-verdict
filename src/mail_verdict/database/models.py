@@ -2902,7 +2902,8 @@ class AssistantSecret(Base):
     __table_args__ = (
         UniqueConstraint("chat_id", "name", name="uq_assistant_secrets_chat_name"),
         CheckConstraint(
-            "state IN ('set', 'used', 'expired', 'removed')", name="ck_assistant_secrets_state",
+            "state IN ('set', 'used', 'expired', 'removed', 'refused')",
+            name="ck_assistant_secrets_state",
         ),
         Index(
             "ix_assistant_secrets_expiry", "expires_at",
@@ -2935,12 +2936,16 @@ class AssistantAttachment(Base):
 
 class AssistantNotes(Base):
     """What the assistant keeps in mind about one person, as a page they can
-    read and edit. One row per user."""
+    read and edit. One row per user: `body` is what the person wrote,
+    `assistant_body` the lines the assistant added itself."""
 
     __tablename__ = "assistant_notes"
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
     body: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    assistant_body: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default="",
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
     )

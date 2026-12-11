@@ -94,7 +94,8 @@ from mail_verdict.assistant.tools.base import (
     ToolResult,
     ToolSpec,
 )
-from mail_verdict.assistant.tools.common import ToolRefusal
+from mail_verdict.assistant.tools.common import ToolRefusal, plain_reason
+from mail_verdict.assistant.tools.notes import notes_for_model
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -161,6 +162,8 @@ STOPPED_REQUEST = (
 MIGHT_NOT_BE_DONE = "Might not be done"
 NOT_RUN = "Your answer ended before this call could run. Nothing was done."
 CUT_OFF = "The answer was cut off before this call was complete. Nothing was done."
+# A failed step whose tool gave the person no reason of its own.
+NOT_SAID = "It did not work; the assistant was told why."
 UNKNOWN_OUTCOME = (
     "The work was interrupted while this change was being made. Whether it was made is "
     "not known: look before trying it again."
@@ -174,6 +177,17 @@ _SEND_OUTCOMES = {
 ModelFactory = Callable[[dict[str, Any]], Awaitable[ChatModel]]
 # What a tool raises to turn a call down; its text goes to the model.
 _REFUSALS: tuple[type[Exception], ...] = (ToolRefused, ToolRefusal, RuleProposalRefused)
+
+
+def plain_failure(exc: Exception) -> str:
+    """Why a call that raised failed, for the person: a refusal the tool
+    meant in its own words (plain ones where it passed an endpoint's on),
+    anything else as a sentence that gives nothing away."""
+    if isinstance(exc, ToolRefusal):
+        return plain_reason(exc)
+    if isinstance(exc, _REFUSALS):
+        return str(exc)
+    return "Something went wrong while doing it."
 
 
 class LostRun(Exception):
@@ -337,13 +351,21 @@ def starter_instruction(starter: dict[str, Any]) -> str | None:
     if kind == "setup_mail":
         return (
             f"The person wants to add the mail account {starter.get('email')}. Find its "
-            "servers, set it up with the secrets of this chat and test the sign-in."
+            "servers. When this chat holds no secret for it yet, first tell them in a sentence "
+            "or two what their provider needs (an app password, mail program access switched "
+            "on), then ask for the password with request_secret. Then test the sign-in."
         )
     if kind == "setup_dav":
+        if starter.get("url"):
+            return (
+                f"The person wants to add the calendar and contacts server {starter.get('url')}"
+                f", signing in as {starter.get('username')}. Set it up with the secrets of this "
+                "chat and test the sign-in."
+            )
         return (
-            f"The person wants to add the calendar and contacts server {starter.get('url')}, "
-            f"signing in as {starter.get('username')}. Set it up with the secrets of this "
-            "chat and test the sign-in."
+            "The person wants to add calendars and contacts; their own words say which, or ask "
+            "them. Work out the server's address and their sign-in name with them in the chat, "
+            "ask for the password with request_secret only, then test the sign-in."
         )
     if kind == "fix_account":
         target = starter.get("account_id") or starter.get("dav_account_id")
@@ -533,7 +555,7 @@ class RunWorker:
                 .order_by(DavAccount.name)
             )).all()
             notes = await session.scalar(
-                select(AssistantNotes.body).where(AssistantNotes.user_id == self.user_id)
+                select(AssistantNotes).where(AssistantNotes.user_id == self.user_id)
             )
         # Account names and sign-in names are data anyone setting up an
         # account chose: each is one quoted string, so none can read as a
@@ -557,8 +579,8 @@ class RunWorker:
                 f"- {quoted(account_display_name(d.name))} (account id {d.id})"
                 for d in dav_accounts
             ]
-        lines.append("Your notes about them:")
-        lines.append(notes.strip() if notes and notes.strip() else "(none yet)")
+        lines.append(notes_for_model(notes.body, notes.assistant_body) if notes else
+                     notes_for_model("", ""))
         secret_names = await self.secret_names()
         if secret_names:
             lines.append(
@@ -616,8 +638,10 @@ class RunWorker:
             seen_at or last_note) else None
         if newest_seen is None or notes.updated_at <= newest_seen:
             return None
-        body = notes.body.strip() or "(empty)"
-        return f"The person changed your notes about them. They now read:\n{body}"
+        return (
+            "The notes about the person changed. They now read:\n"
+            + notes_for_model(notes.body, notes.assistant_body)
+        )
 
     async def work(self) -> None:
         """Model calls and tool calls until the run is done or waits."""
@@ -1000,7 +1024,10 @@ class RunWorker:
         try:
             result = await spec.run(self.context(), arguments, None)
         except Exception as exc:
-            result = ToolResult(content=self.failure_text(exc), is_error=True, sentence=starting)
+            result = ToolResult(
+                content=self.failure_text(exc), is_error=True, sentence=starting,
+                error=plain_failure(exc),
+            )
         detail = ToolCallDetail(
             tool=call.name, arguments=call.arguments, result=result.content[:_DETAIL_RESULT_CHARS],
             is_error=result.is_error, started_at=started,
@@ -1013,7 +1040,8 @@ class RunWorker:
                     {**s, "state": "failed" if result.is_error else "done",
                      "sentence": result.sentence or s["sentence"],
                      "chips": [c.model_dump(mode="json") for c in result.chips],
-                     "external": result.external}
+                     "external": result.external,
+                     "error": (result.error or NOT_SAID) if result.is_error else None}
                     if s["id"] == step_id else s
                     for s in row.payload["steps"]
                 ]
@@ -1057,8 +1085,7 @@ class RunWorker:
             result = await spec.run(self.context(), arguments, guard)
         except Exception as exc:
             text = self.failure_text(exc)
-            reason = str(exc) if isinstance(exc, _REFUSALS) else (
-                "Something went wrong while doing it.")
+            reason = plain_failure(exc)
             result = ToolResult(content=text, is_error=True, receipts=[
                 ReceiptDraft(sentence=f"Not done: {s}", status="failed", error=reason)
                 for s in planned or [call.name]
@@ -1419,7 +1446,7 @@ async def add_receipts(
         rows.append(ReceiptRow(
             id=row_id, icon=draft.icon, sentence=draft.sentence, chips=draft.chips,
             status=draft.status, at=_now(), error=draft.error, can_undo=can_undo,
-            undo_until=draft.undo_until if can_undo else None,
+            undo_until=draft.undo_until if can_undo else None, call_id=call.id,
         ).model_dump(mode="json"))
         if can_undo:
             undo[str(row_id)] = {"tool": call.name, "data": draft.undo}

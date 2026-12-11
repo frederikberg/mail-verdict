@@ -379,7 +379,7 @@ async def test_a_contact_the_assistant_ever_wrote_does_not_make_its_address_know
 
 
 @pytest.mark.asyncio
-async def test_remembering_writes_the_notes_page_and_undo_takes_only_that_line(
+async def test_remembering_writes_the_assistants_part_and_undo_takes_only_that_line(
     migrated_db: DatabaseConnection,
 ) -> None:
     world_ctx: Any = ToolContext(
@@ -389,11 +389,13 @@ async def test_remembering_writes_the_notes_page_and_undo_takes_only_that_line(
     args = notes.RememberArgs(note="Prefers short mails")
     result = await notes._run_remember(world_ctx, args, None)
     assert result.is_error is False
-    assert (await notes._read(world_ctx)).endswith("- Prefers short mails\n")
+    body, own = await notes._read(world_ctx)
+    assert own.endswith("- Prefers short mails\n")
+    assert "Prefers short mails" not in body
     undo = result.receipts[0].undo
     assert undo is not None
     assert await notes._undo_remember(world_ctx, undo) is True
-    assert "Prefers short mails" not in await notes._read(world_ctx)
+    assert "Prefers short mails" not in (await notes._read(world_ctx))[1]
     assert await notes._undo_remember(world_ctx, undo) is False
 
 
@@ -457,7 +459,8 @@ async def test_a_unified_view_is_created_filled_renamed_and_deleted(world: World
     async def change(**values: Any) -> Any:
         args = mail.ChangeViewArgs(**values)
         plan = await mail._plan_view(ctx, args)
-        assert plan.kind == "view.change"
+        # Deleting a view always waits for a yes; the other changes follow the switch.
+        assert plan.kind == ("view.delete" if args.action == "delete" else "view.change")
         result = await mail._run_view(ctx, args, None)
         assert result.is_error is False, result.content
         return plan, result

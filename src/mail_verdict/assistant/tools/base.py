@@ -146,6 +146,8 @@ class ToolResult:
     Attributes:
         content: What the model is told, as text
         is_error: Whether the model is told the call failed
+        error: For a reading call that failed, why, in plain words for the
+            person; `content` is what the model is told
         sentence: For a reading call, the activity step in plain words
             ("Searched your mail for heater")
         chips: For a reading call, what was looked at
@@ -160,6 +162,7 @@ class ToolResult:
 
     content: str
     is_error: bool = False
+    error: str | None = None
     sentence: str = ""
     chips: list[Chip] = field(default_factory=list)
     external: bool = False

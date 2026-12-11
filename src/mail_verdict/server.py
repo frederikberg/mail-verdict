@@ -349,6 +349,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _ownerless_alert_timer = build_ownerless_alert_timer(db, event_ring, vapid_repo)
     await _ownerless_alert_timer.start()
 
+    from mail_verdict.alerts.encryption_key import check_encryption_key_once
+
+    try:
+        await check_encryption_key_once(
+            db, event_ring, vapid_repo, encryption_key=config.security.encryption_key,
+        )
+    except Exception:
+        logger.exception("Could not check for a missing encryption key")
+
     from mail_verdict.usage.export import build_usage_export_timer
 
     _usage_exporter = build_usage_export_timer(db, cred_repo, config.usage_export)

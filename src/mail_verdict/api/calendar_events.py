@@ -887,6 +887,9 @@ async def delete_event(
 
     async with db.session() as session:
         await delete_object(session, object_id)
+    from mail_verdict.assistant.store import mark_chips_missing
+
+    await mark_chips_missing(db, scope.user_id, "event", object_id)
 
 
 def _reply_text(address: str, partstat: str, comment: str | None) -> str:

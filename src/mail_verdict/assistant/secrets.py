@@ -8,8 +8,9 @@ else: whatever it returns must not reach a model input, an item, an event,
 a response, an error text or a log line. Everything else that speaks about
 a secret uses its name and its ChatSecret.
 
-A value lives until an account holds its own copy (`mark_used`), the person
-removes it (`forget`), or `assistant.secret_lifetime_hours` pass; the row
+A value lives until an account holds its own copy (`mark_used`), a server
+refuses it at sign-in (`mark_refused`), the person removes it (`forget`), or
+`assistant.secret_lifetime_hours` pass; the row
 stays behind with its state, so the chat can still say what became of it.
 A value past its lifetime is never revealed, whether or not the expiry pass
 (`expire_secrets_once`) has dropped it yet.
@@ -150,6 +151,12 @@ async def mark_used(
     """Drop a secret's value once an account holds its own copy; the row
     stays as `used`, naming the account."""
     await _drop_value(db, chat_id, name, "used", used_for)
+
+
+async def mark_refused(db: DatabaseConnection, *, chat_id: uuid.UUID, name: str) -> None:
+    """Drop a value a server turned down at sign-in; the row stays as
+    `refused` until a new value is saved under its name."""
+    await _drop_value(db, chat_id, name, "refused", None)
 
 
 async def reveal(db: DatabaseConnection, *, chat_id: uuid.UUID, name: str) -> SecretStr:

@@ -133,9 +133,27 @@ def _json_default(value: Any) -> Any:
     return str(value)
 
 
-def failure(message: str) -> ToolResult:
-    """A run that could not do what was asked."""
-    return ToolResult(content=message, is_error=True)
+def guarded(fn: Any) -> Any:
+    """
+    A reading tool's run from a function of (context, arguments): a refusal
+    becomes the tool's error result, its words for the model and in plain
+    words for the person.
+    """
+
+    async def run(ctx: Any, args: Any, guard: Guard) -> ToolResult:
+        try:
+            with refusing():
+                return await fn(ctx, args)  # type: ignore[no-any-return]
+        except ToolRefusal as exc:
+            return failure(str(exc), error=plain_reason(exc))
+
+    return run
+
+
+def failure(message: str, *, error: str | None = None) -> ToolResult:
+    """A run that could not do what was asked: `message` for the model,
+    `error` for the person where it differs."""
+    return ToolResult(content=message, is_error=True, error=error)
 
 
 # Endpoint refusals a person can be told as they are, in their words.

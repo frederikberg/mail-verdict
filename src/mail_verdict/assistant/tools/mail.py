@@ -82,6 +82,7 @@ from mail_verdict.assistant.tools.common import (
     clip,
     failure,
     folder_chip,
+    guarded,
     mail_chip,
     parse_id,
     parse_ids,
@@ -169,20 +170,6 @@ def _listing(
     )
 
 
-def _guarded(fn: Any) -> Any:
-    """A reading tool's run: a refusal becomes the tool's error result."""
-
-    async def run(ctx: ToolContext, args: Any, guard: Guard) -> ToolResult:
-        try:
-            return await fn(ctx, args)  # type: ignore[no-any-return]
-        except ToolRefusal as exc:
-            return failure(str(exc))
-        except HTTPException as exc:
-            return failure(NOT_FOUND if exc.status_code in (403, 404) else str(exc.detail))
-
-    return run
-
-
 def _narrow(ctx: ToolContext, account_id: str | None) -> frozenset[uuid.UUID]:
     wanted = parse_id(account_id, "account_id") if account_id else None
     accounts = ctx.scope.narrow(wanted)
@@ -223,6 +210,7 @@ class SearchMeaningArgs(BaseModel):
 
 
 async def _search_meaning(ctx: ToolContext, args: SearchMeaningArgs) -> ToolResult:
+    from mail_verdict.embeddings.query import SemanticUnavailableError
     from mail_verdict.embeddings.service import search_by_meaning
 
     accounts = _narrow(ctx, args.account_id)
@@ -230,10 +218,16 @@ async def _search_meaning(ctx: ToolContext, args: SearchMeaningArgs) -> ToolResu
     def utc(value: datetime | None) -> datetime | None:
         return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
-    _model, hits = await search_by_meaning(
-        ctx.db, args.query, account_ids=accounts,
-        received_after=utc(args.received_after), received_before=utc(args.received_before),
-    )
+    try:
+        _model, hits = await search_by_meaning(
+            ctx.db, args.query, account_ids=accounts,
+            received_after=utc(args.received_after), received_before=utc(args.received_before),
+        )
+    except SemanticUnavailableError:
+        raise ToolRefusal(
+            "Searching by meaning isn't available on this server right now; search by words "
+            "instead."
+        ) from None
     hits = hits[: args.limit]
     return ToolResult(
         content=as_json([
@@ -906,7 +900,9 @@ async def _plan_view(ctx: ToolContext, args: ChangeViewArgs) -> Plan:
                 else f"Take the folder {name} out of the unified view “{view.name}”"
             )
     return Plan(
-        kind="view.change", changes=[PlannedChange(sentence=sentence, changes=changes)],
+        # A deleted view takes its folder list and place in the sidebar with it.
+        kind="view.delete" if args.action == "delete" else "view.change",
+        changes=[PlannedChange(sentence=sentence, changes=changes)],
     )
 
 
@@ -1393,7 +1389,7 @@ def _spec(
 def _reading(
     name: str, description: str, model: type[BaseModel], fn: Any, starting: Any,
 ) -> ToolSpec:
-    return _spec(name, description, model, _guarded(fn), starting=starting)
+    return _spec(name, description, model, guarded(fn), starting=starting)
 
 
 TOOLS: list[ToolSpec] = [

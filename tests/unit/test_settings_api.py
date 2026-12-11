@@ -637,3 +637,32 @@ class TestPerTaskModels:
     def test_the_old_shared_orders_keys_are_gone(self, client: TestClient) -> None:
         body = client.get("/settings/orders").json()
         assert not {"model", "reasoning_effort", "max_tokens"} & set(body)
+
+
+@pytest.mark.parametrize("is_admin", [False, True])
+def test_a_persons_own_orders_keys_are_not_refused_over_the_instances_model_settings(
+    is_admin: bool,
+) -> None:
+    """A stored orders category whose model settings no longer validate
+    (Anthropic with the effort `none`) refuses an admin's write, which may
+    touch them, and lets a person write their own language."""
+    import uuid
+
+    from fastapi import FastAPI
+
+    from mail_verdict.api.settings_api import router
+    from tests.helpers.auth import user_scope
+
+    data = {cat.value: dict(v) for cat, v in SETTING_DEFAULTS.items()}
+    data["orders"]["write_provider"] = "anthropic"
+    app = FastAPI()
+    app.include_router(router)
+    act_as(app, user_scope(uuid.uuid4(), is_admin=is_admin))
+    with (
+        patch("mail_verdict.api.settings_api.get_settings_service",
+              return_value=_make_mock_service(data)),
+        patch("mail_verdict.api.settings_api.get_provider_credential_repo",
+              return_value=_make_mock_cred_repo()),
+    ):
+        resp = TestClient(app).put("/settings/orders", json={"data": {"language": "German"}})
+    assert resp.status_code == (400 if is_admin else 200), resp.text

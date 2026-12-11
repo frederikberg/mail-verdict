@@ -16434,7 +16434,7 @@
         ]
       },
       "post": {
-        "description": "Open a chat from a starter. With `text`, the message is stored and\nthe assistant starts on it; the refusals above apply only then, except\na setup chat's `no_encryption_key`.",
+        "description": "Open a chat from a starter. With `text`, the message is stored and\nthe assistant starts on it; a setup chat starts without one, the\nassistant speaking first. The refusals above apply only when the\nassistant starts, except a setup chat's `no_encryption_key`.",
         "operationId": "create_chat_assistant_chats_post",
         "requestBody": {
           "content": {
@@ -17422,7 +17422,7 @@
     },
     "/assistant/notes": {
       "get": {
-        "description": "What the assistant keeps in mind about the caller.",
+        "description": "What the assistant keeps in mind about the caller: what they wrote,\nand what the assistant wrote down itself.",
         "operationId": "get_notes_assistant_notes_get",
         "responses": {
           "200": {
@@ -17442,7 +17442,7 @@
         ]
       },
       "put": {
-        "description": "Replace the caller's notes.",
+        "description": "Replace the caller's notes; the assistant's part only when given.",
         "operationId": "put_notes_assistant_notes_put",
         "requestBody": {
           "content": {

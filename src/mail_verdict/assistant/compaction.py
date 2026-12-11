@@ -36,8 +36,13 @@ SUMMARY_REQUEST = (
     "what the person asked for and decided, what was done and what was not, which mails, "
     "events, contacts, orders and rules it was about, with their ids, and anything still "
     "open. A request the person stopped is abandoned, not open: say it was stopped, never "
-    "list it as something to do. Leave out what no longer matters. Write it for yourself, not "
-    "for the person; answer with the summary only."
+    "list it as something to do. Leave out what no longer matters. The person can read it "
+    "too: address them as \"you\" (\"You asked for…\"), never as \"the person\"; answer with "
+    "the summary only."
+)
+# Above the summary in the new epoch: it speaks to the person as "you".
+SUMMARY_HEADING = (
+    "Summary of the conversation so far, written to the person (\"you\" in it is them, not you):"
 )
 DIVIDER_TEXT = "Earlier messages were summarised to keep this chat quick."
 DIVIDER_NOTE = "The assistant may ask again about details from before this point."
@@ -92,7 +97,7 @@ async def compact(worker: RunWorker) -> None:
         write.chat.context_tokens = None
         await write.append_model_message("user", [
             {"type": "text", "text": opening},
-            {"type": "text", "text": f"Summary of the conversation so far:\n{summary}"},
+            {"type": "text", "text": f"{SUMMARY_HEADING}\n{summary}"},
         ])
         row = await write.item(activity.id)
         if row is not None:
