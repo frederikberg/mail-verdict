@@ -21,9 +21,9 @@ model's own words.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
