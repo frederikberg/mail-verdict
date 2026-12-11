@@ -238,10 +238,12 @@ def stored_draft(**kwargs: Any) -> StoredDraft:
 
 @pytest.fixture()
 def sending(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    state: dict[str, Any] = {"draft": stored_draft(), "known": {"anna@example.org": True}}
     me = SimpleNamespace(
         id=uuid.uuid4(), account_id=ACCOUNT, email="me@example.org", display_name="Me",
     )
+    state: dict[str, Any] = {
+        "draft": stored_draft(), "known": {"anna@example.org": True}, "identities": [me],
+    }
 
     async def load(ctx: Any, draft_id: uuid.UUID) -> StoredDraft:
         return state["draft"]  # type: ignore[no-any-return]
@@ -250,7 +252,7 @@ def sending(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {a: state["known"].get(a, False) for a in addresses}
 
     async def identities(ctx: Any, account: uuid.UUID) -> list[Any]:
-        return [me]
+        return state["identities"]  # type: ignore[no-any-return]
 
     async def labels(ctx: Any, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
         return {ACCOUNT: "Work"}
@@ -286,6 +288,20 @@ async def test_send_preview_comes_from_the_stored_draft_and_flags_a_stranger(
     assert [(w.code, "stranger@example.net" in w.text) for w in plan.warnings] == [
         ("unknown_recipient", True),
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_account_without_an_identity_row_sends_as_a_null_identity(
+    sending: dict[str, Any],
+) -> None:
+    sending["identities"] = []
+    plan = await mail._plan_send(
+        context({ACCOUNT}), mail.SendMailArgs(draft_id=str(sending["draft"].outbox_id)),
+    )
+
+    assert plan.card["from_identity"]["identity_id"] is None
+    assert plan.card["from_identity"]["address"] == "me@example.org"
+    assert plan.card["from_options"] == []
 
 
 @pytest.mark.asyncio
