@@ -62,6 +62,7 @@ from mail_verdict.core.cursor import after_cursor, before_cursor
 from mail_verdict.core.envelope_sender import envelope_sender, return_path_option
 from mail_verdict.core.image_sanitizer import restore_remote_images, strip_remote_images
 from mail_verdict.core.outbound_sanitizer import (
+    data_images_to_cid,
     drop_unresolved_cid_images,
     sanitize_outbound_html,
 )
@@ -1487,7 +1488,9 @@ async def get_message_quote(
     inline images along: a cid: image naming one of this message's own
     attachments stays as its cid: reference (the attachment's content_id
     in MessageDetail), for the client to attach again inline under the
-    same content id. Any other cid: image is still dropped.
+    same content id, and so does a data: image whose bytes are one of
+    those attachments'. Any other cid: or data: image is handled as
+    before.
     """
     db = get_db_connection()
     async with db.session() as session:
@@ -1500,7 +1503,9 @@ async def get_message_quote(
             )
         )
         row = result.one_or_none()
-        content_id_query = select(Attachment.content_id).where(Attachment.message_id == message_id)
+        content_id_query = select(Attachment.content_id, func.sha256(Attachment.data)).where(
+            Attachment.message_id == message_id,
+        )
         if row is None:
             glacier_id = await resolve_glacier_id(session, message_id)
             if glacier_id is not None:
@@ -1511,16 +1516,18 @@ async def get_message_quote(
                     ).where(GlacierMessage.id == glacier_id)
                 )
                 row = glacier_result.one_or_none()
-                content_id_query = select(GlacierAttachment.content_id).where(
-                    GlacierAttachment.glacier_message_id == glacier_id,
-                )
+                content_id_query = select(
+                    GlacierAttachment.content_id, func.sha256(GlacierAttachment.data),
+                ).where(GlacierAttachment.glacier_message_id == glacier_id)
+        # Hashed in the database, so no attachment bytes travel.
+        cid_by_sha256: dict[bytes, str] = {}
         content_ids: set[str] = set()
         if row is not None and row[0] and keep_inline_images:
-            content_ids = {
-                cid.strip("<>")
-                for cid in (await session.execute(content_id_query)).scalars()
-                if cid
-            }
+            for cid, digest in (await session.execute(content_id_query)).all():
+                if cid:
+                    content_ids.add(cid.strip("<>"))
+                    if digest is not None:
+                        cid_by_sha256[bytes(digest)] = cid.strip("<>")
 
     if row is None:
         raise HTTPException(status_code=404, detail="Message not found")
@@ -1538,8 +1545,14 @@ async def get_message_quote(
         # has -- restoring those is what this endpoint needs, to quote a
         # remote image as the sender's own absolute URL rather than as
         # this reader's internal placeholder.
+        # PostIMAP's parser turns a message's cid: images into data: URIs
+        # before the row is written, so a draft's own images are found
+        # again by their bytes and handed back as the cid: they came from.
         sanitized = sanitize_outbound_html(
-            restore_remote_images(sanitize_email_html(body_html)), allow_cid=bool(content_ids),
+            data_images_to_cid(
+                restore_remote_images(sanitize_email_html(body_html)), cid_by_sha256,
+            ),
+            allow_cid=bool(content_ids),
         )
         if content_ids:
             sanitized = drop_unresolved_cid_images(sanitized, content_ids)

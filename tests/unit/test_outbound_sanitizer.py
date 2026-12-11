@@ -3,7 +3,10 @@ and quoted content safe to send as mail."""
 
 from __future__ import annotations
 
-from mail_verdict.core.outbound_sanitizer import sanitize_outbound_html
+import base64
+import hashlib
+
+from mail_verdict.core.outbound_sanitizer import data_images_to_cid, sanitize_outbound_html
 
 
 class TestAllowlist:
@@ -157,3 +160,19 @@ class TestListItemUnwrap:
         html = "<ul><li><p>outer</p><ul><li><p>inner</p></li></ul></li></ul>"
         out = sanitize_outbound_html(html)
         assert "<li>outer<ul><li>inner</li></ul></li>" in out
+
+
+class TestDataImagesToCid:
+    def test_only_an_image_matching_an_attachment_becomes_cid(self) -> None:
+        own = b"own-bytes"
+        own_b64 = base64.b64encode(own).decode()
+        other_b64 = base64.b64encode(b"someone-elses").decode()
+        html = (
+            f'<img src="data:image/png;base64,{own_b64}">'
+            f'<img alt="x" src="data:image/png;base64,{other_b64}">'
+            '<img src="data:image/png;base64,%%%">'
+        )
+        out = data_images_to_cid(html, {hashlib.sha256(own).digest(): "pic1"})
+        assert out.startswith('<img src="cid:pic1">')
+        assert f"base64,{other_b64}" in out
+        assert "base64,%%%" in out
