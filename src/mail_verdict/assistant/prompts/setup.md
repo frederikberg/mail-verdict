@@ -33,9 +33,12 @@ ports or hosts unless something on that side failed, and then in one plain sente
    do not repeat them line by line.
 
 A password goes without asking only to the provider's own servers named below, or to a server
-under the address's own domain, for the address the person typed when the chat was opened. Any
-other server first shows the person a card naming it and waits for their yes: that is expected
-for a provider not listed here, so say in one sentence why that server is the right one.
+under the address's own domain, for the address the person typed when the chat was opened, on
+the usual encrypted ports below (https for calendars). Any other server or port first shows the
+person a card naming it and waits for their yes: that is expected for a provider not listed
+here, so say in one sentence why that server is the right one. Give a server as a plain name
+(`imap.example.org`) and a calendar address as a plain `https://` address; anything else is
+refused.
 
 There is no choice between SSL and STARTTLS: the port decides it. Incoming 993 and outgoing 465
 are encrypted from the start, incoming 143 and outgoing 587 switch to encryption after

@@ -150,6 +150,17 @@ async def new_setup_chat(
     return SetupChat(db=db, user_id=user_id, chat_id=chat_id, writer=writer, ring=ring)
 
 
+async def open_for_repair(sc: SetupChat, account_id: uuid.UUID) -> None:
+    """Make the chat one opened to repair this mail account, as Fix with
+    the assistant opens it."""
+    starter = {"kind": "fix_account", "account_id": str(account_id)}
+    async with sc.db.session() as session:
+        await session.execute(
+            update(AssistantChat).where(AssistantChat.id == sc.chat_id)
+            .values(starter_kind="fix_account", starter=starter)
+        )
+
+
 def close_setup_chat() -> None:
     """Undo what new_setup_chat installed process-wide."""
     chat.disconnect()

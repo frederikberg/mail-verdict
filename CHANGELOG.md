@@ -41,8 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   offers "Fix with the assistant", which gives it a new password only once that signed in.
   Passwords typed for it are stored encrypted, used once and forgotten after a day, and never
   reach the model; one goes to a server that is not the address's provider's own, or under its
-  domain, only after the person says yes to that server, and only setup and repair chats can ask
-  for one. Needs PostIMAP 1.13.0; against an older one the assistant says a sign-in cannot be
+  domain, or to such a server on an unusual port or without encryption, only after the person
+  says yes to that server, and only setup and repair chats can ask for one. A server address that
+  is not a plain name is refused, and a repair chat gives a new password only to its own account. Needs PostIMAP 1.13.0; against an older one the assistant says a sign-in cannot be
   tested and adds nothing.
 - Settings → Assistant: this month's allowance, Ask before changes, technical details, and the
   notes the assistant keeps about you. Admin → Users: per person the assistant on or off, a

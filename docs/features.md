@@ -236,9 +236,11 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   contacts server) before anything is added. The card shows each half as signed in or not, and
   why, in the server's own words where it gave any; the assistant explains what to do -- an app
   password, mail program access to switch on, a server name to correct. A password the person
-  types goes only to the provider's own servers or ones under the address's domain unless the
-  person says yes to the server shown. "Fix with the assistant" on an account in error tests a
-  new password the same way and gives it to the account only once it signs in.
+  types goes only to the provider's own servers or ones under the address's domain, on their
+  usual encrypted ports (https for calendars), unless the person says yes to the server shown; a
+  server address that is not a plain name is refused. "Fix with the assistant" on an account in
+  error tests a new password the same way and gives it to that account, and no other, only once
+  it signs in.
 - **Notes.** "Remember this" adds to the assistant's notes about the person, a plain page under
   Settings → Assistant they can read and edit.
 - **Long chats** are summarised for the assistant past about 100,000 tokens, or on request; the

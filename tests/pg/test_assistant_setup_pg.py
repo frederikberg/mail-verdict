@@ -30,6 +30,7 @@ from mail_verdict.assistant import secrets
 from mail_verdict.assistant.policy import must_confirm
 from mail_verdict.assistant.setup import progress
 from mail_verdict.assistant.tools import setup as tools
+from mail_verdict.assistant.tools.base import ToolRefused
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -42,7 +43,13 @@ from mail_verdict.database.models import (
     PostimapInfo,
     SyncState,
 )
-from tests.helpers.assistant_setup import SetupChat, close_setup_chat, new_setup_chat, setup_env
+from tests.helpers.assistant_setup import (
+    SetupChat,
+    close_setup_chat,
+    new_setup_chat,
+    open_for_repair,
+    setup_env,
+)
 from tests.setup.containers import (
     DOVECOT_ALIAS,
     DOVECOT_IMAP_PORT,
@@ -285,6 +292,7 @@ async def test_an_account_gets_a_new_password_only_once_it_signs_in(setup_chat: 
     await tools._test_mail_account(await sc.ctx(), _mail_args(_email()), None)
     account_id = uuid.UUID(_final_card(sc)["account"]["id"])
     ref = {"account_id": account_id}
+    await open_for_repair(sc, account_id)
     async with sc.db.session() as session:
         before = await session.scalar(
             select(Account.imap_password).where(Account.id == account_id)
@@ -323,6 +331,7 @@ async def test_a_foreign_account_cannot_be_looked_at_or_repaired(setup_chat: Set
     account_id = uuid.UUID(_final_card(foreign)["account"]["id"])
 
     await _store(sc, "password", "mine")
+    await open_for_repair(sc, account_id)
     looked = await tools._check_account(
         await sc.ctx(), tools.AccountRef(account_id=account_id), None,
     )
@@ -330,7 +339,36 @@ async def test_a_foreign_account_cannot_be_looked_at_or_repaired(setup_chat: Set
         await sc.ctx(), tools.ReplacePasswordArgs(account_id=account_id), None,
     )
     assert looked.is_error and repaired.is_error
+    assert "not one of the person's accounts" in repaired.content
     assert "foreign" not in looked.content and str(account_id) not in looked.content
+
+
+@pytest.mark.asyncio
+async def test_a_new_password_goes_only_to_the_account_the_chat_repairs(
+    setup_chat: SetupChat,
+) -> None:
+    sc = setup_chat
+    await _store(sc, "password", DOVECOT_PASSWORD)
+    await tools._test_mail_account(await sc.ctx(), _mail_args(_email()), None)
+    repaired = uuid.UUID(_final_card(sc)["account"]["id"])
+    await _store(sc, "password", DOVECOT_PASSWORD)
+    await tools._test_mail_account(await sc.ctx(), _mail_args(_email()), None)
+    other = uuid.UUID(_final_card(sc)["account"]["id"])
+    await _store(sc, "password", "typed-for-the-repaired-one")
+    ctx = await sc.ctx()
+    assert {repaired, other} <= set(ctx.scope.account_ids)
+
+    for opened_for in (None, repaired):
+        if opened_for is not None:
+            await open_for_repair(sc, opened_for)
+        sc.writer.added.clear()
+        args = tools.ReplacePasswordArgs(account_id=other)
+        with pytest.raises(ToolRefused, match="opened to repair"):
+            await tools._plan_replace(ctx, args)
+        refused = await tools._replace_password(ctx, args, None)
+
+        assert refused.is_error and "opened to repair" in refused.content
+        assert sc.writer.added == [], "nothing was tested, so no password left"
 
 
 @pytest.mark.asyncio
@@ -420,6 +458,45 @@ async def test_a_server_not_known_for_the_typed_address_waits_and_nothing_is_sen
 
 
 @pytest.mark.asyncio
+async def test_a_known_server_on_an_unusual_port_or_without_encryption_waits(
+    migrated_db: DatabaseConnection, setup_env: None,
+) -> None:
+    email = f"me-{uuid.uuid4().hex[:6]}@example.org"
+    sc = await new_setup_chat(migrated_db, {"kind": "setup_mail", "email": email})
+    try:
+        usual = {"imap_host": "mail.example.org", "imap_port": 993,
+                 "smtp_host": "mail.example.org", "smtp_port": 587}
+        waits, _ = await _waits(sc, tools._plan_mail, _mail_args(email, **usual))
+        assert not waits
+        for unusual in ({"imap_port": 1143}, {"smtp_port": 25}):
+            waits, plan = await _waits(sc, tools._plan_mail, _mail_args(
+                email, **{**usual, **unusual},
+            ))
+            assert waits, unusual
+            assert str(next(iter(unusual.values()))) in plan.warnings[0].text
+    finally:
+        close_setup_chat()
+
+    typed = "https://cloud.example.org/remote.php/dav/"
+    sc = await new_setup_chat(migrated_db, {"kind": "setup_dav", "url": typed, "username": "me"})
+    try:
+        waits, _ = await _waits(sc, tools._plan_dav, tools.DavAccountArgs(
+            url=typed, username="me", display_name="Cal",
+        ))
+        assert not waits
+        for url, shown in (
+            ("http://cloud.example.org/remote.php/dav/", "without encryption"),
+            ("https://cloud.example.org:8443/remote.php/dav/", "port 8443"),
+        ):
+            waits, plan = await _waits(sc, tools._plan_dav, tools.DavAccountArgs(
+                url=url, username="me", display_name="Cal",
+            ))
+            assert waits and shown in plan.warnings[0].text, url
+    finally:
+        close_setup_chat()
+
+
+@pytest.mark.asyncio
 async def test_the_providers_own_servers_or_the_addresss_domain_do_not_ask(
     migrated_db: DatabaseConnection, setup_env: None,
 ) -> None:
@@ -430,7 +507,8 @@ async def test_the_providers_own_servers_or_the_addresss_domain_do_not_ask(
         sc = await new_setup_chat(migrated_db, {"kind": "setup_mail", "email": email})
         try:
             waits, plan = await _waits(sc, tools._plan_mail, _mail_args(
-                email.upper(), imap_host=imap_host, smtp_host=smtp_host,
+                email.upper(), imap_host=imap_host, imap_port=993, smtp_host=smtp_host,
+                smtp_port=587,
             ))
             assert not waits, plan
         finally:

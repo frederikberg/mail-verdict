@@ -13,22 +13,32 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import or_, select
 
 from mail_verdict.api.accounts import unset_orders_models
 from mail_verdict.api.assistant_schemas import ChatSecret, ItemWarning
 from mail_verdict.assistant import secrets
 from mail_verdict.assistant.setup import apply, card, chat, progress, repair, requests
-from mail_verdict.assistant.setup.providers import HELP_LINKS, HelpTopic, server_known_for
+from mail_verdict.assistant.setup.providers import (
+    HELP_LINKS,
+    HOST_RULE,
+    KNOWN_IMAP_PORTS,
+    KNOWN_SMTP_PORTS,
+    URL_RULE,
+    HelpTopic,
+    parse_dav_url,
+    plain_host,
+    server_known_for,
+)
 from mail_verdict.assistant.tools.base import (
     Plan,
     PlannedChange,
     ReceiptDraft,
     ToolContext,
+    ToolRefused,
     ToolResult,
     ToolSpec,
 )
@@ -50,11 +60,6 @@ from mail_verdict.postimap.contract import (
 from mail_verdict.postimap.probes import HalfResult, ProbeResult
 
 _SECRET_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
-
-
-def _host_of(url: str) -> str:
-    rest = url.split("://", 1)[-1]
-    return rest.split("/", 1)[0] or url
 
 
 async def _chat_starter(ctx: ToolContext) -> tuple[str, dict[str, Any]]:
@@ -81,8 +86,8 @@ def _foreign_server_plan(sentence: str, servers: str) -> Plan:
             code="other", level="danger",
             text=(
                 f"Your password goes to {servers} as soon as you say yes, even if the sign-in "
-                "then fails. These are not the known servers for your address. Say yes only "
-                "if your provider told you to use them."
+                "then fails. That is not the known server for your address, or not its usual "
+                "encrypted connection. Say yes only if your provider told you to use it."
             ),
         )],
     )
@@ -231,7 +236,7 @@ class MailAccountArgs(BaseModel):
     display_name: str = Field(
         min_length=1, max_length=100, description="What to call the account, e.g. Gmail",
     )
-    imap_host: str = Field(max_length=255)
+    imap_host: str = Field(max_length=255, description=f"The incoming server: {HOST_RULE}")
     imap_port: int = Field(default=993, ge=1, le=65535)
     imap_user: str | None = Field(
         default=None, max_length=320, description="Sign-in name; the address when omitted",
@@ -240,7 +245,9 @@ class MailAccountArgs(BaseModel):
         default="password", pattern=_SECRET_NAME,
         description="Name of the secret holding the password",
     )
-    smtp_host: str | None = Field(default=None, max_length=255)
+    smtp_host: str | None = Field(
+        default=None, max_length=255, description=f"The outgoing server: {HOST_RULE}",
+    )
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_user: str | None = Field(
         default=None, max_length=320,
@@ -252,6 +259,12 @@ class MailAccountArgs(BaseModel):
     )
     spam_detection: bool = True
     order_bundling: bool = True
+
+    @field_validator("imap_host", "smtp_host")
+    @classmethod
+    def _plain(cls, host: str | None) -> str | None:
+        """The host in the one form the check, PostIMAP and the card all use."""
+        return None if host is None else plain_host(host)
 
 
 def _mail_secrets(args: MailAccountArgs) -> list[str]:
@@ -265,7 +278,10 @@ async def _plan_mail(ctx: ToolContext, args: MailAccountArgs) -> Plan:
     _kind, starter = await _chat_starter(ctx)
     typed = str(starter.get("email") or "")
     hosts = [args.imap_host] + ([args.smtp_host] if args.smtp_host else [])
-    if typed.lower() == args.email.lower() and all(
+    usual_ports = args.imap_port in KNOWN_IMAP_PORTS and (
+        not args.smtp_host or args.smtp_port in KNOWN_SMTP_PORTS
+    )
+    if typed.lower() == args.email.lower() and usual_ports and all(
         server_known_for(typed, host) for host in hosts
     ):
         return Plan(kind="account.create", changes=[
@@ -389,28 +405,41 @@ async def _test_mail_account(
 class DavAccountArgs(BaseModel):
     """A calendar and contacts server (CalDAV/CardDAV) to add and sign in to."""
 
-    url: str = Field(
-        max_length=2000,
-        description="The server's address, e.g. https://cloud.example.org/remote.php/dav/",
-    )
+    url: str = Field(max_length=2000, description=f"The server's address: {URL_RULE}")
     username: str = Field(max_length=320)
     display_name: str = Field(min_length=1, max_length=100)
     password_secret: str = Field(default="password", pattern=_SECRET_NAME)
 
+    @field_validator("url")
+    @classmethod
+    def _rebuilt(cls, url: str) -> str:
+        """The address rebuilt from its parsed parts, so the host checked and
+        shown is the one PostIMAP connects to."""
+        return parse_dav_url(url).url
+
+
+def _typed_host(url: str) -> str | None:
+    """The host of the address the person typed, if it is a plain one."""
+    try:
+        return parse_dav_url(url).host
+    except ValueError:
+        return None
+
 
 async def _plan_dav(ctx: ToolContext, args: DavAccountArgs) -> Plan:
     _kind, starter = await _chat_starter(ctx)
-    host = (urlsplit(args.url).hostname or "").lower()
-    typed_url = str(starter.get("url") or "")
+    parsed = parse_dav_url(args.url)
     typed_user = str(starter.get("username") or "")
-    if host and (
-        host == (urlsplit(typed_url).hostname or "").lower() or server_known_for(typed_user, host)
+    if parsed.scheme == "https" and parsed.port is None and (
+        parsed.host == _typed_host(str(starter.get("url") or ""))
+        or server_known_for(typed_user, parsed.host)
     ):
         return Plan(kind="account.create", changes=[PlannedChange(
-            sentence=f"Add the calendars and contacts at {_host_of(args.url)} as "
-            f"{args.display_name}",
+            sentence=f"Add the calendars and contacts at {parsed.host} as {args.display_name}",
         )])
-    server = _host_of(args.url)
+    server = parsed.host if parsed.port is None else f"{parsed.host} (port {parsed.port})"
+    if parsed.scheme == "http":
+        server += " without encryption"
     return _foreign_server_plan(
         f"Test the password for {args.username} at {server}, and add the calendars and "
         "contacts if it signs in",
@@ -452,7 +481,7 @@ async def _test_dav_account(
     if unavailable := await _probe_unavailable(ctx):
         return unavailable
 
-    host = _host_of(args.url)
+    host = parse_dav_url(args.url).host
     title = f"Connecting {host}"
     writer = chat.writer()
     item_id = await writer.add_item(ctx.chat_id, ctx.run_id, card.dav_running(title, host))
@@ -568,7 +597,25 @@ class ReplacePasswordArgs(AccountRef):
     )
 
 
+async def _not_this_chats_account(ctx: ToolContext, args: AccountRef) -> str | None:
+    """Why this chat may not give the account a password: only a chat
+    opened to repair an account may, and only that account, so a password
+    typed for one account never goes to another's server."""
+    kind, starter = await _chat_starter(ctx)
+    opened_for = starter.get("account_id") or starter.get("dav_account_id")
+    named = args.account_id or args.dav_account_id
+    if kind == "fix_account" and opened_for is not None and str(opened_for) == str(named):
+        return None
+    return (
+        "A new password can only be given to the account this chat was opened to repair, and "
+        "this chat was not opened for that account. Nothing was changed. For another account, "
+        "the person opens Fix with the assistant on it under Settings, Accounts."
+    )
+
+
 async def _plan_replace(ctx: ToolContext, args: ReplacePasswordArgs) -> Plan:
+    if refused := await _not_this_chats_account(ctx, args):
+        raise ToolRefused(refused)
     health = await _health(ctx, args)
     name = health.name if health else "the account"
     return Plan(kind="account.credentials", changes=[
@@ -579,10 +626,23 @@ async def _plan_replace(ctx: ToolContext, args: ReplacePasswordArgs) -> Plan:
 async def _replace_password(
     ctx: ToolContext, args: ReplacePasswordArgs, guard: dict[str, Any] | None,
 ) -> ToolResult:
+    if refused := await _not_this_chats_account(ctx, args):
+        return ToolResult(content=refused, is_error=True)
     health = await _health(ctx, args)
     if health is None:
         return ToolResult(content="That is not one of the person's accounts.", is_error=True)
     is_mail = args.account_id is not None
+    if is_mail:
+        host = health.host
+    else:
+        try:
+            host = parse_dav_url(health.host).host
+        except ValueError:
+            return ToolResult(content=(
+                "This account's server address is not a plain one, so the assistant does not "
+                "send a password to it. Nothing was changed. The person can change the password "
+                "by hand under Settings, Accounts."
+            ), is_error=True)
     imap = smtp = None
     if is_mail:
         assert health.port is not None
@@ -600,7 +660,6 @@ async def _replace_password(
         return unavailable
 
     title = f"Testing the new password for {health.name}"
-    host = health.host if is_mail else _host_of(health.host)
     smtp_host = smtp.host if smtp else None
     running = (
         card.mail_running(title, host, smtp_host) if is_mail else card.dav_running(title, host)
@@ -743,9 +802,9 @@ TOOLS: list[ToolSpec] = [
     ToolSpec(
         name="replace_account_password",
         description=(
-            "Test a new password from a secret of this chat against one of the person's "
-            "accounts and, only if it signs in, give the account that password. The server "
-            "address and sign-in name cannot be changed."
+            "Test a new password from a secret of this chat against the account the chat was "
+            "opened to repair and, only if it signs in, give the account that password. The "
+            "server address and sign-in name cannot be changed."
         ),
         input_model=ReplacePasswordArgs,
         plan=_plan_replace,
