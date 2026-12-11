@@ -41,7 +41,12 @@ from mail_verdict.usage.tokens import TokenUsage, from_anthropic
 THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 # A refusal is retried by the API on the provider's fallback model.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-WEB_SEARCH_TOOL: dict[str, Any] = {"type": "web_search_20260209", "name": "web_search"}
+# Searches are billed per search and counted against no allowance: at most
+# this many in one request.
+WEB_SEARCH_TOOL: dict[str, Any] = {
+    "type": "web_search_20260209", "name": "web_search", "max_uses": 5,
+}
+APP_NOTE_PREFIX = "[From the app, not the person]"
 
 TextSink = Callable[[str], Awaitable[None]]
 

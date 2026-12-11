@@ -96,7 +96,7 @@ from mail_verdict.api.quiet_validation import QuietValidationRoute
 from mail_verdict.assistant import chips as chip_builder
 from mail_verdict.assistant import runner as runs
 from mail_verdict.assistant.announce import announce_chat_deleted, announce_notes
-from mail_verdict.assistant.loop import SETUP_STARTERS
+from mail_verdict.assistant.loop import SETUP_STARTERS, setup_exempt
 from mail_verdict.assistant.model import AssistantUnavailable, build_model
 from mail_verdict.assistant.store import chat_summary, chat_write, item_out, waiting_item_id
 from mail_verdict.assistant.tools.base import ToolContext
@@ -168,16 +168,25 @@ async def _unavailable_reason(user_id: uuid.UUID) -> str | None:
     return None
 
 
-async def _may_take_message(user_id: uuid.UUID, starter_kind: str) -> None:
-    """Refuse a message the assistant would not answer: switched off for the
-    user (403), no model (503), the month's allowance used up (429; never
-    for a setup chat)."""
+async def _may_take_message(
+    user_id: uuid.UUID, starter_kind: str, chat_id: uuid.UUID | None = None,
+) -> None:
+    """Refuse work the assistant would not do: switched off for the user
+    (403), no model (503), the month's allowance used up (429; not for a
+    setup chat still setting up, loop.setup_exempt). `chat_id` is the chat
+    the work is for; None for a chat not created yet."""
     reason = await _unavailable_reason(user_id)
     if reason == "disabled_for_user":
         raise HTTPException(status_code=403, detail="assistant_disabled")
     if reason is not None:
         raise HTTPException(status_code=503, detail="assistant_unavailable")
-    if starter_kind not in SETUP_STARTERS:
+    if chat_id is None:
+        exempt = starter_kind in SETUP_STARTERS
+    else:
+        async with get_db_connection().session() as session:
+            chat = await session.get(AssistantChat, chat_id)
+            exempt = chat is not None and await setup_exempt(session, chat)
+    if not exempt:
         allowance = await allowance_for(get_db_connection(), user_id)
         if allowance.exhausted:
             raise HTTPException(status_code=429, detail="allowance_exhausted")
@@ -502,7 +511,7 @@ async def post_message(chat_id: uuid.UUID, body: MessageCreateRequest) -> Messag
         )).all()) if body.attachment_ids else []
     if len(attachments) != len(set(body.attachment_ids)):
         raise HTTPException(status_code=422, detail="unknown attachment")
-    await _may_take_message(chat.user_id, chat.starter_kind)
+    await _may_take_message(chat.user_id, chat.starter_kind, chat_id)
     try:
         summary, item = await runs.queue_message(
             db, chat_id, text_=body.text, attachments=attachments, timezone=body.timezone,
@@ -532,6 +541,10 @@ async def stop_run(chat_id: uuid.UUID) -> ChatSummary:
 async def compact_chat(chat_id: uuid.UUID) -> ChatSummary:
     """Summarise the chat's earlier messages for the assistant now. The
     transcript keeps every item and gains a summary divider."""
+    async with get_db_connection().session() as session:
+        chat = await session.get(AssistantChat, chat_id)
+        assert chat is not None
+    await _may_take_message(chat.user_id, chat.starter_kind, chat_id)
     try:
         return await runs.queue_compaction(get_db_connection(), chat_id)
     except runs.RunActive as exc:

@@ -20,11 +20,16 @@ One step is one model call. Per turn:
   rows; the ones that must wait become cards -- a kind in EXCLUSIVE_KINDS
   a card of its own (a send preview, a rule proposal, a confirmation),
   the others one confirmation together -- and the run waits for a person.
-  Once every call has a result, all results go back to the model in one
-  message and the run goes on.
+  The bulk rule counts the things every call of the turn of that kind
+  changes so far, not one call alone. A card is acted on as soon as it is
+  answered (its yes carried out, its no recorded), and the run goes back
+  to waiting for the cards still open. Once every call has a result, all
+  results go back to the model in one message and the run goes on.
 - `pause_turn`: the provider's own tool (web search) is still at work; the
   turn is sent back as it is.
-- `refusal`, `max_tokens`: a notice says so and the run ends.
+- `refusal`, `max_tokens`: a notice says so and the run ends. A tool call
+  in such a turn is not made; it gets a result saying so, as every tool
+  call needs one in the conversation.
 
 `run` of a changing tool is reached on exactly two paths: the plan did not
 need a yes, or a card carrying that call was answered with a yes (read
@@ -50,7 +55,8 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.assistant_schemas import (
     ActivityStep,
@@ -102,8 +108,11 @@ from mail_verdict.usage.recorder import (
 logger = logging.getLogger(__name__)
 
 # Starters whose chats set up an account; their runs are not counted
-# against the allowance.
+# against the allowance until the chat has done what it was opened for
+# (setup_exempt()).
 SETUP_STARTERS = frozenset({"setup_mail", "setup_dav", "fix_account"})
+# How many runs of a setup chat at most are not counted.
+SETUP_EXEMPT_RUNS = 30
 # How often a growing answer is written out while it streams.
 STREAM_UPDATE_SECONDS = 1.0
 # How much of a call's result the technical details keep.
@@ -156,6 +165,26 @@ def _tool_result(call_id: str, content: str, is_error: bool) -> dict[str, Any]:
     if is_error:
         block["is_error"] = True
     return block
+
+
+async def setup_exempt(session: AsyncSession, chat: AssistantChat) -> bool:
+    """Whether a run of `chat` is left out of the allowance: a setup chat
+    whose sign-in test has not passed yet, with fewer than
+    SETUP_EXEMPT_RUNS runs so far."""
+    if chat.starter_kind not in SETUP_STARTERS:
+        return False
+    passed = await session.scalar(
+        select(AssistantItem.id).where(
+            AssistantItem.chat_id == chat.id, AssistantItem.kind == "connection_test",
+            AssistantItem.state == "passed",
+        ).limit(1)
+    )
+    if passed is not None:
+        return False
+    runs = int(await session.scalar(
+        select(func.count()).select_from(AssistantRun).where(AssistantRun.chat_id == chat.id)
+    ) or 0)
+    return runs < SETUP_EXEMPT_RUNS
 
 
 def tool_definitions(tools: dict[str, ToolSpec]) -> list[dict[str, Any]]:
@@ -741,14 +770,16 @@ class RunWorker:
         Give every call of the open turn a result.
 
         Returns:
-            "waiting" when calls wait for a person, "expired" when the turn
-            was closed with nothing approved after its cards expired,
-            "continue" once the results went back to the model
+            "waiting" when calls wait for a person, "again" when a card was
+            answered while this pass ran, "expired" when the turn was
+            closed after every one of its cards expired, "continue" once
+            the results went back to the model
         """
         pending, calls = await self.open_turn()
         to_confirm: list[tuple[Call, ToolSpec, Plan, BaseModel]] = []
         still_open = False
-        answered: list[str] = []
+        # How many things the turn's calls change so far, per kind.
+        counted: dict[str, int] = {}
         for call in calls:
             pending, _ = await self.open_turn()
             if call.id in pending["results"]:
@@ -760,8 +791,6 @@ class RunWorker:
                 state = await self.resolve_waiting(call, uuid.UUID(pending["waiting"][call.id]))
                 if state == "open":
                     still_open = True
-                else:
-                    answered.append(state)
                 continue
             spec = self.tools.get(call.name)
             if spec is None:
@@ -780,7 +809,10 @@ class RunWorker:
             except Exception as exc:  # a refusal of the tool's own (scope, validation)
                 await self.record_result(call, self.failure_text(exc), True)
                 continue
-            if self.needs_yes(plan):
+            counted[plan.kind] = counted.get(plan.kind, 0) + sum(
+                change.total_count for change in plan.changes
+            )
+            if self.needs_yes(plan, counted[plan.kind]):
                 to_confirm.append((call, spec, plan, arguments))
             else:
                 await self.carry_out(call, spec, arguments, plan, guard=None)
@@ -788,21 +820,34 @@ class RunWorker:
             await self.create_cards(to_confirm)
             still_open = True
         if still_open:
-            await self.wait()
-            return "waiting"
+            return "waiting" if await self.wait() else "again"
+        expired = await self.every_card_expired()
         await self.send_results(calls)
-        if answered and all(state == "expired" for state in answered):
-            return "expired"
-        return "continue"
+        return "expired" if expired else "continue"
 
-    def needs_yes(self, plan: Plan) -> bool:
-        """Whether a planned change waits for the person (policy.py)."""
+    def needs_yes(self, plan: Plan, target_count: int) -> bool:
+        """Whether a planned change waits for the person (policy.py);
+        `target_count` is what the turn's calls of its kind change,
+        this one included."""
         return must_confirm(
             plan.kind,
             ask_before_changes=bool(self.settings["ask_before_changes"]),
-            target_count=sum(change.total_count for change in plan.changes),
+            target_count=target_count,
             bulk_threshold=int(self.settings["bulk_confirm_threshold"]),
         )
+
+    async def every_card_expired(self) -> bool:
+        """Whether the open turn had cards and every one of them expired:
+        nobody is there to read an answer."""
+        pending, _ = await self.open_turn()
+        card_ids = {uuid.UUID(i) for i in pending.get("waiting", {}).values()}
+        if not card_ids:
+            return False
+        async with self.db.session() as session:
+            states = (await session.scalars(
+                select(AssistantItem.state).where(AssistantItem.id.in_(card_ids))
+            )).all()
+        return bool(states) and all(state == "expired" for state in states)
 
     @staticmethod
     def failure_text(exc: Exception) -> str:
@@ -924,8 +969,8 @@ class RunWorker:
             duration_ms=int((_now() - started).total_seconds() * 1000),
         )
         async with self.write() as (write, run):
-            await self.add_receipts(write, run, call, result.receipts, detail,
-                                    undoable=spec.undo is not None)
+            await add_receipts(write, run, call, result.receipts, detail,
+                               undoable=spec.undo is not None)
             pending = dict(run.pending)
             pending["begun"] = {k: v for k, v in pending["begun"].items() if k != call.id}
             pending["results"] = {
@@ -935,57 +980,11 @@ class RunWorker:
             run.pending = pending
         return result
 
-    async def add_receipts(
-        self, write: ChatWrite, run: AssistantRun, call: Call, receipts: list[ReceiptDraft],
-        detail: ToolCallDetail | None, *, undoable: bool,
-    ) -> None:
-        """Append receipt rows to the turn's receipt item."""
-        if not receipts and detail is None:
-            return
-        rows = []
-        undo = {}
-        for draft in receipts:
-            row_id = uuid.uuid4()
-            can_undo = undoable and draft.undo is not None and draft.status == "ok"
-            rows.append(ReceiptRow(
-                id=row_id, icon=draft.icon, sentence=draft.sentence, chips=draft.chips,
-                status=draft.status, at=_now(), error=draft.error, can_undo=can_undo,
-            ).model_dump(mode="json"))
-            if can_undo:
-                undo[str(row_id)] = {"tool": call.name, "data": draft.undo}
-        calls = [detail.model_dump(mode="json")] if detail else []
-        item_id = run.pending.get("receipt_item")
-        row = await write.item(uuid.UUID(item_id)) if item_id else None
-        if row is None:
-            if not rows:
-                return
-            row = write.add_item(
-                "receipt", {"rows": rows}, run_id=self.run_id,
-                internal={"undo": undo, "calls": calls},
-            )
-            run.pending = {**run.pending, "receipt_item": str(row.id)}
-        else:
-            write.update_item(
-                row, {"rows": [*row.payload["rows"], *rows]},
-                internal={"undo": {**row.internal.get("undo", {}), **undo},
-                          "calls": [*row.internal.get("calls", []), *calls]},
-            )
-
     async def record_unknown(self, call: Call, sentences: list[str]) -> None:
         """A change that had begun when the run was cut short: reported, not
         tried again."""
         async with self.write() as (write, run):
-            await self.add_receipts(write, run, call, [
-                ReceiptDraft(sentence=f"Might not be done: {s}", status="failed",
-                             error="The work was interrupted while this was being done.")
-                for s in sentences or [call.name]
-            ], None, undoable=False)
-            pending = dict(run.pending)
-            pending["begun"] = {k: v for k, v in pending["begun"].items() if k != call.id}
-            pending["results"] = {
-                **pending["results"], call.id: {"content": UNKNOWN_OUTCOME, "is_error": True},
-            }
-            run.pending = pending
+            await record_unknown_outcome(write, run, call, sentences)
 
     # --- cards -----------------------------------------------------------------
 
@@ -1189,13 +1188,33 @@ class RunWorker:
             if card is not None:
                 write.update_item(card, {"state": state}, state=state)
 
-    async def wait(self) -> None:
-        """Release the run until a person answers."""
+    async def wait(self) -> bool:
+        """
+        Release the run until a person answers. Decided under the chat's
+        lock, which answer_item() takes too: a card of the turn answered
+        (or expired) since this pass read it keeps the run going instead,
+        so no answer lands between the read and the wait unseen.
+
+        Returns:
+            False when such a card was found and the run did not wait
+        """
         async with self.write() as (write, run):
+            results = run.pending.get("results", {})
+            card_ids = {
+                uuid.UUID(item_id) for call_id, item_id in run.pending.get("waiting", {}).items()
+                if call_id not in results
+            }
+            if card_ids:
+                states = (await write.session.scalars(
+                    select(AssistantItem.state).where(AssistantItem.id.in_(card_ids))
+                )).all()
+                if len(states) < len(card_ids) or any(s != "open" for s in states):
+                    return False
             run.status = "waiting"
             run.claimed_by = None
             run.lease_until = None
             write.touch(status="waiting")
+        return True
 
     async def send_results(self, calls: list[Call]) -> None:
         """Every call has a result: give them to the model in one message and
@@ -1243,6 +1262,62 @@ class RunWorker:
         """End the run."""
         async with self.write() as (write, run):
             await finish_run(write, run, status, notice=notice)
+
+
+async def add_receipts(
+    write: ChatWrite, run: AssistantRun, call: Call, receipts: list[ReceiptDraft],
+    detail: ToolCallDetail | None, *, undoable: bool,
+) -> None:
+    """Append receipt rows to the turn's receipt item."""
+    if not receipts and detail is None:
+        return
+    rows = []
+    undo = {}
+    for draft in receipts:
+        row_id = uuid.uuid4()
+        can_undo = undoable and draft.undo is not None and draft.status == "ok"
+        rows.append(ReceiptRow(
+            id=row_id, icon=draft.icon, sentence=draft.sentence, chips=draft.chips,
+            status=draft.status, at=_now(), error=draft.error, can_undo=can_undo,
+        ).model_dump(mode="json"))
+        if can_undo:
+            undo[str(row_id)] = {"tool": call.name, "data": draft.undo}
+    calls = [detail.model_dump(mode="json")] if detail else []
+    item_id = run.pending.get("receipt_item")
+    row = await write.item(uuid.UUID(item_id)) if item_id else None
+    if row is None:
+        if not rows:
+            return
+        row = write.add_item(
+            "receipt", {"rows": rows}, run_id=run.id,
+            internal={"undo": undo, "calls": calls},
+        )
+        run.pending = {**run.pending, "receipt_item": str(row.id)}
+    else:
+        write.update_item(
+            row, {"rows": [*row.payload["rows"], *rows]},
+            internal={"undo": {**row.internal.get("undo", {}), **undo},
+                      "calls": [*row.internal.get("calls", []), *calls]},
+        )
+
+
+async def record_unknown_outcome(
+    write: ChatWrite, run: AssistantRun, call: Call, sentences: list[str],
+) -> None:
+    """A change recorded as begun whose end nobody saw: a failed receipt
+    row says it might not be done, and the model is told the outcome is
+    unknown."""
+    await add_receipts(write, run, call, [
+        ReceiptDraft(sentence=f"Might not be done: {s}", status="failed",
+                     error="The work was interrupted while this was being done.")
+        for s in sentences or [call.name]
+    ], None, undoable=False)
+    pending = dict(run.pending)
+    pending["begun"] = {k: v for k, v in pending.get("begun", {}).items() if k != call.id}
+    pending["results"] = {
+        **pending.get("results", {}), call.id: {"content": UNKNOWN_OUTCOME, "is_error": True},
+    }
+    run.pending = pending
 
 
 async def close_open_turn(
