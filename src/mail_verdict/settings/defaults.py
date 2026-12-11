@@ -12,7 +12,7 @@ has their own value (stored in user_settings, see settings/service.py), with
 the default here for anyone who has not set one.
 
 Every AI task picks its own provider and model: "ai" (spam verdicts),
-"semantic" (embeddings), "assistant" (the rule assistant), and the
+"semantic" (embeddings), "assistant" (the assistant), and the
 `decide_`, `write_` and `read_` key groups of "orders". A provider's API key is
 stored once per provider name (settings/credentials.py) and shared by
 every task that names it.
@@ -79,8 +79,8 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         "base_url": None,
     },
     SettingCategory.ASSISTANT: {
-        # The rule assistant's model (rules/assistant.py): it reads the open
-        # mail plus the subjects and senders of the account's newest mails.
+        # The assistant's model: it reads whatever mail, events, contacts and
+        # orders its user asks it about.
         # Same provider vocabulary, defaults and validation as the ai
         # category, but its own values: changing one never moves the other.
         "provider": "openai",
@@ -91,6 +91,38 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # Per-model-call timeout. The assistant retries a rejected answer
         # up to three times, each a full call.
         "call_timeout_seconds": 60.0,
+        # --- The chat assistant (assistant/) ---
+        # Model calls one run may make before it pauses and asks whether
+        # to go on.
+        "max_steps_per_run": 25,
+        # Input tokens of a chat's newest model call at which its earlier
+        # messages are summarised before the next run.
+        "compact_at_tokens": 100000,
+        # One call changing more things than this waits for a yes even
+        # with "Ask before changes" off (assistant/policy.py). 0: never.
+        "bulk_confirm_threshold": 20,
+        # How long an unanswered confirmation, send preview or rule
+        # proposal stays open.
+        "confirmation_expiry_hours": 24,
+        # How long a secret typed into a chat is kept if no account ends up
+        # using it.
+        "secret_lifetime_hours": 24,
+        # Tokens a user's chats may spend per calendar month (UTC) unless
+        # their own allowance says otherwise (users.assistant_monthly_
+        # allowance_tokens). 0: no limit. Setup chats are not counted.
+        "default_monthly_allowance_tokens": 10000000,
+        # Whether the assistant may search the web, through the model
+        # provider's own search tool. Each query leaves this server.
+        "web_lookup_enabled": False,
+        # --- Each user's own ---
+        # "Ask before changes": every change waits for a yes, not only the
+        # kinds that always do.
+        "ask_before_changes": False,
+        # Show the calls, the model and the token counts behind each item.
+        "show_technical_details": False,
+        # The person has read that their words and the mail the assistant
+        # reads go to the model provider.
+        "provider_notice_acknowledged": False,
     },
     SettingCategory.RETRY: {
         "max_retries": 5,
@@ -411,7 +443,6 @@ SettingScope = Literal["admin", "user"]
 # user by omission.
 _ADMIN_CATEGORIES = (
     SettingCategory.AI,
-    SettingCategory.ASSISTANT,
     SettingCategory.RETRY,
     SettingCategory.PIPELINE,
     SettingCategory.SEMANTIC,
@@ -422,6 +453,10 @@ _ADMIN_CATEGORIES = (
 # mechanics) is the instance's.
 _ORDERS_USER_KEYS = frozenset({
     "language", "filter", "auto_close_days", "auto_close_grace_days",
+})
+
+_ASSISTANT_USER_KEYS = frozenset({
+    "ask_before_changes", "show_technical_details", "provider_notice_acknowledged",
 })
 
 SETTING_SCOPE: dict[str, dict[str, SettingScope]] = {
@@ -443,6 +478,10 @@ SETTING_SCOPE: dict[str, dict[str, SettingScope]] = {
         "notify_wait_seconds": "user",
         "account_order": "user",
         "show_folder_totals": "user",
+    },
+    SettingCategory.ASSISTANT: {
+        key: "user" if key in _ASSISTANT_USER_KEYS else "admin"
+        for key in SETTING_DEFAULTS[SettingCategory.ASSISTANT]
     },
     SettingCategory.ORDERS: {
         key: "user" if key in _ORDERS_USER_KEYS else "admin"

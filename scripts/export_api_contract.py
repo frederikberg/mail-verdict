@@ -5,6 +5,8 @@ Export the API contract snapshot under docs/api-contract/.
 - openapi.json: the OpenAPI document of the /api app, with the package
   version normalised so a release bump alone does not change the file
 - sse-events.json: every SSE event name, sorted
+- sse-payloads.json: the JSON Schema of each event's `data`, for the events
+  whose payload is a declared model
 
 Clients mirroring the API by hand (the iOS app, the web client's own types)
 check themselves against these files, so every API change shows up as a
@@ -40,14 +42,29 @@ def render_contract() -> dict[str, str]:
     Returns:
         File name to file content
     """
+    from pydantic.json_schema import models_json_schema
+
+    from mail_verdict.api.assistant_schemas import EVENT_PAYLOADS
     from mail_verdict.api.events import SSE_EVENT_TYPES
     from mail_verdict.server import build_api_app
 
     document = build_api_app().openapi()
     document["info"]["version"] = SNAPSHOT_VERSION
+    names = sorted(EVENT_PAYLOADS)
+    references, definitions = models_json_schema(
+        [(EVENT_PAYLOADS[name], "serialization") for name in names],
+        ref_template="#/$defs/{model}",
+    )
+    payloads = {
+        "events": {
+            name: references[(EVENT_PAYLOADS[name], "serialization")] for name in names
+        },
+        "$defs": definitions["$defs"],
+    }
     return {
         "openapi.json": _dump(document),
         "sse-events.json": _dump(sorted(SSE_EVENT_TYPES)),
+        "sse-payloads.json": _dump(payloads),
     }
 
 

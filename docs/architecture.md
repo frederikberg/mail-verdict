@@ -1192,6 +1192,64 @@ concurrent delivery by default) makes the request.
   requests. The retry and backfill routes read the webhook from the caller's own document, and a
   backfill reaches only the caller's accounts, whatever the rule's own `accounts` say.
 
+## The assistant
+
+A model that reads and changes one person's mail, calendar, contacts, orders and rules through
+tools, in chats stored on the server (`assistant/`, routes in `api/assistant.py`, wire shapes in
+`api/assistant_schemas.py`). [api.md](api.md#the-assistant) describes it from a client's side.
+
+**Two transcripts per chat.** `assistant_items` is what a person reads: one row per item, its
+`payload` exactly the fields the API returns for its kind, never shortened. `assistant_model_messages`
+is what the model reads: one provider message per row, content blocks stored as sent and
+received, append-only, never returned by a route. Summarising a long chat starts a new
+`context_epoch` whose first message is the summary; the old epoch stays untouched, which is what
+lets thinking blocks be replayed unchanged within an epoch and is why the person's view loses
+nothing.
+
+**A run is a row.** A message of the person's queues an `assistant_runs` row, which a worker in
+the server process claims under a lease and works through: call the model, carry out the tool
+calls it asks for, store the results, repeat until the model is done. Nothing about it lives in a
+request, so it finishes with no client connected and resumes on another device. A run stops being
+worked on when it waits for the person (`waiting`, with the open turn's finished tool results in
+`pending`), when it is stopped, or when it reaches its `step_budget` and asks whether to go on. A
+lease that runs out -- the process was restarted -- puts the run back in the queue; a tool call
+recorded as begun and not finished is then reported to the model as of unknown outcome and shown
+as such, never made a second time.
+
+**Tools act as the chat's owner.** Each tool call builds the owner's `Scope` afresh
+(`Scope.for_user`, with admin dropped) and goes through the same functions the REST routes and
+the MCP tools use, so the access check is the one in [Access](#access). The set is curated: no
+admin route, no provider keys, no webhooks, no deleting a folder or an account.
+
+**Everything on screen but the model's own words is written by the server.** A tool that changes
+something names its kind of change (`assistant/policy.py`, `ActionKind`) and renders its own
+receipt row, confirmation row or card from its arguments and its result; chips are built from
+the objects themselves, through the scope. The model's text sits beside them as an
+`assistant_text` item and never inside them.
+
+**Whether a change waits is data.** `CONFIRM_POLICY` maps each kind of change to `always`,
+`switch` or `never`; `assistant.bulk_confirm_threshold` adds the bulk rule and the caller's
+`assistant.ask_before_changes` setting is the switch. The decision is taken from the call the
+model made, before it is carried out, and no text the model read takes part in it. An approval
+re-checks each thing against its current state with the guards mail actions already carry
+(`expected_folder_id`).
+
+**A secret is used and never read.** A value typed into a key field is stored encrypted in
+`assistant_secrets` (the scheme of provider keys) and decrypted in one module, which hands it to
+the code that inserts or updates an account and to nothing else. The model, the items, the events
+and the logs hold its name.
+
+**A sign-in test is a trial account.** PostIMAP has no way to test credentials short of an
+account, so a test inserts one with no owner row and a row in `assistant_trial_accounts`: no
+scope covers it, so no list, stream or alert shows it. Signed in: the owner row is written and
+the account appears. Refused: the account is deleted. Only the incoming half can be seen this
+way, since PostIMAP signs in to the outgoing server when it first sends.
+
+**Usage belongs to a user.** Every model call of a run is recorded in `llm_usage` with the chat
+owner's `user_id` and a purpose of `assistant.chat` or `assistant.setup`. A month's
+`assistant.chat` tokens against the user's allowance (`users.assistant_monthly_allowance_tokens`,
+else `assistant.default_monthly_allowance_tokens`) decide whether a new message is taken.
+
 ## Configuration and settings
 
 Two separate mechanisms that must not overlap:

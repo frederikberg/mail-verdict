@@ -1,0 +1,2524 @@
+{
+  "$defs": {
+    "ActivityItem": {
+      "description": "What the assistant is looking at, or looked at. While `state` is\n`running`, `summary` is the current step (\"Searching your mail for\nheater\"); afterwards it is the whole in one line (\"Looked at 12 mails\nand your calendar\") and `steps` unfolds it. Reading only: a change is\na receipt.",
+      "properties": {
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "activity",
+          "default": "activity",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "done",
+            "stopped",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "steps": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ActivityStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "state",
+        "summary"
+      ],
+      "title": "ActivityItem",
+      "type": "object"
+    },
+    "ActivityStep": {
+      "description": "One thing the assistant looked at, in plain words. `external` marks\na step that sent something outside this server (a web search, whose\nquery is in the sentence).",
+      "properties": {
+        "chips": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chip"
+          },
+          "title": "Chips",
+          "type": "array"
+        },
+        "external": {
+          "default": false,
+          "title": "External",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "sentence": {
+          "title": "Sentence",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "done",
+            "stopped",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sentence",
+        "state"
+      ],
+      "title": "ActivityStep",
+      "type": "object"
+    },
+    "AssistantChatDeletedEvent": {
+      "description": "`assistant.chat_deleted`: a chat is gone.",
+      "properties": {
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "chat_id"
+      ],
+      "title": "AssistantChatDeletedEvent",
+      "type": "object"
+    },
+    "AssistantChatEvent": {
+      "description": "`assistant.chat`: a chat was opened or its row changed.",
+      "properties": {
+        "chat": {
+          "$ref": "#/$defs/ChatSummary"
+        }
+      },
+      "required": [
+        "chat"
+      ],
+      "title": "AssistantChatEvent",
+      "type": "object"
+    },
+    "AssistantItemEvent": {
+      "description": "`assistant.item`: an item was added or changed. The whole item\ncomes with it; a client replaces what it holds for `item.id` unless it\nalready holds a higher `item.version`.",
+      "properties": {
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "item": {
+          "discriminator": {
+            "mapping": {
+              "activity": "#/$defs/ActivityItem",
+              "assistant_text": "#/$defs/AssistantTextItem",
+              "confirmation": "#/$defs/ConfirmationItem",
+              "connection_test": "#/$defs/ConnectionTestItem",
+              "notice": "#/$defs/NoticeItem",
+              "receipt": "#/$defs/ReceiptItem",
+              "rule_proposal": "#/$defs/RuleProposalItem",
+              "secret_request": "#/$defs/SecretRequestItem",
+              "send_preview": "#/$defs/SendPreviewItem",
+              "summary_divider": "#/$defs/SummaryDividerItem",
+              "user_message": "#/$defs/UserMessageItem"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/UserMessageItem"
+            },
+            {
+              "$ref": "#/$defs/AssistantTextItem"
+            },
+            {
+              "$ref": "#/$defs/ActivityItem"
+            },
+            {
+              "$ref": "#/$defs/ReceiptItem"
+            },
+            {
+              "$ref": "#/$defs/ConfirmationItem"
+            },
+            {
+              "$ref": "#/$defs/SendPreviewItem"
+            },
+            {
+              "$ref": "#/$defs/RuleProposalItem"
+            },
+            {
+              "$ref": "#/$defs/SecretRequestItem"
+            },
+            {
+              "$ref": "#/$defs/ConnectionTestItem"
+            },
+            {
+              "$ref": "#/$defs/SummaryDividerItem"
+            },
+            {
+              "$ref": "#/$defs/NoticeItem"
+            }
+          ],
+          "title": "Item"
+        }
+      },
+      "required": [
+        "chat_id",
+        "item"
+      ],
+      "title": "AssistantItemEvent",
+      "type": "object"
+    },
+    "AssistantNotesEvent": {
+      "description": "`assistant.notes`: the notes changed; a client reads them again.",
+      "properties": {
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "updated_at"
+      ],
+      "title": "AssistantNotesEvent",
+      "type": "object"
+    },
+    "AssistantSecretsEvent": {
+      "description": "`assistant.secrets`: the secrets of a chat changed. Names and\nstates only.",
+      "properties": {
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/ChatSecret"
+          },
+          "title": "Secrets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "chat_id",
+        "secrets"
+      ],
+      "title": "AssistantSecretsEvent",
+      "type": "object"
+    },
+    "AssistantTextItem": {
+      "description": "The assistant's own words.\n\n`text` is Markdown limited to paragraphs, emphasis, lists, inline code\nand links; a client renders no image and no HTML from it and loads\nnothing from another server. `[[chip:N]]` in the text stands for\n`chips[N]`, drawn in place; a client that does not draw chips in text\nremoves the marker and lists `chips` under the text. `sources` is what\nthe answer drew on (\"From 3 mails\"). While `streaming` is true the\ntext is still growing and each update carries all of it so far.",
+      "properties": {
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "chips": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chip"
+          },
+          "title": "Chips",
+          "type": "array"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "assistant_text",
+          "default": "assistant_text",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "sources": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chip"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "streaming": {
+          "default": false,
+          "title": "Streaming",
+          "type": "boolean"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "text"
+      ],
+      "title": "AssistantTextItem",
+      "type": "object"
+    },
+    "AttachmentInfo": {
+      "description": "A file of a chat message, or of a mail about to be sent. `id` is\nset for a chat attachment (`GET .../attachments/{id}`), null for a\nmail's.",
+      "properties": {
+        "content_type": {
+          "title": "Content Type",
+          "type": "string"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "size_bytes": {
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "filename",
+        "content_type",
+        "size_bytes"
+      ],
+      "title": "AttachmentInfo",
+      "type": "object"
+    },
+    "ChatSecret": {
+      "description": "A secret of a chat: its name and what became of it, never its\nvalue. `used_for` is the account it went into once that worked.",
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "set",
+            "used",
+            "expired",
+            "removed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "used_for": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Used For"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "created_at",
+        "expires_at"
+      ],
+      "title": "ChatSecret",
+      "type": "object"
+    },
+    "ChatSummary": {
+      "description": "A chat as its row in the list.\n\n`status`: `running` while the assistant works, `waiting` while an item\nwaits for the person (`waiting_item_id`), `failed` when its last run\nended in an error. `version` is the chat's item change counter, to\ncompare with what a client holds. `title_is_auto` is false once the\nperson renamed it.",
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "preview": {
+          "title": "Preview",
+          "type": "string"
+        },
+        "starter_kind": {
+          "enum": [
+            "blank",
+            "mail",
+            "rule",
+            "setup_mail",
+            "setup_dav",
+            "fix_account"
+          ],
+          "title": "Starter Kind",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "idle",
+            "running",
+            "waiting",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "title_is_auto": {
+          "title": "Title Is Auto",
+          "type": "boolean"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "waiting_item_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Waiting Item Id"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "title_is_auto",
+        "starter_kind",
+        "status",
+        "preview",
+        "version",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "ChatSummary",
+      "type": "object"
+    },
+    "Chip": {
+      "description": "A pointer at one real thing, labelled by the server from that thing.\n\nWhat `id` names, and where a client reads more for a preview or a sheet:\n\n- `mail`: a message id (`GET /api/messages/{id}`); `account_id` and\n  `folder_id` are set, `date` is when it was received.\n- `thread`: a conversation, as the id of one message in it (the thread\n  is that message's, within `account_id`).\n- `event`: a calendar object id (`GET /api/calendar/events/{id}`);\n  `collection_id` is its calendar, `recurrence_id` names one occurrence\n  of a series, and `starts_at`, `ends_at`, `all_day` and `color` are\n  enough to draw it without the read.\n- `contact`: a contact id (`GET /api/contacts/{id}`); `collection_id` is\n  its address book, `address` its first email address.\n- `order`: an order or ticket id (`GET /api/orders/{id}`).\n- `rule`: a rule's `stage_id` in the caller's pipeline document;\n  `detail` is the rule as a sentence.\n- `folder`: a folder id, within `account_id`.\n- `account`: a mail account id, or a CalDAV/CardDAV account id when\n  `dav` is true; `address` is its mail address where it has one.\n- `calendar`, `addressbook`: a collection id.\n- `secret`: the name of a secret of this chat; never a value.\n- `link`: a web address in `url`, shown before it is opened.\n\n`missing` is true when the thing no longer exists: the chip is drawn\ngreyed and opens nothing.",
+      "properties": {
+        "account_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Account Id"
+        },
+        "address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Address"
+        },
+        "all_day": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "All Day"
+        },
+        "collection_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Collection Id"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "date": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date"
+        },
+        "dav": {
+          "default": false,
+          "title": "Dav",
+          "type": "boolean"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "ends_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ends At"
+        },
+        "folder_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Folder Id"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "mail",
+            "thread",
+            "event",
+            "contact",
+            "order",
+            "rule",
+            "folder",
+            "account",
+            "calendar",
+            "addressbook",
+            "secret",
+            "link"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "missing": {
+          "default": false,
+          "title": "Missing",
+          "type": "boolean"
+        },
+        "recurrence_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recurrence Id"
+        },
+        "starts_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Starts At"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "label"
+      ],
+      "title": "Chip",
+      "type": "object"
+    },
+    "ConfirmationItem": {
+      "description": "Changes the assistant will make only after a yes.\n\nWith `selectable` true every row has a tick box and the answer may\nname the rows to carry out (`row_ids`); the actions are then `approve`\n(\"Do all 4\"), `approve_selected` (\"Do the ticked ones\") and `decline`.\nWith `selectable` false there is one row and the actions are `approve`\nand `decline` -- anything that reaches another person or destroys\nsomething is always such a card of its own.\n\n`actions` is empty once `state` is no longer `open`. Sending a chat\nmessage while an item is open declines it.",
+      "properties": {
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemAction"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "confirmation",
+          "default": "confirmation",
+          "title": "Kind",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/ConfirmationRow"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "selectable": {
+          "default": false,
+          "title": "Selectable",
+          "type": "boolean"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "approved",
+            "partly_approved",
+            "declined",
+            "expired"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemWarning"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "state",
+        "title",
+        "rows"
+      ],
+      "title": "ConfirmationItem",
+      "type": "object"
+    },
+    "ConfirmationRow": {
+      "description": "One change waiting for a yes. `sentence` is in the imperative\n(\"Move 3 mails to Archive\") and names the account, calendar or address\nbook where that matters. `chips` are the things themselves, the first\nof `total_count`. `changes` is set for an edit. `outcome` is null until\nthe item is answered; `skipped` is a thing that had changed meanwhile\nand was left alone, with the reason in `outcome_text`.",
+      "properties": {
+        "changes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FieldChange"
+          },
+          "title": "Changes",
+          "type": "array"
+        },
+        "chips": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chip"
+          },
+          "title": "Chips",
+          "type": "array"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "enum": [
+                "done",
+                "declined",
+                "skipped",
+                "failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome"
+        },
+        "outcome_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome Text"
+        },
+        "sentence": {
+          "title": "Sentence",
+          "type": "string"
+        },
+        "total_count": {
+          "default": 1,
+          "title": "Total Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "sentence"
+      ],
+      "title": "ConfirmationRow",
+      "type": "object"
+    },
+    "ConnectionTestItem": {
+      "description": "A sign-in test of an account being set up, and its result. On\n`passed`, `account` is the account that now exists and the client\noffers to open it; `folders_synced` of `folders_total` counts its\nfirst sync while that runs. On `failed` no account was left behind.",
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Chip"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "folders_synced": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Folders Synced"
+        },
+        "folders_total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Folders Total"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "connection_test",
+          "default": "connection_test",
+          "title": "Kind",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/ConnectionTestRow"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "passed",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "state",
+        "title",
+        "rows"
+      ],
+      "title": "ConnectionTestItem",
+      "type": "object"
+    },
+    "ConnectionTestRow": {
+      "description": "One half of a sign-in test. `incoming` and `outgoing` are a mail\naccount's two servers, `server` a calendar and contacts server,\n`folders` what was found after signing in. `unchecked` is a half the\ntest could not try; `text` says when it will be (\"Checked when you\nsend your first mail\"). `text` is always what to show; `reason`\nclassifies a failure.",
+      "properties": {
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host"
+        },
+        "id": {
+          "enum": [
+            "incoming",
+            "outgoing",
+            "server",
+            "folders"
+          ],
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "auth",
+                "app_password_required",
+                "imap_disabled",
+                "host_not_found",
+                "refused",
+                "tls",
+                "timeout",
+                "unsupported",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "ok",
+            "failed",
+            "unchecked"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "status",
+        "text"
+      ],
+      "title": "ConnectionTestRow",
+      "type": "object"
+    },
+    "DiffRow": {
+      "description": "One row of a line diff. A `gap` row stands for `skipped` unchanged\nlines and has no segments.",
+      "properties": {
+        "op": {
+          "enum": [
+            "context",
+            "added",
+            "removed",
+            "gap"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/DiffSegment"
+          },
+          "title": "Segments",
+          "type": "array"
+        },
+        "skipped": {
+          "default": 0,
+          "title": "Skipped",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "op",
+        "segments"
+      ],
+      "title": "DiffRow",
+      "type": "object"
+    },
+    "DiffSegment": {
+      "description": "Part of a diff line; `changed` marks the characters that differ from\nthe line it replaces or is replaced by.",
+      "properties": {
+        "changed": {
+          "title": "Changed",
+          "type": "boolean"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "changed"
+      ],
+      "title": "DiffSegment",
+      "type": "object"
+    },
+    "FieldChange": {
+      "description": "One field an edit changes: \"Time: Thu 14:00, becomes Fri 10:00\".\n`before` is null for a field being set for the first time, `after`\nnull for one being cleared.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "FieldChange",
+      "type": "object"
+    },
+    "ItemAction": {
+      "description": "A button of an item that waits for the person. Pressing it is `POST\n.../items/{item_id}/answer` with `decision` set to `id`.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "style": {
+          "default": "secondary",
+          "enum": [
+            "primary",
+            "secondary",
+            "destructive"
+          ],
+          "title": "Style",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "ItemAction",
+      "type": "object"
+    },
+    "ItemAnswer": {
+      "description": "Who answered a waiting item, and how. `device` is the sign-in's\nlabel (\"iPhone\"), or null when it has none.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "decision": {
+          "title": "Decision",
+          "type": "string"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        }
+      },
+      "required": [
+        "decision",
+        "at"
+      ],
+      "title": "ItemAnswer",
+      "type": "object"
+    },
+    "ItemWarning": {
+      "description": "Something the person should see before they say yes, worked out by\nthe server from what the change would do. `text` is what to show.\n`danger` is drawn so it cannot be missed.\n\nOn a rule proposal `stage_id` names the rule it is about, and the codes\nare: `permanent_delete` (the rule deletes matching mail for good),\n`webhook` (it calls a webhook, named in `text`), `notify` (it raises a\nnotification), `pipeline_effect` (it carries one of the pipeline's own\nbookkeeping effects), `too_broad` (it would have caught a large share\nof the newest mails; `text` has the numbers), `shadowed` (an earlier\nrule stops the mail before this one is reached) and `misses_origin`\n(it does not catch the mail the chat was opened on). On a send\npreview: `unknown_recipient`. On a confirmation: `guests_notified`.",
+      "properties": {
+        "code": {
+          "default": "other",
+          "enum": [
+            "permanent_delete",
+            "webhook",
+            "notify",
+            "pipeline_effect",
+            "too_broad",
+            "shadowed",
+            "misses_origin",
+            "unknown_recipient",
+            "guests_notified",
+            "other"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "level": {
+          "default": "caution",
+          "enum": [
+            "caution",
+            "danger"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "stage_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stage Id"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "ItemWarning",
+      "type": "object"
+    },
+    "NoticeItem": {
+      "description": "A line from the app itself: the run was stopped, the month's\nallowance is used up, the assistant cannot answer right now. `actions`\nis set where the notice asks something (`step_limit`: `continue`,\n`stop`) and emptied once answered.",
+      "properties": {
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemAction"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "code": {
+          "default": "other",
+          "enum": [
+            "stopped",
+            "step_limit",
+            "allowance_low",
+            "allowance_exhausted",
+            "unavailable",
+            "failed",
+            "expired",
+            "secret_in_message",
+            "provider_notice",
+            "other"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "notice",
+          "default": "notice",
+          "title": "Kind",
+          "type": "string"
+        },
+        "level": {
+          "default": "info",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "text"
+      ],
+      "title": "NoticeItem",
+      "type": "object"
+    },
+    "ReceiptItem": {
+      "description": "Changes the assistant made, one row each, written from the calls\nthemselves. Never folded and never merged into a count.",
+      "properties": {
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "receipt",
+          "default": "receipt",
+          "title": "Kind",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/ReceiptRow"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "rows"
+      ],
+      "title": "ReceiptItem",
+      "type": "object"
+    },
+    "ReceiptRow": {
+      "description": "One change that was made, or could not be. `sentence` says what\nhappened (\"Moved Invoice 4411 to Receipts\"); for `failed` it says what\ndid not, and `error` why. `can_undo` is whether `POST\n.../items/{item_id}/undo` would take this row back right now.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "can_undo": {
+          "default": false,
+          "title": "Can Undo",
+          "type": "boolean"
+        },
+        "chips": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chip"
+          },
+          "title": "Chips",
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "icon": {
+          "default": "other",
+          "enum": [
+            "move",
+            "flag",
+            "tag",
+            "read",
+            "draft",
+            "send",
+            "folder",
+            "event",
+            "contact",
+            "order",
+            "rule",
+            "note",
+            "account",
+            "setting",
+            "spam",
+            "delete",
+            "other"
+          ],
+          "title": "Icon",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "sentence": {
+          "title": "Sentence",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "undone"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sentence",
+        "status",
+        "at"
+      ],
+      "title": "ReceiptRow",
+      "type": "object"
+    },
+    "RuleProposalItem": {
+      "description": "A change to the person's rules, which exists only after `accept`.\nIt may carry any effect a rule written by hand may; `warnings` says\nwhat it would do that a person must not overlook, and a client shows\nevery one of them above the buttons. `replaced` is a proposal a later\none took the place of; `stale` one whose rules were changed elsewhere\nbefore it was answered. Actions: `accept` and `decline`.",
+      "properties": {
+        "accounts": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chip"
+          },
+          "title": "Accounts",
+          "type": "array"
+        },
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemAction"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "rule_proposal",
+          "default": "rule_proposal",
+          "title": "Kind",
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/RuleProposalRule"
+          },
+          "title": "Rules",
+          "type": "array"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "accepted",
+            "declined",
+            "replaced",
+            "stale",
+            "expired"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "test": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleProposalTest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemWarning"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "state",
+        "title",
+        "rules"
+      ],
+      "title": "RuleProposalItem",
+      "type": "object"
+    },
+    "RuleProposalRule": {
+      "description": "One rule the proposal adds, changes, moves or removes.\n`sentence_before` and `sentence_after` are the rule in words, null for\nthe side that does not exist; `text_before`, `text_after` and `diff`\nare the same as JSON, for a details view.",
+      "properties": {
+        "change": {
+          "enum": [
+            "added",
+            "changed",
+            "moved",
+            "removed"
+          ],
+          "title": "Change",
+          "type": "string"
+        },
+        "diff": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DiffRow"
+          },
+          "title": "Diff",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "sentence_after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sentence After"
+        },
+        "sentence_before": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sentence Before"
+        },
+        "stage_id": {
+          "title": "Stage Id",
+          "type": "string"
+        },
+        "text_after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text After"
+        },
+        "text_before": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Before"
+        }
+      },
+      "required": [
+        "change",
+        "stage_id",
+        "name"
+      ],
+      "title": "RuleProposalRule",
+      "type": "object"
+    },
+    "RuleProposalTest": {
+      "description": "What the touched rules catch among the person's newest mails,\nbefore and after. `examples` are mails newly caught. `catches_origin`\nsays whether the mail the chat was opened on is caught; null for a\nchat opened on none.",
+      "properties": {
+        "catches_origin": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Catches Origin"
+        },
+        "examples": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chip"
+          },
+          "title": "Examples",
+          "type": "array"
+        },
+        "matched_after": {
+          "title": "Matched After",
+          "type": "integer"
+        },
+        "matched_before": {
+          "title": "Matched Before",
+          "type": "integer"
+        },
+        "sample_size": {
+          "title": "Sample Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sample_size",
+        "matched_before",
+        "matched_after"
+      ],
+      "title": "RuleProposalTest",
+      "type": "object"
+    },
+    "SecretRequestItem": {
+      "description": "The assistant needs a value only the person has. The client shows\n`prompt`, a masked field labelled `field_label` and Save, which is `PUT\n.../secrets/{secret_name}`; the item then turns `filled` by itself and\nthe assistant carries on. Action: `cancel`.",
+      "properties": {
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemAction"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "field_label": {
+          "title": "Field Label",
+          "type": "string"
+        },
+        "help_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Help Label"
+        },
+        "help_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Help Url"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "secret_request",
+          "default": "secret_request",
+          "title": "Kind",
+          "type": "string"
+        },
+        "prompt": {
+          "title": "Prompt",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "secret_name": {
+          "title": "Secret Name",
+          "type": "string"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "filled",
+            "cancelled"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "state",
+        "prompt",
+        "secret_name",
+        "field_label"
+      ],
+      "title": "SecretRequestItem",
+      "type": "object"
+    },
+    "SendIdentity": {
+      "description": "An address mail can be sent from.",
+      "properties": {
+        "account_id": {
+          "format": "uuid",
+          "title": "Account Id",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "identity_id": {
+          "format": "uuid",
+          "title": "Identity Id",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "required": [
+        "identity_id",
+        "account_id",
+        "address"
+      ],
+      "title": "SendIdentity",
+      "type": "object"
+    },
+    "SendPreviewItem": {
+      "description": "A mail the assistant wants to send, shown whole before anything\nleaves. It exists as a draft (`draft_message_id`, in `account_id`).\n\nActions: `send`, `edit` (the client opens the draft in its composer;\nthe item becomes `editing` and the assistant sends nothing), `keep`\n(stays a draft) and `decline` (the draft is removed). `send` may carry\n`from_identity_id`, one of `from_options`. After `send`, `outbox_id`\nnames the queued mail and `undo_send_until` is how long the ordinary\nundo-send (`DELETE /api/outbox/{outbox_id}`) still works.",
+      "properties": {
+        "account_id": {
+          "format": "uuid",
+          "title": "Account Id",
+          "type": "string"
+        },
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemAction"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "attachments": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AttachmentInfo"
+          },
+          "title": "Attachments",
+          "type": "array"
+        },
+        "bcc": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SendRecipient"
+          },
+          "title": "Bcc",
+          "type": "array"
+        },
+        "body_text": {
+          "title": "Body Text",
+          "type": "string"
+        },
+        "cc": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SendRecipient"
+          },
+          "title": "Cc",
+          "type": "array"
+        },
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "draft_message_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Draft Message Id"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "from_identity": {
+          "$ref": "#/$defs/SendIdentity"
+        },
+        "from_options": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SendIdentity"
+          },
+          "title": "From Options",
+          "type": "array"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "in_reply_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Chip"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "send_preview",
+          "default": "send_preview",
+          "title": "Kind",
+          "type": "string"
+        },
+        "outbox_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outbox Id"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "sent",
+            "kept_as_draft",
+            "editing",
+            "declined",
+            "expired"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "to": {
+          "items": {
+            "$ref": "#/$defs/SendRecipient"
+          },
+          "title": "To",
+          "type": "array"
+        },
+        "undo_send_until": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Undo Send Until"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemWarning"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "state",
+        "account_id",
+        "from_identity",
+        "to",
+        "subject",
+        "body_text"
+      ],
+      "title": "SendPreviewItem",
+      "type": "object"
+    },
+    "SendRecipient": {
+      "description": "`known` is false for an address that is in none of the person's\naddress books and that they have never written to.",
+      "properties": {
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "known": {
+          "default": true,
+          "title": "Known",
+          "type": "boolean"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "title": "SendRecipient",
+      "type": "object"
+    },
+    "SummaryDividerItem": {
+      "description": "Everything above was summarised for the assistant; the person's own\nview stays complete. `text` is the divider's line, `note` the hint\nunder it, `summary` what the assistant now remembers of the earlier\npart, shown on request.",
+      "properties": {
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "summary_divider",
+          "default": "summary_divider",
+          "title": "Kind",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "text",
+        "summary"
+      ],
+      "title": "SummaryDividerItem",
+      "type": "object"
+    },
+    "UserMessageItem": {
+      "description": "What the person wrote. `chips` is what the chat was opened on (the\nmail of \"Ask about this mail\"), on its first message only.",
+      "properties": {
+        "attachments": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AttachmentInfo"
+          },
+          "title": "Attachments",
+          "type": "array"
+        },
+        "chat_id": {
+          "format": "uuid",
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "chips": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chip"
+          },
+          "title": "Chips",
+          "type": "array"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "fallback_text": {
+          "title": "Fallback Text",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "user_message",
+          "default": "user_message",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "seq",
+        "version",
+        "created_at",
+        "updated_at",
+        "fallback_text",
+        "text"
+      ],
+      "title": "UserMessageItem",
+      "type": "object"
+    }
+  },
+  "events": {
+    "assistant.chat": {
+      "$ref": "#/$defs/AssistantChatEvent"
+    },
+    "assistant.chat_deleted": {
+      "$ref": "#/$defs/AssistantChatDeletedEvent"
+    },
+    "assistant.item": {
+      "$ref": "#/$defs/AssistantItemEvent"
+    },
+    "assistant.notes": {
+      "$ref": "#/$defs/AssistantNotesEvent"
+    },
+    "assistant.secrets": {
+      "$ref": "#/$defs/AssistantSecretsEvent"
+    }
+  }
+}

@@ -35,6 +35,8 @@ USER_KEYS = {
     "mail": {"mark_read_on_file_to_archive_or_junk", "bell_badge_counts_new_mail",
              "notify_wait_seconds", "account_order", "show_folder_totals"},
     "orders": {"language", "filter", "auto_close_days", "auto_close_grace_days"},
+    "assistant": {"ask_before_changes", "show_technical_details",
+                  "provider_notice_acknowledged"},
 }
 
 
@@ -255,7 +257,7 @@ class TestSettingsRoutesForANonAdmin:
         app, _, _ = world
         client = _client_as(app, user_scope(uuid.uuid4()))
 
-        for category in ("ai", "assistant", "retry", "pipeline", "semantic"):
+        for category in ("ai", "retry", "pipeline", "semantic"):
             assert client.get(f"/settings/{category}").status_code == 403
 
     def test_a_mixed_category_shows_only_the_users_keys(

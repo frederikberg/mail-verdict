@@ -89,10 +89,25 @@ def validate_ai_settings(effective: dict[str, Any]) -> None:
     validate_task_model("ai.", effective)
 
 
+# The lowest value each of the assistant's numeric keys accepts.
+_ASSISTANT_MINIMUMS: dict[str, int] = {
+    "max_steps_per_run": 1,
+    "compact_at_tokens": 10000,
+    "bulk_confirm_threshold": 0,
+    "confirmation_expiry_hours": 1,
+    "secret_lifetime_hours": 1,
+    "default_monthly_allowance_tokens": 0,
+}
+
+
 def validate_assistant_settings(effective: dict[str, Any]) -> None:
     """Validate a merged assistant settings dict as it would read after a write."""
     validate_task_model("assistant.", effective)
     validate_token_budget("assistant.max_tokens", effective.get("max_tokens"))
+    for key, lowest in _ASSISTANT_MINIMUMS.items():
+        value = effective.get(key)
+        if value is not None and int(value) < lowest:
+            raise ValueError(f"assistant.{key} must be at least {lowest}")
 
 
 def validate_token_budget(name: str, value: Any) -> None:

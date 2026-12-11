@@ -89,7 +89,7 @@ def check_a_user_sees_and_sets_only_their_own_keys(client: TestClient, world: Wo
     assert {c: set(keys) for c, keys in overview.items()} == {
         c.value: set(user_keys(c.value)) for c in SettingCategory if user_keys(c.value)
     }
-    for category in ("ai", "assistant", "retry", "pipeline", "semantic"):
+    for category in ("ai", "retry", "pipeline", "semantic"):
         assert client.get(f"/api/settings/{category}", headers=a).status_code == 403
     assert set(client.get("/api/settings/orders", headers=a).json()) == set(user_keys("orders"))
 

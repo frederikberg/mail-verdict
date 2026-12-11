@@ -297,8 +297,10 @@ reading the tail is how a red run gets mistaken for a green one.
 
 ## The API contract snapshot
 
-`docs/api-contract/` holds the `/api` OpenAPI document and the list of SSE event names, generated
-from the code. Any change to a schema, a route or an event name changes it:
+`docs/api-contract/` holds the `/api` OpenAPI document, the list of SSE event names and the JSON
+Schema of the event payloads that are declared models (`EVENT_PAYLOADS` in
+`api/assistant_schemas.py`), generated from the code. Any change to a schema, a route, an event
+name or such a payload changes it:
 
 ```bash
 python scripts/export_api_contract.py           # regenerate, then commit the result
