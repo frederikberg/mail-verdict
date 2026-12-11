@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -886,6 +887,70 @@ async def _exhaust(harness: Harness) -> None:
             purpose="assistant.chat", provider="fake", model="fake", input_tokens=1000,
             cache_read_tokens=0, cache_write_tokens=0, output_tokens=10, user_id=harness.user_id,
         ))
+
+
+async def _note_held_by_a_waiting_run(harness: Harness) -> uuid.UUID:
+    """A chat whose run waits for a card, and an app note sent meanwhile.
+    Returns the chat's id."""
+    harness.model.script += [_call(kind=ALWAYS_ASK[0]), fake_text("Done."),
+                             fake_text("Carrying on.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    assert (await harness.run_row(chat_id)).status == "waiting"
+    assert await runs.continue_chat(harness.db, chat_id, "The person saved the secret “pw”.")
+    return chat_id
+
+
+async def _approve_and_drain(harness: Harness, chat_id: uuid.UUID) -> None:
+    card = next(i for i in await harness.items(chat_id) if i.get("state") == "open")
+    await harness.answer(chat_id, uuid.UUID(card["id"]), _APPROVE[card["kind"]])
+    await harness.runner.drain()
+
+
+@pytest.mark.asyncio
+async def test_an_app_note_sent_while_a_run_is_active_reaches_the_model_once_it_ends(
+    harness: Harness,
+) -> None:
+    chat_id = await _note_held_by_a_waiting_run(harness)
+    assert len(harness.model.requests) == 1
+
+    await _approve_and_drain(harness, chat_id)
+
+    assert len(harness.model.requests) == 3
+    told = [b.get("text", "") for b in harness.model.requests[-1]["messages"][-1]["content"]]
+    assert any("saved the secret “pw”" in text for text in told), told
+    assert (await harness.run_row(chat_id)).status == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_held_app_note_goes_with_a_message_written_instead_of_answering(
+    harness: Harness,
+) -> None:
+    chat_id = await _note_held_by_a_waiting_run(harness)
+
+    await harness.say(chat_id, "never mind that")
+    await harness.runner.drain()
+
+    told = json.dumps(harness.model.requests[-1]["messages"][-1])
+    assert "saved the secret" in told and "never mind that" in told
+
+
+@pytest.mark.asyncio
+async def test_a_held_app_note_starts_no_run_once_the_allowance_is_used_up(
+    harness: Harness,
+) -> None:
+    chat_id = await _note_held_by_a_waiting_run(harness)
+    await _exhaust(harness)
+
+    await _approve_and_drain(harness, chat_id)
+
+    assert len(harness.model.requests) == 2
+    async with harness.db.session() as session:
+        statuses = (await session.scalars(
+            select(AssistantRun.status).where(AssistantRun.chat_id == chat_id)
+        )).all()
+    assert statuses == ["done"]
 
 
 @pytest.mark.asyncio
