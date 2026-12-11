@@ -5,10 +5,16 @@ A secret request is a card with a key field: Save stores the value through
 `PUT .../secrets/{name}` like any other secret. Once a value arrives under
 the name an open request waits for, the request turns `filled` and the
 assistant carries on by itself, so the person never has to say "done".
+
+A person who types the value into the message field instead, while a
+request is open, has it caught before it becomes a message (looks_like_secret):
+api/assistant.py keeps it as the secret asked for and the model never reads
+it.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import TYPE_CHECKING
 
@@ -22,6 +28,43 @@ if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
 
 _KIND = "secret_request"
+# A Google app password as Google shows it: four groups of four letters.
+_APP_PASSWORD = re.compile(r"^[a-z]{4}( ?[a-z]{4}){3}$")
+# A server name, which a person may well type while a key field is open.
+_HOST_NAME = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$", re.IGNORECASE)
+
+
+def looks_like_secret(text: str) -> bool:
+    """
+    Whether a message sent while a key field is open is the value it asks
+    for rather than words: one word of 8 to 128 characters mixing letters
+    with digits or symbols, not an address or a server name, or a Google
+    app password. A sentence, a single plain word ("Nextcloud") or a port
+    is left a message.
+    """
+    word = text.strip()
+    if _APP_PASSWORD.match(word):
+        return True
+    if not 8 <= len(word) <= 128 or any(ch.isspace() for ch in word):
+        return False
+    if "@" in word or "://" in word or _HOST_NAME.match(word):
+        return False
+    return any(ch.isalpha() for ch in word) and any(not ch.isalpha() for ch in word)
+
+
+async def open_request_name(db: DatabaseConnection, chat_id: uuid.UUID) -> str | None:
+    """The secret name the chat's newest open request waits for, if any."""
+    async with db.session() as session:
+        found: str | None = await session.scalar(
+            select(AssistantItem.payload["secret_name"].astext)
+            .where(
+                AssistantItem.chat_id == chat_id, AssistantItem.kind == _KIND,
+                AssistantItem.payload["state"].astext == "open",
+            )
+            .order_by(AssistantItem.seq.desc())
+            .limit(1)
+        )
+    return found
 
 
 async def ask(

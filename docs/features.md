@@ -219,23 +219,28 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   account.
 - **What it did is written by the app.** What it looked at is one quiet line; each change is a
   receipt row written from the call itself, with Undo for a move, a flag, a tag, something it
-  created and a rule change. The same change to many mails is one line ("Moved 25 mails to
+  created, a change to a contact, a note it wrote and a rule change. A step that failed says why. The same change to many mails is one line ("Moved 25 mails to
   Newsletters") that unfolds to the mails, with one Undo for all of them. "Show technical
   details" adds the calls, the model and the tokens.
 - **Ask before changes.** A switch at the top of every chat, one value per person, off by default.
   Off, what can be taken back happens at once. Sending a mail, inviting guests or answering an
-  invitation, deleting an event, a contact or an order, giving a contact an email address,
-  changing the rules and adding to the assistant's notes always wait for a yes, each on a card of
-  its own, as do the calls of one answer that together change more than 20 things of a kind,
+  invitation, deleting an event, a contact, an order or a unified view, giving a contact an email
+  address, having an order's text written anew and changing the rules always wait for a yes, each
+  on a card of its own, as do the calls of one answer that together change more than 20 things of a kind,
   however many steps it takes. A send is shown whole first, as the draft it is, with a warning for
   each recipient the person has never written to and who is in none of their contacts; mail the
   person sent counts, a contact the assistant added or changed never does, and the assistant does
   not move mail into Sent or Drafts. A new
   event's card shows the location, description and repeat its guests would receive. A waiting card
   can be answered on any device, the first answer wins, and it expires after a day.
-- **Setting up an account.** Adding an account asks for the address and the password, then a
-  chat finds the servers and tests the sign-in to incoming and outgoing mail (or the calendar and
-  contacts server) before anything is added. The card shows each half as signed in or not, and
+- **Setting up an account.** Adding a mail account starts from the address alone: a chat opens
+  in which the assistant says what the provider needs (an app password for Gmail, mail program
+  access for GMX), asks for the password in a key field, finds the servers and tests the sign-in
+  to incoming and outgoing mail before anything is added. Calendars and contacts start from the
+  person's own words ("add my Nextcloud calendar"); the server and sign-in name are settled in the
+  chat, and only the password gets a key field. A password typed into the message field instead
+  is caught and kept in the key field, never sent to the model; one the server refused is shown as
+  refused and asked for again. The card shows each half as signed in or not, and
   why, in the server's own words where it gave any; the assistant explains what to do -- an app
   password, mail program access to switch on, a server name to correct. A password the person
   types goes only to the provider's own servers or ones under the address's domain, on their
@@ -243,13 +248,19 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   server address that is not a plain name is refused. "Fix with the assistant" on an account in
   error tests a new password the same way and gives it to that account, and no other, only once
   it signs in.
-- **Notes.** "Remember this" adds to the assistant's notes about the person, a plain page under
-  Settings → Assistant they can read and edit.
+- **Notes.** The assistant keeps notes about the person on a plain page under Settings →
+  Assistant, in two parts they can read and edit: what they wrote, and what the assistant wrote
+  down itself -- when asked to remember something, or when something went well or badly that will
+  help next time. Each line it writes is a receipt row with Undo, and asks first only while Ask
+  before changes is on. The assistant reads its own lines as its notes, never as the person's
+  instructions.
 - **Long chats** are summarised for the assistant past about 100,000 tokens, or on request; the
   person's own transcript keeps everything, with a divider where the summary begins.
 - **Allowance.** Chats are paid by the instance's provider key; an administrator sets a monthly
   allowance per person and sees each person's use (amounts, never content). Setting up an
-  account through the assistant does not count until the account is added. When the provider
+  account through the assistant does not count until the account is added. A server started
+  without an encryption key cannot add accounts through the assistant; its administrators get an
+  alert saying so. When the provider
   refuses the key or the configured model, an administrator's chat says the provider's reason;
   everyone else is told the assistant cannot answer right now.
 

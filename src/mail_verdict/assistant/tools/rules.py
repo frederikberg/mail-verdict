@@ -109,8 +109,8 @@ Effects (`effects`), a list of one-key objects:
 
 
 async def _origin(ctx: ToolContext) -> tuple[MessageView | None, Any]:
-    """The mail an "Add rule" chat was opened on, when it is still the
-    person's own."""
+    """The mail the chat was opened on -- "Add rule", or a chat about the
+    mail with any other wish -- when it is still the person's own."""
     async with ctx.db.session() as session:
         starter = (
             await session.execute(
@@ -120,7 +120,7 @@ async def _origin(ctx: ToolContext) -> tuple[MessageView | None, Any]:
                 )
             )
         ).scalar_one_or_none()
-        raw = (starter or {}).get("message_id") if (starter or {}).get("kind") == "rule" else None
+        raw = (starter or {}).get("message_id")
         view = await load_message_view(session, uuid.UUID(raw)) if raw else None
     if view is None or not ctx.scope.owns_account(view.account_id):
         return None, None

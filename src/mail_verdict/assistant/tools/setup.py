@@ -86,10 +86,15 @@ async def _chat_starter(ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     return (row.starter_kind, row.starter or {}) if row else ("", {})
 
 
-def _foreign_server_plan(sentence: str, servers: str) -> Plan:
+def _foreign_server_plan(sentence: str, servers: str, *, typed: bool = True) -> Plan:
     """A test that sends a typed password to servers the model named and
-    that are not known for the person's address: it waits for a yes that
+    that are not known for what the person typed (`typed` false: they typed
+    no address, and named the server in the chat): it waits for a yes that
     shows them."""
+    why = (
+        "That is not the known server for your address, or not its usual encrypted "
+        "connection. " if typed else ""
+    )
     return Plan(
         kind="account.foreign_server",
         changes=[PlannedChange(sentence=sentence)],
@@ -97,8 +102,7 @@ def _foreign_server_plan(sentence: str, servers: str) -> Plan:
             code="other", level="danger",
             text=(
                 f"Your password goes to {servers} as soon as you say yes, even if the sign-in "
-                "then fails. That is not the known server for your address, or not its usual "
-                "encrypted connection. Say yes only if your provider told you to use it."
+                f"then fails. {why}Say yes only if your provider told you to use it."
             ),
         )],
     )
@@ -124,6 +128,26 @@ def _missing_result(missing: list[str]) -> ToolResult:
 async def _mark_used(ctx: ToolContext, names: list[str], used_for: str) -> None:
     for name in dict.fromkeys(names):
         await secrets.mark_used(ctx.db, chat_id=ctx.chat_id, name=name, used_for=used_for)
+
+
+async def _drop_refused(
+    ctx: ToolContext, halves: list[tuple[str, HalfResult | None]],
+) -> str:
+    """Drop every secret a server refused at sign-in and that signed in
+    nowhere else in the same test, so the chat shows it as refused and a
+    new value is asked for under its name. Returns what to tell the model."""
+    refused = {name for name, half in halves if half is not None and half.result == "auth_failed"}
+    worked = {name for name, half in halves if half is not None and half.signed_in}
+    dropped = sorted(refused - worked)
+    for name in dropped:
+        await secrets.mark_refused(ctx.db, chat_id=ctx.chat_id, name=name)
+    if not dropped:
+        return ""
+    names = ", ".join(f"“{name}”" for name in dropped)
+    return (
+        f"\nThe refused value of {names} is dropped; ask for a new one under the same name with "
+        "request_secret."
+    )
 
 
 def _failure_words(failure: card.Failure) -> str:
@@ -381,7 +405,11 @@ async def _test_mail_account(
         lines = [_half_words("Incoming mail", args.imap_host, result.imap)]
         if args.smtp_host:
             lines.append(_half_words("Outgoing mail", args.smtp_host, result.smtp))
-        return ToolResult(content="The test failed, nothing was added.\n" + "\n".join(lines))
+        dropped = await _drop_refused(ctx, [(imap.secret, result.imap)] + (
+            [(smtp.secret, result.smtp)] if smtp else []))
+        return ToolResult(
+            content="The test failed, nothing was added.\n" + "\n".join(lines) + dropped,
+        )
 
     try:
         account_id = await apply.add_mail_account(
@@ -461,7 +489,7 @@ async def _plan_dav(ctx: ToolContext, args: DavAccountArgs) -> Plan:
     return _foreign_server_plan(
         f"Test the password for {args.username} at {server}, and add the calendars and "
         "contacts if it signs in",
-        server,
+        server, typed=bool(starter.get("url") or typed_user),
     )
 
 
@@ -523,9 +551,10 @@ async def _test_dav_account(
         await writer.update_item(ctx.chat_id, item_id, card.dav_tested(title, host, half))
         if result is None:
             return ToolResult(content=f"{_NOT_RUN} Nothing was added.")
+        dropped = await _drop_refused(ctx, [(args.password_secret, half)])
         return ToolResult(
             content="The test failed, nothing was added. "
-            + _half_words("Calendars and contacts", host, half),
+            + _half_words("Calendars and contacts", host, half) + dropped,
         )
 
     try:
@@ -723,9 +752,13 @@ async def _replace_password(
                 lines.append(_half_words("Outgoing mail", smtp_host, result.smtp))
         else:
             lines = [_half_words("Calendars and contacts", host, result.dav)]
+        dropped = await _drop_refused(ctx, (
+            [(imap.secret, result.imap)] + ([(smtp.secret, result.smtp)] if smtp else [])
+            if imap is not None else [(args.password_secret, result.dav)]
+        ))
         return ToolResult(
             content="The new password did not sign in; the account was not changed.\n"
-            + "\n".join(lines),
+            + "\n".join(lines) + dropped,
         )
 
     try:

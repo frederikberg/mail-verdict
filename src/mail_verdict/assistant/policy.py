@@ -36,6 +36,7 @@ ActionKind = Literal[
     "mail.spam_ruling",
     "folder.create",
     "view.change",
+    "view.delete",
     "event.create",
     "event.update",
     "event.delete",
@@ -47,6 +48,7 @@ ActionKind = Literal[
     "contact.emails",
     "contact.delete",
     "order.update",
+    "order.rewrite",
     "order.delete",
     "rules.change",
     "settings.retention",
@@ -66,10 +68,11 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     "event.delete": "always",
     "contact.delete": "always",
     "order.delete": "always",
+    "view.delete": "always",
+    "order.rewrite": "always",  # the title and summary it replaces cannot be had back
     # Goes on acting by itself.
     "rules.change": "always",
     "settings.retention": "always",
-    "notes.remember": "always",  # the notes open every later chat as the person's own word
     "contact.emails": "always",  # a contact's addresses decide where later mail to them goes
     # Sends a typed password to a server the model named that is not known
     # for the address (assistant/setup/providers.py); a failed sign-in has
@@ -89,6 +92,9 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     "contact.create": "switch",
     "contact.update": "switch",
     "order.update": "switch",
+    # The assistant's own notes open every later chat, kept apart from the
+    # person's and read as its own (tools/notes.py); each line has Undo.
+    "notes.remember": "switch",
     # What a setup chat was opened for, with the secrets typed for it.
     "account.create": "never",
     "account.credentials": "never",

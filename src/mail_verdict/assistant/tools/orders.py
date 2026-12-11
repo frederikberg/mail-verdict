@@ -34,7 +34,7 @@ from mail_verdict.assistant.tools.common import (
     ToolRefusal,
     as_json,
     clip,
-    failure,
+    guarded,
     order_chip,
     parse_id,
     quoted,
@@ -43,16 +43,6 @@ from mail_verdict.assistant.tools.common import (
 )
 
 Kind = Literal["ticket", "order", "other"]
-
-
-def _guarded(fn: Any) -> Any:
-    async def run(ctx: ToolContext, args: Any, guard: Guard) -> ToolResult:
-        try:
-            return await fn(ctx, args)  # type: ignore[no-any-return]
-        except ToolRefusal as exc:
-            return failure(str(exc))
-
-    return run
 
 
 async def _order(ctx: ToolContext, order_id: str) -> OrderDetail:
@@ -175,7 +165,7 @@ async def _run_update(ctx: ToolContext, args: UpdateOrderArgs, guard: Guard) -> 
 async def _plan_rewrite(ctx: ToolContext, args: OrderIdArgs) -> Plan:
     order = await _order(ctx, args.order_id)
     return Plan(
-        kind="order.update",
+        kind="order.rewrite",
         changes=[PlannedChange(
             sentence=f"Rewrite the title and summary of {quoted(order.title)} from its mails "
             "and files",
@@ -248,13 +238,13 @@ TOOLS: list[ToolSpec] = [
     ToolSpec(
         "list_orders",
         "Find orders, tickets and bookings by words, kind or the date of the event.",
-        ListOrdersArgs, _guarded(_list_orders),
+        ListOrdersArgs, guarded(_list_orders),
         starting=lambda a: "Looking through your orders and tickets",
     ),
     ToolSpec(
         "get_order",
         "One order or ticket in full: summary, facts (numbers, dates, places, codes and PINs, "
-        "which may be given in full), its mails and files.", OrderIdArgs, _guarded(_get_order),
+        "which may be given in full), its mails and files.", OrderIdArgs, guarded(_get_order),
         starting=lambda a: "Looking at an order",
     ),
     ToolSpec(

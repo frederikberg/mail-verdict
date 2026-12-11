@@ -16,6 +16,8 @@ from mail_verdict.assistant.tools.base import ToolSpec
 _MODULES = (mail, calendar, contacts, orders, notes)
 _PROMPTS = Path(__file__).parents[2] / "src" / "mail_verdict" / "assistant" / "prompts"
 _OWN_PROMPTS = ("mail.md", "calendar.md", "contacts.md", "tickets.md")
+# The system prompt names the notes tools: keeping notes is its instruction.
+_NAMING_PROMPTS = (*_OWN_PROMPTS, "system.md")
 
 
 def _tools() -> dict[str, ToolSpec]:
@@ -53,15 +55,14 @@ def test_every_tool_the_prompts_name_exists_and_every_tool_is_named_somewhere() 
         "tag_", "send_", "draft_", "rule_", "rewrite_", "respond_", "find_", "change_",
     )
     mentioned: set[str] = set()
-    for name in _OWN_PROMPTS:
+    for name in _NAMING_PROMPTS:
         for token in re.findall(r"`([a-z_]+)`", (_PROMPTS / name).read_text()):
             if token in tools:
                 mentioned.add(token)
             else:
                 if not token.endswith(("_id", "_ids")):
                     assert not token.startswith(verbs), f"{name} names a missing tool: {token}"
-    # Rules and setup have their own prompts; remember and read_notes are the system prompt's.
-    assert set(tools) - mentioned <= {"remember", "read_notes"}
+    assert set(tools) <= mentioned, set(tools) - mentioned
 
 
 def test_every_kind_a_domain_tool_plans_is_a_known_kind() -> None:

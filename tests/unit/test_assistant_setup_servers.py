@@ -72,3 +72,26 @@ def test_an_account_name_is_one_printable_line(name: str) -> None:
         )
     with pytest.raises(ValidationError, match="one line"):
         tools.DavAccountArgs(url="https://cloud.example.org/", username="me", display_name=name)
+
+
+@pytest.mark.parametrize(
+    ("typed", "is_secret"),
+    [
+        ("Tr0ub4dor&3", True),
+        ("abcd efgh ijkl mnop", True),
+        ("abcdefghijklmnop", True),
+        ("my password is hunter22", False),
+        ("Nextcloud", False),
+        ("imap.example.org", False),
+        ("anna@example.org", False),
+        ("https://cloud.example.org/", False),
+        ("993", False),
+        ("2026-12-15", False),
+    ],
+)
+def test_a_message_counts_as_a_typed_password_only_when_it_looks_like_one(
+    typed: str, is_secret: bool,
+) -> None:
+    from mail_verdict.assistant.setup.requests import looks_like_secret
+
+    assert looks_like_secret(typed) is is_secret

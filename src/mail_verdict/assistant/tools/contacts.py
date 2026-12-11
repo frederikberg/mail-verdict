@@ -51,7 +51,7 @@ from mail_verdict.assistant.tools.common import (
     ToolRefusal,
     as_json,
     contact_chip,
-    failure,
+    guarded,
     parse_id,
     refused_change,
     refusing,
@@ -83,16 +83,6 @@ def _detail(contact: ContactResponse) -> dict[str, Any]:
 async def _contact(ctx: ToolContext, contact_id: str) -> ContactResponse:
     with refusing():
         return await get_contact(parse_id(contact_id, "contact_id"), ctx.scope)
-
-
-def _guarded(fn: Any) -> Any:
-    async def run(ctx: ToolContext, args: Any, guard: Guard) -> ToolResult:
-        try:
-            return await fn(ctx, args)  # type: ignore[no-any-return]
-        except ToolRefusal as exc:
-            return failure(str(exc))
-
-    return run
 
 
 # --- Reading ----------------------------------------------------------------
@@ -401,8 +391,36 @@ async def _run_update(ctx: ToolContext, args: UpdateContactArgs, guard: Guard) -
             f"Changed the contact {updated.summary}: "
             + ", ".join(c.label.lower() for c in changed),
             "contact", [contact_chip(updated)],
+            undo={"contact_id": str(updated.id), "fingerprint": _fingerprint(updated),
+                  "restore": _restore(contact, _update_request(args))},
         )],
     )
+
+
+def _restore(contact: ContactResponse, request: ContactUpdateRequest) -> dict[str, Any]:
+    """The fields an update replaces, as they were, in the form an update
+    takes them back with: a field that was empty is cleared with ""."""
+    before = contact.model_dump(mode="json")
+    return {
+        field: "" if before[field] is None else before[field]
+        for field in request.model_fields_set if field in _LABELS
+    }
+
+
+async def _undo_update(ctx: ToolContext, data: dict[str, Any]) -> bool:
+    """Put back the fields a change replaced, while nothing else has touched
+    the contact since."""
+    try:
+        contact = await _contact(ctx, data["contact_id"])
+        if _fingerprint(contact) != data["fingerprint"]:
+            return False
+        with refusing():
+            await update_contact(
+                contact.id, ContactUpdateRequest.model_validate(data["restore"]), ctx.scope,
+            )
+    except ToolRefusal:
+        return False
+    return True
 
 
 async def _plan_delete(ctx: ToolContext, args: ContactIdArgs) -> Plan:
@@ -437,34 +455,34 @@ async def _run_delete(ctx: ToolContext, args: ContactIdArgs, guard: Guard) -> To
 TOOLS: list[ToolSpec] = [
     ToolSpec(
         "list_address_books", "The person's address books with their ids.", NoArgs,
-        _guarded(_list_addressbooks), starting=lambda a: "Looking at your address books",
+        guarded(_list_addressbooks), starting=lambda a: "Looking at your address books",
     ),
     ToolSpec(
         "search_contacts",
         "Find people by name or address, one row per address; also people the person has "
         "exchanged mail with who are in no address book (source recent).",
-        SearchContactsArgs, _guarded(_search_contacts),
+        SearchContactsArgs, guarded(_search_contacts),
         starting=lambda a: f"Looking for {a.query} in your contacts",
     ),
     ToolSpec(
         "list_contacts",
         "Contacts in full, optionally of one address book or group; also finds contacts "
-        "without an email address.", ListContactsArgs, _guarded(_list_contacts),
+        "without an email address.", ListContactsArgs, guarded(_list_contacts),
         starting=lambda a: "Looking through your contacts",
     ),
     ToolSpec(
         "get_contact",
         "One contact in full. Each address comes with a Maps link; answer where someone "
-        "lives with it.", ContactIdArgs, _guarded(_get_contact),
+        "lives with it.", ContactIdArgs, guarded(_get_contact),
         starting=lambda a: "Looking at a contact",
     ),
     ToolSpec(
         "list_contact_groups", "The groups the contacts are in, with ids and sizes.", GroupsArgs,
-        _guarded(_list_groups), starting=lambda a: "Looking at your contact groups",
+        guarded(_list_groups), starting=lambda a: "Looking at your contact groups",
     ),
     ToolSpec(
         "find_contact_by_address", "The contact that carries an email address, if any.",
-        ByAddressArgs, _guarded(_find_by_address),
+        ByAddressArgs, guarded(_find_by_address),
         starting=lambda a: f"Looking for {a.email} in your contacts",
     ),
     ToolSpec(
@@ -477,7 +495,7 @@ TOOLS: list[ToolSpec] = [
         "update_contact",
         "Change a contact. Each list given (emails, phones, addresses, websites, groups) "
         "replaces the whole list: to add one entry, read the contact and send the full list.",
-        UpdateContactArgs, _run_update, plan=_plan_update,
+        UpdateContactArgs, _run_update, plan=_plan_update, undo=_undo_update,
     ),
     ToolSpec(
         "delete_contact", "Delete a contact for good.", ContactIdArgs, _run_delete,

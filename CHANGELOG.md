@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The assistant keeps notes of its own, beside the person's: when asked to remember something, or
+  when something went well or badly that will help next time. They are a second part of the notes
+  page (`assistant_body` on `GET`/`PUT /api/assistant/notes`), each line a receipt row with Undo,
+  written at once with "Ask before changes" off and after a yes with it on. The model reads them
+  quoted under their own heading, never as the person's instructions.
+- A setup chat opened without a message starts at once: "Add account" is one request with the
+  address alone (`setup_mail`), or the person's own words for calendars and contacts
+  (`setup_dav` without `url`). The assistant says what the provider needs and asks for the
+  password in a key field; server names and sign-in names are settled in the chat.
+- A password typed into the message field while a key field is open is kept as that secret, never
+  sent to the model, with a `secret_in_message` notice. A password a server refused at sign-in is
+  dropped and shown as `refused`.
+- Receipt rows carry the `call_id` of the call that made them, and a failed activity step says
+  why in `error`.
+- An admin alert `encryption_key_missing` when the server starts without an encryption key.
+- Undo for a contact the assistant changed.
+
+### Changed
+
+- Deleting a unified view and having an order's title and summary written anew always wait for
+  a yes.
+- An event or contact deleted for good turns its chips in the person's chats `missing`.
+- The rule warning that a proposal misses the mail a chat was opened on also applies to chats
+  opened on a mail with another wish than a rule.
+- Calendar activity lines name a month in words, and a chat's summary speaks to the person as
+  "you".
+- A non-admin's write of their own orders settings is no longer refused over the instance's model
+  settings.
+
 ## [10.0.0] - 2026-12-11
 
 ### Added

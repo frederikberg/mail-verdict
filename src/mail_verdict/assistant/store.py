@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter
-from sqlalchemy import func, select
+from sqlalchemy import Text, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.assistant_schemas import ChatItem, ChatSummary
@@ -284,3 +284,59 @@ async def epoch_messages(
         .order_by(AssistantModelMessage.seq)
     )).all()
     return [{"role": role, "content": content} for role, content in rows]
+
+
+def _with_missing(value: Any, kind: str, ident: str) -> tuple[Any, bool]:
+    """`value` with every chip of `kind` naming `ident` marked missing, and
+    whether any was."""
+    if isinstance(value, list):
+        out = [_with_missing(v, kind, ident) for v in value]
+        return [v for v, _ in out], any(hit for _, hit in out)
+    if not isinstance(value, dict):
+        return value, False
+    if value.get("kind") == kind and value.get("id") == ident and "label" in value:
+        return {**value, "missing": True}, not value.get("missing")
+    out_dict = {k: _with_missing(v, kind, ident) for k, v in value.items()}
+    return {k: v for k, (v, _) in out_dict.items()}, any(hit for _, hit in out_dict.values())
+
+
+async def mark_chips_missing(
+    db: DatabaseConnection, user_id: uuid.UUID | None, kind: str, ident: uuid.UUID,
+) -> None:
+    """
+    A thing was deleted for good: every chip naming it in the user's chats
+    turns `missing` (drawn greyed, opening nothing), each item changed
+    getting a new version and its announcement like any other change.
+
+    Args:
+        db: Database connection
+        user_id: Whose chats; None for a caller that is no user, which has none
+        kind: The chip kind, `event` or `contact`
+        ident: The thing's id
+    """
+    if user_id is None:
+        return
+    async with db.session() as session:
+        found = (await session.execute(
+            select(AssistantItem.chat_id, AssistantItem.id)
+            .join(AssistantChat, AssistantChat.id == AssistantItem.chat_id)
+            .where(
+                AssistantChat.user_id == user_id,
+                func.cast(AssistantItem.payload, Text).contains(str(ident)),
+            )
+        )).all()
+    by_chat: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for chat_id, item_id in found:
+        by_chat.setdefault(chat_id, []).append(item_id)
+    for chat_id, item_ids in by_chat.items():
+        try:
+            async with chat_write(db, chat_id) as write:
+                for item_id in item_ids:
+                    row = await write.item(item_id)
+                    if row is None:
+                        continue
+                    payload, changed = _with_missing(row.payload, kind, str(ident))
+                    if changed:
+                        write.update_item(row, payload)
+        except ChatGone:
+            continue

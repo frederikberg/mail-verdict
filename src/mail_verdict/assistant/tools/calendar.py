@@ -55,7 +55,7 @@ from mail_verdict.assistant.tools.common import (
     ToolRefusal,
     as_json,
     event_chip,
-    failure,
+    guarded,
     parse_id,
     quoted,
     refused_change,
@@ -129,21 +129,20 @@ def _aware(value: datetime, tz: str | None) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=zone(tz))  # type: ignore[arg-type]
 
 
+def month_words(month: str) -> str:
+    """A `YYYY-MM` month as a sentence names it ("December 2026"); as given
+    when it is not one."""
+    try:
+        return datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+    except ValueError:
+        return month
+
+
 def _list(items: list[str]) -> str:
     return ", ".join(items)
 
 
 # --- Reading ----------------------------------------------------------------
-
-
-def _guarded(fn: Any) -> Any:
-    async def run(ctx: ToolContext, args: Any, guard: Guard) -> ToolResult:
-        try:
-            return await fn(ctx, args)  # type: ignore[no-any-return]
-        except ToolRefusal as exc:
-            return failure(str(exc))
-
-    return run
 
 
 class NoArgs(BaseModel):
@@ -191,7 +190,7 @@ async def _list_events(ctx: ToolContext, args: ListEventsArgs) -> ToolResult:
     if result.truncated:
         out["incomplete"] = "Too many events to list them all; ask for fewer calendars."
     return ToolResult(
-        content=as_json(out), sentence=f"Looked at {args.month} in your calendar",
+        content=as_json(out), sentence=f"Looked at {month_words(args.month)} in your calendar",
         chips=[_chip(e, calendars) for e in result.events[:10]],
     )
 
@@ -716,18 +715,18 @@ async def _run_settings(ctx: ToolContext, args: CalendarSettingsArgs, guard: Gua
 TOOLS: list[ToolSpec] = [
     ToolSpec(
         "list_calendars", "The person's calendars with their ids, and which can be written to.",
-        NoArgs, _guarded(_list_calendars), starting=lambda a: "Looking at your calendars",
+        NoArgs, guarded(_list_calendars), starting=lambda a: "Looking at your calendars",
     ),
     ToolSpec(
         "list_events",
         "Every event of one month, repeating series expanded. There is no search: list the "
         "months in question. Times come back in the event's own zone.",
-        ListEventsArgs, _guarded(_list_events),
-        starting=lambda a: f"Checking {a.month} in your calendar",
+        ListEventsArgs, guarded(_list_events),
+        starting=lambda a: f"Checking {month_words(a.month)} in your calendar",
     ),
     ToolSpec(
         "get_event", "One event with guests, reminders and description.", GetEventArgs,
-        _guarded(_get_event), starting=lambda a: "Looking at an event",
+        guarded(_get_event), starting=lambda a: "Looking at an event",
     ),
     ToolSpec(
         "create_event",

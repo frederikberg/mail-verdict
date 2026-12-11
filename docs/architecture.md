@@ -1223,7 +1223,9 @@ thinking at the `assistant.reasoning_effort` effort. The system prompt (`assista
 same text for every chat) and the conversation are cached by the provider; what is personal --
 accounts, notes, where the chat was opened, the date -- opens the conversation instead, each
 account and sign-in name as one quoted string (a name the assistant gives an account is one
-line of printable characters). A
+line of printable characters). The notes come in their two parts under headings of the app's:
+the person's own text, then each line the assistant wrote itself as one quoted string
+(`assistant/tools/notes.py`), so no line of its own can pass for the person's word. A
 thinking block bound to an earlier system prompt or tool set is dropped by the API rather than
 failing the call, which is what keeps old chats working across upgrades. Another provider makes
 the assistant report itself unavailable; `fake` answers with a stand-in sentence.
@@ -1252,7 +1254,10 @@ re-checks each thing against its current state with the guards mail actions alre
 **A secret is used and never read.** A value typed into a key field is stored encrypted in
 `assistant_secrets` (the scheme of provider keys) and decrypted in one module, which hands it to
 the code that inserts or updates an account and to nothing else. The model, the items, the events
-and the logs hold its name. A request carrying a value that fails validation is answered without
+and the logs hold its name. A value a server refused at sign-in is dropped and the secret shown
+`refused` until a new one is saved under its name. A chat message sent while a key field is open
+and shaped like the value asked for (`assistant/setup/requests.py`) is stored as that secret
+instead of as a message, so it never reaches the model. A request carrying a value that fails validation is answered without
 the values it sent (`api/quiet_validation.py`), unlike FastAPI's default 422. Saving one fills
 the key field and tells the model in a note from the app, which starts a run; while a run is in
 progress the note waits in it and starts its run once that one ends (not after a stop), or goes

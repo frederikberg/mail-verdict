@@ -674,3 +674,6 @@ async def delete_contact(contact_id: uuid.UUID, scope: Scope = Depends(current_s
     scope.require_addressbook_write(obj.collection_id)
     async with db.session() as session:
         await delete_object(session, contact_id)
+    from mail_verdict.assistant.store import mark_chips_missing
+
+    await mark_chips_missing(db, scope.user_id, "contact", contact_id)

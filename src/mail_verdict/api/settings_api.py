@@ -457,9 +457,11 @@ async def update_settings(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # A non-admin's write is their own keys only: the instance's model
+    # settings they never write are not theirs to be refused over.
     if category == "orders":
         try:
-            validate_orders_settings({**current, **data})
+            validate_orders_settings({**current, **data}, instance=scope.is_admin)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

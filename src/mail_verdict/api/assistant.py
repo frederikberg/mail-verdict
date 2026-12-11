@@ -97,7 +97,7 @@ from mail_verdict.api.quiet_validation import QuietValidationRoute
 from mail_verdict.assistant import chips as chip_builder
 from mail_verdict.assistant import runner as runs
 from mail_verdict.assistant.announce import announce_chat_deleted, announce_notes
-from mail_verdict.assistant.loop import SETUP_STARTERS, setup_exempt
+from mail_verdict.assistant.loop import SETUP_STARTERS, queue_note_run, setup_exempt
 from mail_verdict.assistant.model import AssistantUnavailable, build_model
 from mail_verdict.assistant.store import chat_summary, chat_write, item_out, waiting_item_id
 from mail_verdict.assistant.tools.base import ToolContext
@@ -133,6 +133,11 @@ admin_router = APIRouter(
 # The kinds of item whose stored calls are ToolCallDetail rows.
 _DETAIL_KINDS = frozenset({"activity", "receipt"})
 
+# What the model reads when a setup chat is opened without a message: the
+# chat's opening carries what it was opened for.
+SETUP_BEGINS = "The person opened this chat and waits for you to begin."
+# What a message reads as when it was a password typed into the message field.
+KEPT_AS_SECRET = "(a password, kept in the key field as “{name}”)"
 # The name of the company each provider sends the person's words to.
 _PROVIDER_NAMES = {"anthropic": "Anthropic"}
 
@@ -300,7 +305,8 @@ def _setup_unavailable(scope: Scope) -> AssistantSetupUnavailable | None:
         "Adding accounts through the assistant needs an encryption key on the server: set "
         "ENCRYPTION_KEY (security.encryption_key) and restart."
         if scope.is_admin
-        else "Adding accounts through the assistant is not set up on this server."
+        else "Adding accounts through the assistant is not set up on this server. Your "
+        "administrator has been told."
     )
     return AssistantSetupUnavailable(reason="no_encryption_key", text=text)
 
@@ -395,8 +401,9 @@ async def create_chat(
     body: ChatCreateRequest, scope: Scope = Depends(current_scope),
 ) -> ChatDetail:
     """Open a chat from a starter. With `text`, the message is stored and
-    the assistant starts on it; the refusals above apply only then, except
-    a setup chat's `no_encryption_key`."""
+    the assistant starts on it; a setup chat starts without one, the
+    assistant speaking first. The refusals above apply only when the
+    assistant starts, except a setup chat's `no_encryption_key`."""
     user_id = scope.require_user()
     await _check_starter(scope, body.starter)
     if body.starter.kind in SETUP_STARTERS and _setup_unavailable(scope) is not None:
@@ -413,7 +420,8 @@ async def create_chat(
             )
         if earlier is not None:
             return await _detail(earlier, scope)
-    if body.text is not None:
+    starts_alone = body.text is None and body.starter.kind in SETUP_STARTERS
+    if body.text is not None or starts_alone:
         await _may_take_message(user_id, body.starter.kind)
     starter = body.starter.model_dump(mode="json", exclude_none=True)
     async with db.session() as session:
@@ -440,9 +448,24 @@ async def create_chat(
             chips=[origin.model_dump(mode="json")] if origin is not None else [],
         )
     else:
+        queued = False
         async with chat_write(db, chat.id) as write:
+            if starts_alone:
+                write.chat.title = _setup_title(body.starter)
+                queued = await queue_note_run(db, write, SETUP_BEGINS)
             write.touch()
+        if starts_alone and queued:
+            runs.wake()
     return await _detail(chat.id, scope)
+
+
+def _setup_title(starter: ChatStarter) -> str:
+    """A setup chat's title until the assistant names it."""
+    if starter.kind == "setup_mail" and starter.email:
+        return f"Add {starter.email}"[:60]
+    if starter.kind == "setup_dav":
+        return "Add calendars and contacts"
+    return "Fix an account"
 
 
 @router.get("/chats/{chat_id}", response_model=ChatDetail, dependencies=[Depends(owned_chat)])
@@ -551,6 +574,10 @@ async def post_message(chat_id: uuid.UUID, body: MessageCreateRequest) -> Messag
         )).all()) if body.attachment_ids else []
     if len(attachments) != len(set(body.attachment_ids)):
         raise HTTPException(status_code=422, detail="unknown attachment")
+    if chat.starter_kind in SETUP_STARTERS and not attachments:
+        kept = await _keep_typed_secret(chat_id, body)
+        if kept is not None:
+            return kept
     await _may_take_message(chat.user_id, chat.starter_kind, chat_id)
     try:
         summary, item = await runs.queue_message(
@@ -561,6 +588,55 @@ async def post_message(chat_id: uuid.UUID, body: MessageCreateRequest) -> Messag
         raise HTTPException(status_code=409, detail="run_active") from exc
     await _warn_allowance_low(chat_id, chat.user_id, chat.starter_kind)
     return MessageAccepted(chat=summary, item=item)  # type: ignore[arg-type]
+
+
+async def _keep_typed_secret(
+    chat_id: uuid.UUID, body: MessageCreateRequest,
+) -> MessageAccepted | None:
+    """
+    A message that is the value an open key field asks for, typed into the
+    message field instead: kept as that secret, never stored as words or
+    sent to the model, and said so in a `secret_in_message` notice. The
+    request then turns `filled` and the assistant carries on, as after Save.
+
+    Returns:
+        What the message route answers, or None for an ordinary message
+    """
+    from pydantic import SecretStr
+
+    from mail_verdict.assistant import secrets
+    from mail_verdict.assistant.setup.requests import (
+        looks_like_secret,
+        open_request_name,
+        secret_saved,
+    )
+    from mail_verdict.settings.credentials import EncryptionUnavailableError
+
+    db = get_db_connection()
+    name = await open_request_name(db, chat_id)
+    if name is None or not looks_like_secret(body.text):
+        return None
+    try:
+        await secrets.store(db, chat_id=chat_id, name=name, value=SecretStr(body.text.strip()))
+    except EncryptionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="no_encryption_key") from exc
+    async with chat_write(db, chat_id) as write:
+        item = write.add_item(
+            "user_message", {"text": KEPT_AS_SECRET.format(name=name)},
+            client_id=body.client_id,
+        )
+        write.add_item("notice", {
+            "level": "warning", "code": "secret_in_message",
+            "text": "That looked like the password, so it went into the key field instead of "
+                    "the chat. The assistant never saw it.",
+        })
+        await write.session.flush()
+        accepted = MessageAccepted(
+            chat=chat_summary(write.chat, await waiting_item_id(write.session, chat_id)),
+            item=item_out(item),  # type: ignore[arg-type]
+        )
+    await secret_saved(db, chat_id, name)
+    return accepted
 
 
 @router.post(
@@ -809,31 +885,37 @@ async def download_attachment(chat_id: uuid.UUID, attachment_id: uuid.UUID) -> R
 
 @router.get("/notes", response_model=AssistantNotes)
 async def get_notes(scope: Scope = Depends(current_scope)) -> AssistantNotes:
-    """What the assistant keeps in mind about the caller."""
+    """What the assistant keeps in mind about the caller: what they wrote,
+    and what the assistant wrote down itself."""
     user_id = scope.require_user()
     async with get_db_connection().session() as session:
         row = await session.get(NotesRow, user_id)
     if row is None:
-        return AssistantNotes(body="", updated_at=None)
-    return AssistantNotes(body=row.body, updated_at=row.updated_at)
+        return AssistantNotes(body="", assistant_body="", updated_at=None)
+    return AssistantNotes(
+        body=row.body, assistant_body=row.assistant_body, updated_at=row.updated_at,
+    )
 
 
 @router.put("/notes", response_model=AssistantNotes)
 async def put_notes(
     body: AssistantNotesUpdate, scope: Scope = Depends(current_scope),
 ) -> AssistantNotes:
-    """Replace the caller's notes."""
+    """Replace the caller's notes; the assistant's part only when given."""
     user_id = scope.require_user()
     now = datetime.now(UTC)
     async with get_db_connection().session() as session:
         row = await session.get(NotesRow, user_id, with_for_update=True)
         if row is None:
-            session.add(NotesRow(user_id=user_id, body=body.body, updated_at=now))
-        else:
-            row.body = body.body
-            row.updated_at = now
+            row = NotesRow(user_id=user_id, body="", assistant_body="")
+            session.add(row)
+        row.body = body.body
+        if body.assistant_body is not None:
+            row.assistant_body = body.assistant_body
+        row.updated_at = now
+        out = AssistantNotes(body=row.body, assistant_body=row.assistant_body, updated_at=now)
     await announce_notes(user_id, now)
-    return AssistantNotes(body=body.body, updated_at=now)
+    return out
 
 
 async def _admin_rows(user_ids: list[uuid.UUID] | None = None) -> list[AdminAssistantUser]:

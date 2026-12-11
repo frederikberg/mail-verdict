@@ -64,13 +64,16 @@ def _validate_filter(filter_value: Any) -> None:
         )
 
 
-def validate_orders_settings(effective: dict[str, Any]) -> None:
+def validate_orders_settings(effective: dict[str, Any], *, instance: bool = True) -> None:
     """
     Validate a merged orders settings dict as it would read after a write.
 
     Args:
         effective: The orders settings dict with the incoming partial
             update already merged onto the existing values
+        instance: Whether the instance's own keys (the model call
+            parameters, the confidence threshold) are checked too; false
+            for a write of a person's own keys, which never touches them
 
     Raises:
         ValueError: If the filter is malformed, a pattern does not
@@ -80,7 +83,7 @@ def validate_orders_settings(effective: dict[str, Any]) -> None:
     if "filter" in effective:
         _validate_filter(effective["filter"])
 
-    for task in ORDER_TASKS:
+    for task in ORDER_TASKS if instance else ():
         prefix = f"{task}_"
         validate_task_model(f"orders.{prefix}", effective, prefix=prefix)
         validate_token_budget(f"orders.{prefix}max_tokens", effective.get(f"{prefix}max_tokens"))
@@ -94,7 +97,7 @@ def validate_orders_settings(effective: dict[str, Any]) -> None:
         raise ValueError("orders.auto_close_grace_days must be between 0 and 3650")
 
     below = effective.get("read_below_confidence")
-    if below is not None and not (0 <= float(below) <= 100):
+    if instance and below is not None and not (0 <= float(below) <= 100):
         raise ValueError("orders.read_below_confidence must be between 0 and 100")
 
     language = effective.get("language")
