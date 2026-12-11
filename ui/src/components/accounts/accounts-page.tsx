@@ -23,7 +23,8 @@ import {
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -31,7 +32,6 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -51,6 +51,7 @@ import { IdentitiesSection } from "@/components/accounts/identities-section";
 import { DavAccountsSection } from "@/components/accounts/dav-account-card";
 import { EmojiPicker } from "@/components/common/emoji-picker";
 import { CategoryHeader } from "@/components/settings/blocks";
+import { FixWithAssistantButton } from "@/components/assistant/fix-account-button";
 
 import {
   useAccounts,
@@ -219,6 +220,9 @@ function AccountCard({
                   ? `Reconnecting after: ${account.state_error}`
                   : account.state_error}
               </div>
+            )}
+            {account.state === "error" && !isRetrying && (
+              <FixWithAssistantButton account={{ kind: "mail", id: account.id, name: account.name }} />
             )}
 
             {/* Sync toggle */}
@@ -412,7 +416,7 @@ function AccountCard({
   );
 }
 
-function AccountForm({
+export function AccountForm({
   account,
   onClose,
 }: {
@@ -806,6 +810,11 @@ export function AccountsPage() {
       <CategoryHeader
         title="Accounts"
         actions={
+          <>
+          <Link href="/settings/accounts/add" prefetch={false} className={buttonVariants()}>
+            <Plus className="mr-1 h-4 w-4" />
+            Add Account
+          </Link>
           <Dialog
             open={dialogOpen}
             onOpenChange={(open) => {
@@ -813,10 +822,6 @@ export function AccountsPage() {
               if (!open) setEditingAccount(undefined);
             }}
           >
-            <DialogTrigger render={<Button />}>
-              <Plus className="mr-1 h-4 w-4" />
-              Add Account
-            </DialogTrigger>
             <DialogContent size="lg">
               <DialogHeader>
                 <DialogTitle>
@@ -832,6 +837,7 @@ export function AccountsPage() {
               />
             </DialogContent>
           </Dialog>
+          </>
         }
       />
 
