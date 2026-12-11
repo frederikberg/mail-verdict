@@ -29,8 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   receipts with Undo, confirmations, send previews, rule proposals and connection tests, and a
   preview column for what a chat points at. `Ctrl+Alt+A` opens it, `n` starts a new chat.
 - Adding an account in two steps: the address and password, then a chat that finds the servers
-  and tests the sign-in. "Set up by hand" keeps the form. An account in error offers "Fix with the
-  assistant".
+  and tests the sign-in by trying it; a failed attempt leaves no account behind, and the outgoing
+  server is checked with the first mail sent. "Set up by hand" keeps the form. An account in error
+  offers "Fix with the assistant". Passwords typed for it are stored encrypted, used once and
+  forgotten after a day, and never reach the model.
 - Settings → Assistant: this month's allowance, Ask before changes, technical details, and the
   notes the assistant keeps about you. Admin → Users: per person the assistant on or off, a
   monthly allowance and this month's use; the web lookup switch.
@@ -47,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Admin account lists and ownerless-account alerts leave out an account whose sign-in is being
+  tested.
 - "Add rule" in the reader and "Describe a rule" on the Rules page open a chat; "Describe a rule"
   no longer asks for an example mail. The reader gains "Ask the assistant about this mail".
 - The `assistant` settings default to Anthropic's `claude-opus-5-5` at effort `medium`, and accept

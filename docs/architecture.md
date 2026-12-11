@@ -1256,12 +1256,14 @@ re-checks each thing against its current state with the guards mail actions alre
 **A secret is used and never read.** A value typed into a key field is stored encrypted in
 `assistant_secrets` (the scheme of provider keys) and decrypted in one module, which hands it to
 the code that inserts or updates an account and to nothing else. The model, the items, the events
-and the logs hold its name.
+and the logs hold its name. A request carrying a value that fails validation is answered without
+the values it sent (`api/quiet_validation.py`), unlike FastAPI's default 422.
 
 **A sign-in test is a trial account.** PostIMAP has no way to test credentials short of an
 account, so a test inserts one with no owner row and a row in `assistant_trial_accounts`: no
-scope covers it, so no list, stream or alert shows it. Signed in: the owner row is written and
-the account appears. Refused: the account is deleted. Only the incoming half can be seen this
+scope covers it, so no list, stream or alert shows it. Signed in -- PostIMAP wrote `capabilities`
+(mail) or `principal_url` (calendar and contacts), which it does right after a login, long
+before the first sync is done -- the owner row is written and the account appears. Refused: the account is deleted. Only the incoming half can be seen this
 way, since PostIMAP signs in to the outgoing server when it first sends.
 
 **Summarising is a new epoch.** Between two runs -- on request, or when the newest call's input
