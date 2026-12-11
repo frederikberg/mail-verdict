@@ -21,6 +21,8 @@
  * on screen once the reader has navigated on. See `selectionForScope`.
  */
 
+import type { BulkActionScope, BulkActionTarget } from "@/types/api";
+
 export interface SelectionScope {
   /** A real account id, or the literal "unified" for the merged view. */
   accountId: string;
@@ -226,4 +228,48 @@ export function extendRange(
     if (row) next = setRowChecked(next, row, true);
   }
   return { ...next, scope, anchorId: scoped.anchorId, anchorBase: scoped.anchorBase };
+}
+
+/** Build the request bodies a bulk action sends -- one per affected
+ * account, since the API is scoped to a single account per request. A
+ * predicate selection is always single-account by construction (minted
+ * over one account's folder); an explicit-id selection may span several in
+ * the unified view, so it is grouped by the account each id was ticked
+ * under -- carried in the selection itself, never re-derived from a list
+ * cache that may have since evicted or moved the row. */
+export function buildBulkRequests(
+  state: SelectionState,
+): Array<{ accountId: string; target: BulkActionTarget }> {
+  if (state.predicate) {
+    // A row of a list grouped by conversation stands for its whole
+    // conversation, so unticking it leaves every message of it out.
+    const byConversation = state.scope?.threaded === true;
+    // The unticked rows go out by id as well: a conversation can merge into
+    // an older one before the action runs, and its thread id then names
+    // nothing while its rows still do.
+    const scope: BulkActionScope = {
+      folder_id: state.predicate.folderId,
+      filter: state.predicate.filter,
+      snapshot_at: state.predicate.snapshotAt,
+      exclude_ids: Array.from(state.excluded.keys()),
+      ...(byConversation
+        ? { exclude_thread_ids: Array.from(new Set(Array.from(state.excluded.values(), (row) => row.threadId))) }
+        : {}),
+    };
+    const target: BulkActionTarget = { scope };
+    if (state.included.size > 0) target.ids = Array.from(state.included.keys());
+    return [{ accountId: state.predicate.accountId, target }];
+  }
+  const grouped = new Map<string, string[]>();
+  for (const [id, accountId] of state.included) {
+    const bucket = grouped.get(accountId) ?? [];
+    bucket.push(id);
+    grouped.set(accountId, bucket);
+  }
+  // A ticked row in a list grouped by conversation is the whole
+  // conversation, so an action on it leaves nothing of it behind.
+  const expandThreads = state.scope?.threaded === true;
+  return Array.from(grouped.entries()).map(([accountId, ids]) => ({
+    accountId, target: expandThreads ? { ids, expand_threads: true } : { ids },
+  }));
 }
