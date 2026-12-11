@@ -178,6 +178,16 @@ function describeMove(value: Json, folderName: FolderNameLookup): Part[] {
   return name ? [t("move to "), s(name)] : [t("move to a folder")];
 }
 
+/** The host a webhook URL sends to, or null when it names none. */
+function webhookHost(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  try {
+    return new URL(url).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
 function describeEffect(effect: unknown, folderName: FolderNameLookup): Part[][] {
   if (!isObject(effect)) return [];
   const [kind] = Object.keys(effect);
@@ -213,8 +223,11 @@ function describeEffect(effect: unknown, folderName: FolderNameLookup): Part[][]
     }
     case "notify":
       return [[t("notify")]];
-    case "webhook":
-      return [[t("send to "), s(String(value.name ?? "a webhook"))]];
+    case "webhook": {
+      const host = webhookHost(value.url);
+      const name = [t("send to "), s(String(value.name ?? "a webhook"))];
+      return [host ? [...name, t(" at "), s(host)] : name];
+    }
     case "record_verdict":
       return [[t("record verdict")]];
     case "enqueue_order":

@@ -54,7 +54,7 @@ from mail_verdict.pipeline.context import VerdictView
 from mail_verdict.pipeline.document_validation import DocumentValidationError, validate_document
 from mail_verdict.pipeline.message_view import MessageView, load_message_view
 from mail_verdict.pipeline.stages.match import matches_message
-from mail_verdict.rules.describe import rule_sentence
+from mail_verdict.rules.describe import rule_sentence, webhook_host
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -656,8 +656,11 @@ def _effect_text(name: str, kind: str, effect: Any) -> str:
             return f'Rule "{name}" deletes matching mail for good; that cannot be undone.'
         case "webhook":
             hook = value.get("name") if isinstance(value, dict) else None
+            host = webhook_host(value.get("url")) if isinstance(value, dict) else None
             target = f'the webhook "{hook}"' if hook else "a webhook"
-            return f'Rule "{name}" sends matching mail to {target}.'
+            return f'Rule "{name}" sends matching mail to {target}' + (
+                f" at {host}." if host else "."
+            )
         case "notify":
             return f'Rule "{name}" raises a notification for each matching mail.'
         case "record_verdict":

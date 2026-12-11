@@ -2387,9 +2387,218 @@
    "accounts": null
   },
   "expected": {
-   "sentence": "every mail → send to canteen",
+   "sentence": "every mail → send to canteen at example.com",
    "when": "every mail",
-   "then": "send to canteen",
+   "then": "send to canteen at example.com",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook host lowercased without port, path or query",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "name": "archive-backup",
+       "url": "https://Hooks.Example.COM:8443/in?x=1#y"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to archive-backup at hooks.example.com",
+   "when": "every mail",
+   "then": "send to archive-backup at hooks.example.com",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook unnamed with host",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "url": "http://192.0.2.7/x"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to a webhook at 192.0.2.7",
+   "when": "every mail",
+   "then": "send to a webhook at 192.0.2.7",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook international host in ascii",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "name": "b",
+       "url": "https://bücher.example/"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to b at xn--bcher-kva.example",
+   "when": "every mail",
+   "then": "send to b at xn--bcher-kva.example",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook ipv6 host",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "name": "v6",
+       "url": "http://[2001:db8::1]:8080/"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to v6 at [2001:db8::1]",
+   "when": "every mail",
+   "then": "send to v6 at [2001:db8::1]",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook url without host",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "name": "m",
+       "url": "mailto:someone@example.com"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to m",
+   "when": "every mail",
+   "then": "send to m",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook url padded with spaces",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "name": "p",
+       "url": "  https://example.org/x  "
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to p at example.org",
+   "when": "every mail",
+   "then": "send to p at example.org",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook url not a string",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "name": "n",
+       "url": 5
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to n",
+   "when": "every mail",
+   "then": "send to n",
    "stop": false,
    "permanent": false
   }
