@@ -19,7 +19,6 @@ import dataclasses
 import re
 import typing
 import uuid
-from collections.abc import Collection
 from typing import Any
 
 from mail_verdict.pipeline.contracts import (
@@ -142,16 +141,13 @@ def effect_kinds() -> tuple[str, ...]:
     return tuple(effect_kind(cls) for cls in typing.get_args(Effect))
 
 
-def render_effect_syntax(exclude: Collection[str] = ()) -> str:
+def render_effect_syntax() -> str:
     """The `Effect` union as one bullet per kind -- `- {"kind": {fields}} --
     docstring` -- derived from the dataclasses, so a new effect appears
-    here with no second table to keep in step. Kinds in `exclude` are
-    left out."""
+    here with no second table to keep in step."""
     lines = []
     for cls in typing.get_args(Effect):
         kind = effect_kind(cls)
-        if kind in exclude:
-            continue
         fields = ", ".join(f'"{f.name}": {f.type}' for f in dataclasses.fields(cls))
         doc = " ".join((cls.__doc__ or "").split())
         lines.append(f'- {{"{kind}": {{{fields}}}}} -- {doc}')

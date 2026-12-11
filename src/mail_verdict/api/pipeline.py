@@ -2,8 +2,8 @@
 Pipeline configuration API -- the surface an agent (or the rules UI page)
 edits the caller's own pipeline document through, instead of inserting into
 pipeline_revisions by hand. Every user has one document; every route here
-reads and writes the caller's, and a message named in a test or an
-assistant request must be on one of the caller's accounts.
+reads and writes the caller's, and a message named in a test must be on
+one of the caller's accounts.
 
 GET/PUT   /api/pipeline                     -- read/replace the whole document
 GET       /api/pipeline/stage-types         -- registry: type, runs_on, JSON schema
@@ -16,7 +16,6 @@ POST      /api/pipeline/revisions/{n}/restore
 GET       /api/pipeline/health              -- per-stage folder resolution
 POST      /api/pipeline/test                -- dry-run the whole pipeline
 POST      /api/pipeline/stages/{id}/test    -- dry-run one stage
-POST      /api/pipeline/assistant           -- propose a change to the rules from a sentence
 GET       /api/admin/pipeline/overview      -- admin: every user's document as counts
 
 A user who has no document yet gets the starting one (pipeline/template.py)
@@ -38,12 +37,11 @@ once, most notably). Omitting it writes unconditionally.
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
@@ -56,8 +54,6 @@ from mail_verdict.api.schemas import (
     PipelineTestRequest,
     PipelineTestResponse,
     PipelineWriteRequest,
-    RuleAssistantRequest,
-    RuleAssistantResponse,
     StageCreateRequest,
     StageOut,
     StageReorderRequest,
@@ -69,14 +65,7 @@ from mail_verdict.database.connection import DatabaseConnection, get_db_connecti
 from mail_verdict.database.models import AccountOwner, Message, PipelineRun, User
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.pipeline import health as pipeline_health
-from mail_verdict.pipeline.contracts import (
-    StageDefinition,
-    StageError,
-    StageMisconfigured,
-    StageThrottled,
-    StageTransient,
-    StageUnavailable,
-)
+from mail_verdict.pipeline.contracts import StageDefinition, StageError
 from mail_verdict.pipeline.document_validation import DocumentValidationError, validate_document
 from mail_verdict.pipeline.registry import STAGE_TYPES
 from mail_verdict.pipeline.revisions import (
@@ -87,7 +76,6 @@ from mail_verdict.pipeline.revisions import (
 )
 from mail_verdict.pipeline.runner import PipelineRunner
 from mail_verdict.pipeline.template import current_or_template
-from mail_verdict.rules.assistant import AssistantMessageNotFound, propose
 from mail_verdict.settings.credentials import get_provider_credential_repo
 from mail_verdict.settings.service import get_settings_service
 
@@ -95,10 +83,6 @@ router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 admin_router = APIRouter(
     prefix="/admin/pipeline", tags=["admin"], dependencies=[Depends(require_admin)],
 )
-
-# A search call plus a change call is the ordinary exchange; the whole of
-# it, retries included, is cut off here.
-_ASSISTANT_DEADLINE_SECONDS = 150
 
 
 async def _current(repo: PipelineRevisionRepository, scope: Scope) -> PipelineDefinition:
@@ -506,44 +490,6 @@ async def _account_id_for_mail(
         raise HTTPException(status_code=404, detail=f"no message {message_id}")
     scope.require_account(account_id)
     return account_id
-
-
-@router.post("/assistant", response_model=RuleAssistantResponse, deprecated=True)
-async def rule_assistant(
-    body: RuleAssistantRequest, request: Request, scope: Scope = Depends(current_scope),
-) -> RuleAssistantResponse | Response:
-    """Turn one sentence about an open mail into one proposed change to
-    the caller's rules -- any number of rules added, changed, moved or
-    removed. The mail must be on one of the caller's accounts.
-
-    Nothing is stored. Accepting the proposal is the client's own `PUT
-    /pipeline` with `change.enabled` and `change.stages`, carrying
-    `change.base_revision` so rules edited in the meantime get the usual
-    409. The exchange stops before
-    its next model call once the client has disconnected, and answers with
-    an empty 204 nobody reads."""
-    db = get_db_connection()
-    try:
-        async with asyncio.timeout(_ASSISTANT_DEADLINE_SECONDS):
-            proposal = await propose(
-                db=db, settings_service=get_settings_service(),
-                cred_repo=get_provider_credential_repo(), scope=scope,
-                message_id=body.message_id, prompt=body.prompt,
-                is_disconnected=request.is_disconnected,
-            )
-    except AssistantMessageNotFound:
-        raise HTTPException(status_code=404, detail=f"no message {body.message_id}") from None
-    except (StageUnavailable, StageMisconfigured) as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
-    except (StageThrottled, StageTransient) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-    except TimeoutError:
-        raise HTTPException(
-            status_code=504, detail="the assistant took too long; try again",
-        ) from None
-    if proposal is None:
-        return Response(status_code=204)
-    return proposal
 
 
 class AdminPipelineUserOut(BaseModel):

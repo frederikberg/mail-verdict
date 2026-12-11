@@ -63,11 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
-- The rule assistant dialog.
-
-### Deprecated
-
-- `POST /api/pipeline/assistant`.
+- The rule assistant dialog, and with it `POST /api/pipeline/assistant`; a rule is proposed in an
+  assistant chat.
 
 ## [9.9.0] - 2026-12-05
 
