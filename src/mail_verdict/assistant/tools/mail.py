@@ -102,6 +102,7 @@ from mail_verdict.assistant.tools.mail_store import (
     target_folder,
     where_suffix,
 )
+from mail_verdict.core.folder_names import folder_display_name
 from mail_verdict.core.image_sanitizer import restore_remote_images
 from mail_verdict.core.outbound_sanitizer import sanitize_outbound_html
 from mail_verdict.database.models import (
@@ -374,7 +375,8 @@ async def _list_folders(ctx: ToolContext, args: AccountOnlyArgs) -> ToolResult:
     ctx.scope.require_account(account)
     folders = await FolderRepository(ctx.db).get_by_account(account)
     out = [
-        {"id": str(f.id), "name": f.display_name or f.imap_name, "imap_name": f.imap_name,
+        {"id": str(f.id), "name": folder_display_name(f.display_name, f.special_use, f.imap_name),
+         "imap_name": f.imap_name,
          "role": f.special_use}
         for f in folders
     ]

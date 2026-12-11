@@ -38,7 +38,8 @@ from mail_verdict.assistant.tools.base import (
     ToolSpec,
 )
 from mail_verdict.auth.ownership import account_display_name
-from mail_verdict.database.models import AssistantChat, Folder
+from mail_verdict.core.folder_names import folder_display_name, name_columns
+from mail_verdict.database.models import AssistantChat, Folder, FolderPrefs
 from mail_verdict.database.repository import AccountRepository
 from mail_verdict.pipeline.context import current_verdict_for_mail
 from mail_verdict.pipeline.document_validation import DocumentValidationError, validate_document
@@ -137,7 +138,9 @@ async def _load_scene(ctx: ToolContext) -> RuleScene:
     async with ctx.db.session() as session:
         rows = (
             await session.execute(
-                select(Folder.id, Folder.account_id, Folder.imap_name, Folder.display_name).where(
+                select(Folder.id, Folder.account_id, Folder.imap_name, *name_columns())
+                .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
+                .where(
                     Folder.account_id.in_([uuid.UUID(a) for a in accounts]),
                     Folder.deleted_at.is_(None),
                 )
@@ -152,7 +155,7 @@ async def _load_scene(ctx: ToolContext) -> RuleScene:
         author=replace(ctx.scope, is_admin=ctx.owner_is_admin),
         stages=copy.deepcopy(definition_to_document(definition)["stages"]),  # type: ignore[arg-type]
         enabled=definition.enabled, revision=definition.revision, accounts=accounts,
-        folders={str(r.id): r.display_name or r.imap_name for r in rows},
+        folders={str(r.id): folder_display_name(r.shown_name, r.role, r.imap_name) for r in rows},
         folder_names=folder_names, origin=origin, origin_verdict=verdict,
     )
 

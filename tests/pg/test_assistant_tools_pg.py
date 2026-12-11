@@ -570,3 +570,20 @@ async def test_a_new_event_given_with_an_offset_keeps_that_instant(world: World)
     event = await calendar._event(ctx, json.loads(created.content)["event_id"])
     assert event.dtstart == datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
     assert event.tz == "Europe/Berlin"
+
+
+@pytest.mark.asyncio
+async def test_a_move_into_the_inbox_names_it_as_the_app_does(world: World) -> None:
+    inbox = world.inbox  # its server name is INBOX
+    async with world.db.session() as session:
+        await session.execute(
+            text("UPDATE folders SET special_use = 'inbox' WHERE id = :id"), {"id": inbox},
+        )
+    filed = await world.message("Back to the inbox", folder=world.projects)
+
+    plan = await mail._plan_move(world.ctx(), mail.MoveMailArgs(
+        mail_ids=[str(filed)], target_folder_id=str(inbox),
+    ))
+
+    (change,) = plan.changes
+    assert "Inbox" in change.sentence and "INBOX" not in change.sentence
