@@ -14,6 +14,7 @@ be asked for in a setup or repair chat.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -39,6 +40,7 @@ from mail_verdict.database.models import (
     DavAccount,
     DavAccountOwner,
     PostimapInfo,
+    SyncState,
 )
 from tests.helpers.assistant_setup import SetupChat, close_setup_chat, new_setup_chat, setup_env
 from tests.setup.containers import (
@@ -258,6 +260,18 @@ async def test_a_passed_card_counts_the_first_sync_until_it_is_done(setup_chat: 
                 payload={**item.payload, "folders_synced": 0, "folders_total": None},
             )
         )
+    account_id = uuid.UUID(item.payload["account"]["id"])
+    for _ in range(120):
+        async with sc.db.session() as session:
+            synced = (await session.execute(
+                select(SyncState.folders_synced, SyncState.folders_total)
+                .where(SyncState.account_id == account_id)
+            )).one_or_none()
+        if synced and synced.folders_total and synced.folders_synced == synced.folders_total:
+            break
+        await asyncio.sleep(0.5)
+    else:
+        pytest.fail(f"the first sync did not finish: {synced}")
     await progress.progress_once(sc.db)
     async with sc.db.session() as session:
         payload = (await session.get(AssistantItem, item.id)).payload  # type: ignore[union-attr]
