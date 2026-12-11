@@ -1206,20 +1206,39 @@ received, append-only, never returned by a route. Summarising a long chat starts
 lets thinking blocks be replayed unchanged within an epoch and is why the person's view loses
 nothing.
 
-**A run is a row.** A message of the person's queues an `assistant_runs` row, which a worker in
-the server process claims under a lease and works through: call the model, carry out the tool
-calls it asks for, store the results, repeat until the model is done. Nothing about it lives in a
-request, so it finishes with no client connected and resumes on another device. A run stops being
-worked on when it waits for the person (`waiting`, with the open turn's finished tool results in
-`pending`), when it is stopped, or when it reaches its `step_budget` and asks whether to go on. A
-lease that runs out -- the process was restarted -- puts the run back in the queue; a tool call
+**A run is a row.** A message of the person's queues an `assistant_runs` row, which the worker in
+the server process (`assistant/runner.py`) claims under a lease and works through
+(`assistant/loop.py`): call the model, carry out the tool calls it asks for, store the results,
+repeat until the model is done. Nothing about it lives in a request, so it finishes with no client
+connected and resumes on another device. A run stops being worked on when it waits for the person
+(`waiting`, with the open turn's finished tool results in `pending`), when it is stopped, or when
+it reaches its `step_budget` and asks whether to go on. A lease that runs out -- the process was
+restarted -- puts the run back in the queue (a timer behind its own advisory lock); a tool call
 recorded as begun and not finished is then reported to the model as of unknown outcome and shown
-as such, never made a second time.
+as such, never made a second time. A second timer expires cards nobody answered. How many runs
+one server works on and how long a lease lasts are the `assistant` config section.
 
-**Tools act as the chat's owner.** Each tool call builds the owner's `Scope` afresh
-(`Scope.for_user`, with admin dropped) and goes through the same functions the REST routes and
-the MCP tools use, so the access check is the one in [Access](#access). The set is curated: no
-admin route, no provider keys, no webhooks, no deleting a folder or an account.
+**One lock per chat orders everything in it.** Every write to a chat's items holds its
+`assistant_chats` row locked (`assistant/store.py`) and takes the next value of its `version`,
+so two answers to one card are decided one after the other -- the first wins, the second sees the
+card answered -- and a message, a stop and an answer never interleave. What changed is announced
+after the commit.
+
+**The model is Anthropic's Messages API** (`assistant/model.py`), streamed, with adaptive
+thinking at the `assistant.reasoning_effort` effort. The system prompt (`assistant/prompts/`, the
+same text for every chat) and the conversation are cached by the provider; what is personal --
+accounts, notes, where the chat was opened, the date -- opens the conversation instead. A
+thinking block bound to an earlier system prompt or tool set is dropped by the API rather than
+failing the call, which is what keeps old chats working across upgrades. Another provider makes
+the assistant report itself unavailable; `fake` answers with a stand-in sentence.
+
+**Tools act as the chat's owner.** A run builds the owner's `Scope` (`Scope.for_user`, with admin
+dropped) and every tool goes through the same functions the REST routes and the MCP tools use,
+so the access check is the one in [Access](#access). The set is curated (`assistant/tools/`): no
+admin route, no provider keys, no webhooks, no deleting a folder or an account. A tool that
+turns a call down raises a refusal whose text goes back to the model, and no card is shown. A
+mail is sent only as a draft the tool saved first: the send preview shows that draft, and Send
+sends it.
 
 **Everything on screen but the model's own words is written by the server.** A tool that changes
 something names its kind of change (`assistant/policy.py`, `ActionKind`) and renders its own
@@ -1244,6 +1263,11 @@ account, so a test inserts one with no owner row and a row in `assistant_trial_a
 scope covers it, so no list, stream or alert shows it. Signed in: the owner row is written and
 the account appears. Refused: the account is deleted. Only the incoming half can be seen this
 way, since PostIMAP signs in to the outgoing server when it first sends.
+
+**Summarising is a new epoch.** Between two runs -- on request, or when the newest call's input
+passed `assistant.compact_at_tokens` -- one model call writes a summary of the current epoch, and
+the next epoch opens with the conversation's facts and that summary; a `summary_divider` item
+carries it. Never while a turn is open.
 
 **Usage belongs to a user.** Every model call of a run is recorded in `llm_usage` with the chat
 owner's `user_id` and a purpose of `assistant.chat` or `assistant.setup`. A month's

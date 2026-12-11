@@ -9,20 +9,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- The assistant's API under `/api/assistant`: chats, the items of a chat's transcript, answering
+- An assistant inside MailVerdict: chats kept on the server in which a model searches, reads,
+  files, drafts and sends mail and changes calendars, contacts, tickets and rules -- the person's
+  own, through the same access checks as everything else. The work runs on the server, so a chat
+  goes on with no app open and continues on any device. What it looked at is one line; each
+  change is a receipt row written from the call itself, with Undo for moves, flags, tags, what it
+  created and rule changes. Sending, inviting, answering an invitation, deleting an event, a
+  contact or an order, changing the rules and one step changing more than 20 things always wait
+  for a yes; with "Ask before changes" on, every change does. A waiting card can be answered from
+  any device, the first answer wins, and it expires after a day. A run pauses after 25 model calls
+  and asks whether to go on. Long chats are summarised for the model past 100,000 tokens or on
+  request, with a divider in the transcript. It runs on Anthropic's API (`assistant.provider`),
+  and can search the web when an administrator allows it.
+- The API behind it under `/api/assistant`: chats, the items of a chat's transcript, answering
   and undoing them, per-chat secrets and attachments, a user's notes, and per-user allowances for
-  admins. The routes are declared and check access; they answer `501` until the assistant itself
-  is in. Five `assistant.*` events on the event stream, with their payload schemas in
+  admins. Five `assistant.*` events on the event stream, with their payload schemas in
   `docs/api-contract/sse-payloads.json`.
+- The Assistant page: chats listed in the sidebar beside Mail, the open chat with activity lines,
+  receipts with Undo, confirmations, send previews, rule proposals and connection tests, and a
+  preview column for what a chat points at. `Ctrl+Alt+A` opens it, `n` starts a new chat.
+- Adding an account in two steps: the address and password, then a chat that finds the servers
+  and tests the sign-in. "Set up by hand" keeps the form. An account in error offers "Fix with the
+  assistant".
+- Settings → Assistant: this month's allowance, Ask before changes, technical details, and the
+  notes the assistant keeps about you. Admin → Users: per person the assistant on or off, a
+  monthly allowance and this month's use; the web lookup switch.
+- The assistant proposes rule changes as a card with each rule as a sentence, a test against the
+  last 100 mails and warnings (permanent deletion, webhook, notification, too broad); the rule
+  sentence is also produced by the server.
+- Token usage of the assistant is recorded per user (`llm_usage.user_id`, purposes
+  `assistant.chat` and `assistant.setup`); setup chats do not count against the allowance.
 - `assistant` settings: `ask_before_changes`, `show_technical_details` and
   `provider_notice_acknowledged` per user, and for admins the step limit, the summarising
   threshold, the bulk threshold, how long a confirmation and a secret are kept, the default
-  monthly allowance and the web lookup switch.
+  monthly allowance and the web lookup switch. An `assistant` config section for how many runs a
+  server works on, their lease, and the size and types of a chat attachment.
 
 ### Changed
 
+- "Add rule" in the reader and "Describe a rule" on the Rules page open a chat; "Describe a rule"
+  no longer asks for an example mail. The reader gains "Ask the assistant about this mail".
+- The `assistant` settings default to Anthropic's `claude-opus-5-5` at effort `medium`, and accept
+  only `anthropic` or `fake` as provider.
 - `GET /api/settings/assistant` answers a user who is not an admin with their own three keys
   instead of `403`.
+- The Postgres healthcheck in `compose.yaml` and `compose.dev.yaml` runs every 30s once the
+  container is up, and every 2s during its 30s start period (`start_interval`), so the services
+  waiting on it still start as soon as it accepts connections.
+
+### Removed
+
+- The rule assistant dialog.
 
 ### Deprecated
 

@@ -36,9 +36,14 @@ A mail client is mostly the same everywhere. MailVerdict adds what the usual one
 - **Orders and tickets.** Confirmation, invoice, shipping notice, delivery, return: the mail about
   one purchase or booking becomes one entry with a status and a summary. Attached PDFs, Wallet
   passes and QR codes are read, so a train ticket's code opens full screen, ready to scan.
+- **An assistant in the app.** A chat that searches, reads, files, drafts and sends mail, and
+  edits calendars, contacts, tickets and rules -- the person's own, nothing else. Every change it
+  makes is listed from the call itself; sending, inviting, deleting and rule changes always wait
+  for a yes. It also sets up a new account: the address and the password, then it finds the
+  servers and tests the sign-in.
 - **Rules from a sentence.** "These should go to Newsletter too" on an open mail proposes the rule
-  change, shows what it would have caught in the last 100 mails, and waits for Accept. Rules can
-  also post a message to a webhook.
+  change in a chat, shows what it would have caught in the last 100 mails, and waits for Accept.
+  Rules can also post a message to a webhook.
 - **Search by meaning.** Besides ordinary text search, every message has an embedding, so "the mail
   about the broken heater" finds it without the exact words.
 - **Glacier storage.** Old mail can leave the mail server for good and live on in MailVerdict's own
@@ -150,8 +155,8 @@ theirs alone.
 
 - **One provider and model per AI task:** spam verdicts (`ai`), embeddings (`semantic`), the
   order-matching, order-text and image-reading calls (`orders`' `decide_*`, `write_*` and `read_*`
-  keys) and the rule assistant (`assistant`). A provider is OpenAI, Anthropic (not for embeddings,
-  it has no embedding model), or any OpenAI-compatible server by its own address, key and model
+  keys) and the assistant (`assistant`, Anthropic only). A provider is OpenAI, Anthropic (not for
+  embeddings, it has no embedding model), or any OpenAI-compatible server by its own address, key and model
   name; a custom server's address is set on the task that uses it (`ai.base_url`,
   `semantic.base_url`, `orders.decide_base_url`, ...).
 - **Embedding fallback (optional):** `semantic.fallback_base_url` and `semantic.fallback_model` name a
@@ -293,7 +298,7 @@ FastMCP for the tool interface.
   asks for confirmation naming the message count.
 - **Accounts sign in with a password.** Providers that accept only OAuth, such as Google Workspace,
   cannot be connected.
-- No multi-user isolation, no offline mode, no PGP.
+- No offline mode, no PGP.
 
 ## License
 
