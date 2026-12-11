@@ -32,11 +32,11 @@ export function allowanceUsedWords(fraction: number): string {
 /** What waits for a yes whatever Ask before changes says; the settings
  * page and every chat's switch explain the switch with it. */
 export const ALWAYS_WAITS =
-  "Sending, invitations, deleting, rule changes, remembering a note, changing a contact's e-mail addresses, signing in to a server the address does not point to, and steps that change many things always wait, either way.";
+  "Sending, invitations, deleting, rule changes, remembering a note, a new contact with an e-mail address, changing a contact's e-mail addresses, signing in to a server the address does not point to or on an unusual port, and steps that change many things always wait, either way.";
 
 /** Which chats the allowance leaves out. */
 export const SETUP_IS_FREE =
-  "A chat that sets up an account is free until its sign-in test passes, for at most 30 replies.";
+  "A chat that sets up an account is free until its first sign-in test passes, up to a daily number of free replies per person.";
 
 export type AllowanceTone = "normal" | "low" | "exhausted";
 

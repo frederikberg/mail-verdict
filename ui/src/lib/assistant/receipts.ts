@@ -75,10 +75,11 @@ const SEND_WINDOW = /\s*\(can be taken back for (\d+) seconds?\)/;
 
 /**
  * Until when a row's Undo can still work, in epoch milliseconds, or null
- * when nothing limits it. A send is taken back only inside its undo
- * window, which its sentence names; the row's own time starts it.
+ * when nothing limits it: the row's `undo_until`, or for a send row
+ * without one, the window its sentence names, counted from the row's time.
  */
 export function undoDeadline(row: ReceiptRow): number | null {
+  if (row.undo_until) return Date.parse(row.undo_until);
   if (row.icon !== "send") return null;
   const match = SEND_WINDOW.exec(row.sentence);
   return match ? new Date(row.at).getTime() + Number(match[1]) * 1000 : null;

@@ -124,6 +124,7 @@ export interface ReceiptRow {
   at: string;
   error?: string | null;
   can_undo?: boolean;
+  undo_until?: string | null;
 }
 
 export interface ReceiptItem extends ItemBase {
@@ -422,9 +423,17 @@ export interface AssistantAllowance {
   resets_at: string;
 }
 
+export type SetupUnavailableReason = "no_encryption_key";
+
+export interface AssistantSetupUnavailable {
+  reason: Open<SetupUnavailableReason>;
+  text: string;
+}
+
 export interface AssistantState {
   available: boolean;
   unavailable_reason?: Open<UnavailableReason> | null;
+  setup_unavailable?: AssistantSetupUnavailable | null;
   provider?: string | null;
   web_lookup: boolean;
   allowance: AssistantAllowance;
