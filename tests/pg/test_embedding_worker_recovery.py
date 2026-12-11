@@ -12,6 +12,8 @@ import asyncio
 import itertools
 import types
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime as dt
 from datetime import timedelta, timezone
 
@@ -42,6 +44,41 @@ def _unique_model() -> str:
     """migrated_db is shared across the file's tests -- see
     tests/pg/test_message_embeddings.py's identical helper for why."""
     return f"model-{uuid.uuid4().hex[:8]}"
+
+
+@asynccontextmanager
+async def _other_rows_parked(db: DatabaseConnection, model: str) -> AsyncIterator[None]:
+    """
+    Rows of other models left pending or claimed, made not due while the
+    block runs and put back after. The worker loop claims any due row of the
+    table, and migrated_db is shared by every module of the invocation: a
+    row another module left pending (test_message_embeddings.py leaves
+    some), or claimed under a lease the test's own reclaim pass returns to
+    pending, would reach this test's provider, as an extra call and seconds
+    of delay.
+    """
+    async with db.session() as session:
+        parked = (await session.execute(
+            text(
+                "UPDATE message_embeddings e SET next_attempt_at = 'infinity' "
+                "FROM (SELECT id, next_attempt_at FROM message_embeddings "
+                "      WHERE status IN ('pending', 'claimed') AND model != :m FOR UPDATE) old "
+                "WHERE e.id = old.id RETURNING e.id, old.next_attempt_at"
+            ),
+            {"m": model},
+        )).all()
+    try:
+        yield
+    finally:
+        async with db.session() as session:
+            await session.execute(
+                text(
+                    "UPDATE message_embeddings e SET next_attempt_at = v.due "
+                    "FROM unnest(CAST(:ids AS uuid[]), CAST(:due AS timestamptz[])) AS v(id, due) "
+                    "WHERE e.id = v.id AND e.next_attempt_at = 'infinity'"
+                ),
+                {"ids": [r.id for r in parked], "due": [r.next_attempt_at for r in parked]},
+            )
 
 
 async def _seed_account_and_folder(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
@@ -250,38 +287,41 @@ async def test_suspended_worker_loop_recovers_once_it_wins_a_probe(
     worker_module.resolve_embedding_provider_for_model = lambda *a, **k: FakeEmbeddingProvider()  # type: ignore[assignment]
 
     stop_event = asyncio.Event()
-    loop_task = asyncio.create_task(
-        _run_worker(
-            queue_manager, "recovery-worker", stop_event, migrated_db, embedding_repo,
-            message_repo, cred_repo=None,  # type: ignore[arg-type]
-            settings_service=_FakeSettings(provider=circuit_name),
+    async with _other_rows_parked(migrated_db, model):
+        loop_task = asyncio.create_task(
+            _run_worker(
+                queue_manager, "recovery-worker", stop_event, migrated_db, embedding_repo,
+                message_repo, cred_repo=None,  # type: ignore[arg-type]
+                settings_service=_FakeSettings(provider=circuit_name),
+            )
         )
-    )
-    try:
-        async def _done() -> bool:
-            async with migrated_db.session() as session:
-                status = (
-                    await session.execute(
-                        text(
-                            "SELECT status FROM message_embeddings "
-                            "WHERE account_id = :a AND model = :m"
-                        ),
-                        {"a": account_id, "m": model},
-                    )
-                ).scalar_one()
-            return status == "done"
+        try:
+            async def _done() -> bool:
+                async with migrated_db.session() as session:
+                    status = (
+                        await session.execute(
+                            text(
+                                "SELECT status FROM message_embeddings "
+                                "WHERE account_id = :a AND model = :m"
+                            ),
+                            {"a": account_id, "m": model},
+                        )
+                    ).scalar_one()
+                return status == "done"
 
-        deadline = asyncio.get_event_loop().time() + 5.0
-        while asyncio.get_event_loop().time() < deadline:
-            if await _done():
-                break
-            await asyncio.sleep(0.05)
-        else:
-            raise AssertionError("embedding never reached 'done' -- the probe never recovered it")
-    finally:
-        stop_event.set()
-        await asyncio.wait_for(loop_task, timeout=5.0)
-        worker_module.resolve_embedding_provider_for_model = original_resolve
+            deadline = asyncio.get_event_loop().time() + 5.0
+            while asyncio.get_event_loop().time() < deadline:
+                if await _done():
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError(
+                    "embedding never reached 'done' -- the probe never recovered it"
+                )
+        finally:
+            stop_event.set()
+            await asyncio.wait_for(loop_task, timeout=5.0)
+            worker_module.resolve_embedding_provider_for_model = original_resolve
 
     status = await circuit.status()
     assert status.state == CircuitState.CLOSED
@@ -407,39 +447,40 @@ async def test_a_slow_item_is_never_reclaimed_out_from_under_a_still_running_wor
     worker_module.LEASE_SECONDS = 1.0
 
     stop_event = asyncio.Event()
-    loop_task = asyncio.create_task(
-        _run_worker(
-            queue_manager, "w1", stop_event, migrated_db, embedding_repo, message_repo,
-            cred_repo=None, settings_service=_FakeSettings(),  # type: ignore[arg-type]
+    async with _other_rows_parked(migrated_db, model):
+        loop_task = asyncio.create_task(
+            _run_worker(
+                queue_manager, "w1", stop_event, migrated_db, embedding_repo, message_repo,
+                cred_repo=None, settings_service=_FakeSettings(),  # type: ignore[arg-type]
+            )
         )
-    )
-    try:
-        deadline = asyncio.get_event_loop().time() + 6.0
-        while asyncio.get_event_loop().time() < deadline:
-            # The reconciliation timer's own query (queue/manager.py's
-            # _reclaim_all), run here directly rather than through a real
-            # timer so the test controls its cadence precisely.
-            await work_queue.reclaim_expired()
-            async with migrated_db.session() as session:
-                remaining = (
-                    await session.execute(
-                        text(
-                            "SELECT count(*) FROM message_embeddings "
-                            "WHERE account_id = :a AND model = :m AND status != 'done'"
-                        ),
-                        {"a": account_id, "m": model},
-                    )
-                ).scalar_one()
-            if remaining == 0:
-                break
-            await asyncio.sleep(0.1)
-        else:
-            raise AssertionError("not every embedding reached 'done' within the deadline")
-    finally:
-        stop_event.set()
-        await asyncio.wait_for(loop_task, timeout=5.0)
-        worker_module.resolve_embedding_provider_for_model = original_resolve
-        worker_module.LEASE_SECONDS = original_lease
+        try:
+            deadline = asyncio.get_event_loop().time() + 6.0
+            while asyncio.get_event_loop().time() < deadline:
+                # The reconciliation timer's own query (queue/manager.py's
+                # _reclaim_all), run here directly rather than through a real
+                # timer so the test controls its cadence precisely.
+                await work_queue.reclaim_expired()
+                async with migrated_db.session() as session:
+                    remaining = (
+                        await session.execute(
+                            text(
+                                "SELECT count(*) FROM message_embeddings "
+                                "WHERE account_id = :a AND model = :m AND status != 'done'"
+                            ),
+                            {"a": account_id, "m": model},
+                        )
+                    ).scalar_one()
+                if remaining == 0:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("not every embedding reached 'done' within the deadline")
+        finally:
+            stop_event.set()
+            await asyncio.wait_for(loop_task, timeout=5.0)
+            worker_module.resolve_embedding_provider_for_model = original_resolve
+            worker_module.LEASE_SECONDS = original_lease
 
     # Every message embedded exactly once -- a reclaimed-and-re-run row
     # would call the provider a second time. (All three share the same
