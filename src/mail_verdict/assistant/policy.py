@@ -12,8 +12,9 @@ ActionKind). The table below says, per kind, whether a call of it waits:
 
 Two things sit on top of the table: the calls of one model turn that
 together change more things of one kind than
-`assistant.bulk_confirm_threshold` wait regardless of their kind, and a kind
-in EXCLUSIVE_KINDS never shares a confirmation with another change.
+`assistant.bulk_confirm_threshold` wait regardless of their kind, and an
+"always" kind never shares a confirmation with another change
+(EXCLUSIVE_KINDS).
 
 The decision is taken here from the kind of the call the model made. No
 text the model reads or writes takes part in it.
@@ -93,12 +94,11 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     "account.credentials": "never",
 }
 
-# Kinds that get a card of their own, so approving several changes at once
-# can never send a mail, write to guests or delete something.
-EXCLUSIVE_KINDS: frozenset[ActionKind] = frozenset({
-    "mail.send", "event.scheduling", "event.respond", "event.delete", "contact.delete",
-    "order.delete", "rules.change", "settings.retention", "account.foreign_server",
-})
+# Kinds that get a card of their own: every kind that always asks, so a yes
+# given to several changes at once never covers one of them.
+EXCLUSIVE_KINDS: frozenset[ActionKind] = frozenset(
+    kind for kind, mode in CONFIRM_POLICY.items() if mode == "always"
+)
 
 # The card a waiting change is shown as, where it is not a plain confirmation.
 CARD_KINDS: dict[ActionKind, CardKind] = {
