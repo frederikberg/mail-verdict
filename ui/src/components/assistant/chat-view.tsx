@@ -51,6 +51,15 @@ function draftPlaceholder(draft: DraftStarter): string {
   return "Ask anything about your mail, calendar or contacts";
 }
 
+/** What a chat opened from a mail or the Rules page is for, until its
+ * first message. */
+function draftIntro(draft: DraftStarter): string {
+  if (draft.kind === "rule") {
+    return "Say in your own words which mail the rule is for and what should happen to it. The assistant writes the rule and tests it on your recent mail; nothing changes until you accept it.";
+  }
+  return "Ask anything about this mail, or have a reply drafted or an event added from it.";
+}
+
 function refusalOf(err: unknown, resetsAt: { resets_at: string } | null): string {
   if (err instanceof ApiError) return sendRefusalWords(err.status, err.message, resetsAt);
   return sendRefusalWords(0, "", resetsAt);
@@ -208,6 +217,8 @@ export function ChatView({
                   ))}
                 </div>
               </div>
+            ) : draft ? (
+              <p className="mx-auto max-w-md py-10 text-center text-sm text-muted-foreground">{draftIntro(draft)}</p>
             ) : chatId && isLoading ? (
               <p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>
             ) : null
