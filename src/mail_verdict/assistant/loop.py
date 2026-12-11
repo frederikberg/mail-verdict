@@ -31,6 +31,11 @@ One step is one model call. Per turn:
   in such a turn is not made; it gets a result saying so, as every tool
   call needs one in the conversation.
 
+A stop asked for while the run works ends it before its next tool call or
+model call, and a run that fails ends the same way: every card still open
+is closed, a yes not yet carried out says so (runner.abandon_turn), and a
+card of a run that is over refuses any later answer.
+
 `run` of a changing tool is reached on exactly two paths: the plan did not
 need a yes, or a card carrying that call was answered with a yes (read
 under the chat's lock in answer_item(), runner.py). Every sentence a person
@@ -413,13 +418,24 @@ class RunWorker:
             ))
 
     async def finish_safely(self, status: str, notice: tuple[str, str, str]) -> None:
-        """finish(), closing an open turn first; a lost run is left alone."""
+        """finish(), abandoning the open turn and its cards first; a lost
+        run is left alone."""
         try:
-            await self.close_turn(STOPPED if status == "stopped" else "The work failed before "
-                                  "this ran. Nothing was done.")
+            await self.abandon(STOPPED if status == "stopped" else "The work failed before "
+                               "this ran. Nothing was done.")
             await self.finish(status, notice=notice)
         except LostRun:
             return
+
+    async def abandon(self, reason: str) -> None:
+        """End the open turn without carrying anything more out, as a stop
+        from outside does (runner.abandon_turn): every card of the run
+        still open is closed, a yes whose change was not made says so, and
+        each call without a result gets `reason`."""
+        from mail_verdict.assistant.runner import abandon_turn
+
+        async with self.write() as (write, run):
+            await abandon_turn(write, run, decision="stop", reason=reason)
 
     async def take_user_message(self) -> None:
         """Move the message the run was queued for into the conversation the
@@ -566,7 +582,7 @@ class RunWorker:
         """Model calls and tool calls until the run is done or waits."""
         while True:
             if await self.stop_requested():
-                await self.close_turn(STOPPED)
+                await self.abandon(STOPPED)
                 await self.finish_stopped()
                 return
             async with self.db.session() as session:
@@ -587,7 +603,7 @@ class RunWorker:
                 return
             reply = await self.call_model()
             if reply is None:
-                await self.close_turn(STOPPED)
+                await self.abandon(STOPPED)
                 await self.finish_stopped()
                 return
             if reply.stop_reason == "tool_use" and tool_calls(reply.content):
@@ -804,7 +820,8 @@ class RunWorker:
 
         Returns:
             "waiting" when calls wait for a person, "again" when a card was
-            answered while this pass ran, "expired" when the turn was
+            answered while this pass ran or a stop was asked for, "expired"
+            when the turn was
             closed after every one of its cards expired, "continue" once
             the results went back to the model
         """
@@ -814,6 +831,8 @@ class RunWorker:
         # How many things the turn's calls change so far, per kind.
         counted: dict[str, int] = {}
         for call in calls:
+            if await self.stop_requested():
+                return "again"  # work() ends the run before anything more is done
             pending, _ = await self.open_turn()
             if call.id in pending["results"]:
                 continue
@@ -1224,14 +1243,17 @@ class RunWorker:
     async def wait(self) -> bool:
         """
         Release the run until a person answers. Decided under the chat's
-        lock, which answer_item() takes too: a card of the turn answered
-        (or expired) since this pass read it keeps the run going instead,
-        so no answer lands between the read and the wait unseen.
+        lock, which answer_item() and stop_chat() take too: a card of the
+        turn answered (or expired) since this pass read it, or a stop asked
+        for while the run worked, keeps the run going instead, so neither
+        lands between the read and the wait unseen.
 
         Returns:
-            False when such a card was found and the run did not wait
+            False when the run did not wait
         """
         async with self.write() as (write, run):
+            if run.stop_requested:
+                return False
             results = run.pending.get("results", {})
             card_ids = {
                 uuid.UUID(item_id) for call_id, item_id in run.pending.get("waiting", {}).items()

@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   before changes" on, every change does. A send preview warns about a recipient the person never
   wrote to and has in no contact, and a contact the assistant added or changed within the last day
   does not count. A new event's card shows its location, description and repeat. A yes is carried
-  out at once, while other cards of the same step may still wait. A waiting card can be answered
+  out at once, while other cards of the same step may still wait. Stop, also pressed while an
+  approved change is being made, ends the run after that change; its cards still open close and
+  take no later answer, as do those of a run that failed. A waiting card can be answered
   from any device, the first answer wins, and it expires after a day. A run pauses after 25 model
   calls and asks whether to go on. Long chats are summarised for the model past 100,000 tokens or
   on request, with a divider in the transcript. It runs on Anthropic's API (`assistant.provider`),

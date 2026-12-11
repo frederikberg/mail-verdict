@@ -362,15 +362,18 @@ async def answer_item(
     Press a button of a waiting item. The first answer wins. An item past
     its expiry is expired first, as the sweep would, and refused. An
     answered card's run is queued at once, so a yes is carried out
-    without waiting for the turn's other cards.
+    without waiting for the turn's other cards. A card whose run has ended
+    or is being stopped is closed unanswered and refused: nothing would
+    carry its yes out.
 
     Raises:
         ItemNotFound: No such item in the chat
-        AlreadyAnswered: The item is no longer open
+        AlreadyAnswered: The item is no longer open, or its run is over
         InvalidDecision: `decision` is not one of its actions, or the rows
             named are not its own
     """
     secret_note: str | None = None
+    orphaned: ChatItem | None = None
     await expire_item(db, chat_id, item_id)
     async with chat_write(db, chat_id) as write:
         item = await write.item(item_id)
@@ -379,57 +382,67 @@ async def answer_item(
         if item.kind not in _ANSWERABLE or item.state != "open" or (
                 item.expires_at is not None and item.expires_at < _now()):
             raise AlreadyAnswered(item_out(item))
-        if decision not in {a["id"] for a in item.payload.get("actions", [])}:
-            raise InvalidDecision(decision)
-        state = _DECISION_STATES[item.kind][decision]
-        answer = ItemAnswer(decision=decision, at=_now(), device=device)
-        internal = dict(item.internal)
-        if decision == "approve_selected":
-            own = {r["id"] for r in item.payload["rows"]}
-            chosen = {str(r) for r in row_ids or []}
-            if not chosen or not chosen <= own:
-                raise InvalidDecision("row_ids")
-            internal["selected_row_ids"] = sorted(chosen)
-            if chosen == own:
-                state = "approved"
-        if decision == "send" and from_identity_id is not None:
-            options = {
-                str(o.get("identity_id")) for o in item.payload.get("from_options", [])
-            } | {str(item.payload["from_identity"].get("identity_id"))}
-            if str(from_identity_id) not in options:
-                raise InvalidDecision("from_identity_id")
-            internal["from_identity_id"] = str(from_identity_id)
-        write.update_item(item, _closing_changes(item, state, answer), state=state,
-                          internal=internal)
         run = await write.session.scalar(
             select(AssistantRun).where(AssistantRun.id == item.run_id).with_for_update()
         ) if item.run_id else None
-        if item.kind == "secret_request":
-            secret_note = (
-                f"The person cancelled the request for the secret "
-                f"“{item.payload.get('secret_name')}”."
-            )
-        elif run is not None and run.status == "waiting":
-            if item.kind == "notice" and decision == "stop":
-                await abandon_turn(write, run, decision="stop", reason=STOPPED)
-                await finish_run(write, run, "stopped", stopped_notice=True)
-            elif item.kind == "notice" and not run.exempt and (
-                    await allowance_for(db, write.chat.user_id)).exhausted:
-                await finish_run(write, run, "done", notice=(
-                    "warning", "allowance_exhausted",
-                    "This month's allowance for the assistant is used up.",
-                ))
-            else:
-                if item.kind == "notice":
-                    settings = get_settings_service().get_for_user(
-                        "assistant", write.chat.user_id,
-                    )
-                    run.step_budget += int(settings["max_steps_per_run"])
-                # The run acts on this answer now and waits again for any
-                # card of the turn still open (loop.py, process_turn).
-                run.status = "queued"
-                write.touch(status="running")
-        result = item_out(item)
+        if item.kind != "secret_request" and (
+                run is None or run.status not in ACTIVE_STATES or run.stop_requested):
+            # Its run has ended or is stopping, so nothing would carry a yes
+            # out: the item closes unanswered and the answer is refused.
+            closed = "answered" if item.kind == "notice" else "declined"
+            write.update_item(item, _closing_changes(item, closed, None), state=closed)
+            orphaned = item_out(item)
+        else:
+            if decision not in {a["id"] for a in item.payload.get("actions", [])}:
+                raise InvalidDecision(decision)
+            state = _DECISION_STATES[item.kind][decision]
+            answer = ItemAnswer(decision=decision, at=_now(), device=device)
+            internal = dict(item.internal)
+            if decision == "approve_selected":
+                own = {r["id"] for r in item.payload["rows"]}
+                chosen = {str(r) for r in row_ids or []}
+                if not chosen or not chosen <= own:
+                    raise InvalidDecision("row_ids")
+                internal["selected_row_ids"] = sorted(chosen)
+                if chosen == own:
+                    state = "approved"
+            if decision == "send" and from_identity_id is not None:
+                options = {
+                    str(o.get("identity_id")) for o in item.payload.get("from_options", [])
+                } | {str(item.payload["from_identity"].get("identity_id"))}
+                if str(from_identity_id) not in options:
+                    raise InvalidDecision("from_identity_id")
+                internal["from_identity_id"] = str(from_identity_id)
+            write.update_item(item, _closing_changes(item, state, answer), state=state,
+                              internal=internal)
+            if item.kind == "secret_request":
+                secret_note = (
+                    f"The person cancelled the request for the secret "
+                    f"“{item.payload.get('secret_name')}”."
+                )
+            elif run is not None and run.status == "waiting":
+                if item.kind == "notice" and decision == "stop":
+                    await abandon_turn(write, run, decision="stop", reason=STOPPED)
+                    await finish_run(write, run, "stopped", stopped_notice=True)
+                elif item.kind == "notice" and not run.exempt and (
+                        await allowance_for(db, write.chat.user_id)).exhausted:
+                    await finish_run(write, run, "done", notice=(
+                        "warning", "allowance_exhausted",
+                        "This month's allowance for the assistant is used up.",
+                    ))
+                else:
+                    if item.kind == "notice":
+                        settings = get_settings_service().get_for_user(
+                            "assistant", write.chat.user_id,
+                        )
+                        run.step_budget += int(settings["max_steps_per_run"])
+                    # The run acts on this answer now and waits again for any
+                    # card of the turn still open (loop.py, process_turn).
+                    run.status = "queued"
+                    write.touch(status="running")
+            result = item_out(item)
+    if orphaned is not None:
+        raise AlreadyAnswered(orphaned)
     if secret_note is not None:
         await continue_chat(db, chat_id, secret_note)
     wake()
