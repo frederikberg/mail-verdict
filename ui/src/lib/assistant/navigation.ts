@@ -4,14 +4,19 @@
  * Next keeps `useSearchParams` in step with without fetching the page
  * again; coming from another page is an ordinary router navigation to
  * `assistantHref`.
+ *
+ * The data argument is `null`, never `window.history.state`: a state
+ * carrying Next's `__NA` marker makes Next treat the write as its own and
+ * leave `useSearchParams` where it was, so the address would change and
+ * the screen would not.
  */
 
 import { assistantHref, type AssistantView } from "@/lib/assistant/url";
 
 export function showAssistantView(view: AssistantView, mode: "push" | "replace" = "push"): void {
   const href = assistantHref(view);
-  if (mode === "replace") window.history.replaceState(window.history.state, "", href);
-  else window.history.pushState(window.history.state, "", href);
+  if (mode === "replace") window.history.replaceState(null, "", href);
+  else window.history.pushState(null, "", href);
 }
 
 /** Chats deleted in this browser whose request still waits out the Undo
