@@ -152,7 +152,7 @@ async def test_a_proposal_made_stale_stores_nothing(setup: _Setup) -> None:
 
     with _no_events():
         result = await _PROPOSE.run(ctx, args, plan.guard)
-    assert result.is_error and result.receipts == []
+    assert result.is_error and result.stale and result.receipts == []
     assert await setup.revision() == moved_to
     assert plan.guard["stages"][-1]["stage_id"] not in await setup.stage_ids()
 

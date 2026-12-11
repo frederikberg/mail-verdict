@@ -254,6 +254,7 @@ async def _accept_proposal(
                 "with list_rules and propose again."
             ),
             is_error=True,
+            stale=True,
         )
 
     document = {"enabled": guard["enabled"], "stages": guard["stages"]}
@@ -276,6 +277,7 @@ async def _accept_proposal(
                 "list_rules and propose again."
             ),
             is_error=True,
+            stale=True,
         )
     await _announce(ctx)
 
