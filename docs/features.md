@@ -262,7 +262,7 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   allowance per person and sees each person's use (amounts, never content). Setting up an
   account through the assistant does not count until the account is added. A server started
   without an encryption key cannot add accounts through the assistant; its administrators get an
-  alert saying so. When the provider
+  alert saying so, once each time the key goes missing. When the provider
   refuses the key or the configured model, an administrator's chat says the provider's reason;
   everyone else is told the assistant cannot answer right now.
 

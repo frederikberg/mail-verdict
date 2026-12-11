@@ -320,7 +320,7 @@ async def test_a_deleted_things_chips_turn_missing_in_every_chat_naming_it(env: 
 
 
 @pytest.mark.asyncio
-async def test_a_server_without_an_encryption_key_alerts_once_and_a_key_dismisses_it(
+async def test_a_missing_encryption_key_alerts_once_per_time_it_goes_missing(
     migrated_db: DatabaseConnection,
 ) -> None:
     async with migrated_db.session() as session:
@@ -339,6 +339,12 @@ async def test_a_server_without_an_encryption_key_alerts_once_and_a_key_dismisse
 
     await check_encryption_key_once(migrated_db, None, None, encryption_key="0f" * 32)
     assert await open_alerts() == []
+
+    # The key removed again: the admins hear of it again, once.
+    await check_encryption_key_once(migrated_db, None, None, encryption_key="")
+    await check_encryption_key_once(migrated_db, None, None, encryption_key="")
+    (again,) = await open_alerts()
+    assert again.id != alert.id
 
 
 @pytest_asyncio.fixture()
