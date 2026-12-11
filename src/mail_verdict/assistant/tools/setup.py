@@ -11,6 +11,7 @@ words where there are any.
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from typing import Any
 
@@ -60,6 +61,16 @@ from mail_verdict.postimap.contract import (
 from mail_verdict.postimap.probes import HalfResult, ProbeResult
 
 _SECRET_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+
+
+def _one_line(name: str) -> str:
+    """An account name as the person will see it: one line of printable
+    characters, trimmed. It opens every later chat, so it can never carry
+    a line break or a hidden character into it."""
+    name = name.strip()
+    if not name or any(unicodedata.category(ch)[0] in "CZ" and ch != " " for ch in name):
+        raise ValueError("must be one line of printable characters, e.g. Gmail")
+    return name
 
 
 async def _chat_starter(ctx: ToolContext) -> tuple[str, dict[str, Any]]:
@@ -234,7 +245,7 @@ class MailAccountArgs(BaseModel):
 
     email: str = Field(max_length=320, description="The mail address")
     display_name: str = Field(
-        min_length=1, max_length=100, description="What to call the account, e.g. Gmail",
+        min_length=1, max_length=60, description="What to call the account, one line, e.g. Gmail",
     )
     imap_host: str = Field(max_length=255, description=f"The incoming server: {HOST_RULE}")
     imap_port: int = Field(default=993, ge=1, le=65535)
@@ -259,6 +270,8 @@ class MailAccountArgs(BaseModel):
     )
     spam_detection: bool = True
     order_bundling: bool = True
+
+    _name = field_validator("display_name")(_one_line)
 
     @field_validator("imap_host", "smtp_host")
     @classmethod
@@ -407,8 +420,12 @@ class DavAccountArgs(BaseModel):
 
     url: str = Field(max_length=2000, description=f"The server's address: {URL_RULE}")
     username: str = Field(max_length=320)
-    display_name: str = Field(min_length=1, max_length=100)
+    display_name: str = Field(
+        min_length=1, max_length=60, description="What to call the account, one line",
+    )
     password_secret: str = Field(default="password", pattern=_SECRET_NAME)
+
+    _name = field_validator("display_name")(_one_line)
 
     @field_validator("url")
     @classmethod
