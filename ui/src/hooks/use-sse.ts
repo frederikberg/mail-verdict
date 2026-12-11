@@ -36,6 +36,19 @@ import {
 } from "@/lib/mail-event-buffer";
 import { recordObservedChange } from "@/lib/observed-changes";
 import {
+  applyChatDeletedEvent,
+  applyChatEvent,
+  applyItemEvent,
+  applyNotesEvent,
+  applySecretsEvent,
+} from "@/lib/assistant/cache";
+import type {
+  AssistantChatDeletedEvent,
+  AssistantChatEvent,
+  AssistantItemEvent,
+  AssistantSecretsEvent,
+} from "@/types/assistant";
+import {
   type StreamActivity,
   WATCHDOG_INTERVAL_MS,
   streamIsStale,
@@ -622,6 +635,25 @@ export function useSSE(accountId?: string) {
         queryClient.invalidateQueries({ queryKey: signInKeys.ownKeys });
         queryClient.invalidateQueries({ queryKey: signInKeys.adminKeys });
       });
+
+      // The assistant's events, all on this user's own ring key. An item
+      // arrives whole and goes straight into its chat's transcript; a row
+      // into the chat list. A missed one is found by the catch-up a resync
+      // triggers (use-assistant.ts readTranscript).
+      const assistantEvent = <T>(type: string, apply: (data: T) => void) =>
+        listen(type, (e: MessageEvent) => {
+          lastEventIdRef.current = e.lastEventId;
+          try {
+            apply(JSON.parse(e.data) as T);
+          } catch {
+            // A payload that does not parse changes nothing.
+          }
+        });
+      assistantEvent<AssistantChatEvent>("assistant.chat", (d) => applyChatEvent(queryClient, d));
+      assistantEvent<AssistantChatDeletedEvent>("assistant.chat_deleted", (d) => applyChatDeletedEvent(queryClient, d));
+      assistantEvent<AssistantItemEvent>("assistant.item", (d) => applyItemEvent(queryClient, d));
+      assistantEvent<AssistantSecretsEvent>("assistant.secrets", (d) => applySecretsEvent(queryClient, d));
+      assistantEvent<unknown>("assistant.notes", () => applyNotesEvent(queryClient));
 
       // The pipeline document's own optimistic-concurrency check
       // (base_revision) exists because more than one editor is expected at

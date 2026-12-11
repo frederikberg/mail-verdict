@@ -13,8 +13,9 @@ import { QUERY_CACHE_KEY, scopedKey } from "@/lib/user-storage";
  * ("thread") carries every message's body and is also fetched ahead of
  * opening, so persisting them grows the stored cache with mail nobody
  * opened -- the same quota failure the mail list is excluded for below --
- * and the reading pane refetches a stale one anyway. */
-const EPHEMERAL_PREFIXES = ["sse", "selection", "thread"];
+ * and the reading pane refetches a stale one anyway. An assistant chat's
+ * transcript ("assistant-items") grows the same way with every item. */
+const EPHEMERAL_PREFIXES = ["sse", "selection", "thread", "assistant-items"];
 
 /**
  * The mail list's own infinite queries -- ["mails", ...] for a single

@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import {
   Mail,
   ShieldAlert,
@@ -16,6 +17,7 @@ import {
   FileDown,
   Link2,
   Wand2,
+  Sparkles,
   FolderInput,
   Search,
   ChevronUp,
@@ -36,7 +38,7 @@ import { DraftEditor } from "@/components/mail/draft-editor";
 import { ThreadMessage } from "@/components/mail/thread-message";
 import { BulkPanel } from "@/components/mail/bulk-panel";
 import { MoveToFolderPopover } from "@/components/mail/move-to-folder-popover";
-import { AddRuleDialog } from "@/components/mail/add-rule-dialog";
+import { assistantHref } from "@/lib/assistant/url";
 import { api } from "@/lib/api";
 import { mailKeys, useLoadMessageImages, useThread } from "@/hooks/use-mails";
 import { useMailAction } from "@/hooks/use-mail-intents";
@@ -68,6 +70,7 @@ function messageLink(id: string): string {
 
 export function ReadingPane() {
   const mailId = useAtomValue(selectedMailIdAtom);
+  const router = useRouter();
   const requestSelectMail = useSetAtom(requestSelectMailAtom);
   const { count: selectionCount } = useSelection();
   const { data: thread, isLoading } = useThread(mailId);
@@ -88,7 +91,6 @@ export function ReadingPane() {
   const threadScrollRef = useRef<HTMLDivElement>(null);
   const scrolledForMailIdRef = useRef<string | null>(null);
   const [confirmExpunge, setConfirmExpunge] = useState(false);
-  const [addRuleOpen, setAddRuleOpen] = useState(false);
   // A glaciered message is the only copy in existence -- its own
   // confirmation, distinct from the ordinary "empty Trash" one above,
   // and offered whatever folder it currently sits in.
@@ -384,6 +386,18 @@ export function ReadingPane() {
               }
             />
           </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            onClick={() =>
+              router.push(assistantHref({ kind: "draft", draft: { kind: "mail", messageId: primary.id, intent: "ask" } }))
+            }
+            title="Ask the assistant about this mail"
+            aria-label="Ask the assistant about this mail"
+          >
+            <Sparkles className="h-4 w-4" />
+          </Button>
           {/* A glaciered message has no rule to write: rules run on mail the
               server delivers, and the assistant searches the mirror. */}
           {!isGlacier && (
@@ -391,9 +405,11 @@ export function ReadingPane() {
               variant="ghost"
               size="icon"
               className="h-8 w-8"
-              onClick={() => setAddRuleOpen(true)}
-              title="Add rule…"
-              aria-label="Add rule…"
+              onClick={() =>
+                router.push(assistantHref({ kind: "draft", draft: { kind: "rule", messageId: primary.id } }))
+              }
+              title="Add rule: opens a chat with the assistant about mail like this"
+              aria-label="Add rule"
             >
               <Wand2 className="h-4 w-4" />
             </Button>
@@ -610,10 +626,6 @@ export function ReadingPane() {
           )}
         </div>
       </div>
-
-      {!isGlacier && (
-        <AddRuleDialog mailId={primary.id} open={addRuleOpen} onOpenChange={setAddRuleOpen} />
-      )}
 
       <ConfirmDialog
         open={confirmExpunge}

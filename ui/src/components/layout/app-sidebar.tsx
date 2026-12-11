@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { Suspense, memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useAtom, useSetAtom } from "jotai";
 import {
   Inbox,
@@ -56,6 +56,7 @@ import { DroppableFolder } from "@/components/sidebar/droppable-folder";
 import { FolderManageDialog } from "@/components/sidebar/folder-manage-dialog";
 import { FolderRowMenu } from "@/components/sidebar/folder-row-menu";
 import { CalendarSidebar } from "@/components/calendar/calendar-sidebar";
+import { AssistantNavItem, AssistantSidebarChats } from "@/components/assistant/sidebar-parts";
 import { ClientOnly } from "@/components/client-only";
 import { ComposeDialog } from "@/components/mail/compose-dialog";
 import { NotificationBell } from "@/components/layout/notification-bell";
@@ -296,6 +297,7 @@ export function AppSidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const isCalendarRoute = pathname.startsWith("/calendar");
+  const isAssistantRoute = pathname.startsWith("/assistant");
   const isMailRoute = pathname === "/";
   const [selectedAccountId, setSelectedAccountId] = useAtom(
     selectedAccountIdAtom,
@@ -552,6 +554,17 @@ export function AppSidebar() {
             </div>
           </ClientOnly>
         )}
+        {isAssistantRoute && (
+          <ClientOnly>
+            {/* Chat titles have no icon-sized form, as the calendar's list
+             * has none: the collapsed rail hides them. */}
+            <div className="group-data-[collapsible=icon]:hidden">
+              <Suspense fallback={null}>
+                <AssistantSidebarChats />
+              </Suspense>
+            </div>
+          </ClientOnly>
+        )}
         {isMailRoute && (
         <SidebarGroup>
           <SidebarGroupLabel className="flex items-center justify-between gap-2 pr-1">
@@ -654,6 +667,7 @@ export function AppSidebar() {
               <span>Mail</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          <AssistantNavItem active={isAssistantRoute} />
           <SidebarMenuItem>
             <SidebarMenuButton
               render={<Link href="/calendar" prefetch={false} />}

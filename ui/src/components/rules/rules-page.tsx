@@ -25,7 +25,8 @@ import {
 import { History, ListFilter, MoreVertical, PauseCircle, Plus, Sparkles } from "lucide-react";
 
 import { AutomaticFeatures } from "@/components/rules/automatic-features";
-import { DescribeRuleDialog } from "@/components/rules/describe-rule-dialog";
+import Link from "next/link";
+import { assistantHref } from "@/lib/assistant/url";
 import {
   FixedRuleRow,
   SortableRuleRow,
@@ -36,7 +37,7 @@ import { RuleEditor } from "@/components/rules/rule-editor";
 import { SectionCard } from "@/components/settings/blocks";
 import { PipelineTestDialog } from "@/components/pipeline/pipeline-test-dialog";
 import { RevisionsDialog } from "@/components/pipeline/revisions-dialog";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   DropdownMenu,
@@ -101,7 +102,6 @@ function RulesBody({ pipeline }: { pipeline: PipelineDocument }) {
   const [testStageId, setTestStageId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StageOut | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [describeOpen, setDescribeOpen] = useState(false);
   const [pauseOpen, setPauseOpen] = useState(false);
 
   // The order shown while a reorder is being saved; the server's takes over
@@ -225,10 +225,15 @@ function RulesBody({ pipeline }: { pipeline: PipelineDocument }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={() => setDescribeOpen(true)}>
+          <Link
+            href={assistantHref({ kind: "draft", draft: { kind: "rule", messageId: null } })}
+            prefetch={false}
+            className={buttonVariants()}
+            title="Opens a chat: say what should happen, the assistant proposes the rule"
+          >
             <Sparkles className="mr-1 h-3.5 w-3.5" />
             Describe a rule
-          </Button>
+          </Link>
           <Button variant="outline" onClick={() => setEditor({})}>
             <Plus className="mr-1 h-3.5 w-3.5" />
             Add by hand
@@ -347,7 +352,6 @@ function RulesBody({ pipeline }: { pipeline: PipelineDocument }) {
         onOpenChange={(open) => !open && setTestStageId(null)}
         stageId={testStageId || undefined}
       />
-      <DescribeRuleDialog open={describeOpen} onOpenChange={setDescribeOpen} />
       <RevisionsDialog
         open={historyOpen}
         onOpenChange={setHistoryOpen}

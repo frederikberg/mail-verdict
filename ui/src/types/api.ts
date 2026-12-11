@@ -888,24 +888,6 @@ export interface PipelineTestResponse {
   trace: PipelineTraceEntry[];
 }
 
-export interface RuleAssistantRequest {
-  message_id: string;
-  prompt: string;
-}
-
-export interface RuleAssistantRuleChange {
-  kind: "added" | "changed" | "moved" | "removed";
-  stage_id: string;
-  name: string;
-  /** The whole stage as JSON before the change -- null for an added or moved rule. */
-  before_text: string | null;
-  /** The whole stage as JSON after the change -- null for a removed rule. */
-  after_text: string | null;
-  /** Line diff from before_text to after_text, unchanged runs collapsed;
-   * empty for a moved rule. */
-  diff: DiffRow[];
-}
-
 export interface DiffSegment {
   text: string;
   /** The characters that differ from the paired removed/added line. */
@@ -917,34 +899,6 @@ export interface DiffRow {
   segments: DiffSegment[];
   /** Unchanged lines a gap row stands for. */
   skipped: number;
-}
-
-export interface RuleAssistantChange {
-  /** The revision the proposal was computed against; sent back on Accept. */
-  base_revision: number;
-  enabled: boolean;
-  /** The complete stage list as it should be after Accept. */
-  stages: StageOut[];
-  title: string;
-  /** The rules that differ from the current stage list. */
-  rules: RuleAssistantRuleChange[];
-}
-
-export interface RuleAssistantPreview {
-  sample_size: number;
-  matched_before: number;
-  matched_after: number;
-  examples: { from_addr: string; subject: string }[];
-}
-
-export interface RuleAssistantResponse {
-  message: string;
-  /** Null when there is nothing to accept; `message` says why. */
-  change: RuleAssistantChange | null;
-  preview: RuleAssistantPreview | null;
-  warnings: string[];
-  model: string;
-  model_calls: number;
 }
 
 export interface PipelineRunResponse {

@@ -142,16 +142,17 @@ export function yieldsToField(e: ChordEventLike, c: ShortcutChord): boolean {
   return !c.alt || isAltGrCharacter(e);
 }
 
-export type ShortcutScope = "global" | "mail" | "calendar" | "orders";
+export type ShortcutScope = "global" | "mail" | "calendar" | "orders" | "assistant";
 
 export const SCOPE_LABELS: Record<ShortcutScope, string> = {
   global: "Anywhere",
   mail: "Mail list and reading pane",
   calendar: "Calendar",
   orders: "Orders & tickets",
+  assistant: "Assistant",
 };
 
-export const SCOPE_ORDER: ShortcutScope[] = ["global", "mail", "calendar", "orders"];
+export const SCOPE_ORDER: ShortcutScope[] = ["global", "mail", "calendar", "orders", "assistant"];
 
 export interface ShortcutAction {
   id: string;
@@ -165,6 +166,7 @@ const ctrlAlt = (code: string) => chord(code, { ctrl: true, alt: true });
 /** Every rebindable action, in the order the shortcuts page lists them. */
 export const SHORTCUT_ACTIONS = [
   { id: "go_mail", label: "Go to mail", scope: "global", default: ctrlAlt("Digit1") },
+  { id: "go_assistant", label: "Go to the assistant", scope: "global", default: ctrlAlt("KeyA") },
   { id: "go_calendar", label: "Go to calendar", scope: "global", default: ctrlAlt("Digit2") },
   { id: "go_contacts", label: "Go to contacts", scope: "global", default: ctrlAlt("Digit3") },
   { id: "go_orders", label: "Go to orders & tickets", scope: "global", default: ctrlAlt("Digit4") },
@@ -204,6 +206,8 @@ export const SHORTCUT_ACTIONS = [
 
   { id: "next_order", label: "Next order or ticket", scope: "orders", default: chord("KeyJ") },
   { id: "previous_order", label: "Previous order or ticket", scope: "orders", default: chord("KeyK") },
+
+  { id: "assistant_new_chat", label: "New chat", scope: "assistant", default: chord("KeyN") },
 ] as const satisfies readonly ShortcutAction[];
 
 export type ShortcutActionId = (typeof SHORTCUT_ACTIONS)[number]["id"];
@@ -231,6 +235,10 @@ export const FIXED_SHORTCUTS: Record<ShortcutScope, Array<{ keys: string; label:
     { keys: "Esc", label: "Close the event popover" },
   ],
   orders: [],
+  assistant: [
+    { keys: "Enter", label: "Send the message" },
+    { keys: "Shift+Enter", label: "New line in the message" },
+  ],
 };
 
 /** A stored override: a chord, or `null` for an action switched off. */

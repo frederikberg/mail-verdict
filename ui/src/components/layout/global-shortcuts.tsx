@@ -13,6 +13,7 @@ import { isEditableElement } from "@/lib/utils";
  * the sidebar's own order the way desktop mail clients number theirs. */
 const ROUTES: Partial<Record<ShortcutActionId, string>> = {
   go_mail: "/",
+  go_assistant: "/assistant",
   go_calendar: "/calendar",
   go_contacts: "/contacts",
   go_orders: "/orders",
