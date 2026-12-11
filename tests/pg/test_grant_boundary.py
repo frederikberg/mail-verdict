@@ -39,11 +39,13 @@ from mail_verdict.postimap.actions import (
     create_dav_account,
     create_folder,
     create_object,
+    create_sign_in_probe,
     delete_account,
     delete_collection,
     delete_dav_account,
     delete_folder,
     delete_object,
+    delete_sign_in_probe,
     expunge,
     expunge_bulk,
     expunge_guarded,
@@ -478,6 +480,7 @@ async def test_every_contract_write_survives_the_restricted_grant(
         ).scalar_one()
         await session.commit()
 
+    probes: list[uuid.UUID] = []
     writes: list[tuple[str, Any]] = [
         ("insert_outbox", lambda s: insert_outbox(
             s, account_id=account_id, kind="draft",
@@ -577,6 +580,8 @@ async def test_every_contract_write_survives_the_restricted_grant(
         ("delete_object", lambda s: delete_object(s, doomed_object_id)),
         ("delete_collection", lambda s: delete_collection(s, doomed_collection_id)),
         ("delete_dav_account", lambda s: delete_dav_account(s, dav_account_id)),
+        ("create_sign_in_probe", _probe_into(probes)),
+        ("delete_sign_in_probe", lambda s: delete_sign_in_probe(s, probes[-1])),
     ]
 
     _assert_sweep_covers_every_write_helper({name for name, _ in writes})
@@ -607,6 +612,21 @@ async def test_every_contract_write_survives_the_restricted_grant(
         "so they would fail in any deployment that is not connected as an "
         "owner:\n  " + "\n  ".join(denied)
     )
+
+
+def _probe_into(probes: list[uuid.UUID]) -> Any:
+    """A sweep write inserting a probe with every half, its id kept for the
+    delete that follows it."""
+
+    async def write(session: AsyncSession) -> None:
+        probes.append(await create_sign_in_probe(
+            session,
+            imap=("imap.sweep.invalid", 993, "sweep@example.com", "pw"),
+            smtp=("smtp.sweep.invalid", 465, "sweep@example.com", "pw"),
+            dav=("https://dav.sweep.invalid/", "sweep@example.com", "pw"),
+        ))
+
+    return write
 
 
 # Helpers in postimap/actions.py that issue no write of their own, so a grant

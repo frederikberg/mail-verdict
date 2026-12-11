@@ -205,6 +205,79 @@ async def force_reconnect_dav_account(db: DatabaseConnection, dav_account_id: uu
         )
 
 
+# --- Sign-in probes -----------------------------------------------------
+#
+# Available from PostIMAP service_version 1.13.0 onward -- gate the call
+# site on postimap.contract.supports_sign_in_probe() first: the table does
+# not exist before it. Reading a probe's result is postimap/probes.py.
+
+# The columns a probe may be inserted with, per half; the password columns
+# are insert-only, cleared by PostIMAP when it claims the row.
+_PROBE_HALVES: dict[str, tuple[str, ...]] = {
+    "imap": ("imap_host", "imap_port", "imap_user", "imap_password"),
+    "smtp": ("smtp_host", "smtp_port", "smtp_user", "smtp_password"),
+    "dav": ("dav_url", "dav_username", "dav_password"),
+}
+
+
+async def create_sign_in_probe(
+    session: AsyncSession,
+    *,
+    imap: tuple[str, int, str, str] | None = None,
+    smtp: tuple[str, int, str, str] | None = None,
+    dav: tuple[str, str, str] | None = None,
+) -> uuid.UUID:
+    """
+    Insert a sign_in_probes row asking PostIMAP to sign in with these
+    credentials, without creating an account.
+
+    Each half is optional; a given half names every column of it. The
+    passwords are written in the credential format an account uses.
+
+    Args:
+        session: Active AsyncSession (caller commits; PostIMAP sees the row
+            only then)
+        imap: (host, port, user, password) of the incoming server
+        smtp: (host, port, user, password) of the outgoing server
+        dav: (url, username, password) of a CalDAV/CardDAV server
+
+    Returns:
+        The probe's id
+    """
+    values: dict[str, Any] = {}
+    halves: tuple[tuple[str, tuple[Any, ...] | None], ...] = (
+        ("imap", imap), ("smtp", smtp), ("dav", dav),
+    )
+    for half, given in halves:
+        if given is None:
+            continue
+        columns = _PROBE_HALVES[half]
+        for column, value in zip(columns, given, strict=True):
+            values[column] = format_credential(value) if column.endswith("password") else value
+    if not values:
+        raise ValueError("a sign-in probe needs at least one half")
+    names = ", ".join(values)
+    params = ", ".join(f":{name}" for name in values)
+    probe_id = await session.scalar(
+        text(f"INSERT INTO sign_in_probes ({names}) VALUES ({params}) RETURNING id"),  # noqa: S608 -- column names come from _PROBE_HALVES
+        values,
+    )
+    return cast(uuid.UUID, probe_id)
+
+
+async def delete_sign_in_probe(session: AsyncSession, probe_id: uuid.UUID) -> None:
+    """
+    Delete a sign-in probe once its result is read, or given up on. A row
+    PostIMAP never claimed still holds its passwords until this, or
+    PostIMAP's retention, removes it.
+
+    Args:
+        session: Active AsyncSession (caller commits)
+        probe_id: The probe
+    """
+    await session.execute(text("DELETE FROM sign_in_probes WHERE id = :id"), {"id": probe_id})
+
+
 async def set_flags(
     session: AsyncSession,
     message_id: uuid.UUID,

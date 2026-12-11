@@ -1,5 +1,5 @@
-"""The assistant: chats, their items, runs, model messages, secrets, attachments,
-notes and trial accounts, and each user's switch and monthly allowance.
+"""The assistant: chats, their items, runs, model messages, secrets, attachments
+and notes, and each user's switch and monthly allowance.
 
 Every table under a chat goes with it. None has a foreign key onto a PostIMAP
 table (docs/architecture.md).
@@ -190,22 +190,8 @@ def upgrade() -> None:
         _updated_at(),
     )
 
-    op.create_table(
-        "assistant_trial_accounts",
-        sa.Column("account_id", sa.Uuid(), primary_key=True),
-        sa.Column("kind", sa.Text(), nullable=False),
-        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id"), nullable=False),
-        sa.Column("chat_id", sa.Uuid(), nullable=True),
-        _created_at(),
-        sa.CheckConstraint("kind IN ('mail', 'dav')", name="ck_assistant_trial_accounts_kind"),
-    )
-    op.create_index(
-        "ix_assistant_trial_accounts_user_id", "assistant_trial_accounts", ["user_id"],
-    )
-
 
 def downgrade() -> None:
-    op.drop_table("assistant_trial_accounts")
     op.drop_table("assistant_notes")
     op.drop_table("assistant_attachments")
     op.drop_table("assistant_secrets")

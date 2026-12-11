@@ -2,15 +2,17 @@
 A secret's value goes into the account it was typed for and nowhere else.
 
 Distinct values are planted as secrets and pushed through every path that
-handles one: a sign-in that works, one the server refuses, an insert the
-database refuses (whose error text carries the statement's parameters), a
-password replaced on an existing account, a secret replaced, one expired,
-one removed, and the two requests that carry a value, each also sent in
-shapes that fail validation. Then none of the values may appear in what
-the model is told (every tool result, plan and activity line), in any text
-or JSON column of any assistant_* table, in any event put on the ring, in
-any response body, or in any log record, exception text included. The
-encrypted column is checked to hold ciphertext.
+handles one: a sign-in that works, one the server refuses, a sign-in probe
+and an account insert the database refuses (whose error texts carry the
+statement's parameters), a new password for an existing account that does
+not sign in, a secret replaced, one expired, one removed, and the two
+requests that carry a value, each also sent in shapes that fail
+validation. Then none of the values may appear in what the model is told
+(every tool result, plan and activity line), in any text or JSON column of
+any assistant_* table, in any event put on the ring, in any response body,
+in any log record, exception text included, or in any sign_in_probes row
+left behind, password columns included. The encrypted column is checked to
+hold ciphertext.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI, HTTPException
 from pydantic import SecretStr
-from sqlalchemy import LargeBinary, String, Text, cast, select, update
+from sqlalchemy import LargeBinary, String, Text, cast, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from testcontainers.core.container import DockerContainer
 
@@ -41,7 +43,13 @@ from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import AssistantSecret, Base
 from tests.helpers.assistant_setup import SetupChat, close_setup_chat, new_setup_chat, setup_env
-from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
+from tests.setup.containers import (
+    DOVECOT_ALIAS,
+    DOVECOT_IMAP_PORT,
+    DOVECOT_PASSWORD,
+    MAILPIT_ALIAS,
+    MAILPIT_SMTP_PORT,
+)
 
 __all__ = ["setup_env"]
 
@@ -90,6 +98,7 @@ def log_records() -> Iterator[_Records]:
 @pytest_asyncio.fixture()
 async def setup_chat(
     migrated_db: DatabaseConnection, setup_env: None, dovecot_container: DockerContainer,
+    mailpit_container: DockerContainer,
 ) -> AsyncIterator[SetupChat]:
     yield await new_setup_chat(migrated_db)
     close_setup_chat()
@@ -132,6 +141,16 @@ async def _column_texts(db: DatabaseConnection) -> list[str]:
     return texts
 
 
+async def _probe_rows(db: DatabaseConnection) -> list[str]:
+    """Every sign_in_probes row, every column, password columns included
+    (this connection owns the table), as text: a bytea column shows as hex."""
+    async with db.session() as session:
+        return list(
+            (await session.execute(text("SELECT row_to_json(p)::text FROM sign_in_probes p")))
+            .scalars().all()
+        )
+
+
 @pytest.mark.asyncio
 async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_logs(
     setup_chat: SetupChat, log_records: _Records, monkeypatch: pytest.MonkeyPatch,
@@ -160,11 +179,12 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
     def mail(email: str, **overrides: Any) -> tools.MailAccountArgs:
         return tools.MailAccountArgs(**{
             "email": email, "display_name": f"Leak {email[:14]}", "imap_host": DOVECOT_ALIAS,
-            "imap_port": DOVECOT_IMAP_PORT, "smtp_host": "mailpit",
+            "imap_port": DOVECOT_IMAP_PORT, "smtp_host": MAILPIT_ALIAS,
+            "smtp_port": MAILPIT_SMTP_PORT,
             "smtp_password_secret": "smtp_password", **overrides,
         })
 
-    # A sign-in that works; the sending password goes in untried.
+    # A sign-in that works, incoming and outgoing.
     await store("password", DOVECOT_PASSWORD)
     await store("smtp_password")
     first = mail(f"leak-{uuid.uuid4().hex[:8]}@example.com")
@@ -179,18 +199,29 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
     await call("test_mail_account", mail(f"leak-{uuid.uuid4().hex[:8]}@example.com"))
     assert sc.writer.updated[-1]["state"] == "failed"
 
-    # An insert the database refuses: the same name again, past the check.
+    # A probe the database refuses: a NUL character is not valid text.
+    await store("password")
+    await store("smtp_password")
+    await call(
+        "test_mail_account",
+        mail(f"leak-{uuid.uuid4().hex[:8]}@example.com", smtp_user="nul\x00user"),
+    )
+    assert model_input[-1].is_error, "the probe insert must have been refused"
+
+    # An account insert the database refuses after a probe that passed: the
+    # same name again, past the check.
     async def no_clash(*_args: object) -> None:
         return None
 
     monkeypatch.setattr(tools, "_mail_clash", no_clash)
-    await store("password")
+    await store("password", DOVECOT_PASSWORD)
     await store("smtp_password")
     await call(
         "test_mail_account",
         mail(f"leak-{uuid.uuid4().hex[:8]}@example.com", display_name=first.display_name),
     )
     assert model_input[-1].is_error, "the second insert must have been refused"
+    assert "could not be created" in model_input[-1].content
 
     # A new password for the existing account, refused by the server.
     await store("password")
@@ -247,12 +278,15 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
         "events": [repr(event) for event in sc.ring.events],
         "response bodies": bodies,
         "logs": log_records.texts,
+        "sign_in_probes rows": await _probe_rows(sc.db),
     }
     assert all(surfaces[name] for name in ("what the model is told", "the chat's items",
                                            "assistant_* columns", "events", "response bodies"))
     for name, texts in surfaces.items():
         for value in planted:
-            leaked = [text[:200] for text in texts if value in text]
+            leaked = [
+                t[:200] for t in texts if value in t or value.encode().hex() in t
+            ]
             assert not leaked, f"a secret's value is in {name}: {leaked}"
 
     async with sc.db.session() as session:

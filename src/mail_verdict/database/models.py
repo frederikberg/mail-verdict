@@ -2944,27 +2944,3 @@ class AssistantNotes(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
     )
-
-
-class AssistantTrialAccount(Base):
-    """A mail or DAV account inserted only to see whether its sign-in
-    works. It has no owner row while it is here, so no scope covers it and
-    nobody sees it; a test that passes writes the owner row and removes this
-    one, a test that fails deletes the account. `account_id` has no foreign
-    key onto PostIMAP's tables.
-    """
-
-    __tablename__ = "assistant_trial_accounts"
-
-    account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    chat_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-
-    __table_args__ = (
-        CheckConstraint("kind IN ('mail', 'dav')", name="ck_assistant_trial_accounts_kind"),
-        Index("ix_assistant_trial_accounts_user_id", "user_id"),
-    )
