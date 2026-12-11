@@ -87,6 +87,7 @@ from mail_verdict.assistant.tools.common import (
     parse_ids,
     plural,
     quoted,
+    refused_change,
     refusing,
 )
 from mail_verdict.assistant.tools.mail_store import (
@@ -849,10 +850,7 @@ async def _run_create_folder(
             parent = parse_id(args.parent_folder_id) if args.parent_folder_id else None
             folder = await _create_folder(account, FolderCreateRequest(name=name, parent_id=parent))
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[
-            ReceiptDraft(f"Could not create the folder “{name}”", "folder",
-                         status="failed", error=str(exc)),
-        ])
+        return refused_change(f"Could not create the folder “{name}”", "folder", exc)
     return _report([ReceiptDraft(
         f"Created the folder “{name}”", "folder", [folder_chip(folder.id, account, name)],
     )])
@@ -951,11 +949,7 @@ async def _run_view(ctx: ToolContext, args: ChangeViewArgs, guard: Guard) -> Too
                         else f"Took a folder out of the unified view “{view.name}”"
                     )
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[
-            ReceiptDraft(
-                "Could not change the unified view", "folder", status="failed", error=str(exc),
-            ),
-        ])
+        return refused_change("Could not change the unified view", "folder", exc)
     return _report([ReceiptDraft(text, "folder")])
 
 
@@ -1354,9 +1348,7 @@ async def _run_send(ctx: ToolContext, args: SendMailArgs, guard: Guard) -> ToolR
                     )
                     queued_id, until, undo = sent.id, None, None
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[
-            ReceiptDraft("Did not send the mail", "send", status="failed", error=str(exc)),
-        ])
+        return refused_change("Did not send the mail", "send", exc)
     window = f" (can be taken back for {int(seconds)} seconds)" if until else ""
     return ToolResult(
         content=as_json({

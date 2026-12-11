@@ -38,6 +38,7 @@ from mail_verdict.assistant.tools.common import (
     order_chip,
     parse_id,
     quoted,
+    refused_change,
     refusing,
 )
 
@@ -160,9 +161,7 @@ async def _run_update(ctx: ToolContext, args: UpdateOrderArgs, guard: Guard) -> 
                 ctx.scope,
             )
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not change the order", "order", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not change the order", "order", exc)
     return ToolResult(
         content=as_json({"order_id": str(updated.id), "favorite": updated.is_favorite,
                          "open": updated.is_open, "sealed": updated.is_sealed,
@@ -191,9 +190,7 @@ async def _run_rewrite(ctx: ToolContext, args: OrderIdArgs, guard: Guard) -> Too
         with refusing():
             await rewrite_order(order.id, ctx.scope)
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not ask for a rewrite", "order", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not ask for a rewrite", "order", exc)
     return ToolResult(
         content=as_json({"queued": True, "note": "The new text appears shortly."}),
         receipts=[ReceiptDraft(
@@ -239,9 +236,7 @@ async def _run_delete(ctx: ToolContext, args: DeleteOrderArgs, guard: Guard) -> 
             else:
                 await delete_order(order.id, ctx.scope)
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not delete it", "delete", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not delete it", "delete", exc)
     text = (
         f"Deleted a file of {quoted(order.title)}" if args.file_id
         else f"Deleted the order {quoted(order.title)}"

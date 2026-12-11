@@ -58,6 +58,7 @@ from mail_verdict.assistant.tools.common import (
     failure,
     parse_id,
     quoted,
+    refused_change,
     refusing,
     when_text,
     zone,
@@ -252,6 +253,12 @@ def _create_request(ctx: ToolContext, args: CreateEventArgs) -> EventCreateReque
         raise ToolRefusal("start and end must be ISO 8601, like 2026-11-12T19:00:00.") from None
     if end is None:
         end = start + (timedelta(days=1) if args.all_day else timedelta(hours=1))
+    if args.all_day:
+        start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+    else:
+        # The route keeps the wall clock it is given and binds it to `tz`, so
+        # a time given with an offset is first read in that zone.
+        start, end = _aware(start, tz).astimezone(zone(tz)), _aware(end, tz).astimezone(zone(tz))
     with refusing():
         return EventCreateRequest(
             calendar_id=parse_id(args.calendar_id, "calendar_id"), summary=args.summary,
@@ -309,9 +316,7 @@ async def _run_create(ctx: ToolContext, args: CreateEventArgs, guard: Guard) -> 
         with refusing():
             event = await create_event(request, ctx.scope)
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            f"Could not add {quoted(args.summary)}", "event", status="failed", error=str(exc),
-        )])
+        return refused_change(f"Could not add {quoted(args.summary)}", "event", exc)
     calendar = calendars.get(event.calendar_id)
     undo = None if event.attendees else {
         "event_id": str(event.object_id), "fingerprint": _fingerprint(event),
@@ -354,7 +359,10 @@ class UpdateEventArgs(BaseModel):
     start: str | None = Field(default=None, description="ISO 8601; a time with no offset is local")
     end: str | None = None
     all_day: bool | None = None
-    timezone: str | None = None
+    timezone: str | None = Field(
+        default=None, description="IANA zone a start or end with no offset is in; the event's "
+        "own zone if omitted. The event stays in its own zone",
+    )
     location: str | None = None
     description: str | None = None
     rrule: str | None = Field(default=None, description='"" removes the repetition')
@@ -367,19 +375,26 @@ class UpdateEventArgs(BaseModel):
 def _update_request(
     ctx: ToolContext, args: UpdateEventArgs, event: EventInstanceOut,
 ) -> EventUpdateRequest:
+    """The route's request. An update carries no zone of its own (the route
+    refuses one): a local time is made an instant here, in the zone it was
+    given in, and the event keeps the zone it is stored in."""
     all_day = event.all_day if args.all_day is None else args.all_day
     tz = None if all_day else args.timezone or event.tz or ctx.timezone
     try:
-        start = datetime.fromisoformat(args.start) if args.start else None
-        end = datetime.fromisoformat(args.end) if args.end else None
+        start = _aware(datetime.fromisoformat(args.start), tz) if args.start else None
+        end = _aware(datetime.fromisoformat(args.end), tz) if args.end else None
     except ValueError:
         raise ToolRefusal("start and end must be ISO 8601, like 2026-11-12T19:00:00.") from None
+    if args.scope == "this" and not args.recurrence_id:
+        raise ToolRefusal("scope this needs the occurrence's recurrence_id from list_events.")
     with refusing():
         return EventUpdateRequest(
-            scope=args.scope, recurrence_id=args.recurrence_id,
+            # The route takes an occurrence only for scope this; for all, the
+            # occurrence named merely led to its series.
+            scope=args.scope, recurrence_id=args.recurrence_id if args.scope == "this" else None,
             calendar_id=parse_id(args.calendar_id, "calendar_id") if args.calendar_id else None,
             summary=args.summary, dtstart=start, dtend=end, all_day=args.all_day,
-            tz=tz if (start or end) else None, location=args.location,
+            location=args.location,
             description=args.description, rrule=args.rrule, reminders=args.reminders,
             transparency=args.transparency,
         )
@@ -412,9 +427,9 @@ def _field_changes(
         add("Title", event.summary, request.summary)
     if request.dtstart is not None or request.dtend is not None or request.all_day is not None:
         all_day = event.all_day if request.all_day is None else request.all_day
-        tz = request.tz or event.tz or ctx.timezone
-        start = _aware(request.dtstart, tz) if request.dtstart else event.dtstart
-        end = _aware(request.dtend, tz) if request.dtend else (
+        tz = event.tz or ctx.timezone
+        start = request.dtstart or event.dtstart
+        end = request.dtend or (
             start + (event.dtend - event.dtstart) if request.dtstart else event.dtend
         )
         add("Time", _when(event, ctx.timezone), when_text(start, end, all_day, tz))
@@ -472,9 +487,7 @@ async def _run_update(ctx: ToolContext, args: UpdateEventArgs, guard: Guard) -> 
         with refusing():
             updated = await update_event(event.object_id, request, ctx.scope)
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not change the event", "event", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not change the event", "event", exc)
     what = _list([c.label.lower() for c in changes])
     return ToolResult(
         content=as_json(_event_row(updated)),
@@ -494,10 +507,13 @@ class DeleteEventArgs(BaseModel):
 
 
 def _delete_request(args: DeleteEventArgs) -> EventDeleteRequest:
+    if args.scope == "this" and not args.recurrence_id:
+        raise ToolRefusal("scope this needs the occurrence's recurrence_id from list_events.")
     return EventDeleteRequest(scope=args.scope, recurrence_id=args.recurrence_id)
 
 
 async def _plan_delete(ctx: ToolContext, args: DeleteEventArgs) -> Plan:
+    _delete_request(args)
     event = await _event(ctx, args.event_id, args.recurrence_id)
     if event.read_only:
         raise ToolRefusal("This event is read-only.")
@@ -528,9 +544,7 @@ async def _run_delete(ctx: ToolContext, args: DeleteEventArgs, guard: Guard) -> 
         with refusing():
             await delete_event(event.object_id, _delete_request(args), ctx.scope)
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not delete the event", "delete", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not delete the event", "delete", exc)
     return ToolResult(
         content=as_json({"deleted": True}),
         receipts=[ReceiptDraft(
@@ -610,9 +624,7 @@ async def _run_respond(ctx: ToolContext, args: RespondArgs, guard: Guard) -> Too
                 ctx.scope,
             )
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not answer the invitation", "event", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not answer the invitation", "event", exc)
     return ToolResult(
         content=as_json(_event_row(answered)),
         receipts=[ReceiptDraft(
@@ -692,9 +704,7 @@ async def _run_settings(ctx: ToolContext, args: CalendarSettingsArgs, guard: Gua
                 parse_id(args.calendar_id, "calendar_id"), request, ctx.scope,
             )
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not change the calendar", "setting", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not change the calendar", "setting", exc)
     return ToolResult(
         content=as_json({"calendar": calendar.display_name, "color": _color(calendar)}),
         receipts=[ReceiptDraft(
