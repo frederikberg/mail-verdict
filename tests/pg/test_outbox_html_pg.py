@@ -381,6 +381,65 @@ class TestMessageQuote:
         assert "data-x-src" not in out
 
 
+async def _attach_inline_image(
+    migrated_db: DatabaseConnection, message_id: uuid.UUID, content_id: str,
+) -> uuid.UUID:
+    attachment_id = uuid.uuid4()
+    async with migrated_db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO attachments "
+                "(id, message_id, filename, content_type, size_bytes, content_id, data) "
+                "VALUES (:id, :message_id, 'pic.png', 'image/png', 3, :content_id, 'png')"
+            ),
+            {"id": attachment_id, "message_id": message_id, "content_id": content_id},
+        )
+        await session.commit()
+    return attachment_id
+
+
+class TestReopenedDraftKeepsInlineImages:
+    """A reopened draft's own inline images come back as cid: references
+    the client can attach again: the quote keeps them, and the message's
+    attachment names the same content id."""
+
+    def test_the_quote_keeps_its_own_cid_image_and_the_attachment_names_its_content_id(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        html = '<p>see</p><img src="cid:img1@example.com"><img src="cid:elsewhere@example.com">'
+        _, message_id = client.portal.call(
+            _seed_account_with_message, migrated_db, html, "see",
+        )
+        attachment_id = client.portal.call(
+            _attach_inline_image, migrated_db, message_id, "<img1@example.com>",
+        )
+        with patch(_MAILS_TARGET, return_value=migrated_db):
+            quote = client.get(
+                f"/messages/{message_id}/quote", params={"keep_inline_images": "true"},
+            )
+            detail = client.get(f"/messages/{message_id}")
+
+        assert quote.status_code == 200, quote.text
+        out = quote.json()["html"]
+        assert '<img src="cid:img1@example.com">' in out
+        assert "elsewhere@example.com" not in out
+        assert detail.status_code == 200, detail.text
+        attachment = next(a for a in detail.json()["attachments"] if a["id"] == str(attachment_id))
+        assert attachment["content_id"] == "img1@example.com"
+
+    def test_a_reply_quote_still_drops_it(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        html = '<p>see</p><img src="cid:img2@example.com">'
+        _, message_id = client.portal.call(
+            _seed_account_with_message, migrated_db, html, "see",
+        )
+        client.portal.call(_attach_inline_image, migrated_db, message_id, "<img2@example.com>")
+        with patch(_MAILS_TARGET, return_value=migrated_db):
+            resp = client.get(f"/messages/{message_id}/quote")
+        assert "<img" not in resp.json()["html"]
+
+
 class TestThreadLoadImagesGate:
     """get_message only restores an allowlisted sender's remote content
     when load_images is also true; get_thread used to restore it
