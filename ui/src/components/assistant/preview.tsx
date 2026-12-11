@@ -18,10 +18,12 @@ import { ThreadMessage } from "@/components/mail/thread-message";
 import { OrderDetailPane } from "@/components/orders/order-detail";
 import { useLoadMessageImages, useMailDetail } from "@/hooks/use-mails";
 import { useOpenMessage } from "@/hooks/use-open-message";
-import { api } from "@/lib/api";
+import { EventDot } from "@/components/assistant/chip";
+import { api, ApiError } from "@/lib/api";
 import type { PreviewTarget } from "@/lib/assistant/chips";
 import { calendarUrl } from "@/lib/calendar-url";
 import { splitLinks } from "@/lib/links";
+import { cn } from "@/lib/utils";
 
 /** Plain text with its web addresses as links that open in a new tab. */
 function linkifyLabel(text: string): React.ReactNode {
@@ -95,6 +97,7 @@ function EventPreview({ target, onClose }: { target: Extract<PreviewTarget, { ki
   const end = event?.dtend ?? chip.ends_at ?? null;
   const allDay = event?.all_day ?? chip.all_day ?? false;
   const when = start ? whenText(start, end, allDay) : null;
+  const gone = chip.missing || (error instanceof ApiError && error.status === 404);
   return (
     <>
       <PreviewBar
@@ -110,9 +113,10 @@ function EventPreview({ target, onClose }: { target: Extract<PreviewTarget, { ki
       />
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4 text-sm">
         <h3 className="flex items-center gap-2 text-base font-semibold">
-          <span aria-hidden className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: chip.color ?? "currentColor" }} />
-          {event?.summary ?? chip.label}
+          <EventDot calendarId={event?.calendar_id ?? chip.collection_id} className="h-3 w-3" />
+          <span className={cn(gone && "text-muted-foreground line-through")}>{event?.summary ?? chip.label}</span>
         </h3>
+        {gone && <p className="text-muted-foreground">This event no longer exists.</p>}
         {when && <p>{when}</p>}
         {event?.location && <p className="text-muted-foreground">{linkifyLabel(event.location)}</p>}
         {event?.description && <p className="whitespace-pre-wrap break-words">{linkifyLabel(event.description)}</p>}
@@ -121,7 +125,7 @@ function EventPreview({ target, onClose }: { target: Extract<PreviewTarget, { ki
             With {event!.attendees.map((a) => a.cn || a.email).join(", ")}
           </p>
         )}
-        {error && <p className="text-muted-foreground">More about this event could not be loaded.</p>}
+        {error && !gone && <p className="text-muted-foreground">More about this event could not be loaded.</p>}
       </div>
     </>
   );
