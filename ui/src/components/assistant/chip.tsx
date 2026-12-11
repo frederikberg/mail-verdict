@@ -180,7 +180,7 @@ function SecretChip({
       <PopoverTrigger render={<button type="button" className={cn(CHIP_CLASS, "hover:bg-accent")} title={chipTitle(chip)} />}>
         <ChipFace chip={chip} />
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-72">
+      <PopoverContent align="start" className="w-72 max-w-[calc(100vw-1.5rem)] p-3">
         <SecretDetails chatId={chatId} secret={secret} />
       </PopoverContent>
     </Popover>
