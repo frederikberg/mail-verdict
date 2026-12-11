@@ -128,6 +128,9 @@ admin_router = APIRouter(
     prefix="/admin/assistant", tags=["assistant"], dependencies=[Depends(require_admin)],
 )
 
+# The kinds of item whose stored calls are ToolCallDetail rows.
+_DETAIL_KINDS = frozenset({"activity", "receipt"})
+
 # The name of the company each provider sends the person's words to.
 _PROVIDER_NAMES = {"anthropic": "Anthropic"}
 
@@ -677,10 +680,13 @@ async def get_item_details(chat_id: uuid.UUID, item_id: uuid.UUID) -> ItemDetail
     if item is None:
         raise HTTPException(status_code=404, detail="no such item")
     internal = item.internal
+    # A card that waits for a yes keeps its calls as records for carrying
+    # them out, not as details; only these kinds hold ToolCallDetail rows.
+    calls = internal.get("calls", []) if item.kind in _DETAIL_KINDS else []
     return ItemDetails(
         item_id=item.id, model=internal.get("model"),
         input_tokens=internal.get("input_tokens"), output_tokens=internal.get("output_tokens"),
-        calls=[ToolCallDetail.model_validate(c) for c in internal.get("calls", [])],
+        calls=[ToolCallDetail.model_validate(c) for c in calls],
     )
 
 
