@@ -641,6 +641,43 @@ async def mark_send_cancelled(db: DatabaseConnection, outbox_id: uuid.UUID) -> N
                     write.update_item(item, {"state": "cancelled"}, state="cancelled")
 
 
+class StoreChatWriter:
+    """Writes the items of tools that keep a card up to date after their
+    call (account setup: the connection test, a secret request) through
+    the same chat lock, versions and announcements as everything else
+    (assistant/setup/chat.py's ChatWriter)."""
+
+    def __init__(self, db: DatabaseConnection) -> None:
+        self.db = db
+
+    async def add_item(
+        self, chat_id: uuid.UUID, run_id: uuid.UUID | None, fields: dict[str, Any],
+    ) -> uuid.UUID:
+        """Append an item; `fields` are its kind's own, `kind` included."""
+        payload = {k: v for k, v in fields.items() if k not in ("kind", "fallback_text")}
+        async with chat_write(self.db, chat_id) as write:
+            row = write.add_item(
+                str(fields["kind"]), payload, run_id=run_id, state=fields.get("state"),
+            )
+            return row.id
+
+    async def update_item(
+        self, chat_id: uuid.UUID, item_id: uuid.UUID, fields: dict[str, Any],
+    ) -> None:
+        """Set fields of an item."""
+        changes = {k: v for k, v in fields.items() if k not in ("kind", "fallback_text")}
+        async with chat_write(self.db, chat_id) as write:
+            row = await write.item(item_id)
+            if row is not None:
+                write.update_item(row, changes, state=changes.get("state"))
+
+    async def carry_on(self, chat_id: uuid.UUID, note: str) -> None:
+        """Let the assistant go on by itself (continue_chat)."""
+        if not await continue_chat(self.db, chat_id, note):
+            logger.warning("A note for the assistant came while it was working; not added",
+                           extra={"chat_id": str(chat_id)})
+
+
 _runner: AssistantRunner | None = None
 
 
