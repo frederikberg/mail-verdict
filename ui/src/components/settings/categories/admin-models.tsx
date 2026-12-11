@@ -82,13 +82,19 @@ const TASKS: TaskSpec[] = [
   },
   {
     id: "assistant",
-    name: "Rule assistant",
-    reads: "Reads the open mail, plus the subjects and senders of the account's 100 newest mails.",
+    name: "Assistant",
+    reads: "Reads whatever mail, events, contacts and orders its user asks it about, in that user's chats.",
     category: "assistant",
     prefix: "",
     kind: "chat",
     advanced: [
       { key: "call_timeout_seconds", label: SETTING_LABELS.call_timeout_seconds, control: "number", min: 1 },
+      { key: "default_monthly_allowance_tokens", label: "Tokens a month per person, unless set for them (0: no limit)", control: "number", min: 0 },
+      { key: "max_steps_per_run", label: "Steps before it asks whether to go on", control: "number", min: 1 },
+      { key: "compact_at_tokens", label: "Chat size at which earlier messages are summarised (tokens)", control: "number", min: 1 },
+      { key: "bulk_confirm_threshold", label: "Changes in one step above which it always asks (0: never)", control: "number", min: 0 },
+      { key: "confirmation_expiry_hours", label: "Hours an unanswered question stays open", control: "number", min: 1 },
+      { key: "secret_lifetime_hours", label: "Hours a password typed into a chat is kept if no account uses it", control: "number", min: 1 },
     ],
   },
   {

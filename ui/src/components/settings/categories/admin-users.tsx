@@ -9,6 +9,7 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, MoreVertical, UserPlus } from "lucide-react";
 
+import { AdminAssistantUsage } from "@/components/settings/admin-assistant";
 import { CategoryHeader } from "@/components/settings/blocks";
 import { OptionSelect } from "@/components/settings/setting-fields";
 import { SignInList } from "@/components/settings/sign-in-list";
@@ -691,6 +692,8 @@ export function AdminUsers() {
           ))}
         </div>
       )}
+
+      <AdminAssistantUsage />
 
       {unowned.length > 0 && (
         <div className="rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
