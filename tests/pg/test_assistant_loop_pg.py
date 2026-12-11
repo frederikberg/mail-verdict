@@ -1094,3 +1094,6 @@ async def test_stopping_a_reclaimed_run_reports_a_begun_change_as_unknown(
     assert _results([{"content": content}]) == {"call-1": UNKNOWN_OUTCOME}
     receipt = (await harness.items(chat_id, "receipt"))[0]
     assert receipt["rows"][0]["sentence"].startswith("Might not be done")
+    notice = (await harness.items(chat_id, "notice"))[-1]
+    assert notice["code"] == "stopped"
+    assert "Nothing was changed" not in notice["text"] and "might not" in notice["text"]
