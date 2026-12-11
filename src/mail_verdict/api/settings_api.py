@@ -441,7 +441,10 @@ async def update_settings(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if category == "assistant":
+    # A non-admin writes only their own keys, which are switches; the
+    # instance's provider and model they never write are not theirs to be
+    # refused over.
+    if category == "assistant" and scope.is_admin:
         try:
             validate_assistant_settings({**current, **data})
         except ValueError as exc:
