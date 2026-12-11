@@ -16,6 +16,7 @@ import { matchIdentity } from "@/lib/identities";
 import { useIdentities } from "@/hooks/use-identities";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
+import { fetchAttachmentFiles } from "@/lib/attachment-files";
 import {
   activeReplyDirtyForThreadIdAtom,
   blockedMailSelectionAtom,
@@ -29,23 +30,6 @@ interface ReplyBoxProps {
   /** The message being replied to — the reading pane's open message. */
   source: MessageDetail;
   ownEmail: string;
-}
-
-/** Downloads a message's attachments and hands them back as Files, ready
- * to attach to a new outbox row -- forwarding carries the originals along
- * rather than making the sender re-attach them by hand. */
-async function fetchAttachmentsAsFiles(source: MessageDetail): Promise<File[]> {
-  const files = await Promise.all(
-    source.attachments.map(async (att) => {
-      const res = await fetch(api.mails.attachmentUrl(source.id, att.id));
-      if (!res.ok) throw new Error(`Could not download ${att.filename ?? "an attachment"}`);
-      const blob = await res.blob();
-      return new File([blob], att.filename ?? "attachment", {
-        type: att.content_type ?? blob.type,
-      });
-    }),
-  );
-  return files;
 }
 
 /** Collapsed reply/reply-all/forward buttons that expand into an inline compose form. */
@@ -115,7 +99,7 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
     const attachmentsNeeded = next === "forward" && source.attachments.length > 0;
     setLoading(true);
     Promise.all([
-      attachmentsNeeded ? fetchAttachmentsAsFiles(source) : Promise.resolve([]),
+      attachmentsNeeded ? fetchAttachmentFiles(source.id, source.attachments) : Promise.resolve([]),
       api.mails.quote(source.id),
     ])
       .then(([files, quote]) => {

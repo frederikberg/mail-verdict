@@ -45,6 +45,9 @@ export interface SelectionPredicate {
 
 export interface SelectableRow {
   id: string;
+  /** The conversation the row belongs to: unticking a row of a list grouped
+   * by conversation leaves its whole conversation out of a predicate. */
+  thread_id: string;
   account_id: string;
   folder_id: string;
   is_seen: boolean;
@@ -53,20 +56,27 @@ export interface SelectableRow {
   mirrored_at?: string;
 }
 
+/** A row unticked from a predicate: its account, and the conversation a
+ * list grouped by conversation leaves out with it. */
+export interface ExcludedRow {
+  accountId: string;
+  threadId: string;
+}
+
 export interface SelectionState {
   predicate: SelectionPredicate | null;
   /** Ticked ids, each recording the account it belongs to at the moment it
    * was ticked -- resolving a bulk action never re-derives this from a
    * list cache later, which may have evicted or moved the row by then. */
   included: ReadonlyMap<string, string>;
-  excluded: ReadonlyMap<string, string>;
+  excluded: ReadonlyMap<string, ExcludedRow>;
   /** Shift-range anchor: the row a plain or ctrl click last landed on. */
   anchorId: string | null;
   /** The included/excluded maps exactly as they were the instant the
    * anchor was set -- a shift-click always recomputes from this, never
    * from whatever a previous shift-click left behind, or a nearer
    * shift-click would leave a stale selected tail beyond the new target. */
-  anchorBase: { included: ReadonlyMap<string, string>; excluded: ReadonlyMap<string, string> } | null;
+  anchorBase: { included: ReadonlyMap<string, string>; excluded: ReadonlyMap<string, ExcludedRow> } | null;
   /** The list this selection was made against. Null only for
    * EMPTY_SELECTION, which has nothing to be scoped to and matches
    * whatever list is on screen. */
@@ -129,7 +139,7 @@ function setRowChecked(s: SelectionState, row: SelectableRow, checked: boolean):
   }
   const excluded = new Map(s.excluded);
   if (checked) excluded.delete(row.id);
-  else excluded.set(row.id, row.account_id);
+  else excluded.set(row.id, { accountId: row.account_id, threadId: row.thread_id });
   return { ...s, excluded };
 }
 

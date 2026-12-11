@@ -76,3 +76,18 @@ test("an undo the server could not carry out says why", () => {
   assert.equal(undoShortfall(rows, rows.map((r) => ({ ...r, status: "undone" }))), null);
   assert.match(undoShortfall(rows, [{ ...rows[0], status: "undone" }, rows[1]]) ?? "", /^Undid 1 of 2\./);
 });
+
+test("rows of two calls saying the same thing stay two lines, rows of one call fold", () => {
+  const fromCall = (id: string, subject: string, callId: string): ReceiptRow => ({ ...moved(id, subject), call_id: callId });
+  const lines = receiptLines([
+    fromCall("a", "Deals", "call-1"),
+    fromCall("b", "Week 49", "call-1"),
+    fromCall("c", "Sale", "call-2"),
+    fromCall("d", "Late deal", "call-2"),
+  ]);
+  assert.deepEqual(
+    lines.map((l) => l.sentence),
+    ["Moved 2 mails to Newsletters", "Moved 2 mails to Newsletters"],
+  );
+  assert.deepEqual(lines.map((l) => l.rows.map((r) => r.id).join("")), ["ab", "cd"]);
+});

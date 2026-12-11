@@ -58,6 +58,7 @@ export function DragMail({ row, accountId, folderId, children }: DragMailProps) 
       // without dragging -- see the touch handling there.
       isSeen: row.is_seen,
       mirroredAt: row.mirrored_at,
+      threadId: row.thread_id,
     },
   });
 

@@ -96,6 +96,7 @@ export function MailDndProvider({ children }: MailDndProviderProps) {
       if (!data.isSelectionDrag) {
         toggle({
           id: data.mailId as string,
+          thread_id: data.threadId as string,
           account_id: data.accountId as string,
           folder_id: data.folderId as string,
           is_seen: data.isSeen as boolean,

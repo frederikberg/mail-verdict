@@ -179,11 +179,16 @@ function buildBulkRequests(
   state: SelectionState,
 ): Array<{ accountId: string; target: BulkActionTarget }> {
   if (state.predicate) {
+    // A row of a list grouped by conversation stands for its whole
+    // conversation, so unticking it leaves every message of it out.
+    const byConversation = state.scope?.threaded === true;
     const scope: BulkActionScope = {
       folder_id: state.predicate.folderId,
       filter: state.predicate.filter,
       snapshot_at: state.predicate.snapshotAt,
-      exclude_ids: Array.from(state.excluded.keys()),
+      ...(byConversation
+        ? { exclude_thread_ids: Array.from(new Set(Array.from(state.excluded.values(), (row) => row.threadId))) }
+        : { exclude_ids: Array.from(state.excluded.keys()) }),
     };
     const target: BulkActionTarget = { scope };
     if (state.included.size > 0) target.ids = Array.from(state.included.keys());

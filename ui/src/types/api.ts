@@ -10,6 +10,9 @@ export interface AttachmentSummary {
   filename: string | null;
   content_type: string | null;
   size_bytes: number | null;
+  /** The id a `cid:` reference in the body names (without angle brackets),
+   * for an inline image. */
+  content_id?: string | null;
 }
 
 export interface MessageSummary {
@@ -554,6 +557,8 @@ export interface BulkActionScope {
   folder_id: string;
   filter?: "unread" | "all";
   exclude_ids?: string[];
+  /** Conversations left out whole: no message of these threads is acted on. */
+  exclude_thread_ids?: string[];
   /** From GET .../messages/selection -- required, never defaulted. */
   snapshot_at: string;
 }
@@ -1537,6 +1542,12 @@ export interface OrderDocument {
   /** Where the bytes are; null when a mail attachment cannot be found
    * any more. */
   download_url: string | null;
+}
+
+/** What detaching a mail answers: the order as it stands, or null when
+ * removing its last mail deleted it. */
+export interface OrderDetachResponse {
+  order: OrderDetail | null;
 }
 
 export interface OrderDetail extends OrderListItem {

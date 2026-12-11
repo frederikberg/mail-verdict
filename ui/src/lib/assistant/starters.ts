@@ -1,11 +1,11 @@
 /**
  * The requests that open a chat from somewhere in the app. The server turns
  * the starter into the assistant's instruction; the client only says where
- * the chat came from, and for a setup the person's first message, which
- * they see in the chat as their own.
+ * the chat came from, and where there is one the person's first message,
+ * which they see in the chat as their own.
  */
 
-import type { ChatCreateRequest, MailIntent, SecretInput } from "@/types/assistant";
+import type { ChatCreateRequest, MailIntent } from "@/types/assistant";
 
 /** The device's time zone, which the assistant reads dates in. */
 export function deviceTimezone(): string | null {
@@ -38,41 +38,22 @@ export function draftChatRequest(draft: DraftStarter, text: string, clientId: st
   return { starter, text, timezone: deviceTimezone(), client_id: clientId };
 }
 
-/** The first message of a setup chat: what is being set up, then the
- * person's own note. */
-function setupText(what: string, note: string): string {
-  const trimmed = note.trim();
-  return trimmed ? `${what}\n\n${trimmed}` : what;
-}
-
-export function setupMailRequest(
-  email: string,
-  secrets: SecretInput[],
-  note: string,
-  clientId: string,
-): ChatCreateRequest {
-  const address = email.trim();
+/** A mail account's setup, opened from its address alone: the assistant
+ * speaks first and asks for the password in a key field of its own. */
+export function setupMailRequest(email: string, clientId: string): ChatCreateRequest {
   return {
-    starter: { kind: "setup_mail", email: address },
-    text: setupText(`Set up ${address}`, note),
-    secrets,
+    starter: { kind: "setup_mail", email: email.trim() },
     timezone: deviceTimezone(),
     client_id: clientId,
   };
 }
 
-export function setupDavRequest(
-  url: string,
-  username: string,
-  secrets: SecretInput[],
-  note: string,
-  clientId: string,
-): ChatCreateRequest {
-  const address = url.trim();
+/** A calendar and contacts server's setup, opened from what the person
+ * says about it, which is their first message. */
+export function setupDavRequest(text: string, clientId: string): ChatCreateRequest {
   return {
-    starter: { kind: "setup_dav", url: address, username: username.trim() },
-    text: setupText(`Set up the calendar and contacts server ${address}`, note),
-    secrets,
+    starter: { kind: "setup_dav" },
+    text: text.trim(),
     timezone: deviceTimezone(),
     client_id: clientId,
   };

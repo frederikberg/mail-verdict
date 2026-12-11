@@ -47,7 +47,7 @@ export const mailKeys = {
   detail: (id: string) => ["mail", id] as const,
   thread: (id: string) => ["thread", id] as const,
   allThreads: () => ["thread"] as const,
-  quote: (id: string) => ["mail-quote", id] as const,
+  quote: (id: string, keepInlineImages = false) => ["mail-quote", id, keepInlineImages] as const,
 };
 
 /**
@@ -482,10 +482,10 @@ export function refreshThreads(
  * changes once it exists and this is fetched fresh on every mount anyway
  * (a compose surface never stays open long enough for the cache's
  * default staleness to matter). */
-export function useMessageQuote(mailId: string | null) {
+export function useMessageQuote(mailId: string | null, options: { keepInlineImages?: boolean } = {}) {
   return useQuery<MessageQuoteResponse>({
-    queryKey: mailKeys.quote(mailId!),
-    queryFn: () => api.mails.quote(mailId!),
+    queryKey: mailKeys.quote(mailId!, options.keepInlineImages),
+    queryFn: () => api.mails.quote(mailId!, options),
     enabled: !!mailId,
     staleTime: Infinity,
   });

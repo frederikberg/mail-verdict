@@ -26,6 +26,8 @@ export function secretStateWords(secret: ChatSecret): string {
       return "Entered, not used by an account yet";
     case "used":
       return secret.used_for ? `Used for ${secret.used_for}` : "Used for an account";
+    case "refused":
+      return "Turned down by the server at sign-in, and forgotten";
     case "expired":
       return "Forgotten: no account used it in time";
     case "removed":
@@ -42,6 +44,7 @@ export function SecretDetails({ chatId, secret }: { chatId: string; secret: Chat
   const [replacing, setReplacing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const live = secret.state === "set" || secret.state === "used";
+  const refused = secret.state === "refused";
   return (
     <div className="flex flex-col gap-2 text-sm">
       <div className="flex items-center gap-2 font-medium">
@@ -51,6 +54,16 @@ export function SecretDetails({ chatId, secret }: { chatId: string; secret: Chat
       <p className="text-xs text-muted-foreground">
         {secretStateWords(secret)} · entered {formatRelativeAgo(secret.created_at)}
       </p>
+      {refused && !replacing && (
+        <div className="flex flex-col gap-2">
+          <p className="text-xs text-muted-foreground">Saving a new value under this name replaces it.</p>
+          <div>
+            <Button size="sm" variant="outline" onClick={() => setReplacing(true)}>
+              Enter a new value
+            </Button>
+          </div>
+        </div>
+      )}
       {live && !replacing && (
         <div className="flex gap-2">
           <Button size="sm" variant="outline" onClick={() => setReplacing(true)}>
