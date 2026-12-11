@@ -136,6 +136,12 @@ DECLINED_BY_MESSAGE = (
     "was done."
 )
 STOPPED = "The person stopped the work before this ran. Nothing was done."
+# What the model reads after a run the person stopped, so neither the next
+# answer nor a summary takes the stopped request up again.
+STOPPED_REQUEST = (
+    "The person pressed Stop. What they asked for above is abandoned: do not carry it "
+    "on, in your next answer or after a summary, unless they ask for it again."
+)
 # How a receipt row of a change whose outcome is unknown begins.
 MIGHT_NOT_BE_DONE = "Might not be done"
 NOT_RUN = "Your answer ended before this call could run. Nothing was done."
@@ -1440,8 +1446,12 @@ async def finish_run(
     notice: tuple[str, str, str] | None = None, stopped_notice: bool = False,
 ) -> None:
     """End a run: its row, the chat's status, and a notice where there is
-    one to give."""
+    one to give. A stopped run (`stopped_notice`) also tells the model its
+    request was abandoned."""
     if stopped_notice:
+        await write.append_model_message("user", [
+            {"type": "text", "text": f"{APP_NOTE_PREFIX} {STOPPED_REQUEST}"},
+        ])
         made, unsure = await changes_made(write, run.id)
         said = []
         if made:
