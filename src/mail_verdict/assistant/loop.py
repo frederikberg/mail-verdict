@@ -115,11 +115,9 @@ from mail_verdict.usage.recorder import (
 logger = logging.getLogger(__name__)
 
 # Starters whose chats set up an account; their runs are not counted
-# against the allowance until the chat has done what it was opened for
-# (setup_exempt()).
+# against the allowance until the chat has done what it was opened for,
+# within a daily number per user (setup_exempt()).
 SETUP_STARTERS = frozenset({"setup_mail", "setup_dav", "fix_account"})
-# How many runs of a setup chat at most are not counted.
-SETUP_EXEMPT_RUNS = 30
 # Where a run keeps how many things its calls changed so far, per kind
 # (the bulk rule, policy.py).
 BULK_COUNTS = "bulk_counts"
@@ -184,8 +182,10 @@ def _tool_result(call_id: str, content: str, is_error: bool) -> dict[str, Any]:
 
 async def setup_exempt(session: AsyncSession, chat: AssistantChat) -> bool:
     """Whether a run of `chat` is left out of the allowance: a setup chat
-    whose sign-in test has not passed yet, with fewer than
-    SETUP_EXEMPT_RUNS runs so far."""
+    whose sign-in test has not passed yet, while the chat's owner has had
+    fewer than `assistant.setup_exempt_runs_per_day` such runs, in any of
+    their chats, in the last 24 hours. Opening new setup chats does not
+    make more of them."""
     if chat.starter_kind not in SETUP_STARTERS:
         return False
     passed = await session.scalar(
@@ -196,10 +196,17 @@ async def setup_exempt(session: AsyncSession, chat: AssistantChat) -> bool:
     )
     if passed is not None:
         return False
+    limit = int(get_settings_service().get_for_user(
+        "assistant", chat.user_id)["setup_exempt_runs_per_day"])
     runs = int(await session.scalar(
-        select(func.count()).select_from(AssistantRun).where(AssistantRun.chat_id == chat.id)
+        select(func.count()).select_from(AssistantRun)
+        .join(AssistantChat, AssistantChat.id == AssistantRun.chat_id)
+        .where(
+            AssistantChat.user_id == chat.user_id, AssistantRun.exempt.is_(True),
+            AssistantRun.created_at >= _now() - timedelta(days=1),
+        )
     ) or 0)
-    return runs < SETUP_EXEMPT_RUNS
+    return runs < limit
 
 
 async def queue_note_run(db: DatabaseConnection, write: ChatWrite, note: str) -> bool:

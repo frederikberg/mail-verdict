@@ -117,8 +117,14 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         "secret_lifetime_hours": 24,
         # Tokens a user's chats may spend per calendar month (UTC) unless
         # their own allowance says otherwise (users.assistant_monthly_
-        # allowance_tokens). 0: no limit. Setup chats are not counted.
+        # allowance_tokens). 0: no limit. Setup chats are not counted, up
+        # to the runs below.
         "default_monthly_allowance_tokens": 10000000,
+        # Runs of setup and repair chats one user may have in 24 hours
+        # that do not count against the allowance; past it they count like
+        # any other. A chat's own runs stop being free once its sign-in test
+        # has passed. Going on past the step limit always counts.
+        "setup_exempt_runs_per_day": 20,
         # Whether the assistant may search the web, through the model
         # provider's own search tool. Each query leaves this server.
         "web_lookup_enabled": False,

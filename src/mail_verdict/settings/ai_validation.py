@@ -102,6 +102,7 @@ _ASSISTANT_MINIMUMS: dict[str, int] = {
     "confirmation_expiry_hours": 1,
     "secret_lifetime_hours": 1,
     "default_monthly_allowance_tokens": 0,
+    "setup_exempt_runs_per_day": 0,
 }
 
 

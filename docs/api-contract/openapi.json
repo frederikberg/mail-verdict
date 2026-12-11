@@ -16388,7 +16388,7 @@
             "description": "Validation Error"
           },
           "429": {
-            "description": "`allowance_exhausted`: this month's allowance is used up (never for a setup chat)"
+            "description": "`allowance_exhausted`: this month's allowance is used up (for a setup chat only once the caller's free setup runs of the day are used)"
           },
           "503": {
             "description": "`assistant_unavailable`: no usable model provider"
