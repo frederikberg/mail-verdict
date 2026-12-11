@@ -61,6 +61,7 @@ from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     Account,
     AccountOwner,
+    AssistantTrialAccount,
     Base,
     DavAccount,
     DavAccountOwner,
@@ -70,7 +71,12 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.orders.announce import announce_changes
 from mail_verdict.orders.ownership import reassign_account
-from mail_verdict.postimap.actions import delete_dav_account, update_account, update_dav_account
+from mail_verdict.postimap.actions import (
+    delete_account,
+    delete_dav_account,
+    update_account,
+    update_dav_account,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -301,6 +307,19 @@ async def remove_user(
         for dav_account_id in dav_accounts:
             await forget_dav_account_owner(session, dav_account_id)
             await delete_dav_account(session, dav_account_id)
+        # A sign-in test still running has an account with no owner row;
+        # it goes with its user rather than outliving them unowned.
+        trials = (
+            await session.execute(
+                select(AssistantTrialAccount.account_id, AssistantTrialAccount.kind)
+                .where(AssistantTrialAccount.user_id == user_id)
+            )
+        ).all()
+        for trial in trials:
+            if trial.kind == "dav":
+                await delete_dav_account(session, trial.account_id)
+            else:
+                await delete_account(session, trial.account_id)
         for table in _user_owned_tables():
             await session.execute(delete(table).where(table.c.user_id == user_id))
         await session.execute(delete(User).where(User.id == user_id))
@@ -402,6 +421,8 @@ async def list_accounts() -> list[AdminAccountResponse]:
                 select(Account.id, Account.name, Account.is_active, Account.state,
                        AccountOwner.user_id)
                 .outerjoin(AccountOwner, AccountOwner.account_id == Account.id)
+                # An account a sign-in test is still trying is nobody's yet.
+                .where(Account.id.not_in(select(AssistantTrialAccount.account_id)))
                 .order_by(Account.name)
             )
         ).all()
@@ -423,6 +444,7 @@ async def list_dav_accounts() -> list[AdminAccountResponse]:
                 select(DavAccount.id, DavAccount.name, DavAccount.is_active, DavAccount.state,
                        DavAccountOwner.user_id)
                 .outerjoin(DavAccountOwner, DavAccountOwner.dav_account_id == DavAccount.id)
+                .where(DavAccount.id.not_in(select(AssistantTrialAccount.account_id)))
                 .order_by(DavAccount.name)
             )
         ).all()
