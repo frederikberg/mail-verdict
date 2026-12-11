@@ -38,6 +38,7 @@ from mail_verdict.rules.conditions import (
     KNOWN_CONDITION_TYPES,
     render_condition_syntax,
 )
+from mail_verdict.rules.proposals import control_statement, json_text, title
 from tests.helpers.auth import user_scope
 
 ACCOUNT = uuid.uuid4()
@@ -167,7 +168,7 @@ class TestStatements:
         statements = [
             assistant.search_sample_statement(ACCOUNT, "sans", "vol"),
             assistant.search_count_statement(ACCOUNT, "sans", "vol"),
-            assistant.control_statement(ACCOUNT),
+            control_statement([ACCOUNT]),
         ]
         for statement in statements:
             sql = str(statement.compile(compile_kwargs={"literal_binds": False}))
@@ -225,18 +226,18 @@ class TestOneEditSeveralRules:
         assert [s["stage_id"] for s in candidate.stages] == ["news", "b", "keep"]
         kinds = [(c.kind, c.stage_id) for c in candidate.changes]
         assert kinds == [("added", "news"), ("added", "b"), ("removed", "file")]
-        assert assistant._title(candidate.changes) == "Change 3 rules: 2 added, 1 removed"
+        assert title(candidate.changes) == "Change 3 rules: 2 added, 1 removed"
 
     def test_a_rule_removed_by_replacing_it_with_nothing(self) -> None:
         gone = _match_stage("gone", SENDER, FLAG)
         scene = _scene([_match_stage("first", {"sender_domain": "a.com"}, FLAG), gone])
         text = assistant.rules_text(scene.stages)
-        rendered_gone = assistant._json_text([gone])[1:-1].strip("\n")
+        rendered_gone = json_text([gone])[1:-1].strip("\n")
         edit = {"old": ",\n" + rendered_gone, "new": ""}
         assert edit["old"] in text
         candidate = _run(scene, {"edits": [edit], "message": ""})
         assert [c.kind for c in candidate.changes] == ["removed"]
-        assert assistant._title(candidate.changes) == 'Remove rule "Rule gone"'
+        assert title(candidate.changes) == 'Remove rule "Rule gone"'
 
     def test_a_small_edit_changes_one_rule_in_place(self) -> None:
         stage = _match_stage("file", {"any": [{"sender_domain": "a.com"}]}, FLAG)
