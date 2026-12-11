@@ -9,6 +9,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
+import { format } from "date-fns";
 import { ExternalLink, Filter, X } from "lucide-react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -128,9 +129,9 @@ function EventPreview({ target, onClose }: { target: Extract<PreviewTarget, { ki
 
 function whenText(start: string, end: string | null, allDay: boolean): string {
   const s = new Date(start);
-  const day = s.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  const day = format(s, "EEE d MMM yyyy");
   if (allDay) return `${day}, all day`;
-  const time = (d: Date) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = (d: Date) => format(d, "HH:mm");
   return end ? `${day}, ${time(s)} to ${time(new Date(end))}` : `${day}, ${time(s)}`;
 }
 

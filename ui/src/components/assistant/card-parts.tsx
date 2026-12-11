@@ -10,16 +10,9 @@ import { Button } from "@/components/ui/button";
 import { useChatContext } from "@/components/assistant/chat-context";
 import { useItemDetails } from "@/hooks/use-assistant";
 import { answerLine } from "@/lib/assistant/items";
+import { formatMoment } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { ItemAction, ItemAnswer, ItemWarning } from "@/types/assistant";
-
-export function formatTime(iso: string): string {
-  const date = new Date(iso);
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay
-    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-}
 
 /** Danger first. A danger warning is a red block with its own icon and
  * announced as an alert, so it cannot be read past; a caution is amber.
@@ -101,7 +94,7 @@ export function ActionButtons({
 
 export function AnsweredLine({ answer, fallback }: { answer: ItemAnswer | null | undefined; fallback?: string }) {
   if (!answer) return fallback ? <p className="text-xs text-muted-foreground">{fallback}</p> : null;
-  return <p className="text-xs text-muted-foreground">{answerLine(answer, formatTime)}</p>;
+  return <p className="text-xs text-muted-foreground">{answerLine(answer, formatMoment)}</p>;
 }
 
 /** The frame of a card that waits for the person: amber while open,

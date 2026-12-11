@@ -65,6 +65,15 @@ export function formatFullDate(dateStr: string | null): string {
   return formatDate(new Date(dateStr), "EEE, d MMM yyyy, HH:mm");
 }
 
+/** A moment in a running record (a chat's receipts, a card's deadline):
+ * the time alone today, the day and time otherwise, the year only once it
+ * is not the current one. */
+export function formatMoment(dateStr: string): string {
+  const date = new Date(dateStr);
+  if (dfIsToday(date)) return formatDate(date, "HH:mm");
+  return formatDate(date, date.getFullYear() === new Date().getFullYear() ? "d MMM, HH:mm" : "d MMM yyyy, HH:mm");
+}
+
 /** Format file size in human-readable form. */
 export function formatSize(bytes: number | null): string {
   if (bytes === null || bytes === 0) return "0 B";
