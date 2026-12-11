@@ -16568,8 +16568,11 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "description": "`assistant_disabled`: switched off for this user"
+          },
           "413": {
-            "description": "larger than `max_attachment_bytes`"
+            "description": "larger than `max_attachment_bytes`, or the chat already holds `assistant.max_attachments_per_chat` files"
           },
           "415": {
             "description": "not one of `attachment_content_types`"

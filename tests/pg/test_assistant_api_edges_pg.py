@@ -10,15 +10,19 @@ from __future__ import annotations
 
 import uuid
 
+import httpx
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 
 from mail_verdict.assistant.model import fake_text, fake_tool_calls
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import GlacierMessage
+from mail_verdict.database.models import AssistantAttachment, GlacierMessage, User
+from tests.helpers.assistant_setup import setup_env
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.pipeline_pg import own_account
 from tests.pg.test_assistant_loop_pg import Harness, _call, harness  # noqa: F401
+
+__all__ = ["setup_env"]
 
 
 async def _details(harness: Harness, chat_id: uuid.UUID, item_id: str) -> dict[str, object]:  # noqa: F811
@@ -120,3 +124,48 @@ async def test_a_chat_opens_from_a_glaciered_mail_of_the_callers_own_account(
 
     assert opened.status_code == 201, opened.text
     assert refused.status_code == 403
+
+
+async def _upload(harness: Harness, chat_id: uuid.UUID) -> httpx.Response:  # noqa: F811
+    async with harness.client() as client:
+        return await client.post(
+            f"/assistant/chats/{chat_id}/attachments",
+            files={"file": ("pic.png", b"\x89PNG", "image/png")},
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_chat_holds_no_more_attachments_than_the_setting_allows(
+    harness: Harness, setup_env: None,  # noqa: F811
+) -> None:
+    await harness.settings(max_attachments_per_chat=2)
+    chat_id, other_chat = await harness.chat(), await harness.chat()
+
+    first, second, third = [await _upload(harness, chat_id) for _ in range(3)]
+    elsewhere = await _upload(harness, other_chat)
+
+    assert (first.status_code, second.status_code) == (201, 201)
+    assert third.status_code == 413
+    assert elsewhere.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_a_user_the_assistant_is_off_for_cannot_upload(
+    harness: Harness, setup_env: None,  # noqa: F811
+) -> None:
+    chat_id = await harness.chat()
+    async with harness.db.session() as session:
+        await session.execute(
+            update(User).where(User.id == harness.user_id).values(assistant_enabled=False)
+        )
+
+    response = await _upload(harness, chat_id)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "assistant_disabled"
+    async with harness.db.session() as session:
+        held = await session.scalar(
+            select(func.count()).select_from(AssistantAttachment)
+            .where(AssistantAttachment.chat_id == chat_id)
+        )
+    assert held == 0
