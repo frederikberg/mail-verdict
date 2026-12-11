@@ -1251,15 +1251,17 @@ async def _plan_send(ctx: ToolContext, args: SendMailArgs) -> Plan:
         options[0] if options else None,
     )
     if current is None:
-        async with ctx.db.session() as session:
-            imap_user = await session.scalar(
-                select(Account.imap_user).where(Account.id == draft.account_id)
-            )
-        # An account with no sending address of its own signs in as itself;
-        # its id stands in for the identity.
+        # An account with no sending address of its own signs in as itself:
+        # a null identity id, which the person's choice sends without
+        # `from_identity_id`.
+        address = draft.from_addr
+        if not address:
+            async with ctx.db.session() as session:
+                address = await session.scalar(
+                    select(Account.imap_user).where(Account.id == draft.account_id)
+                )
         current = SendIdentity(
-            identity_id=draft.account_id, account_id=draft.account_id,
-            address=draft.from_addr or imap_user or "",
+            identity_id=None, account_id=draft.account_id, address=address or "",
         )
     reply_to = None
     if draft.in_reply_to:
@@ -1316,7 +1318,7 @@ async def _run_send(ctx: ToolContext, args: SendMailArgs, guard: Guard) -> ToolR
         with refusing():
             async with ctx.db.session() as session:
                 from_addr = draft.from_addr
-                if chosen and chosen != str(draft.account_id):
+                if chosen:
                     from_addr = await resolve_send_from_addr(
                         session, draft.account_id, uuid.UUID(chosen),
                     )
