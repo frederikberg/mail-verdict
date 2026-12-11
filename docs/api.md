@@ -407,6 +407,11 @@ read-only sheet on a client that has no calendar or contacts screen.
   address in the starter, the password as the secret named `password`, and the visible first
   message ("Set up anna@example.com" and the person's note) as `text`. The server adds the
   starter's instruction for the model only; it never writes a message in the person's name.
+  A `mail` starter with the intent `ask` waits for the person's own words. For `summarise`,
+  `draft_reply` and `add_to_calendar` the server's instruction already names the wish, and a
+  client that wants the assistant to start at once opens the chat with a visible first message
+  as `text`, in the person's name: the iPhone app sends "Summarise this mail.", "Draft a reply to
+  this mail." and "Add this to my calendar." The server accepts any text there.
   `client_id` makes a repeat answer with the chat the first request made; it needs `text`.
 - `POST /assistant/chats/{chat_id}/messages` says something: `202` with the message as its item.
   `409 run_active` while the assistant is still working (stop it first), `429
