@@ -300,6 +300,32 @@ async def _seed_owned_rows(postgres_url: str, rows: dict[str, Any]) -> None:
             )
             await conn.execute(
                 text(
+                    "INSERT INTO assistant_chats (id, user_id, title, starter_kind) "
+                    "VALUES (:id, :b, :title, 'blank')"
+                ),
+                {"id": rows["assistant_chat_id"], "b": b, "title": f"B chat {rows['tag']}"},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO assistant_items (id, chat_id, seq, version, kind, "
+                    "fallback_text, payload) VALUES (:id, :chat, 1, 1, 'user_message', :t, "
+                    "CAST(:payload AS jsonb))"
+                ),
+                {
+                    "id": rows["assistant_item_id"], "chat": rows["assistant_chat_id"],
+                    "t": f"B chat {rows['tag']}",
+                    "payload": json.dumps({"text": f"B chat {rows['tag']}"}),
+                },
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO assistant_attachments (id, chat_id, filename, content_type, "
+                    "size_bytes, data) VALUES (:id, :chat, 'b.png', 'image/png', 4, 'png!')"
+                ),
+                {"id": rows["assistant_attachment_id"], "chat": rows["assistant_chat_id"]},
+            )
+            await conn.execute(
+                text(
                     "INSERT INTO pending_send_attachments (id, pending_send_id, filename, data) "
                     "VALUES (:id, :pending, :name, 'bytes')"
                 ),
@@ -418,6 +444,8 @@ def world(
         "verdict_id": str(uuid.uuid4()), "run_id": str(uuid.uuid4()),
         "exception_id": str(uuid.uuid4()), "pending_send_id": str(uuid.uuid4()),
         "pending_attachment_id": str(uuid.uuid4()),
+        "assistant_chat_id": str(uuid.uuid4()), "assistant_item_id": str(uuid.uuid4()),
+        "assistant_attachment_id": str(uuid.uuid4()),
     }
     asyncio.run(_seed_owned_rows(postgres_url, rows))
 
@@ -430,7 +458,8 @@ def world(
         **{key: rows[key] for key in (
             "view_id", "alert_id", "order_id", "subscription_id", "identity_id",
             "pipeline_revision", "verdict_id", "run_id", "exception_id", "pending_send_id",
-            "pending_attachment_id", "notification_id",
+            "pending_attachment_id", "notification_id", "assistant_chat_id",
+            "assistant_item_id", "assistant_attachment_id",
         )},
     }
     return World(
@@ -444,6 +473,7 @@ def world(
             f"Merchant {tag}", f"B book {tag}", f"B group {tag}", b_contact_name,
             f"Reasoning {tag}", f"Run error {tag}", f"Notification {tag}", f"Staged {tag}",
             f"images-{tag}@example.com", f"staged-{tag}.txt",
+            f"B chat {tag}",
             # A bare counter and a revision number would match anything.
             *(
                 value for key, value in b.items()
