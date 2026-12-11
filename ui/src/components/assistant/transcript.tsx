@@ -45,12 +45,15 @@ export function Transcript({
   window,
   loadOlder,
   empty,
+  working,
   className,
 }: {
   window: TranscriptWindow | undefined;
   loadOlder: () => void;
   /** Shown while the chat has no items yet. */
   empty?: React.ReactNode;
+  /** The live line after the newest item while a run works. */
+  working?: string | null;
   className?: string;
 }) {
   const { setScroller, setContent, atEnd, jumpToEnd } = useTranscriptScroll(loadOlder);
@@ -90,6 +93,12 @@ export function Transcript({
               </ItemBoundary>
             </div>
           ))}
+          {working && (
+            <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {working}
+            </p>
+          )}
         </div>
       </div>
       {!atEnd && items.length > 0 && (
