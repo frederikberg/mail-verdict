@@ -67,6 +67,7 @@ import { api, ApiError } from "@/lib/api";
 import { safeWebUrl } from "@/lib/assistant/chips";
 import { lineChips, receiptLines, sentenceAfterWindow, undoDeadline, type ReceiptLine } from "@/lib/assistant/receipts";
 import { isKnownItem, sendAnswer, sendStateWords, senderKey } from "@/lib/assistant/items";
+import { withoutIds } from "@/lib/assistant/markdown";
 import { inlineChipIndices, renderMarkdown } from "@/lib/assistant/markdown-render";
 import { diffWords, type WordPart } from "@/lib/assistant/word-diff";
 import { cn } from "@/lib/utils";
@@ -896,6 +897,20 @@ function ConnectionTest({ item }: { item: ConnectionTestItem }) {
 
 function SummaryDivider({ item }: { item: SummaryDividerItem }) {
   const [open, setOpen] = useState(false);
+  const summary = useMemo(
+    () =>
+      open
+        ? renderMarkdown(withoutIds(item.summary), {
+            chip: () => null,
+            link: (href, children, key) => (
+              <TextLink key={key} href={href}>
+                {children}
+              </TextLink>
+            ),
+          })
+        : null,
+    [open, item.summary],
+  );
   return (
     <div className="flex flex-col gap-1 py-1 text-xs text-muted-foreground">
       <div className="flex items-center gap-2">
@@ -907,7 +922,11 @@ function SummaryDivider({ item }: { item: SummaryDividerItem }) {
         <span className="h-px flex-1 bg-border" />
       </div>
       {item.note && <p className="text-center">{item.note}</p>}
-      {open && <p className="whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-2 text-foreground">{item.summary}</p>}
+      {open && (
+        <div className="flex flex-col gap-2 break-words rounded-md border bg-muted/30 p-2 text-sm leading-relaxed text-foreground [&_li]:my-0.5">
+          {summary}
+        </div>
+      )}
     </div>
   );
 }
