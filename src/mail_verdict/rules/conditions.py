@@ -218,9 +218,10 @@ KNOWN_CONDITION_TYPES: frozenset[str] = ConditionEvaluator.KNOWN_TYPES
 COMPOSITE_CONDITION_KEYS: frozenset[str] = frozenset({"all", "any", "not"})
 
 # One line per condition type: the shape of its value, then what it
-# means, separated by " -- ". Rendered into the rule assistant's prompt
-# (rules/assistant.py), so a model sees the vocabulary exactly as the
-# evaluators implement it; a test requires an entry for every type.
+# means, separated by " -- ". Rendered into the assistant's rule tool
+# description (assistant/tools/rules.py), so a model sees the vocabulary
+# exactly as the evaluators implement it; a test requires an entry for every
+# type.
 CONDITION_SYNTAX: dict[str, str] = {
     "subject_contains": '"text" -- substring of the subject, case-insensitive',
     "body_contains": '"text" -- substring of the body text, case-insensitive',

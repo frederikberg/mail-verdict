@@ -171,7 +171,6 @@ open is refused with 403 `scope_required`.
 | `POST /api/outbox/pending/{pending_send_id}/cancel` | full access only |
 | `GET /api/pipeline` | full access only |
 | `PUT /api/pipeline` | full access only |
-| `POST /api/pipeline/assistant` | full access only |
 | `GET /api/pipeline/health` | full access only |
 | `GET /api/pipeline/revisions` | full access only |
 | `POST /api/pipeline/revisions/{revision}/restore` | full access only |

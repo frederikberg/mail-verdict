@@ -842,11 +842,8 @@ def test_a_dry_run_refuses_a_message_on_someone_elses_account(
          ):
         whole = client.post("/pipeline/test", json={"message_id": str(foreign_mail)})
         one = client.post("/pipeline/stages/s/test", json={"message_id": str(foreign_mail)})
-        asked = client.post(
-            "/pipeline/assistant", json={"message_id": str(foreign_mail), "prompt": "file it"},
-        )
 
-    assert (whole.status_code, one.status_code, asked.status_code) == (403, 403, 403)
+    assert (whole.status_code, one.status_code) == (403, 403)
 
 
 def test_the_admin_overview_is_counts_and_admin_only(

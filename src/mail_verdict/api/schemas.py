@@ -1515,23 +1515,6 @@ class PipelineTestResponse(BaseModel):
     trace: list[dict[str, Any]]
 
 
-class RuleAssistantRequest(BaseModel):
-    """One sentence from the owner about the open mail -- 'these should go
-    to Newsletter too' -- for the rule assistant to turn into one proposed
-    change to the rules."""
-
-    message_id: uuid.UUID
-    prompt: str = Field(min_length=1, max_length=1000)
-
-    @field_validator("prompt")
-    @classmethod
-    def _strip_prompt(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("prompt must not be empty")
-        return stripped
-
-
 class DiffSegment(BaseModel):
     """Part of a diff line; `changed` marks the characters that differ from
     the line it replaces or is replaced by."""
@@ -1547,63 +1530,6 @@ class DiffRow(BaseModel):
     op: Literal["context", "added", "removed", "gap"]
     segments: list[DiffSegment]
     skipped: int = 0
-
-
-class RuleAssistantRuleChange(BaseModel):
-    """One rule the proposal adds, changes, moves or removes. The texts are
-    the whole stage as JSON: `before_text` is null for an added or moved
-    rule, `after_text` null for a removed one. `diff` is the line diff from
-    one to the other with unchanged runs collapsed (core/line_diff.py),
-    empty for a moved rule, whose content does not change."""
-
-    kind: Literal["added", "changed", "moved", "removed"]
-    stage_id: str
-    name: str
-    before_text: str | None = None
-    after_text: str | None = None
-    diff: list[DiffRow] = Field(default_factory=list)
-
-
-class RuleAssistantChange(BaseModel):
-    """The change the assistant proposes: the complete pipeline document
-    as it should be after Accept, and the rules in it that differ from the
-    current one. Accept is an ordinary `PUT /pipeline` with `enabled`,
-    `stages` and `base_revision`."""
-
-    base_revision: int
-    enabled: bool
-    stages: list[StageOut]
-    title: str
-    rules: list[RuleAssistantRuleChange]
-
-
-class RuleAssistantPreviewExample(BaseModel):
-    """One recent mail the changed rules newly catch."""
-
-    from_addr: str
-    subject: str
-
-
-class RuleAssistantPreview(BaseModel):
-    """What the rules the change touches catch among the account's newest
-    mails, taken together, before and after it."""
-
-    sample_size: int
-    matched_before: int
-    matched_after: int
-    examples: list[RuleAssistantPreviewExample]
-
-
-class RuleAssistantResponse(BaseModel):
-    """The assistant's answer. `change` is null when there is nothing to
-    accept; `message` then says why."""
-
-    message: str
-    change: RuleAssistantChange | None = None
-    preview: RuleAssistantPreview | None = None
-    warnings: list[str] = Field(default_factory=list)
-    model: str
-    model_calls: int
 
 
 # --- DAV account schemas ---

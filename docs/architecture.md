@@ -260,25 +260,16 @@ registered with the queue manager; the message must be on one of the caller's ac
 sees every user's document only as counts (`GET /api/admin/pipeline/overview`: revision, whether it
 is enabled, how many stages, failed runs) — no rule, condition, folder name or mail.
 
-The rule assistant (`rules/assistant.py`, `POST /api/pipeline/assistant`) proposes one change to
-the caller's document from a sentence about an open mail on one of their accounts, listing only
-their accounts to the model, and stores nothing: accepting is an ordinary
-whole-document write carrying the `base_revision` the proposal was computed against. It is a fixed
-two-step exchange over the same `ModelGateway` the stages use, with the `ai` model settings and a
-circuit breaker of its own. The first step makes the model name the searches it wants over the
-account's mail. The second gives it the stage list as JSON text and takes back find-and-replace
-edits over that text — each quoting a piece that occurs exactly once, replaced by anything,
-nothing included — so one proposal can add, change, reorder and remove any number of rules while
-the format stays as simple as quoting what is there. Stages other than `match` rules appear
-shortened and must come back as they were. A candidate that fails validation goes back with the
-reason, up to three times. Validation is the write endpoints' own (`validate_document`, folder
-resolution) plus three checks specific to it: a rule it touches must match the mail that prompted
-it, before or after the change; it must not introduce an `expunge` or `webhook` effect (or one of
-the pipeline's own bookkeeping effects); and no rule it adds or changes may catch an implausible
-share of the account's 100 newest mails — the same sample the preview is computed from. The condition and effect
-vocabulary in its prompt is rendered from `CONDITION_SYNTAX` (`rules/conditions.py`) and the
-`Effect` union, so a new condition or effect cannot be left out of it unnoticed. The mail's own
-text reaches the prompt as fenced, escaped data, and the model has no tools.
+A rule change proposed in an assistant chat is built by `rules/proposals.py` from a list of
+add, update and remove edits over the caller's `match` stages and stores nothing. Validation is
+the write endpoints' own (`validate_document`, folder resolution); what a hand-written rule would
+fail too is refused with a reason for the model, and everything else a rule can do comes back as
+a warning on the card (permanent deletion, webhook, notification, too broad a share of the
+account's 100 newest mails, shadowed by an earlier rule, not catching the mail it started from).
+The condition and effect vocabulary in the tool's description is rendered from `CONDITION_SYNTAX`
+(`rules/conditions.py`) and the `Effect` union, so a new condition or effect cannot be left out
+of it unnoticed. Accepting writes the whole document with the `base_revision` the proposal was
+computed against; rules edited in the meantime turn the card stale and nothing is stored.
 
 A stage that cannot do its job raises rather than returning a success flag — a `Move` effect
 whose target folder does not resolve is exactly the kind of failure a success-flag result type

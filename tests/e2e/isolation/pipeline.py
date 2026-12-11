@@ -49,10 +49,6 @@ ROUTE_CASES: list[RouteCase] = [
         params=lambda world: {"stage_id": _RULE}, body=_b_mail,
     ),
     RouteCase("POST /api/pipeline/test", "resource_id", body=_b_mail),
-    RouteCase(
-        "POST /api/pipeline/assistant", "resource_id",
-        body=lambda world: {**_b_mail(world), "prompt": "file mails like this"},
-    ),
     RouteCase("GET /api/pipeline/health", "own"),
     RouteCase("GET /api/pipeline/revisions", "own"),
     RouteCase(
