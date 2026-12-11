@@ -134,7 +134,7 @@ export function SecretsButton({ chatId, secrets }: { chatId: string; secrets: re
       >
         <KeyRound className="h-4 w-4" />
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80">
+      <PopoverContent align="start" className="max-h-[70vh] w-[calc(100vw-1.5rem)] overflow-y-auto p-3 sm:w-80">
         <div className="flex flex-col gap-3">
           <p className="text-sm font-medium">Secrets of this chat</p>
           <p className="text-xs text-muted-foreground">
