@@ -226,7 +226,7 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   Off, what can be taken back happens at once. Sending a mail, inviting guests or answering an
   invitation, deleting an event, a contact or an order, changing a contact's email addresses,
   changing the rules and adding to the assistant's notes always wait for a yes, as do the calls of
-  one step that together change more than 20 things. A send is shown whole first, as the draft it
+  one answer that together change more than 20 things of a kind, however many steps it takes. A send is shown whole first, as the draft it
   is, with a warning for each recipient the person has never written to and who is in none of their
   contacts; a contact the assistant added or changed within the last day does not count. A new
   event's card shows the location, description and repeat its guests would receive. A waiting card

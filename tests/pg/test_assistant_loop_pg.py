@@ -1117,6 +1117,20 @@ async def test_the_bulk_rule_counts_every_call_of_a_kind_in_the_turn(harness: Ha
 
 
 @pytest.mark.asyncio
+async def test_the_bulk_rule_counts_on_across_the_turns_of_a_run(harness: Harness) -> None:
+    harness.model.script += [
+        _call(count=15, call_id="call-1"), _call(count=15, call_id="call-2"), fake_text("Moved."),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert len(await harness.items(chat_id, "confirmation")) == 1
+    assert (await harness.run_row(chat_id)).status == "waiting"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["notes.remember", "contact.emails"])
 async def test_a_change_that_always_asks_never_shares_its_card(
     harness: Harness, kind: str,

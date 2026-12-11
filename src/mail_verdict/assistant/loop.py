@@ -20,8 +20,8 @@ One step is one model call. Per turn:
   rows; the ones that must wait become cards -- a kind in EXCLUSIVE_KINDS
   a card of its own (a send preview, a rule proposal, a confirmation),
   the others one confirmation together -- and the run waits for a person.
-  The bulk rule counts the things every call of the turn of that kind
-  changes so far, not one call alone. A card is acted on as soon as it is
+  The bulk rule counts the things every call of that kind in the run
+  changes so far, over all its turns, not one call alone. A card is acted on as soon as it is
   answered (its yes carried out, its no recorded), and the run goes back
   to waiting for the cards still open. Once every call has a result, all
   results go back to the model in one message and the run goes on.
@@ -120,6 +120,9 @@ logger = logging.getLogger(__name__)
 SETUP_STARTERS = frozenset({"setup_mail", "setup_dav", "fix_account"})
 # How many runs of a setup chat at most are not counted.
 SETUP_EXEMPT_RUNS = 30
+# Where a run keeps how many things its calls changed so far, per kind
+# (the bulk rule, policy.py).
+BULK_COUNTS = "bulk_counts"
 # Where a run keeps the app's notes that arrived while it was working
 # (runner.continue_chat); they are delivered once it ends.
 HELD_NOTES = "held_notes"
@@ -828,8 +831,10 @@ class RunWorker:
         pending, calls = await self.open_turn()
         to_confirm: list[tuple[Call, ToolSpec, Plan, BaseModel]] = []
         still_open = False
-        # How many things the turn's calls change so far, per kind.
-        counted: dict[str, int] = {}
+        # How many things the run's calls change so far, per kind, kept in
+        # the row so a later turn, a Continue or a reclaimed pass goes on
+        # counting.
+        counted: dict[str, int] = dict(pending.get(BULK_COUNTS, {}))
         for call in calls:
             if await self.stop_requested():
                 return "again"  # work() ends the run before anything more is done
@@ -864,6 +869,8 @@ class RunWorker:
             counted[plan.kind] = counted.get(plan.kind, 0) + sum(
                 change.total_count for change in plan.changes
             )
+            async with self.write() as (_write, run):
+                run.pending = {**run.pending, BULK_COUNTS: counted}
             if self.needs_yes(plan, counted[plan.kind]):
                 to_confirm.append((call, spec, plan, arguments))
             else:
@@ -879,7 +886,7 @@ class RunWorker:
 
     def needs_yes(self, plan: Plan, target_count: int) -> bool:
         """Whether a planned change waits for the person (policy.py);
-        `target_count` is what the turn's calls of its kind change,
+        `target_count` is what the run's calls of its kind change,
         this one included."""
         return must_confirm(
             plan.kind,

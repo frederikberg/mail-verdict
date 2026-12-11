@@ -448,7 +448,7 @@ chat message while an item waits declines it.
 Which changes wait is decided by the server from the kind of change (`assistant/policy.py`):
 what reaches another person (a mail, an invitation, an answer to one), what is destroyed for good,
 any change to the rules and settings that go on acting by themselves always wait; a call that
-brings what the model's calls of one kind in the same step change past
+brings what the model's calls of one kind in the same run change past
 `assistant.bulk_confirm_threshold` things waits; everything else waits only
 while the caller's `assistant.ask_before_changes` setting is on. That switch, and
 `assistant.show_technical_details`, are ordinary user settings: `PUT /settings/assistant`, synced
