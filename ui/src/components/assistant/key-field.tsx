@@ -137,7 +137,7 @@ export function SaveKeyField({
           placeholder={placeholder ?? label}
           onFilledChange={setFilled}
           onEnter={() => void submit()}
-          className="flex-1"
+          className="min-w-0 flex-1"
         />
         <Button size="sm" disabled={!filled || saving} onClick={() => void submit()}>
           {saving && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}

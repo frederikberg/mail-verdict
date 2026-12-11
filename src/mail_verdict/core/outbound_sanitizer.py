@@ -27,9 +27,11 @@ observation rather than a bug, not this allowlist.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
-from collections.abc import Collection
-from html import unescape
+from collections.abc import Collection, Mapping
+from html import escape, unescape
 
 import nh3
 
@@ -108,6 +110,8 @@ _IMG_NO_SRC_RE = re.compile(r"<img(?![^>]*\bsrc=)[^>]*>")
 # A cid: image as sanitize_outbound_html's own output writes it -- nh3
 # always double-quotes an attribute value.
 _CID_IMG_RE = re.compile(r'<img\b[^>]*\bsrc="cid:([^"]*)"[^>]*>', re.IGNORECASE)
+# A base64 data: image as nh3 writes it (always double-quoted).
+_DATA_IMG_SRC_RE = re.compile(r'(<img\b[^>]*\bsrc=")data:[^;,"]*;base64,([^"]*)(")', re.IGNORECASE)
 
 
 def sanitize_outbound_html(html: str, *, allow_cid: bool = False) -> str:
@@ -173,3 +177,23 @@ def drop_unresolved_cid_images(html: str, content_ids: Collection[str]) -> str:
     return _CID_IMG_RE.sub(
         lambda m: m.group(0) if unescape(m.group(1)) in content_ids else "", html,
     )
+
+
+def data_images_to_cid(html: str, cid_by_sha256: Mapping[bytes, str]) -> str:
+    """Point every base64 data: image of `html` whose decoded bytes hash
+    (SHA-256) to a key of `cid_by_sha256` at that attachment's cid:
+    reference. PostIMAP's parser inlines a message's cid: images as data:
+    URIs, so a mirrored draft's own images are only recognisable by their
+    bytes. Any other data: image is left as it is."""
+
+    def swap(match: re.Match[str]) -> str:
+        try:
+            digest = hashlib.sha256(base64.b64decode(unescape(match.group(2)))).digest()
+        except ValueError:
+            return match.group(0)
+        content_id = cid_by_sha256.get(digest)
+        if content_id is None:
+            return match.group(0)
+        return f"{match.group(1)}cid:{escape(content_id)}{match.group(3)}"
+
+    return _DATA_IMG_SRC_RE.sub(swap, html)

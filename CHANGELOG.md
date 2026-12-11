@@ -26,8 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An admin alert `encryption_key_missing` when the server starts without an encryption key.
 - Undo for a contact the assistant changed.
 - A reopened draft can keep its inline images: `GET /messages/{id}/quote?keep_inline_images=true`
-  keeps the cid: images that name the message's own attachments, and an attachment in the message
-  detail carries its `content_id`.
+  keeps the cid: images that name the message's own attachments, also when the mirrored draft
+  holds them as embedded `data:` images, and an attachment in the message detail carries its
+  `content_id`.
 - "Select all" in a list grouped by conversation can leave out a whole conversation:
   `exclude_thread_ids` in a bulk action's `scope`.
 - The web app shows what the server added to the assistant: the notes page has the assistant's own
@@ -57,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   settings.
 - Removing a mail from an order always answers `200` with `{"order": ...}`, the order being `null`
   when that was its last mail and the order is gone, instead of an empty `204` in that case.
+
+### Fixed
+
+- A refused key in an assistant chat no longer reads "entered just now", and the Save button of an
+  open key field stays inside the secrets popover.
 
 ## [10.0.0] - 2026-12-11
 

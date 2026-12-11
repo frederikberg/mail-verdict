@@ -52,7 +52,8 @@ export function SecretDetails({ chatId, secret }: { chatId: string; secret: Chat
         {secret.name}
       </div>
       <p className="text-xs text-muted-foreground">
-        {secretStateWords(secret)} · entered {formatRelativeAgo(secret.created_at)}
+        {secretStateWords(secret)}
+        {!refused && ` · entered ${formatRelativeAgo(secret.created_at)}`}
       </p>
       {refused && !replacing && (
         <div className="flex flex-col gap-2">

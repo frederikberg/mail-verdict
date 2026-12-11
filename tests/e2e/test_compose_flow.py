@@ -7,6 +7,7 @@ thread as the message it replies to.
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
@@ -360,3 +361,47 @@ class TestDraftEditing:
         )
         assert absent.status_code == 404, absent.text
         assert "supersede" in absent.json()["detail"]
+
+
+# A 1x1 PNG.
+_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000d49444154789c63f8cfc0f01f0005000201a5f645400000000049454e44ae426082"
+)
+
+
+class TestDraftInlineImages:
+    """A draft saved with an inline image, once PostIMAP has mirrored it back,
+    quotes with that image as a cid: reference that its attachment names."""
+
+    def test_a_mirrored_draft_quotes_its_inline_image_as_cid(
+        self, app_client: TestClient, composing_account: dict[str, Any],
+    ) -> None:
+        subject = f"Draft with image {uuid.uuid4()}"
+        resp = app_client.post(
+            "/api/outbox",
+            data={"data": json.dumps({
+                "account_id": composing_account["id"], "kind": "draft",
+                "to": ["recipient@example.com"], "subject": subject,
+                "body_text": "See this",
+                "body_html": '<p>See this</p><img src="cid:pic1">',
+                "inline_attachment_content_ids": ["pic1"],
+            })},
+            files=[("attachments", ("pic.png", _PNG, "image/png"))],
+        )
+        assert resp.status_code == 201, resp.text
+        _wait_for_outbox_sent(app_client, composing_account["id"], resp.json()["id"])
+
+        _trigger_sync(app_client, composing_account["id"])
+        drafts_folder = wait_for_folder(app_client, str(composing_account["id"]), "Drafts")
+        synced = _wait_for_message_in_folder(
+            app_client, composing_account["id"], drafts_folder["id"], subject,
+        )
+
+        quote = app_client.get(
+            f"/api/messages/{synced['id']}/quote", params={"keep_inline_images": "true"},
+        )
+        assert quote.status_code == 200, quote.text
+        assert 'src="cid:pic1"' in quote.json()["html"]
+        detail = app_client.get(f"/api/messages/{synced['id']}").json()
+        assert [a["content_id"] for a in detail["attachments"]] == ["pic1"]

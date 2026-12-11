@@ -310,8 +310,19 @@ class TestAssistantPageUi:
         expect(page.get_by_text("Turned down by the server at sign-in", exact=False)).to_be_visible(
             timeout=15_000
         )
+        expect(page.get_by_text("entered", exact=False)).to_have_count(0)
         page.get_by_role("button", name="Enter a new value").click()
-        expect(page.get_by_label("New value for password")).to_be_visible()
+        field = page.get_by_label("New value for password")
+        expect(field).to_be_visible()
+        # Save stays inside the popover instead of running past its edge.
+        popover = page.locator("[data-slot=popover-content]")
+        save = popover.get_by_role("button", name="Save")
+        inside = save.evaluate(
+            "(el, root) => el.getBoundingClientRect().right"
+            " <= root.getBoundingClientRect().right",
+            popover.element_handle(),
+        )
+        assert inside, "Save button is clipped at the right edge of the popover"
 
 
 class TestAssistantNotesUi:
