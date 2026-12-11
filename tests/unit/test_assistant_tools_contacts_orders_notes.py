@@ -76,7 +76,6 @@ async def test_adding_a_contact_warns_when_the_address_already_belongs_to_one(
         emails=[contacts.EmailArg(email="c@example.org")],
     )
     plan = await contacts._plan_create(context(), args)
-    assert plan.kind == "contact.create"
     assert plan.warnings == []
     assert plan.changes[0].sentence == (
         "Add the contact Chiara R. (c@example.org) to the address book Contacts"
@@ -84,6 +83,21 @@ async def test_adding_a_contact_warns_when_the_address_already_belongs_to_one(
     book["existing"] = SimpleNamespace(summary="Chiara Rossi")
     warned = await contacts._plan_create(context(), args)
     assert "already belongs to the contact Chiara Rossi" in warned.warnings[0].text
+
+
+@pytest.mark.asyncio
+async def test_a_new_contact_with_an_address_waits_for_a_yes_with_the_switch_off(
+    book: dict[str, Any],
+) -> None:
+    async def waits(**fields: Any) -> bool:
+        args = contacts.CreateContactArgs(addressbook_id=str(BOOK), name="Accounting", **fields)
+        plan = await contacts._plan_create(context(), args)
+        return must_confirm(
+            plan.kind, ask_before_changes=False, target_count=1, bulk_threshold=20,
+        )
+
+    assert await waits(emails=[contacts.EmailArg(email="pay@example.net")])
+    assert not await waits(phones=[contacts.PhoneArg(number="+49 241 555")])
 
 
 @pytest.mark.asyncio

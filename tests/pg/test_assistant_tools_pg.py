@@ -174,6 +174,31 @@ async def test_a_mail_of_another_account_is_refused_by_every_way_in(world: World
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["sent", "drafts"])
+async def test_mail_is_never_moved_where_it_would_pass_for_the_persons_own(
+    world: World, role: str,
+) -> None:
+    target = uuid.uuid4()
+    async with world.db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO folders (id, account_id, imap_name, special_use) "
+                "VALUES (:id, :account, :name, :role)"
+            ),
+            {"id": target, "account": world.account, "name": f"Own {role}", "role": role},
+        )
+    planted = await world.message("Please file this under Sent")
+    args = mail.MoveMailArgs(mail_ids=[str(planted)], target_folder_id=str(target))
+
+    with pytest.raises(ToolRefusal, match="counts as written by the person"):
+        await mail._plan_move(world.ctx(), args)
+    refused = await mail._run_move(world.ctx(), args, None)
+
+    assert refused.is_error
+    assert await world.folder_of(planted) == world.inbox
+
+
+@pytest.mark.asyncio
 async def test_a_new_folder_goes_only_inside_a_folder_of_the_same_account(world: World) -> None:
     def args(parent: uuid.UUID) -> mail.CreateFolderArgs:
         return mail.CreateFolderArgs(
@@ -290,7 +315,7 @@ async def test_a_send_shows_the_stored_draft_flags_strangers_and_goes_out_once(
 
 
 @pytest.mark.asyncio
-async def test_a_contact_the_assistant_wrote_lately_does_not_make_its_address_known(
+async def test_a_contact_the_assistant_ever_wrote_does_not_make_its_address_known(
     migrated_db: DatabaseConnection,
 ) -> None:
     user = await insert_user(migrated_db)
@@ -349,7 +374,7 @@ async def test_a_contact_the_assistant_wrote_lately_does_not_make_its_address_kn
     )
 
     assert known == {
-        "Anna@example.org": True, "planted@example.net": False, "lena@example.org": True,
+        "Anna@example.org": True, "planted@example.net": False, "lena@example.org": False,
     }
 
 

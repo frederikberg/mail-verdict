@@ -270,7 +270,9 @@ async def _plan_create(ctx: ToolContext, args: CreateContactArgs) -> Plan:
             ))
     extra = [e.email for e in args.emails or []]
     return Plan(
-        kind="contact.create", warnings=warnings,
+        # An address in a contact decides where later mail to that name goes,
+        # whether the contact is new or not.
+        kind="contact.emails" if extra else "contact.create", warnings=warnings,
         changes=[PlannedChange(
             sentence=f"Add the contact {args.name.strip()}"
             + (f" ({', '.join(extra)})" if extra else "")

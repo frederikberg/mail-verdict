@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -24,6 +24,7 @@ from mail_verdict.database.models import (
     Correspondent,
     DavObject,
     Folder,
+    FolderPrefs,
     GlacierMessage,
     Identity,
     Message,
@@ -118,26 +119,46 @@ async def folder_names(ctx: ToolContext, folder_ids: set[uuid.UUID]) -> dict[uui
     return names
 
 
+# Folders whose mail counts as the person's own writing: Sent decides who
+# they have written to (known_recipients), Drafts what they may send.
+OWN_WRITING_ROLES = frozenset({"sent", "drafts"})
+
+
 async def target_folder(
-    ctx: ToolContext, account_id: uuid.UUID, folder_id: uuid.UUID,
+    ctx: ToolContext, account_id: uuid.UUID, folder_id: uuid.UUID, *, placing_mail: bool = True,
 ) -> tuple[str, bool]:
     """A folder of this account a mail may be moved into: its name and
-    whether it is the account's glacier.
+    whether it is the account's glacier. With `placing_mail`, Sent and
+    Drafts are refused: mail the assistant put there would pass for the
+    person's own.
 
     Raises:
-        ToolRefusal: It does not exist, or belongs to another account
+        ToolRefusal: It does not exist, belongs to another account, or
+            holds the person's own writing
     """
     async with ctx.db.session() as session:
         live = (
             await session.execute(
-                select(Folder.display_name, Folder.imap_name).where(
+                select(
+                    Folder.display_name, Folder.imap_name,
+                    func.coalesce(FolderPrefs.special_use_override, Folder.special_use).label(
+                        "role"),
+                )
+                .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
+                .where(
                     Folder.id == folder_id, Folder.account_id == account_id,
                     Folder.deleted_at.is_(None),
                 )
             )
         ).one_or_none()
         if live is not None:
-            return live.display_name or live.imap_name, False
+            name = live.display_name or live.imap_name
+            if placing_mail and (live.role or "").lower() in OWN_WRITING_ROLES:
+                raise ToolRefusal(
+                    f"Mail is not moved into {name}: what lies there counts as written by the "
+                    "person. They can move it there by hand.",
+                )
+            return name, False
         glacier = await session.scalar(
             select(AccountPrefs.account_id).where(
                 AccountPrefs.glacier_folder_id == folder_id,
@@ -180,30 +201,22 @@ async def own_identities(ctx: ToolContext, account_id: uuid.UUID) -> list[Identi
         return list(rows.scalars().all())
 
 
-# How long a contact the assistant added or changed does not make its
-# addresses known: long enough that an address planted by a mail the
-# assistant read cannot vouch for itself in the same conversation.
-ASSISTANT_CONTACT_DISTRUST = timedelta(days=1)
-
-
 async def _contacts_the_assistant_wrote(session: Any, user_id: uuid.UUID) -> set[uuid.UUID]:
-    """The contacts named in the user's own receipts of a change made within
-    ASSISTANT_CONTACT_DISTRUST: what the assistant added or changed. The
-    address books record no author, the receipts do."""
-    since = datetime.now(timezone.utc) - ASSISTANT_CONTACT_DISTRUST
+    """The contacts named in any of the user's receipts, of whatever age or
+    outcome: what the assistant added, changed or tried to. The address
+    books record no author, the receipts do."""
     payloads = await session.scalars(
         select(AssistantItem.payload).join(
             AssistantChat, AssistantChat.id == AssistantItem.chat_id,
         ).where(
             AssistantChat.user_id == user_id, AssistantItem.kind == "receipt",
-            AssistantItem.updated_at >= since,
+            AssistantItem.payload.contains({"rows": [{"chips": [{"kind": "contact"}]}]}),
         )
     )
     return {
         uuid.UUID(chip["id"])
         for payload in payloads
         for row in payload.get("rows", [])
-        if row.get("status") == "ok" and datetime.fromisoformat(row["at"]) >= since
         for chip in row.get("chips", [])
         if chip.get("kind") == "contact"
     }
@@ -211,10 +224,12 @@ async def _contacts_the_assistant_wrote(session: Any, user_id: uuid.UUID) -> set
 
 async def known_recipients(ctx: ToolContext, addresses: list[str]) -> dict[str, bool]:
     """Whether each address is one the person knows: someone they have
-    written to from one of their accounts, or in a contact of theirs that the
-    assistant has not added or changed within ASSISTANT_CONTACT_DISTRUST.
-    Mail only received from an address does not make it known, and neither
-    does a contact the assistant itself just wrote."""
+    written to -- mail in a Sent folder, where the assistant never moves
+    mail (target_folder) -- or in a contact of theirs that the assistant has
+    never added or changed. Mail only received from an address does not
+    make it known, and neither does a contact the assistant wrote, however
+    long ago; adding an address to a contact always asked the person
+    (contact.emails)."""
     wanted = {a.strip().lower() for a in addresses if a.strip()}
     if not wanted:
         return {}
