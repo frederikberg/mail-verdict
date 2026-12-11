@@ -219,7 +219,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   account.
 - **What it did is written by the app.** What it looked at is one quiet line; each change is a
   receipt row written from the call itself, with Undo for a move, a flag, a tag, something it
-  created and a rule change. "Show technical details" adds the calls, the model and the tokens.
+  created and a rule change. The same change to many mails is one line ("Moved 25 mails to
+  Newsletters") that unfolds to the mails, with one Undo for all of them. "Show technical
+  details" adds the calls, the model and the tokens.
 - **Ask before changes.** A switch at the top of every chat, one value per person, off by default.
   Off, what can be taken back happens at once. Sending a mail, inviting guests or answering an
   invitation, deleting an event, a contact or an order, changing a contact's email addresses,
