@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.0.0] - 2026-12-11
+
 ### Added
 
 - An assistant inside MailVerdict: chats kept on the server in which a model searches, reads,
