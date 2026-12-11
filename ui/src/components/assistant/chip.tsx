@@ -27,6 +27,8 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useChatContext } from "@/components/assistant/chat-context";
 import { SecretDetails } from "@/components/assistant/secrets";
+import { resolveCalendarColor } from "@/components/calendar/colors";
+import { useCalendars } from "@/hooks/use-calendars";
 import { chipAction } from "@/lib/assistant/chips";
 import { extractSenderName } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -49,6 +51,20 @@ const ICONS: Record<string, LucideIcon> = {
 const CHIP_CLASS =
   "inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 align-baseline text-xs leading-5";
 
+/** An event's dot in its calendar's colour, the colour the calendar views
+ * draw it in; grey while the calendars load or for one not listed. */
+export function EventDot({ calendarId, className }: { calendarId: string | null | undefined; className?: string }) {
+  const { data: calendars } = useCalendars();
+  const calendar = calendarId ? calendars?.find((c) => c.id === calendarId) : undefined;
+  return (
+    <span
+      aria-hidden
+      className={cn("shrink-0 rounded-full", className)}
+      style={{ backgroundColor: calendar ? resolveCalendarColor(calendar) : "var(--muted-foreground)" }}
+    />
+  );
+}
+
 /** `"Lena Hofmann" <lena@example.org>` as `Lena Hofmann`; a bare address
  * as it is. The whole header stays in the chip's title. */
 function senderName(from: string): string {
@@ -61,11 +77,7 @@ function ChipFace({ chip }: { chip: Chip }) {
   return (
     <>
       {chip.kind === "event" ? (
-        <span
-          aria-hidden
-          className="h-2 w-2 shrink-0 rounded-full"
-          style={{ backgroundColor: chip.color ?? "currentColor" }}
-        />
+        <EventDot calendarId={chip.collection_id} className="h-2 w-2" />
       ) : (
         Icon && <Icon aria-hidden className="h-3 w-3 shrink-0 text-muted-foreground" />
       )}
