@@ -27,6 +27,7 @@ on; that is the one dialect the assistant speaks.
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -47,6 +48,18 @@ WEB_SEARCH_TOOL: dict[str, Any] = {
     "type": "web_search_20260209", "name": "web_search", "max_uses": 5,
 }
 APP_NOTE_PREFIX = "[From the app, not the person]"
+# An API key or a masked hint of one, as providers echo them in errors.
+_KEY_SHAPED = re.compile(r"\b(?:sk|key)-[\w*.-]{4,}", re.IGNORECASE)
+
+
+def _provider_said(exc: anthropic.APIStatusError, key: str | None) -> str | None:
+    """The provider's explanation of a refused call, without key material."""
+    said = exc.api_message
+    if not said:
+        return None
+    if key:
+        said = said.replace(key, "[key]")
+    return _KEY_SHAPED.sub("[key]", said)
 
 TextSink = Callable[[str], Awaitable[None]]
 
@@ -54,11 +67,14 @@ TextSink = Callable[[str], Awaitable[None]]
 class ModelUnavailable(Exception):
     """The model could not be reached or refused the request as a whole
     (rate limit, overload, a bad key, a connection failure). `reason` is one
-    of `rate_limited`, `overloaded`, `auth`, `rejected`, `connection`."""
+    of `rate_limited`, `overloaded`, `auth`, `rejected`, `connection`;
+    `provider_said` is the provider's own explanation of a refused key or
+    request, with anything key-shaped taken out."""
 
-    def __init__(self, reason: str, detail: str = "") -> None:
+    def __init__(self, reason: str, detail: str = "", provider_said: str | None = None) -> None:
         super().__init__(f"{reason}: {detail}" if detail else reason)
         self.reason = reason
+        self.provider_said = provider_said
 
 
 class AssistantUnavailable(Exception):
@@ -230,10 +246,15 @@ class AnthropicChatModel:
         except anthropic.RateLimitError as exc:
             raise ModelUnavailable("rate_limited", str(exc.status_code)) from exc
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
-            raise ModelUnavailable("auth", str(exc.status_code)) from exc
+            raise ModelUnavailable(
+                "auth", str(exc.status_code), _provider_said(exc, self._client.api_key),
+            ) from exc
         except anthropic.APIStatusError as exc:
             reason = "overloaded" if exc.status_code >= 500 else "rejected"
-            raise ModelUnavailable(reason, f"{exc.status_code} {exc.message}") from exc
+            raise ModelUnavailable(
+                reason, f"{exc.status_code} {exc.message}",
+                _provider_said(exc, self._client.api_key),
+            ) from exc
         except anthropic.APIConnectionError as exc:
             raise ModelUnavailable("connection", type(exc).__name__) from exc
         content = [block.model_dump(mode="json", exclude_none=True) for block in message.content]

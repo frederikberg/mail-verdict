@@ -369,10 +369,12 @@ class RunWorker:
             return
         except ModelUnavailable as exc:
             logger.warning("Assistant model call failed", extra={"reason": exc.reason})
-            await self.finish_safely("failed", (
-                "error", "unavailable",
-                "The assistant cannot answer right now. Your message is kept.",
-            ))
+            text = "The assistant cannot answer right now. Your message is kept."
+            # A rejected model or a refused key is the admin's to fix: they
+            # are shown why.
+            if self.owner_is_admin and exc.reason in ("rejected", "auth") and exc.provider_said:
+                text += f" The provider said: {exc.provider_said}"
+            await self.finish_safely("failed", ("error", "unavailable", text))
         except Exception:
             logger.exception("Assistant run failed", extra={"run_id": str(self.run_id)})
             await self.finish_safely("failed", (

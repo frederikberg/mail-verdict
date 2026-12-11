@@ -852,6 +852,32 @@ async def test_changed_notes_never_leave_a_system_message_before_a_user_message(
                for b in m["content"] if isinstance(b, dict))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["rejected", "auth"])
+async def test_an_admin_is_shown_why_the_provider_refused_and_a_user_is_not(
+    harness: Harness, reason: str,
+) -> None:
+    said = "model: claude-not-a-model was not found"
+
+    def refuse(_messages: list[dict[str, Any]]) -> ModelReply:
+        raise ModelUnavailable(reason, "404", provider_said=said)
+
+    harness.model.script += [refuse, refuse]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    to_user = (await harness.items(chat_id, "notice"))[-1]["text"]
+    assert "cannot answer" in to_user and "not-a-model" not in to_user
+
+    async with harness.db.session() as session:
+        await session.execute(update(User).where(User.id == harness.user_id)
+                              .values(role="admin"))
+    await harness.say(chat_id, "again")
+    await harness.runner.drain()
+
+    assert said in (await harness.items(chat_id, "notice"))[-1]["text"]
+
+
 async def _exhaust(harness: Harness) -> None:
     async with harness.db.session() as session:
         await session.execute(update(User).where(User.id == harness.user_id)
