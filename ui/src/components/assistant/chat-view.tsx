@@ -91,9 +91,11 @@ export function ChatView({
     }
   }, [draft, chat?.origin, openPreview, isMobile]);
 
+  // A chat opened from a mail or the Rules page is there to be written in.
+  // Mounted once per chat (the page keys it), so this runs once.
   useEffect(() => {
-    if (draft) composerRef.current?.focus();
-  }, [draft]);
+    if (view.kind === "draft") composerRef.current?.focus();
+  }, []);
 
   const send = useCallback(
     async (text: string, attachmentIds: string[]): Promise<string | null> => {

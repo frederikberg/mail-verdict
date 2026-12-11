@@ -147,7 +147,7 @@ class TestComposeFromControl:
         """The regression this guards: the composer was a centred dialog
         over a blurred page, so the mailbox behind it was unreadable while
         writing. An ordinary dialog elsewhere in the app (Accounts' own
-        "Add Account") is the control -- opting the composer's overlay out
+        "Edit Account") is the control -- opting the composer's overlay out
         of blur must not turn it off everywhere."""
         page.goto(app_server)
         select_account(page, two_accounts[0])
@@ -163,9 +163,10 @@ class TestComposeFromControl:
         expect(dialog).not_to_be_visible(timeout=10_000)
 
         page.goto(f"{app_server}/accounts")
-        page.get_by_role("button", name="Add Account", exact=True).click()
-        add_account_dialog = page.get_by_role("dialog", name="Add Account")
-        expect(add_account_dialog).to_be_visible(timeout=10_000)
-        add_account_overlay = page.locator('[data-slot="dialog-overlay"]')
-        expect(add_account_overlay).to_be_visible(timeout=10_000)
-        assert "blur" in (add_account_overlay.get_attribute("class") or "")
+        page.get_by_role("button", name=f"{two_accounts[0]['name']} options", exact=True).click()
+        page.get_by_role("menuitem", name="Edit").click()
+        edit_account_dialog = page.get_by_role("dialog", name="Edit Account")
+        expect(edit_account_dialog).to_be_visible(timeout=10_000)
+        edit_account_overlay = page.locator('[data-slot="dialog-overlay"]')
+        expect(edit_account_overlay).to_be_visible(timeout=10_000)
+        assert "blur" in (edit_account_overlay.get_attribute("class") or "")

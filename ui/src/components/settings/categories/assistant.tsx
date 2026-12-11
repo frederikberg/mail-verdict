@@ -17,6 +17,7 @@ import { AllowanceBar } from "@/components/assistant/allowance-bar";
 import { useAssistantNotes, useAssistantState, useSaveAssistantNotes } from "@/hooks/use-assistant";
 import { useAssistantUserSettings } from "@/hooks/use-assistant-settings";
 import { formatRelativeAgo } from "@/lib/format";
+import { userLocalStorage } from "@/lib/user-storage";
 import { allowanceUsedWords, resetDay, unavailableWords } from "@/lib/assistant/words";
 
 function Allowance() {
@@ -74,23 +75,47 @@ function Behaviour() {
 /** The notes as plain text. What is typed stays until saved or discarded;
  * if the assistant adds to them meanwhile, that is said rather than
  * written over the typing. */
+const NOTES_DRAFT_KEY = "mailverdict:assistant-notes-draft";
+
+function storedNotesDraft(): string | null {
+  try {
+    return userLocalStorage().getItem(NOTES_DRAFT_KEY);
+  } catch {
+    return null;
+  }
+}
+
 function Notes() {
   const { data: notes, isLoading, error } = useAssistantNotes();
   const save = useSaveAssistantNotes();
-  const [draft, setDraft] = useState<string | null>(null);
+  // Unsaved typing survives leaving the page: it is kept on this device
+  // until saved or discarded.
+  const [draft, setDraftState] = useState<string | null>(storedNotesDraft);
+  const setDraft = (next: string | null) => {
+    setDraftState(next);
+    try {
+      if (next === null) userLocalStorage().removeItem(NOTES_DRAFT_KEY);
+      else userLocalStorage().setItem(NOTES_DRAFT_KEY, next);
+    } catch {
+      // Storage unavailable: the text stays in the field for now.
+    }
+  };
   const baseRef = useRef<string | null | undefined>(undefined);
 
-  // The version the typing started from.
+  // The version the typing started from; for typing kept from an earlier
+  // visit, the version found on arrival.
   useEffect(() => {
-    if (draft === null) baseRef.current = notes?.updated_at ?? null;
-  }, [draft, notes?.updated_at]);
+    if (!notes) return;
+    if (draft === null || baseRef.current === undefined) baseRef.current = notes.updated_at ?? null;
+  }, [draft, notes]);
 
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
   if (error && !notes) return <p className="text-sm text-destructive">Could not load the notes: {error.message}</p>;
 
   const body = draft ?? notes?.body ?? "";
   const dirty = draft !== null && draft !== (notes?.body ?? "");
-  const changedMeanwhile = draft !== null && (notes?.updated_at ?? null) !== baseRef.current;
+  const changedMeanwhile =
+    draft !== null && baseRef.current !== undefined && (notes?.updated_at ?? null) !== baseRef.current;
 
   return (
     <div className="flex flex-col gap-2">

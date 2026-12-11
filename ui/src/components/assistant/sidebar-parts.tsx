@@ -26,7 +26,11 @@ export function AssistantNavItem({ active }: { active: boolean }) {
         <span className="relative">
           <Sparkles className="h-4 w-4" />
           {waiting > 0 && (
-            <span aria-hidden className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-sidebar" />
+            // Only on the collapsed rail, where the words beside it are hidden.
+            <span
+              aria-hidden
+              className="absolute -right-0.5 -top-0.5 hidden h-2 w-2 rounded-full bg-amber-500 ring-2 ring-sidebar group-data-[collapsible=icon]:block"
+            />
           )}
         </span>
         <span>Assistant</span>
