@@ -19,6 +19,9 @@ ports or hosts unless something on that side failed, and then in one plain sente
   that in the key field.
 - A secret is used up once an account holds it. A new attempt needs the person to enter it
   again; ask with `request_secret`.
+- When a server refused a password, ask for the new one under the same name (`password`, not
+  `password2`): saving it replaces the refused value, so the chat keeps one password and no
+  stale one beside it.
 
 ## Adding a mail account
 
