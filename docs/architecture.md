@@ -1221,7 +1221,9 @@ after the commit.
 **The model is Anthropic's Messages API** (`assistant/model.py`), streamed, with adaptive
 thinking at the `assistant.reasoning_effort` effort. The system prompt (`assistant/prompts/`, the
 same text for every chat) and the conversation are cached by the provider; what is personal --
-accounts, notes, where the chat was opened, the date -- opens the conversation instead. A
+accounts, notes, where the chat was opened, the date -- opens the conversation instead, each
+account and sign-in name as one quoted string (a name the assistant gives an account is one
+line of printable characters). A
 thinking block bound to an earlier system prompt or tool set is dropped by the API rather than
 failing the call, which is what keeps old chats working across upgrades. Another provider makes
 the assistant report itself unavailable; `fake` answers with a stand-in sentence.

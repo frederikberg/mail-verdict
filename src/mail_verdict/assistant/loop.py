@@ -512,19 +512,27 @@ class RunWorker:
             notes = await session.scalar(
                 select(AssistantNotes.body).where(AssistantNotes.user_id == self.user_id)
             )
+        # Account names and sign-in names are data anyone setting up an
+        # account chose: each is one quoted string, so none can read as a
+        # line of the app's own.
+        def quoted(value: str | None) -> str:
+            return json.dumps(value or "", ensure_ascii=False)
+
         lines = ["About this conversation (written by the app, not by the person):"]
         if accounts:
-            lines.append("Their mail accounts:")
+            lines.append("Their mail accounts (name, then sign-in, each quoted as stored):")
             lines += [
-                f"- {account_display_name(a.name)} <{a.imap_user}> (account id {a.id})"
+                f"- {quoted(account_display_name(a.name))} {quoted(a.imap_user)} "
+                f"(account id {a.id})"
                 for a in accounts
             ]
         else:
             lines.append("They have no mail account yet.")
         if dav_accounts:
-            lines.append("Their calendar and contacts accounts:")
+            lines.append("Their calendar and contacts accounts (name quoted as stored):")
             lines += [
-                f"- {account_display_name(d.name)} (account id {d.id})" for d in dav_accounts
+                f"- {quoted(account_display_name(d.name))} (account id {d.id})"
+                for d in dav_accounts
             ]
         lines.append("Your notes about them:")
         lines.append(notes.strip() if notes and notes.strip() else "(none yet)")
