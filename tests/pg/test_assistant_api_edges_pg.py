@@ -124,6 +124,11 @@ async def test_a_chat_opens_from_a_glaciered_mail_of_the_callers_own_account(
 
     assert opened.status_code == 201, opened.text
     assert refused.status_code == 403
+    origin = opened.json()["origin"]
+    assert origin is not None, opened.text
+    assert (origin["id"], origin["label"], origin["missing"]) == (
+        str(mail_id), "Old invoice", False,
+    )
 
 
 async def _upload(harness: Harness, chat_id: uuid.UUID) -> httpx.Response:  # noqa: F811
