@@ -16,27 +16,31 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { StarterIcon } from "@/components/assistant/starter-icon";
 import { useAssistantUserSettings } from "@/hooks/use-assistant-settings";
-import { tokensOfLimit } from "@/lib/assistant/words";
+import { ALWAYS_WAITS, tokensOfLimit } from "@/lib/assistant/words";
 import { cn } from "@/lib/utils";
 import type { ChatDetail } from "@/types/assistant";
 
-const ASK_HELP =
-  "On: every change waits for your yes. Off: changes that can be taken back happen at once and are listed. Sending, invitations, deleting, rule changes and steps that change more than a few things always wait, either way. One setting for all your chats and devices.";
+const ASK_HELP = `On: every change waits for your yes. Off: changes that can be taken back happen at once and are listed. ${ALWAYS_WAITS} One setting for all your chats and devices.`;
 
 function AskSwitch({ compact }: { compact: boolean }) {
   const { askBeforeChanges, loaded, set } = useAssistantUserSettings();
   const control = (
     <label className={cn("flex items-center gap-2 text-xs", compact ? "w-full" : "")}>
-      <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
+      <ShieldCheck aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
       <span className="whitespace-nowrap">
-        Ask before changes{compact && <b className="ml-1">{askBeforeChanges ? "On" : "Off"}</b>}
+        Ask before changes
+        {compact && (
+          <b aria-hidden className="ml-1">
+            {askBeforeChanges ? "On" : "Off"}
+          </b>
+        )}
       </span>
+      {/* Named by the label around it: a name of its own would be read twice. */}
       <Switch
         className={compact ? "ml-auto" : undefined}
         checked={askBeforeChanges}
         disabled={!loaded}
         onCheckedChange={(checked: boolean) => void set("ask_before_changes", checked)}
-        aria-label="Ask before changes"
       />
     </label>
   );
