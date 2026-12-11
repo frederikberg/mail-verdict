@@ -356,3 +356,18 @@ async def test_a_draft_plan_names_who_it_goes_to_and_the_mail_it_answers(
     assert plan.kind == "mail.draft"
     assert plan.changes[0].sentence == "Save a draft reply to Anna: “Re: Invoice”"
     assert plan.changes[0].chips[0].id == str(source.id)
+
+
+@pytest.mark.asyncio
+async def test_a_search_by_meaning_is_marked_as_leaving_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def nothing(*args: Any, **kwargs: Any) -> tuple[str, list[Any]]:
+        return "model", []
+
+    monkeypatch.setattr("mail_verdict.embeddings.service.search_by_meaning", nothing)
+    result = await mail._search_meaning(
+        context({ACCOUNT}), mail.SearchMeaningArgs(query="the invoice for the boiler"),
+    )
+
+    assert result.external
