@@ -70,6 +70,7 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     # for the address (assistant/setup/providers.py); a failed sign-in has
     # delivered it all the same.
     "account.foreign_server": "always",
+    "notes.remember": "always",  # the notes open every later chat as the person's own word
     # Can be taken back.
     "mail.draft": "switch",
     "mail.move": "switch",
@@ -84,7 +85,6 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     "contact.create": "switch",
     "contact.update": "switch",
     "order.update": "switch",
-    "notes.remember": "switch",
     # What a setup chat was opened for, with the secrets typed for it.
     "account.create": "never",
     "account.credentials": "never",

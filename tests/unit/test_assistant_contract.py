@@ -115,6 +115,7 @@ def test_a_kind_with_a_card_of_its_own_always_waits() -> None:
         ("mail.move", False, 21, True),
         ("mail.move", False, 20, False),
         ("account.create", True, 1, False),
+        ("notes.remember", False, 1, True),
     ],
 )
 def test_what_waits_for_a_yes(kind: Any, switch: bool, count: int, expected: bool) -> None:
