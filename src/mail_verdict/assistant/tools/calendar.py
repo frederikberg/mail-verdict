@@ -716,6 +716,7 @@ TOOLS: list[ToolSpec] = [
     ToolSpec(
         "list_calendars", "The person's calendars with their ids, and which can be written to.",
         NoArgs, guarded(_list_calendars), starting=lambda a: "Looking at your calendars",
+        own_data=True,
     ),
     ToolSpec(
         "list_events",

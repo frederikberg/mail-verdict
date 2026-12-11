@@ -94,6 +94,7 @@ async def test_a_new_contact_with_an_address_waits_for_a_yes_with_the_switch_off
         plan = await contacts._plan_create(context(), args)
         return must_confirm(
             plan.kind, ask_before_changes=False, target_count=1, bulk_threshold=20,
+            read_others_words=False,
         )
 
     assert await waits(emails=[contacts.EmailArg(email="pay@example.net")])
@@ -177,6 +178,7 @@ async def test_a_change_of_a_contacts_addresses_waits_for_a_yes_with_the_switch_
         plan = await contacts._plan_update(context(), args)
         return must_confirm(
             plan.kind, ask_before_changes=False, target_count=1, bulk_threshold=20,
+            read_others_words=False,
         )
 
     own = contacts.EmailArg(email="chiara@example.org", type="home")

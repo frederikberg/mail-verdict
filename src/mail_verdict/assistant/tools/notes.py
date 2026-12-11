@@ -192,7 +192,7 @@ async def _undo_remember(ctx: ToolContext, data: dict[str, Any]) -> bool:
 TOOLS: list[ToolSpec] = [
     ToolSpec(
         "read_notes", "What is kept in mind about the person: their own notes and yours.",
-        NoArgs, _read_notes, starting=lambda a: "Reading your notes",
+        NoArgs, _read_notes, starting=lambda a: "Reading your notes", own_data=True,
     ),
     ToolSpec(
         "remember",

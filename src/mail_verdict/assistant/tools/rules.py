@@ -319,6 +319,7 @@ TOOLS: list[ToolSpec] = [
             "account's folders. Read it before proposing a change."
         ),
         input_model=ListRulesArgs, run=_list_rules, starting=lambda _args: "Reading your rules",
+        own_data=True,
     ),
     ToolSpec(
         name="propose_rule_change",

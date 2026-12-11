@@ -187,6 +187,10 @@ class ToolSpec:
             returns whether it did. None where nothing can be taken back
         starting: The activity line while a reading call runs ("Searching
             your mail for heater"), from its arguments
+        own_data: A reading tool whose result holds only what the person or
+            the app wrote (their folders, rules, notes, the names of their
+            calendars). Every other reading call counts as reading someone
+            else's words (policy.ASK_AFTER_OTHERS_WORDS)
     """
 
     name: str
@@ -196,6 +200,7 @@ class ToolSpec:
     plan: Callable[[ToolContext, Any], Awaitable[Plan]] | None = None
     undo: Callable[[ToolContext, dict[str, Any]], Awaitable[bool]] | None = None
     starting: Callable[[Any], str] | None = None
+    own_data: bool = False
 
     @property
     def changes(self) -> bool:

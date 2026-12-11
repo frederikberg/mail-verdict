@@ -1378,18 +1378,19 @@ async def _undo_send(ctx: ToolContext, data: dict[str, Any]) -> bool:
 
 def _spec(
     name: str, description: str, model: type[BaseModel], run: Any, *,
-    starting: Any = None, plan: Any = None, undo: Any = None,
+    starting: Any = None, plan: Any = None, undo: Any = None, own_data: bool = False,
 ) -> ToolSpec:
     return ToolSpec(
         name=name, description=description, input_model=model, run=run, plan=plan, undo=undo,
-        starting=starting,
+        starting=starting, own_data=own_data,
     )
 
 
 def _reading(
-    name: str, description: str, model: type[BaseModel], fn: Any, starting: Any,
+    name: str, description: str, model: type[BaseModel], fn: Any, starting: Any, *,
+    own_data: bool = False,
 ) -> ToolSpec:
-    return _spec(name, description, model, guarded(fn), starting=starting)
+    return _spec(name, description, model, guarded(fn), starting=starting, own_data=own_data)
 
 
 TOOLS: list[ToolSpec] = [
@@ -1424,12 +1425,12 @@ TOOLS: list[ToolSpec] = [
     ),
     _reading(
         "list_folders", "The folders of an account, with their ids.", AccountOnlyArgs,
-        _list_folders, lambda a: "Looking at an account's folders",
+        _list_folders, lambda a: "Looking at an account's folders", own_data=True,
     ),
     _reading(
         "list_accounts",
         "The person's mail accounts with their ids and the addresses each can send as.",
-        NoArgs, _list_accounts, lambda a: "Looking at your mail accounts",
+        NoArgs, _list_accounts, lambda a: "Looking at your mail accounts", own_data=True,
     ),
     _reading(
         "get_spam_verdict", "Why the spam filter judged a mail as it did.", MailIdArgs,
@@ -1437,7 +1438,7 @@ TOOLS: list[ToolSpec] = [
     ),
     _reading(
         "list_unified_views", "The person's unified views and the folders in each.", NoArgs,
-        _list_views, lambda a: "Looking at your unified views",
+        _list_views, lambda a: "Looking at your unified views", own_data=True,
     ),
     _spec(
         "move_mail",

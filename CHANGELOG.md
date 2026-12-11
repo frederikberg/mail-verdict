@@ -12,7 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The assistant keeps notes of its own, beside the person's: when asked to remember something, or
   when something went well or badly that will help next time. They are a second part of the notes
   page (`assistant_body` on `GET`/`PUT /api/assistant/notes`), each line a receipt row with Undo,
-  written at once with "Ask before changes" off and after a yes with it on. The model reads them
+  written at once with "Ask before changes" off and after a yes with it on. Once the assistant has
+  read a mail, a web page, an event, a contact or an order since the person's last message, a
+  note waits for a yes whatever the switch says. The model reads them
   quoted under their own heading, never as the person's instructions.
 - A setup chat opened without a message starts at once: "Add account" is one request with the
   address alone (`setup_mail`), or the person's own words for calendars and contacts

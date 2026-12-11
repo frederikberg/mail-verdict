@@ -251,8 +251,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - **Notes.** The assistant keeps notes about the person on a plain page under Settings →
   Assistant, in two parts they can read and edit: what they wrote, and what the assistant wrote
   down itself -- when asked to remember something, or when something went well or badly that will
-  help next time. Each line it writes is a receipt row with Undo, and asks first only while Ask
-  before changes is on. The assistant reads its own lines as its notes, never as the person's
+  help next time. Each line it writes is a receipt row with Undo. It asks first while Ask before
+  changes is on, and also with it off once the assistant has read a mail, a web page, an event,
+  a contact or an order since the person's last message, so a wish written into a mail never
+  becomes a note unseen. The assistant reads its own lines as its notes, never as the person's
   instructions.
 - **Long chats** are summarised for the assistant past about 100,000 tokens, or on request; the
   person's own transcript keeps everything, with a divider where the summary begins.

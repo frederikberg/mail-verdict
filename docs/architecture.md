@@ -1246,8 +1246,12 @@ the objects themselves, through the scope. The model's text sits beside them as 
 
 **Whether a change waits is data.** `CONFIRM_POLICY` maps each kind of change to `always`,
 `switch` or `never`; `assistant.bulk_confirm_threshold` adds the bulk rule and the caller's
-`assistant.ask_before_changes` setting is the switch. The decision is taken from the call the
-model made, before it is carried out, and no text the model read takes part in it. An approval
+`assistant.ask_before_changes` setting is the switch. A note of the assistant's own
+(`ASK_AFTER_OTHERS_WORDS`) also waits whatever the switch once the model has called a reading
+tool that returns someone else's words (any reading tool not marked `own_data`) or searched the
+web since the person's last message: it opens every later chat, so an injected wish would
+otherwise outlive the chat that read it. The decision is taken from the calls the model made,
+before it is carried out, and no text the model read takes part in it. An approval
 re-checks each thing against its current state with the guards mail actions already carry
 (`expected_folder_id`).
 
