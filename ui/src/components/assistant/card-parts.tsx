@@ -158,7 +158,7 @@ export function TechnicalDetails({ itemId }: { itemId: string }) {
           {data && (
             <>
               <span>
-                {data.model ?? "no model call"}
+                {data.model ? `Model ${data.model}` : "Written by the app, not by the model"}
                 {data.input_tokens != null && ` · ${data.input_tokens} in`}
                 {data.output_tokens != null && ` · ${data.output_tokens} out`}
               </span>
