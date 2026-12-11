@@ -28,6 +28,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useChatContext } from "@/components/assistant/chat-context";
 import { SecretDetails } from "@/components/assistant/secrets";
 import { chipAction } from "@/lib/assistant/chips";
+import { extractSenderName } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Chip } from "@/types/assistant";
 
@@ -48,8 +49,15 @@ const ICONS: Record<string, LucideIcon> = {
 const CHIP_CLASS =
   "inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 align-baseline text-xs leading-5";
 
+/** `"Lena Hofmann" <lena@example.org>` as `Lena Hofmann`; a bare address
+ * as it is. The whole header stays in the chip's title. */
+function senderName(from: string): string {
+  return /^[^<]+</.test(from) ? extractSenderName(from) : from;
+}
+
 function ChipFace({ chip }: { chip: Chip }) {
   const Icon = ICONS[chip.kind];
+  const isMail = chip.kind === "mail" || chip.kind === "thread";
   return (
     <>
       {chip.kind === "event" ? (
@@ -63,7 +71,11 @@ function ChipFace({ chip }: { chip: Chip }) {
       )}
       <span className="min-w-0 truncate font-medium">{chip.label}</span>
       {chip.detail && chip.kind !== "rule" && (
-        <span className="min-w-0 truncate text-muted-foreground">{chip.detail}</span>
+        // A mail's sender by name, and only where there is room: the subject
+        // is what tells two mails apart, so the sender gives way first.
+        <span className={cn("min-w-0 shrink-[4] truncate text-muted-foreground", isMail && "hidden sm:inline")}>
+          {isMail ? senderName(chip.detail) : chip.detail}
+        </span>
       )}
       {chip.kind === "link" && chip.url && (
         <span className="min-w-0 truncate text-muted-foreground">{hostOf(chip.url)}</span>
