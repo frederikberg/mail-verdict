@@ -525,8 +525,9 @@ All five go to the chat's owner only. Their schemas are in
   the caller's `allowance` (`used_fraction`, `exhausted`, `resets_at`) and how many chats wait.
 - `GET`/`PUT /assistant/notes` is what the assistant keeps in mind about the caller, as plain
   text they can edit, in two parts: `body`, written by the person, and `assistant_body`, the lines
-  the assistant added itself (each one a receipt row with Undo; it asks first only while
-  `ask_before_changes` is on). A `PUT` without `assistant_body` leaves that part as it is. The
+  the assistant added itself (each one a receipt row with Undo; it asks first while
+  `ask_before_changes` is on, and whatever the switch once the model has read words the caller
+  did not write since their last message). A `PUT` without `assistant_body` leaves that part as it is. The
   model reads the two apart, the assistant's own lines as its notes and never as the person's
   instructions.
 - `POST .../attachments` uploads an image or PDF for a later message's `attachment_ids`. `403

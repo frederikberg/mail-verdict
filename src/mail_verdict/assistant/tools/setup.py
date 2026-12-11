@@ -805,6 +805,7 @@ TOOLS: list[ToolSpec] = [
         input_model=_NoArgs,
         run=_list_secrets,
         starting=lambda args: "Looking at the keys of this chat",
+        own_data=True,
     ),
     ToolSpec(
         name="request_secret",
@@ -816,6 +817,7 @@ TOOLS: list[ToolSpec] = [
         input_model=RequestSecretArgs,
         run=_request_secret,
         starting=lambda args: f"Asking for {args.field_label.lower()}",
+        own_data=True,
     ),
     ToolSpec(
         name="test_mail_account",

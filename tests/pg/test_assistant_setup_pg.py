@@ -416,6 +416,7 @@ async def _waits(sc: SetupChat, plan_of: Any, args: Any) -> tuple[bool, Any]:
     plan = await plan_of(await sc.ctx(), args)
     waits = must_confirm(
         plan.kind, ask_before_changes=False, target_count=1, bulk_threshold=20,
+        read_others_words=False,
     )
     return waits, plan
 

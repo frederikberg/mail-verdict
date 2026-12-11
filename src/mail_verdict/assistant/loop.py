@@ -135,6 +135,8 @@ HELD_NOTES = "held_notes"
 SYSTEM_NOTES = "system_notes"
 # How often a growing answer is written out while it streams.
 STREAM_UPDATE_SECONDS = 1.0
+# How the line opening each of the person's messages begins (sent_line).
+_SENT = "[Sent"
 # How much of a call's result the technical details keep.
 _DETAIL_RESULT_CHARS = 2000
 
@@ -313,13 +315,57 @@ def turn_text(content: list[dict[str, Any]]) -> str:
 
 
 def sent_line(timezone: str | None, now: datetime) -> str:
-    """When a message was sent, in the person's zone, for the model."""
+    """When a message was sent, in the person's zone, for the model. It
+    opens every message of the person's (runner.message_content), and only
+    theirs."""
     try:
         zone = ZoneInfo(timezone) if timezone else ZoneInfo("UTC")
     except (ZoneInfoNotFoundError, ValueError):
         zone = ZoneInfo("UTC")
     local = now.astimezone(zone)
-    return f"[Sent {local.strftime('%A %d %B %Y, %H:%M')} ({zone.key})]"
+    return f"{_SENT} {local.strftime('%A %d %B %Y, %H:%M')} ({zone.key})]"
+
+
+def _is_persons(message: dict[str, Any]) -> bool:
+    """Whether a message of the conversation is one the person wrote."""
+    content = message["content"]
+    return message["role"] == "user" and isinstance(content, list) and any(
+        isinstance(b, dict) and b.get("type") == "text" and str(b.get("text", "")).startswith(_SENT)
+        for b in content
+    )
+
+
+def read_others_words(
+    messages: list[dict[str, Any]], tools: dict[str, ToolSpec], *, compacted: bool,
+) -> bool:
+    """
+    Whether the model has read words neither the person nor the app wrote
+    since the person's last message (policy.ASK_AFTER_OTHERS_WORDS): it
+    called a reading tool that is not `own_data` -- a mail, an event, a
+    contact, an order, an account's server error -- or searched the web.
+    A changing call does not count: what it reports is what it did.
+
+    Args:
+        messages: The current epoch's conversation
+        tools: Every tool, by name
+        compacted: The epoch opens with a summary of earlier ones, which
+            counts as read when no message of the person's follows it
+    """
+    persons = [i for i, m in enumerate(messages) if _is_persons(m)]
+    if not persons and compacted:
+        return True
+    since = persons[-1] + 1 if persons else 0
+    for message in messages[since:]:
+        if message["role"] != "assistant" or not isinstance(message["content"], list):
+            continue
+        for block in message["content"]:
+            if block.get("type") == "server_tool_use":
+                return True
+            if block.get("type") == "tool_use":
+                spec = tools.get(str(block.get("name")))
+                if spec is None or (not spec.changes and not spec.own_data):
+                    return True
+    return False
 
 
 def starter_instruction(starter: dict[str, Any]) -> str | None:
@@ -900,6 +946,7 @@ class RunWorker:
         # the row so a later turn, a Continue or a reclaimed pass goes on
         # counting.
         counted: dict[str, int] = dict(pending.get(BULK_COUNTS, {}))
+        others_words: bool | None = None
         for call in calls:
             if await self.stop_requested():
                 return "again"  # work() ends the run before anything more is done
@@ -936,7 +983,9 @@ class RunWorker:
             )
             async with self.write() as (_write, run):
                 run.pending = {**run.pending, BULK_COUNTS: counted}
-            if self.needs_yes(plan, counted[plan.kind]):
+            if others_words is None:
+                others_words = await self.read_others_words()
+            if self.needs_yes(plan, counted[plan.kind], read_others_words=others_words):
                 to_confirm.append((call, spec, plan, arguments))
             else:
                 await self.carry_out(call, spec, arguments, plan, guard=None)
@@ -949,7 +998,7 @@ class RunWorker:
         await self.send_results(calls)
         return "expired" if expired else "continue"
 
-    def needs_yes(self, plan: Plan, target_count: int) -> bool:
+    def needs_yes(self, plan: Plan, target_count: int, *, read_others_words: bool) -> bool:
         """Whether a planned change waits for the person (policy.py);
         `target_count` is what the run's calls of its kind change,
         this one included."""
@@ -958,7 +1007,16 @@ class RunWorker:
             ask_before_changes=bool(self.settings["ask_before_changes"]),
             target_count=target_count,
             bulk_threshold=int(self.settings["bulk_confirm_threshold"]),
+            read_others_words=read_others_words,
         )
+
+    async def read_others_words(self) -> bool:
+        """read_others_words() over the current epoch, the open turn included."""
+        async with self.db.session() as session:
+            chat = await session.get(AssistantChat, self.chat_id)
+            assert chat is not None
+            messages = await epoch_messages(session, chat.id, chat.context_epoch)
+        return read_others_words(messages, self.tools, compacted=chat.context_epoch > 0)
 
     async def every_card_expired(self) -> bool:
         """Whether the open turn had cards and every one of them expired:

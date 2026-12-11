@@ -456,6 +456,7 @@ TOOLS: list[ToolSpec] = [
     ToolSpec(
         "list_address_books", "The person's address books with their ids.", NoArgs,
         guarded(_list_addressbooks), starting=lambda a: "Looking at your address books",
+        own_data=True,
     ),
     ToolSpec(
         "search_contacts",

@@ -120,13 +120,58 @@ def test_a_kind_with_a_card_of_its_own_always_waits() -> None:
 def test_what_waits_for_a_yes(kind: Any, switch: bool, count: int, expected: bool) -> None:
     waits = must_confirm(
         kind, ask_before_changes=switch, target_count=count, bulk_threshold=20,
+        read_others_words=False,
     )
     assert waits is expected
+
+
+def test_what_counts_as_reading_someone_elses_words_since_the_persons_message() -> None:
+    from mail_verdict.assistant.loop import read_others_words, sent_line
+    from mail_verdict.assistant.model import APP_NOTE_PREFIX
+    from mail_verdict.assistant.tools.registry import all_tools
+
+    tools = all_tools()
+
+    def person(text: str) -> dict[str, Any]:
+        return {"role": "user", "content": [
+            {"type": "text", "text": f"{sent_line('Europe/Berlin', _NOW)}\n{text}"},
+        ]}
+
+    def app_note() -> dict[str, Any]:
+        return {"role": "user", "content": [{"type": "text", "text": f"{APP_NOTE_PREFIX} x"}]}
+
+    def calls(*blocks: tuple[str, str]) -> dict[str, Any]:
+        return {"role": "assistant", "content": [
+            {"type": kind, "id": name, "name": name, "input": {}} for kind, name in blocks
+        ]}
+
+    def read(*messages: dict[str, Any], compacted: bool = False) -> bool:
+        return read_others_words(list(messages), tools, compacted=compacted)
+
+    assert not read(person("Remember I drink tea"))
+    assert not read(person("hi"), calls(("tool_use", "list_folders"), ("tool_use", "move_mail")))
+    assert read(person("hi"), calls(("tool_use", "read_mail")))
+    assert read(person("hi"), calls(("server_tool_use", "web_search")))
+    assert read(person("hi"), calls(("tool_use", "a_tool_added_later")))
+    # An app's note is no new start; the person's next message is.
+    assert read(person("hi"), calls(("tool_use", "get_event")), app_note())
+    assert not read(calls(("tool_use", "read_mail")), person("Remember I drink tea"))
+    # A summary of earlier epochs counts until the person writes again.
+    assert read(app_note(), compacted=True)
+    assert not read(app_note(), person("hi"), compacted=True)
+
+
+def test_a_note_waits_after_someone_elses_words_with_the_switch_off() -> None:
+    assert must_confirm(
+        "notes.remember", ask_before_changes=False, target_count=1, bulk_threshold=20,
+        read_others_words=True,
+    )
 
 
 def test_the_bulk_rule_can_be_switched_off() -> None:
     assert not must_confirm(
         "mail.move", ask_before_changes=False, target_count=500, bulk_threshold=0,
+        read_others_words=False,
     )
 
 
