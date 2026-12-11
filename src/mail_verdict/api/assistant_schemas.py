@@ -318,9 +318,11 @@ class ConfirmationItem(_ItemBase):
 
 
 class SendIdentity(BaseModel):
-    """An address mail can be sent from."""
+    """An address mail can be sent from. `identity_id` is null for the
+    account's own address where the account has no identity of its own;
+    choosing it is sending with `from_identity_id` left out."""
 
-    identity_id: uuid.UUID
+    identity_id: uuid.UUID | None = None
     account_id: uuid.UUID
     address: str
     name: str | None = None

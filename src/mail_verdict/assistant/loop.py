@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import json
 import logging
 import time
 import uuid
@@ -75,6 +76,7 @@ from mail_verdict.assistant.tools.base import (
     ToolResult,
     ToolSpec,
 )
+from mail_verdict.assistant.tools.common import ToolRefusal
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -89,6 +91,7 @@ from mail_verdict.database.models import (
     DavAccount,
     DavAccountOwner,
 )
+from mail_verdict.rules.proposals import RuleProposalRefused
 from mail_verdict.settings.service import get_settings_service
 from mail_verdict.usage.recorder import (
     ASSISTANT_CHAT_PURPOSE,
@@ -124,6 +127,8 @@ _SEND_OUTCOMES = {
 }
 
 ModelFactory = Callable[[dict[str, Any]], Awaitable[ChatModel]]
+# What a tool raises to turn a call down; its text goes to the model.
+_REFUSALS: tuple[type[Exception], ...] = (ToolRefused, ToolRefusal, RuleProposalRefused)
 
 
 class LostRun(Exception):
@@ -174,6 +179,18 @@ def tool_calls(content: list[dict[str, Any]]) -> list[Call]:
 def _query(block: dict[str, Any]) -> str:
     """The query of a web search call."""
     return str((block.get("input") or {}).get("query", ""))
+
+
+def _sent_fields(content: str) -> dict[str, Any]:
+    """`outbox_id` and `undo_send_until` from a send's result, where it
+    reports them as JSON."""
+    try:
+        data = json.loads(content)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: data[k] for k in ("outbox_id", "undo_send_until") if k in data}
 
 
 def turn_text(content: list[dict[str, Any]]) -> str:
@@ -786,7 +803,7 @@ class RunWorker:
         tool meant (ToolRefused, an HTTPException's detail) is passed on;
         anything else is not, since its text can carry what it was working
         on."""
-        if isinstance(exc, ToolRefused):
+        if isinstance(exc, _REFUSALS):
             return f"The call was refused: {exc}"
         detail = getattr(exc, "detail", None)
         if isinstance(detail, str):
@@ -888,9 +905,10 @@ class RunWorker:
             result = await spec.run(self.context(), arguments, guard)
         except Exception as exc:
             text = self.failure_text(exc)
+            reason = str(exc) if isinstance(exc, _REFUSALS) else (
+                "Something went wrong while doing it.")
             result = ToolResult(content=text, is_error=True, receipts=[
-                ReceiptDraft(sentence=f"Not done: {s}", status="failed",
-                             error="Something went wrong while doing it.")
+                ReceiptDraft(sentence=f"Not done: {s}", status="failed", error=reason)
                 for s in planned or [call.name]
             ])
         detail = ToolCallDetail(
@@ -1093,6 +1111,9 @@ class RunWorker:
                 else DECLINED
             )
             await self.record_result(call, text, False)
+            if card.kind == "send_preview" and (card.payload.get("answer") or {}).get(
+                    "decision") == "decline" and guard.get("draft_id"):
+                await self.discard_draft(uuid.UUID(str(guard["draft_id"])))
             if card.kind == "confirmation":
                 await self.set_row_outcomes(item_id, record["row_ids"],
                                             "declined" if state != "expired" else "skipped")
@@ -1118,8 +1139,10 @@ class RunWorker:
                 )
         elif card.kind == "rule_proposal" and result.stale:
             await self.set_card_state(item_id, "stale")
-        if result.card and card.kind == "send_preview":
-            await self.set_card_fields(item_id, result.card)
+        if card.kind == "send_preview":
+            sent = result.card or _sent_fields(result.content)
+            if sent:
+                await self.set_card_fields(item_id, sent)
         return "approved"
 
     async def set_row_outcomes(
@@ -1135,6 +1158,15 @@ class RunWorker:
                 for r in card.payload["rows"]
             ]
             write.update_item(card, {"rows": rows})
+
+    async def discard_draft(self, draft_id: uuid.UUID) -> None:
+        """Remove the draft a declined send preview showed."""
+        from mail_verdict.assistant.tools.mail import discard_draft
+
+        try:
+            await discard_draft(self.context(), draft_id)
+        except Exception:
+            logger.warning("Discarding a declined draft failed", exc_info=True)
 
     async def set_card_fields(self, item_id: uuid.UUID, fields: dict[str, Any]) -> None:
         """Set fields of a card from the call it carried (a send's outbox id)."""

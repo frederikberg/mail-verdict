@@ -40,6 +40,7 @@ from mail_verdict.assistant.tools.base import (
     PlannedChange,
     ReceiptDraft,
     ToolContext,
+    ToolRefused,
     ToolResult,
     ToolSpec,
 )
@@ -69,6 +70,7 @@ ALWAYS_ASK: list[ActionKind] = [
     "mail.send", "event.scheduling", "event.respond", "event.delete", "contact.delete",
     "order.delete", "rules.change",
 ]
+DRAFT_ID = str(uuid.uuid4())
 _APPROVE = {"confirmation": "approve", "send_preview": "send", "rule_proposal": "accept"}
 
 
@@ -112,8 +114,13 @@ class Tools:
     def specs(self) -> dict[str, ToolSpec]:
         async def plan(ctx: ToolContext, args: ChangeArgs) -> Plan:
             kind: ActionKind = args.kind  # type: ignore[assignment]
+            if args.count == 0:
+                raise ToolRefused("Name at least one mail.")
+            guard: dict[str, Any] = {"seen": "then"}
+            if kind == "mail.send":
+                guard["draft_id"] = DRAFT_ID
             return Plan(
-                kind=kind, guard={"seen": "then"}, card=_card(card_kind(kind)),
+                kind=kind, guard=guard, card=_card(card_kind(kind)),
                 changes=[PlannedChange(sentence=f"Move {args.count} mails to Archive",
                                        total_count=args.count)],
             )
@@ -269,7 +276,7 @@ async def test_a_change_that_must_wait_runs_only_after_its_card_is_approved(
     await harness.runner.drain()
 
     assert len(harness.tools.runs) == 1
-    assert harness.tools.runs[0][1] == {"seen": "then"}
+    assert harness.tools.runs[0][1]["seen"] == "then"
     assert (await harness.run_row(chat_id)).status == "done"
 
 
@@ -625,3 +632,44 @@ async def test_a_chat_of_someone_else_is_not_found(harness: Harness) -> None:
 
     assert response.status_code == 404
 
+
+
+@pytest.mark.asyncio
+async def test_a_refused_plan_goes_back_to_the_model_and_shows_no_card(
+    harness: Harness,
+) -> None:
+    harness.model.script += [_call(count=0, kind="event.delete"), fake_text("Which one?")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    assert await harness.items(chat_id, "confirmation") == []
+    told = [b for m in harness.model.requests[-1]["messages"] if isinstance(m["content"], list)
+            for b in m["content"] if b.get("type") == "tool_result"]
+    assert told[0]["is_error"] and "Name at least one mail." in told[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_declining_a_send_preview_discards_its_draft_and_sends_nothing(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mail_verdict.assistant.tools import mail
+
+    discarded: list[uuid.UUID] = []
+
+    async def discard(ctx: ToolContext, draft_id: uuid.UUID) -> bool:
+        discarded.append(draft_id)
+        return True
+
+    monkeypatch.setattr(mail, "discard_draft", discard)
+    harness.model.script += [_call(kind="mail.send"), fake_text("Not sent.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    card = (await harness.items(chat_id, "send_preview"))[0]
+
+    await harness.answer(chat_id, uuid.UUID(card["id"]), "decline")
+    await harness.runner.drain()
+
+    assert harness.tools.runs == []
+    assert discarded == [uuid.UUID(DRAFT_ID)]
