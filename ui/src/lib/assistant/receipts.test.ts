@@ -56,6 +56,19 @@ test("a send's Undo ends when the window its sentence names has passed", () => {
   assert.equal(undoDeadline(moved("a", "Deals")), null);
 });
 
+test("a row's undo_until decides when its Undo ends, over its sentence", () => {
+  const sent: ReceiptRow = {
+    id: "s",
+    icon: "send",
+    sentence: "Sent “Hello” to Lena (can be taken back for 5 seconds)",
+    status: "ok",
+    at: "2026-12-11T14:00:00Z",
+    can_undo: true,
+    undo_until: "2026-12-11T14:00:30Z",
+  };
+  assert.equal(undoDeadline(sent), Date.parse("2026-12-11T14:00:30Z"));
+});
+
 test("an undo the server could not carry out says why", () => {
   const sent: ReceiptRow = { id: "s", icon: "send", sentence: "Sent “Hello” to Lena", status: "ok", at: "2026-12-11T14:00:00Z" };
   assert.equal(undoShortfall([sent], [sent]), "Too late: it was already sent.");

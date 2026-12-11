@@ -20,7 +20,7 @@ export function FixWithAssistantButton({ account }: { account: { kind: "mail" | 
   const { push } = useToast();
   const [opening, setOpening] = useState(false);
   const busyRef = useRef(false);
-  if (!state?.available) return null;
+  if (!state?.available || state.setup_unavailable) return null;
   return (
     <Button
       size="sm"

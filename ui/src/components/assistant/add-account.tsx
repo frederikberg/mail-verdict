@@ -161,14 +161,16 @@ export function AddAccount({ kind }: { kind: "mail" | "dav" }) {
 
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
 
-  if (byHand || !state?.available) {
+  const setupWorks = !!state?.available && !state.setup_unavailable;
+  if (byHand || !setupWorks) {
+    const notice = !state?.available ? unavailableWords(state?.unavailable_reason) : state.setup_unavailable?.text;
     return (
       <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
         <h2 className="text-xl font-semibold">{title}</h2>
-        {!state?.available && (
+        {!setupWorks && (
           <p className="flex items-start gap-2 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
-            {unavailableWords(state?.unavailable_reason)} You can set the account up by hand here.
+            {notice} You can set the account up by hand here.
           </p>
         )}
         {kind === "mail" ? (
@@ -176,7 +178,7 @@ export function AddAccount({ kind }: { kind: "mail" | "dav" }) {
         ) : (
           <DavAccountForm onClose={() => router.push(ACCOUNTS)} />
         )}
-        {state?.available && (
+        {setupWorks && (
           <button type="button" className="self-center text-sm text-muted-foreground hover:underline" onClick={() => setByHand(false)}>
             Let the assistant set it up instead
           </button>

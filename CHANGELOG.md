@@ -65,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `assistant` settings: `ask_before_changes`, `show_technical_details` and
   `provider_notice_acknowledged` per user, and for admins the step limit, the summarising
   threshold, the bulk threshold, how long a confirmation and a secret are kept, the default
-  monthly allowance and the web lookup switch. An `assistant` config section for how many runs a
+  monthly allowance, the free setup runs a day and the web lookup switch. An `assistant` config section for how many runs a
   server works on, their lease, and the size and types of a chat attachment.
 
 ### Changed
