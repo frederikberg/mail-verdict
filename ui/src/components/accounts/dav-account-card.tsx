@@ -19,16 +19,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { FixWithAssistantButton } from "@/components/assistant/fix-account-button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,7 +51,7 @@ const STATE_BADGES: Record<string, { variant: "default" | "secondary" | "destruc
   disabled: { variant: "outline", label: "Disabled" },
 };
 
-function DavAccountForm({ onClose }: { onClose: () => void }) {
+export function DavAccountForm({ onClose }: { onClose: () => void }) {
   const createDavAccount = useCreateDavAccount();
 
   return (
@@ -185,6 +180,9 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
                 {isRetrying ? `Reconnecting after: ${account.state_error}` : account.state_error}
               </div>
             )}
+            {account.state === "error" && !isRetrying && (
+              <FixWithAssistantButton account={{ kind: "dav", id: account.id, name: account.name }} />
+            )}
 
             <div className="flex items-center justify-between">
               <Label className="text-sm">Sync enabled</Label>
@@ -244,24 +242,18 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
 
 export function DavAccountsSection() {
   const { data: davAccounts, isLoading } = useDavAccounts();
-  const [dialogOpen, setDialogOpen] = useState(false);
-
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">Calendar and contact servers</h2>
-        <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-          <DialogTrigger render={<Button variant="outline" />}>
-            <Plus className="mr-1 h-4 w-4" />
-            Add server
-          </DialogTrigger>
-          <DialogContent size="lg">
-            <DialogHeader>
-              <DialogTitle>Add a CalDAV/CardDAV server</DialogTitle>
-            </DialogHeader>
-            <DavAccountForm onClose={() => setDialogOpen(false)} />
-          </DialogContent>
-        </Dialog>
+        <Link
+          href="/settings/accounts/add?kind=dav"
+          prefetch={false}
+          className={buttonVariants({ variant: "outline" })}
+        >
+          <Plus className="mr-1 h-4 w-4" />
+          Add server
+        </Link>
       </div>
 
       {isLoading && <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />}

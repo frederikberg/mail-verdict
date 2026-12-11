@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { presetById, presetConnection } from "./account-presets.ts";
+import { presetById, presetConnection, presetForAddress } from "./account-presets.ts";
 
 test("Gmail signs in to both servers with the full address and one app password", () => {
   const request = presetConnection(presetById("gmail"), " me@gmail.com ", "abcd efgh");
@@ -24,4 +24,11 @@ test("iCloud signs in to IMAP with the part before the @ and to SMTP with the fu
   assert.equal(request.smtp_user, "me@icloud.com");
   assert.equal(request.imap_host, "imap.mail.me.com");
   assert.equal(request.smtp_port, 587);
+});
+
+test("an address finds its provider by domain, whatever its case and spaces", () => {
+  assert.equal(presetForAddress(" Anna@GoogleMail.com ")?.id, "gmail");
+  assert.equal(presetForAddress("sam@me.com")?.id, "icloud");
+  assert.equal(presetForAddress("sam@gmail.com.example.org"), null);
+  assert.equal(presetForAddress("not an address"), null);
 });

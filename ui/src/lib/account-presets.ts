@@ -102,3 +102,19 @@ export function presetConnection(
     smtp_password: appPassword,
   };
 }
+
+/** Address domains each preset's provider hands out. */
+const PRESET_DOMAINS: Record<AccountPresetId, readonly string[]> = {
+  gmail: ["gmail.com", "googlemail.com"],
+  icloud: ["icloud.com", "me.com", "mac.com"],
+};
+
+/** The preset whose provider an address belongs to, judged by its domain;
+ * null for any other address. */
+export function presetForAddress(email: string): AccountPreset | null {
+  const at = email.trim().lastIndexOf("@");
+  if (at < 0) return null;
+  const domain = email.trim().slice(at + 1).toLowerCase();
+  const id = (Object.keys(PRESET_DOMAINS) as AccountPresetId[]).find((key) => PRESET_DOMAINS[key].includes(domain));
+  return id ? presetById(id) : null;
+}
