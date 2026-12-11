@@ -73,6 +73,7 @@ from mail_verdict.api.assistant_schemas import (
     AssistantAllowance,
     AssistantNotes,
     AssistantNotesUpdate,
+    AssistantSetupUnavailable,
     AssistantState,
     AttachmentInfo,
     ChatCreateRequest,
@@ -289,6 +290,21 @@ async def _check_starter(scope: Scope, starter: ChatStarter) -> None:
         scope.require_dav_account(starter.dav_account_id)
 
 
+def _setup_unavailable(scope: Scope) -> AssistantSetupUnavailable | None:
+    """Why accounts cannot be added through the assistant, or None. A setup
+    chat keeps the passwords it is given only encrypted, so it needs the
+    server's encryption key."""
+    if get_config().security.encryption_key:
+        return None
+    text = (
+        "Adding accounts through the assistant needs an encryption key on the server: set "
+        "ENCRYPTION_KEY (security.encryption_key) and restart."
+        if scope.is_admin
+        else "Adding accounts through the assistant is not set up on this server."
+    )
+    return AssistantSetupUnavailable(reason="no_encryption_key", text=text)
+
+
 @router.get("", response_model=AssistantState)
 async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
     """Whether the assistant can answer the caller, and how much of this
@@ -307,6 +323,7 @@ async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
     return AssistantState(
         available=reason is None,
         unavailable_reason=reason,  # type: ignore[arg-type]
+        setup_unavailable=_setup_unavailable(scope),
         provider=_PROVIDER_NAMES.get(str(settings["provider"])),
         web_lookup=bool(settings["web_lookup_enabled"]),
         allowance=AssistantAllowance(
@@ -369,16 +386,21 @@ async def list_chats(
         429: {"description": "`allowance_exhausted`: this month's allowance is used up "
                              "(for a setup chat only once the caller's free setup runs "
                              "of the day are used)"},
-        503: {"description": "`assistant_unavailable`: no usable model provider"},
+        503: {"description": "`assistant_unavailable`: no usable model provider; "
+                             "`no_encryption_key`: a setup chat on a server without an "
+                             "encryption key (`setup_unavailable` in the state)"},
     },
 )
 async def create_chat(
     body: ChatCreateRequest, scope: Scope = Depends(current_scope),
 ) -> ChatDetail:
     """Open a chat from a starter. With `text`, the message is stored and
-    the assistant starts on it; the refusals above apply only then."""
+    the assistant starts on it; the refusals above apply only then, except
+    a setup chat's `no_encryption_key`."""
     user_id = scope.require_user()
     await _check_starter(scope, body.starter)
+    if body.starter.kind in SETUP_STARTERS and _setup_unavailable(scope) is not None:
+        raise HTTPException(status_code=503, detail="no_encryption_key")
     db = get_db_connection()
     if body.text is not None and body.client_id is not None:
         async with db.session() as session:

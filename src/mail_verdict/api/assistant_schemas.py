@@ -752,11 +752,22 @@ class AssistantAllowance(BaseModel):
     resets_at: datetime
 
 
+class AssistantSetupUnavailable(BaseModel):
+    """Why accounts cannot be added through the assistant on this server
+    although it answers otherwise. `text` is the notice to show, written
+    for the caller: an admin is told which setting is missing."""
+
+    reason: Literal["no_encryption_key"]
+    text: str
+
+
 class AssistantState(BaseModel):
     """What a client needs before it shows the assistant at all.
 
     `available` false means it cannot answer; `unavailable_reason` says
-    why, and adding an account falls back to the form. `provider` is the
+    why, and adding an account falls back to the form. `setup_unavailable`
+    set means it answers but cannot add or fix accounts, so adding an
+    account falls back to the form as well. `provider` is the
     name of the company the person's words and mail are sent to, for the
     notice shown before the first chat. `waiting_chats` counts chats with
     an item waiting for the person.
@@ -764,6 +775,7 @@ class AssistantState(BaseModel):
 
     available: bool
     unavailable_reason: UnavailableReason | None = None
+    setup_unavailable: AssistantSetupUnavailable | None = None
     provider: str | None = None
     web_lookup: bool
     allowance: AssistantAllowance

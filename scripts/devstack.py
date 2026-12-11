@@ -48,6 +48,7 @@ import argparse
 import asyncio
 import contextlib
 import os
+import secrets
 import signal
 import socket
 import sys
@@ -265,6 +266,9 @@ def _run(container_ids: dict[str, str], args: argparse.Namespace, stop: threadin
 
         os.environ["MAIL_VERDICT_DATABASE_URL"] = postgres_url
         os.environ["MAIL_VERDICT_SERVER_LIVENESS_PORT"] = str(_get_random_port())
+        # A throwaway key for this stack's stored secrets (setup chats keep
+        # passwords only encrypted); one already in the environment is kept.
+        os.environ.setdefault("ENCRYPTION_KEY", secrets.token_hex(32))
         issuer = TestIssuer()
         stack.callback(issuer.close)
         os.environ.update(issuer.environment())

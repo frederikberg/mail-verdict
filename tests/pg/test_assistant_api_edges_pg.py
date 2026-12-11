@@ -16,7 +16,12 @@ from sqlalchemy import func, select, text, update
 
 from mail_verdict.assistant.model import fake_text, fake_tool_calls
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import AssistantAttachment, GlacierMessage, User
+from mail_verdict.database.models import (
+    AssistantAttachment,
+    AssistantChat,
+    GlacierMessage,
+    User,
+)
 from tests.helpers.assistant_setup import setup_env
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.pipeline_pg import own_account
@@ -174,3 +179,40 @@ async def test_a_user_the_assistant_is_off_for_cannot_upload(
             .where(AssistantAttachment.chat_id == chat_id)
         )
     assert held == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_without_an_encryption_key_setup_is_said_unavailable_and_refused(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, is_admin: bool,  # noqa: F811
+) -> None:
+    from mail_verdict.config.loader import get_config
+
+    monkeypatch.setattr(get_config().security, "encryption_key", "")
+    act_as(harness.app, user_scope(harness.user_id, is_admin=is_admin))
+
+    async with harness.client() as client:
+        state = (await client.get("/assistant")).json()
+        setup = await client.post("/assistant/chats", json={
+            "starter": {"kind": "setup_mail"}, "text": "Add my account",
+            "secrets": [{"name": "password", "value": "pw"}],
+        })
+        blank = await client.post("/assistant/chats", json={"starter": {"kind": "blank"}})
+
+    assert state["available"] is True
+    assert state["setup_unavailable"]["reason"] == "no_encryption_key"
+    assert ("ENCRYPTION_KEY" in state["setup_unavailable"]["text"]) is is_admin
+    assert setup.status_code == 503 and setup.json()["detail"] == "no_encryption_key"
+    assert blank.status_code == 201
+    async with harness.db.session() as session:
+        setup_chats = await session.scalar(
+            select(func.count()).select_from(AssistantChat).where(
+                AssistantChat.user_id == harness.user_id,
+                AssistantChat.starter_kind == "setup_mail",
+            )
+        )
+    assert setup_chats == 0
+
+    monkeypatch.setattr(get_config().security, "encryption_key", "0" * 64)
+    async with harness.client() as client:
+        assert (await client.get("/assistant")).json()["setup_unavailable"] is None
