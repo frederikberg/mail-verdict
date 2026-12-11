@@ -101,6 +101,7 @@ from mail_verdict.assistant.loop import SETUP_STARTERS, queue_note_run, setup_ex
 from mail_verdict.assistant.model import AssistantUnavailable, build_model
 from mail_verdict.assistant.store import chat_summary, chat_write, item_out, waiting_item_id
 from mail_verdict.assistant.tools.base import ToolContext
+from mail_verdict.assistant.tools.notes import locked_notes
 from mail_verdict.auth.principal import current_principal
 from mail_verdict.auth.scope import Scope
 from mail_verdict.config.loader import get_config
@@ -901,15 +902,13 @@ async def get_notes(scope: Scope = Depends(current_scope)) -> AssistantNotes:
 async def put_notes(
     body: AssistantNotesUpdate, scope: Scope = Depends(current_scope),
 ) -> AssistantNotes:
-    """Replace the caller's notes; the assistant's part only when given."""
+    """Replace the caller's notes, each part only when given."""
     user_id = scope.require_user()
     now = datetime.now(UTC)
     async with get_db_connection().session() as session:
-        row = await session.get(NotesRow, user_id, with_for_update=True)
-        if row is None:
-            row = NotesRow(user_id=user_id, body="", assistant_body="")
-            session.add(row)
-        row.body = body.body
+        row = await locked_notes(session, user_id)
+        if body.body is not None:
+            row.body = body.body
         if body.assistant_body is not None:
             row.assistant_body = body.assistant_body
         row.updated_at = now

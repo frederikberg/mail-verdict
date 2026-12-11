@@ -192,6 +192,19 @@ async def test_the_assistant_keeps_its_own_notes_apart_asking_only_with_the_swit
         assert (notes["body"], notes["assistant_body"]) == ("- You like short mails\n", "")
 
 
+@pytest.mark.asyncio
+async def test_saving_one_part_of_the_notes_keeps_the_other(env: Env) -> None:
+    async with env.client() as client:
+        first = await client.put("/assistant/notes", json={"assistant_body": "- You like tea\n"})
+        assert first.status_code == 200, first.text
+        mine = await client.put("/assistant/notes", json={"body": "- Short mails\n"})
+        assert mine.status_code == 200, mine.text
+        theirs = await client.put("/assistant/notes", json={"assistant_body": "", "body": None})
+        assert theirs.status_code == 200, theirs.text
+        notes = (await client.get("/assistant/notes")).json()
+    assert (notes["body"], notes["assistant_body"]) == ("- Short mails\n", "")
+
+
 async def _own_mail(env: Env, body: str) -> uuid.UUID:
     """A mail in an inbox of an inactive account of the test's user."""
     account, inbox, message = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()

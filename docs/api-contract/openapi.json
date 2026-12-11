@@ -1803,7 +1803,7 @@
         "type": "object"
       },
       "AssistantNotesUpdate": {
-        "description": "Replace the notes. `assistant_body` left out (null) keeps what the\nassistant wrote.",
+        "description": "Replace the notes, each part on its own: a part left out (null) is\nkept as it is, so saving one never overwrites the other with an older\ncopy.",
         "properties": {
           "assistant_body": {
             "anyOf": [
@@ -1818,14 +1818,18 @@
             "title": "Assistant Body"
           },
           "body": {
-            "maxLength": 20000,
-            "title": "Body",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
           }
         },
-        "required": [
-          "body"
-        ],
         "title": "AssistantNotesUpdate",
         "type": "object"
       },
@@ -17484,7 +17488,7 @@
         ]
       },
       "put": {
-        "description": "Replace the caller's notes; the assistant's part only when given.",
+        "description": "Replace the caller's notes, each part only when given.",
         "operationId": "put_notes_assistant_notes_put",
         "requestBody": {
           "content": {

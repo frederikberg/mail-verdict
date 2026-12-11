@@ -812,10 +812,11 @@ class AssistantNotes(BaseModel):
 
 
 class AssistantNotesUpdate(BaseModel):
-    """Replace the notes. `assistant_body` left out (null) keeps what the
-    assistant wrote."""
+    """Replace the notes, each part on its own: a part left out (null) is
+    kept as it is, so saving one never overwrites the other with an older
+    copy."""
 
-    body: str = Field(max_length=20000)
+    body: str | None = Field(default=None, max_length=20000)
     assistant_body: str | None = Field(default=None, max_length=20000)
 
 

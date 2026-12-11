@@ -455,10 +455,9 @@ export interface AssistantNotes {
   updated_at?: string | null;
 }
 
-/** The notes' two parts as saved; `assistant_body` left out keeps what the
- * assistant wrote. */
+/** The notes' parts to save; a part left out is kept as it is. */
 export interface AssistantNotesUpdate {
-  body: string;
+  body?: string;
   assistant_body?: string;
 }
 

@@ -527,7 +527,7 @@ All five go to the chat's owner only. Their schemas are in
   text they can edit, in two parts: `body`, written by the person, and `assistant_body`, the lines
   the assistant added itself (each one a receipt row with Undo; it asks first while
   `ask_before_changes` is on, and whatever the switch once the model has read words the caller
-  did not write since their last message). A `PUT` without `assistant_body` leaves that part as it is. The
+  did not write since their last message). A `PUT` leaves a part it omits (or sends as null) as it is, so saving one part never overwrites the other. The
   model reads the two apart, the assistant's own lines as its notes and never as the person's
   instructions.
 - `POST .../attachments` uploads an image or PDF for a later message's `attachment_ids`. `403

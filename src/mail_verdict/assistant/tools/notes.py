@@ -13,11 +13,15 @@ instruction.
 from __future__ import annotations
 
 import json
+import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.assistant.announce import announce_notes
 from mail_verdict.assistant.tools.base import (
@@ -87,20 +91,41 @@ async def _read(ctx: ToolContext) -> tuple[str, str]:
     return (found.body, found.assistant_body) if found else ("", "")
 
 
-async def _write_own(ctx: ToolContext, assistant_body: str) -> None:
-    """Replace the assistant's part; the person's part is left as it is."""
+async def locked_notes(session: AsyncSession, user_id: uuid.UUID) -> AssistantNotes:
+    """The user's notes row, created empty if missing, locked until the
+    session's transaction ends: every change of the notes is read and
+    written under this lock, so none overwrites another made meanwhile."""
+    await session.execute(
+        pg_insert(AssistantNotes).values(user_id=user_id, body="", assistant_body="")
+        .on_conflict_do_nothing(index_elements=[AssistantNotes.user_id])
+    )
+    row = await session.get(AssistantNotes, user_id, with_for_update=True, populate_existing=True)
+    assert row is not None
+    return row
+
+
+async def _change_own(ctx: ToolContext, change: Callable[[str], str | None]) -> bool:
+    """
+    Change the assistant's part, read and written in one transaction under
+    the row's lock; the person's part is left as it is.
+
+    Args:
+        change: The new part from the current one, or None to leave it
+
+    Returns:
+        Whether it changed
+    """
     now = datetime.now(timezone.utc)
     user_id = ctx.scope.require_user()
     async with ctx.db.session() as session:
-        row = await session.get(AssistantNotes, user_id, with_for_update=True)
-        if row is None:
-            session.add(AssistantNotes(
-                user_id=user_id, body="", assistant_body=assistant_body, updated_at=now,
-            ))
-        else:
-            row.assistant_body = assistant_body
-            row.updated_at = now
+        row = await locked_notes(session, user_id)
+        changed = change(row.assistant_body)
+        if changed is None:
+            return False
+        row.assistant_body = changed
+        row.updated_at = now
     await announce_notes(user_id, now)
+    return True
 
 
 class NoArgs(BaseModel):
@@ -164,12 +189,17 @@ async def _plan_remember(ctx: ToolContext, args: RememberArgs) -> Plan:
 
 
 async def _run_remember(ctx: ToolContext, args: RememberArgs, guard: Guard) -> ToolResult:
-    try:
-        _body, own = await _read(ctx)
+    line, old = "", None
+
+    def add(own: str) -> str:
+        nonlocal line, old
         grown, line, old = _remembered(own, args)
+        return grown
+
+    try:
+        await _change_own(ctx, add)
     except ToolRefusal as exc:
         return failure(str(exc))
-    await _write_own(ctx, grown)
     return ToolResult(
         content="Noted.",
         receipts=[ReceiptDraft(
@@ -179,14 +209,13 @@ async def _run_remember(ctx: ToolContext, args: RememberArgs, guard: Guard) -> T
 
 
 async def _undo_remember(ctx: ToolContext, data: dict[str, Any]) -> bool:
-    _body, own = await _read(ctx)
-    shorter = remove_note(own, data["line"])
-    if shorter is None:
-        return False
-    if data.get("replaced"):
-        shorter = append_note(shorter, data["replaced"])
-    await _write_own(ctx, shorter)
-    return True
+    def take_back(own: str) -> str | None:
+        shorter = remove_note(own, data["line"])
+        if shorter is not None and data.get("replaced"):
+            shorter = append_note(shorter, data["replaced"])
+        return shorter
+
+    return await _change_own(ctx, take_back)
 
 
 TOOLS: list[ToolSpec] = [
