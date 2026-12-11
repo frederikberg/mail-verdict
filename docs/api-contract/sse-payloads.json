@@ -1357,7 +1357,7 @@
       "type": "object"
     },
     "NoticeItem": {
-      "description": "A line from the app itself: the run was stopped, the month's\nallowance is used up, the assistant cannot answer right now. `actions`\nis set where the notice asks something (`step_limit`: `continue`,\n`stop`) and emptied once answered. `secret_in_message`: a message sent\nwhile a key field was open looked like the value asked for, so it was\nkept as that secret and never reached the assistant.",
+      "description": "A line from the app itself: the run was stopped, the month's\nallowance is used up, the assistant cannot answer right now. `actions`\nis set where the notice asks something (`step_limit`: `continue`,\n`stop`) and emptied once answered. `secret_in_message`: a message sent\nwhile a key field was open looked like the value asked for, so it was\nkept as that secret and never reached the assistant; its action\n`not_password` drops the value and opens the key field again.",
       "properties": {
         "actions": {
           "default": [],

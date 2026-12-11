@@ -525,7 +525,8 @@ class NoticeItem(_ItemBase):
     is set where the notice asks something (`step_limit`: `continue`,
     `stop`) and emptied once answered. `secret_in_message`: a message sent
     while a key field was open looked like the value asked for, so it was
-    kept as that secret and never reached the assistant."""
+    kept as that secret and never reached the assistant; its action
+    `not_password` drops the value and opens the key field again."""
 
     kind: Literal["notice"] = "notice"
     level: NoticeLevel = "info"

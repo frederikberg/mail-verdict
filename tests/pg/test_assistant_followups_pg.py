@@ -433,3 +433,70 @@ async def test_a_mail_account_is_set_up_from_its_address_alone(setup_run: Env) -
             .where(Account.id == uuid.UUID(tests[-1]["account"]["id"]))
         )
     assert owner == env.user_id
+
+
+@pytest_asyncio.fixture()
+async def keyed(migrated_db: DatabaseConnection, setup_env: None) -> AsyncIterator[Env]:
+    made = await _env(migrated_db)
+    yield made
+    await _close(made)
+
+
+@pytest.mark.asyncio
+async def test_a_typed_value_is_kept_only_while_the_key_field_is_what_the_chat_waits_on(
+    keyed: Env,
+) -> None:
+    env = keyed
+    typed = "Sommer" + uuid.uuid4().hex[:6] + "!"
+    ask = ("request_secret", {"name": "password", "prompt": "Enter the password",
+                              "field_label": "Password"})
+    env.model.script += [
+        fake_tool_calls(("ask-1", *ask)),
+        fake_text("Which server do you sign in to, and with which name?"),
+        fake_tool_calls(("ask-2", *ask)),
+        fake_text("Type your password into the field below."),
+        fake_text("Thanks, I have it."),
+        fake_text("Sorry, what did you mean?"),
+    ]
+    async with env.client() as client:
+        opened = await client.post("/assistant/chats", json={
+            "starter": {"kind": "setup_mail", "email": "anna@example.org"},
+        })
+        chat_id = opened.json()["id"]
+        await env.runner.drain()
+
+        # A question asked after the key field: the answer is a message.
+        answered = await client.post(f"/assistant/chats/{chat_id}/messages",
+                                     json={"text": typed})
+        assert answered.status_code == 202, answered.text
+        assert answered.json()["item"]["text"] == typed
+        await env.runner.drain()
+
+        # The key field is what the chat waits on: the same text is kept.
+        kept = await client.post(f"/assistant/chats/{chat_id}/messages",
+                                 json={"text": typed, "client_id": "typed-1"})
+        assert kept.status_code == 202, kept.text
+        assert typed not in kept.text
+        await env.runner.drain()
+        (secret,) = (await client.get(f"/assistant/chats/{chat_id}")).json()["secrets"]
+        assert secret["state"] == "set"
+
+        # Taken back: the value is dropped and the key field opens again.
+        notice = next(i for i in await env.items(client, chat_id)
+                      if i["kind"] == "notice" and i["code"] == "secret_in_message")
+        back = await client.post(f"/assistant/chats/{chat_id}/items/{notice['id']}/answer",
+                                 json={"decision": "not_password"})
+        assert back.status_code == 200, back.text
+        await env.runner.drain()
+        (secret,) = (await client.get(f"/assistant/chats/{chat_id}")).json()["secrets"]
+        assert secret["state"] == "removed"
+        assert [i for i in await env.items(client, chat_id)
+                if i["kind"] == "secret_request" and i["state"] == "open"]
+
+        # A retry of the kept message while a key field is open again.
+        retried = await client.post(f"/assistant/chats/{chat_id}/messages",
+                                    json={"text": typed, "client_id": "typed-1"})
+        assert retried.status_code == 202, retried.text
+        assert retried.json()["item"]["id"] == kept.json()["item"]["id"]
+    assert not env.model.script
+    assert "what the person typed" in json.dumps(env.model.requests[-1]["messages"]).lower()

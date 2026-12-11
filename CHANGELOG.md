@@ -21,7 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   (`setup_dav` without `url`). The assistant says what the provider needs and asks for the
   password in a key field; server names and sign-in names are settled in the chat.
 - A password typed into the message field while a key field is open is kept as that secret, never
-  sent to the model, with a `secret_in_message` notice. A password a server refused at sign-in is
+  sent to the model, with a `secret_in_message` notice whose `not_password` action takes it back.
+  Server addresses with a port or a path and lowercase sign-in names are left messages, as is
+  anything typed after the assistant asked a question below the key field. A password a server refused at sign-in is
   dropped and shown as `refused`.
 - Receipt rows carry the `call_id` of the call that made them, and a failed activity step says
   why in `error`.
