@@ -1,0 +1,627 @@
+"""
+The assistant's runs against a real database, with a scripted model and
+tools defined here: what waits for a yes and what does not, answering
+(first answer wins, through the route, concurrently), declining by a
+message, stopping, the step limit, a run reclaimed after its worker died,
+expiry, summarising a long chat, the monthly allowance, and that receipts
+and chips come from the calls and the scope rather than from the model's
+words.
+
+The runs are worked on with `AssistantRunner.drain()`, in the test's own
+task, so every test decides when the worker runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from pydantic import BaseModel
+from sqlalchemy import func, select, text, update
+
+from mail_verdict.api import assistant as assistant_api
+from mail_verdict.api.event_ring import EventRing
+from mail_verdict.api.events import init_event_ring
+from mail_verdict.assistant import runner as runs
+from mail_verdict.assistant.loop import UNKNOWN_OUTCOME
+from mail_verdict.assistant.model import FakeChatModel, ModelReply, fake_text, fake_tool_calls
+from mail_verdict.assistant.policy import ActionKind, card_kind
+from mail_verdict.assistant.tools.base import (
+    Plan,
+    PlannedChange,
+    ReceiptDraft,
+    ToolContext,
+    ToolResult,
+    ToolSpec,
+)
+from mail_verdict.config.loader import AssistantConfig
+from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import (
+    AssistantChat,
+    AssistantItem,
+    AssistantRun,
+    LlmUsage,
+    User,
+)
+from mail_verdict.settings.service import (
+    get_settings_service,
+    init_settings_service,
+    reset_settings_service,
+)
+from tests.helpers.auth import act_as, user_scope
+from tests.helpers.pipeline_pg import insert_user, own_account
+
+_uid = itertools.count(1)
+
+# What reaches another person or cannot be taken back. Written out rather
+# than read from the policy table, so a row of the table moving to "switch"
+# fails here.
+ALWAYS_ASK: list[ActionKind] = [
+    "mail.send", "event.scheduling", "event.respond", "event.delete", "contact.delete",
+    "order.delete", "rules.change",
+]
+_APPROVE = {"confirmation": "approve", "send_preview": "send", "rule_proposal": "accept"}
+
+
+class ChangeArgs(BaseModel):
+    """What the test's changing tool takes."""
+
+    count: int = 1
+    kind: str = "mail.move"
+
+
+class LookArgs(BaseModel):
+    """What the test's reading tool takes."""
+
+    query: str = ""
+
+
+def _card(kind: str) -> dict[str, Any]:
+    account_id = str(uuid.uuid4())
+    if kind == "send_preview":
+        return {
+            "account_id": account_id,
+            "from_identity": {"identity_id": str(uuid.uuid4()), "account_id": account_id,
+                              "address": "me@example.com"},
+            "to": [{"address": "you@example.com"}], "subject": "Hello", "body_text": "Hi",
+        }
+    if kind == "rule_proposal":
+        return {"title": "New rule", "rules": [{"change": "added", "stage_id": "s1",
+                                                 "name": "Newsletters"}]}
+    return {}
+
+
+@dataclass
+class Tools:
+    """The tools of a test, recording what they were asked to do."""
+
+    runs: list[tuple[ChangeArgs, dict[str, Any] | None]] = field(default_factory=list)
+    undone: list[dict[str, Any]] = field(default_factory=list)
+    hang: asyncio.Event | None = None
+    began: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def specs(self) -> dict[str, ToolSpec]:
+        async def plan(ctx: ToolContext, args: ChangeArgs) -> Plan:
+            kind: ActionKind = args.kind  # type: ignore[assignment]
+            return Plan(
+                kind=kind, guard={"seen": "then"}, card=_card(card_kind(kind)),
+                changes=[PlannedChange(sentence=f"Move {args.count} mails to Archive",
+                                       total_count=args.count)],
+            )
+
+        async def run(
+            ctx: ToolContext, args: ChangeArgs, guard: dict[str, Any] | None,
+        ) -> ToolResult:
+            self.runs.append((args, guard))
+            self.began.set()
+            if self.hang is not None:
+                await self.hang.wait()
+            return ToolResult(content=f"Moved {args.count} mails.", receipts=[
+                ReceiptDraft(sentence=f"Moved mail {i} to Archive", icon="move", undo={"i": i})
+                for i in range(args.count)
+            ])
+
+        async def undo(ctx: ToolContext, data: dict[str, Any]) -> bool:
+            self.undone.append(data)
+            return True
+
+        async def look(
+            ctx: ToolContext, args: LookArgs, guard: dict[str, Any] | None,
+        ) -> ToolResult:
+            return ToolResult(content="Nothing found.", sentence=f"Searched for {args.query}")
+
+        return {
+            "change": ToolSpec(name="change", description="Change mail.", input_model=ChangeArgs,
+                               run=run, plan=plan, undo=undo),
+            "look": ToolSpec(name="look", description="Search mail.", input_model=LookArgs,
+                             run=look, starting=lambda a: f"Searching for {a.query}"),
+        }
+
+
+@dataclass
+class Harness:
+    """A user, a scripted model, the tools and a runner, over one database."""
+
+    db: DatabaseConnection
+    user_id: uuid.UUID
+    model: FakeChatModel
+    tools: Tools
+    runner: runs.AssistantRunner
+    app: FastAPI
+
+    def client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                 base_url="http://test")
+
+    async def chat(self, starter_kind: str = "blank") -> uuid.UUID:
+        chat_id = uuid.uuid4()
+        async with self.db.session() as session:
+            session.add(AssistantChat(id=chat_id, user_id=self.user_id, starter_kind=starter_kind,
+                                      starter={"kind": starter_kind}))
+        return chat_id
+
+    async def say(self, chat_id: uuid.UUID, words: str = "Tidy my inbox") -> httpx.Response:
+        async with self.client() as client:
+            return await client.post(f"/assistant/chats/{chat_id}/messages",
+                                      json={"text": words, "timezone": "Europe/Berlin"})
+
+    async def answer(self, chat_id: uuid.UUID, item_id: uuid.UUID, decision: str,
+                     **extra: Any) -> httpx.Response:
+        async with self.client() as client:
+            return await client.post(f"/assistant/chats/{chat_id}/items/{item_id}/answer",
+                                      json={"decision": decision, **extra})
+
+    async def items(self, chat_id: uuid.UUID, kind: str | None = None) -> list[dict[str, Any]]:
+        async with self.client() as client:
+            page = (await client.get(f"/assistant/chats/{chat_id}/items")).json()
+        return [i for i in page["items"] if kind is None or i["kind"] == kind]
+
+    async def run_row(self, chat_id: uuid.UUID) -> AssistantRun:
+        async with self.db.session() as session:
+            row = await session.scalar(
+                select(AssistantRun).where(AssistantRun.chat_id == chat_id)
+                .order_by(AssistantRun.created_at.desc()).limit(1)
+            )
+        assert row is not None
+        return row
+
+    async def settings(self, **values: Any) -> None:
+        await get_settings_service().update("assistant", {"provider": "fake", **values})
+
+
+def _config() -> AssistantConfig:
+    return AssistantConfig(
+        max_concurrent_runs=1, run_lease_seconds=60, poll_interval_seconds=1,
+        sweep_interval_seconds=60, max_attachment_bytes=1_000_000,
+        attachment_content_types=["image/png", "application/pdf"],
+    )
+
+
+@pytest_asyncio.fixture()
+async def harness(migrated_db: DatabaseConnection) -> AsyncIterator[Harness]:
+    await init_settings_service(migrated_db)
+    await get_settings_service().update("assistant", {
+        "provider": "fake", "max_steps_per_run": 25, "compact_at_tokens": 100000,
+        "ask_before_changes": False,
+    })
+    init_event_ring(EventRing())
+    user_id = await insert_user(migrated_db)
+    model = FakeChatModel()
+    tools = Tools()
+
+    async def factory(settings: dict[str, Any]) -> FakeChatModel:
+        return model
+
+    runner = runs.AssistantRunner(migrated_db, _config(), model_factory=factory,
+                                  tools=tools.specs())
+    runs.init_runner(runner)
+    app = FastAPI()
+    app.include_router(assistant_api.router)
+    act_as(app, user_scope(user_id))
+    try:
+        yield Harness(migrated_db, user_id, model, tools, runner, app)
+    finally:
+        # A run left queued would be claimed by the next test's runner and
+        # eat that test's script: the database outlives the test.
+        async with migrated_db.session() as session:
+            await session.execute(
+                update(AssistantRun)
+                .where(AssistantRun.status.in_(("queued", "running", "waiting")),
+                       AssistantRun.chat_id.in_(select(AssistantChat.id).where(
+                           AssistantChat.user_id == user_id)))
+                .values(status="stopped")
+            )
+        runs.reset_runner()
+        reset_settings_service()
+
+
+def _call(count: int = 1, kind: str = "mail.move", call_id: str = "call-1") -> ModelReply:
+    return fake_tool_calls((call_id, "change", {"count": count, "kind": kind}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ALWAYS_ASK)
+async def test_a_change_that_must_wait_runs_only_after_its_card_is_approved(
+    harness: Harness, kind: ActionKind,
+) -> None:
+    harness.model.script += [_call(kind=kind), fake_text("Done.")]
+    chat_id = await harness.chat()
+    assert (await harness.say(chat_id)).status_code == 202
+
+    await harness.runner.drain()
+
+    assert harness.tools.runs == []
+    assert (await harness.run_row(chat_id)).status == "waiting"
+    card = next(i for i in await harness.items(chat_id) if i["kind"] == card_kind(kind))
+    assert card["state"] == "open"
+    response = await harness.answer(chat_id, uuid.UUID(card["id"]), _APPROVE[card["kind"]])
+    assert response.status_code == 200, response.text
+
+    await harness.runner.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert harness.tools.runs[0][1] == {"seen": "then"}
+    assert (await harness.run_row(chat_id)).status == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_can_be_taken_back_runs_at_once_while_the_switch_is_off(
+    harness: Harness,
+) -> None:
+    harness.model.script += [_call(kind="mail.move"), fake_text("Moved.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+
+    await harness.runner.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert [r["sentence"] for r in (await harness.items(chat_id, "receipt"))[0]["rows"]] == [
+        "Moved mail 0 to Archive",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_first_of_two_concurrent_answers_wins(harness: Harness) -> None:
+    harness.model.script += [_call(kind="mail.send"), fake_text("Sent.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    card = (await harness.items(chat_id, "send_preview"))[0]
+    item_id = uuid.UUID(card["id"])
+
+    first, second = await asyncio.gather(
+        harness.answer(chat_id, item_id, "send"), harness.answer(chat_id, item_id, "decline"),
+    )
+
+    statuses = sorted([first.status_code, second.status_code])
+    assert statuses == [200, 409], (first.text, second.text)
+    winner, loser = (first, second) if first.status_code == 200 else (second, first)
+    assert loser.json()["item"]["state"] == winner.json()["state"]
+    await harness.runner.drain()
+    assert len(harness.tools.runs) == (1 if winner.json()["state"] == "sent" else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_message_declines_the_waiting_card_and_the_model_is_told(
+    harness: Harness,
+) -> None:
+    harness.model.script += [_call(kind="event.delete"), fake_text("Understood.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    assert (await harness.say(chat_id, "No, keep it")).status_code == 202
+    await harness.runner.drain()
+
+    card = (await harness.items(chat_id, "confirmation"))[0]
+    assert card["state"] == "declined"
+    assert harness.tools.runs == []
+    messages = harness.model.requests[-1]["messages"]
+    results = [b for m in messages if isinstance(m["content"], list) for b in m["content"]
+               if b.get("type") == "tool_result"]
+    assert results and "declines" in results[0]["content"]
+    assert "No, keep it" in messages[-1]["content"][-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_second_message_while_the_assistant_works_is_refused(harness: Harness) -> None:
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+
+    response = await harness.say(chat_id, "and another thing")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "run_active"
+
+
+@pytest.mark.asyncio
+async def test_stop_while_waiting_declines_the_card_and_says_nothing_changed(
+    harness: Harness,
+) -> None:
+    harness.model.script += [_call(kind="contact.delete")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    async with harness.client() as client:
+        assert (await client.post(f"/assistant/chats/{chat_id}/stop")).status_code == 202
+
+    assert (await harness.run_row(chat_id)).status == "stopped"
+    notice = (await harness.items(chat_id, "notice"))[-1]
+    assert notice["code"] == "stopped" and "Nothing was changed" in notice["text"]
+    assert harness.tools.runs == []
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_model_call_in_progress(harness: Harness) -> None:
+    started = asyncio.Event()
+
+    async def hanging(**kwargs: Any) -> ModelReply:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    harness.model.reply = hanging  # type: ignore[method-assign]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    work = asyncio.create_task(harness.runner.drain())
+    await asyncio.wait_for(started.wait(), 10)
+
+    async with harness.client() as client:
+        await client.post(f"/assistant/chats/{chat_id}/stop")
+    await asyncio.wait_for(work, 10)
+
+    assert (await harness.run_row(chat_id)).status == "stopped"
+    assert (await harness.items(chat_id, "notice"))[-1]["code"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_the_step_limit_pauses_and_continue_raises_it(harness: Harness) -> None:
+    await harness.settings(max_steps_per_run=2)
+    harness.model.script += [
+        fake_tool_calls((f"look-{n}", "look", {"query": "heater"})) for n in range(4)
+    ] + [fake_text("Found nothing.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    assert len(harness.model.requests) == 2
+    notice = (await harness.items(chat_id, "notice"))[-1]
+    assert notice["code"] == "step_limit"
+    await harness.answer(chat_id, uuid.UUID(notice["id"]), "continue")
+    await harness.runner.drain()
+
+    assert len(harness.model.requests) == 4
+    notice = (await harness.items(chat_id, "notice"))[-1]
+    await harness.answer(chat_id, uuid.UUID(notice["id"]), "stop")
+    assert (await harness.run_row(chat_id)).status == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_reclaimed_run_never_makes_a_begun_change_twice(harness: Harness) -> None:
+    harness.tools.hang = asyncio.Event()
+    harness.model.script += [_call(kind="mail.move"), fake_text("Done.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    dying = asyncio.create_task(harness.runner.drain())
+    await asyncio.wait_for(harness.tools.began.wait(), 10)
+    dying.cancel()  # the worker's process dies mid-change
+    await asyncio.gather(dying, return_exceptions=True)
+    async with harness.db.session() as session:
+        await session.execute(
+            update(AssistantRun).where(AssistantRun.chat_id == chat_id)
+            .values(lease_until=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    harness.tools.hang = None
+    other = runs.AssistantRunner(harness.db, _config(), model_factory=harness.runner.model_factory,
+                                 tools=harness.tools.specs())
+
+    await other.reclaim()
+    await other.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert (await harness.run_row(chat_id)).status == "done"
+    receipt = (await harness.items(chat_id, "receipt"))[0]
+    assert receipt["rows"][0]["status"] == "failed"
+    told = [b for m in harness.model.requests[-1]["messages"] if isinstance(m["content"], list)
+            for b in m["content"] if b.get("type") == "tool_result"]
+    assert told[0]["content"] == UNKNOWN_OUTCOME
+
+
+@pytest.mark.asyncio
+async def test_an_unanswered_card_expires_and_nothing_is_done(harness: Harness) -> None:
+    harness.model.script += [_call(kind="order.delete")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    calls_before = len(harness.model.requests)
+    async with harness.db.session() as session:
+        await session.execute(
+            update(AssistantItem).where(AssistantItem.chat_id == chat_id,
+                                        AssistantItem.state == "open")
+            .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+
+    await harness.runner.expire()
+    await harness.runner.drain()
+
+    assert harness.tools.runs == []
+    assert (await harness.items(chat_id, "confirmation"))[0]["state"] == "expired"
+    assert (await harness.items(chat_id, "notice"))[-1]["code"] == "expired"
+    assert len(harness.model.requests) == calls_before
+    assert (await harness.run_row(chat_id)).status == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_long_chat_is_summarised_into_a_new_epoch_before_the_next_message(
+    harness: Harness,
+) -> None:
+    await harness.settings(compact_at_tokens=10000)
+    harness.model.script += [
+        fake_text("A long answer.", input_tokens=20000),
+        fake_text("The person asked about heaters; nothing was changed."),
+        fake_text("Here you go."),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "first")
+    await harness.runner.drain()
+
+    await harness.say(chat_id, "second")
+    await harness.runner.drain()
+
+    summary_request, answer_request = harness.model.requests[-2:]
+    assert summary_request["allow_tools"] is False
+    opening = answer_request["messages"][0]["content"]
+    assert any("Summary of the conversation so far" in b["text"] for b in opening)
+    assert not any("first" in b.get("text", "") for m in answer_request["messages"]
+                   for b in m["content"] if isinstance(b, dict))
+    divider = (await harness.items(chat_id, "summary_divider"))[0]
+    assert "heaters" in divider["summary"]
+    assert len(await harness.items(chat_id, "user_message")) == 2
+
+
+@pytest.mark.asyncio
+async def test_compact_on_request_adds_a_divider(harness: Harness) -> None:
+    harness.model.script += [fake_text("Hello."), fake_text("Summary.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "hi")
+    await harness.runner.drain()
+
+    async with harness.client() as client:
+        assert (await client.post(f"/assistant/chats/{chat_id}/compact")).status_code == 202
+    await harness.runner.drain()
+
+    async with harness.db.session() as session:
+        assert (await session.get(AssistantChat, chat_id)).context_epoch == 1  # type: ignore[union-attr]
+    assert len(await harness.items(chat_id, "summary_divider")) == 1
+
+
+@pytest.mark.asyncio
+async def test_usage_carries_the_user_and_an_exhausted_allowance_refuses_the_next_message(
+    harness: Harness,
+) -> None:
+    async with harness.db.session() as session:
+        await session.execute(update(User).where(User.id == harness.user_id)
+                              .values(assistant_monthly_allowance_tokens=1000))
+    harness.model.script += [fake_text("Hello.", input_tokens=2000), fake_text("Set up.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "hi")
+    await harness.runner.drain()
+
+    refused = await harness.say(chat_id, "again")
+    setup_chat = await harness.chat("setup_mail")
+    taken = await harness.say(setup_chat, "my account")
+    await harness.runner.drain()
+
+    assert refused.status_code == 429 and refused.json()["detail"] == "allowance_exhausted"
+    assert taken.status_code == 202
+    async with harness.db.session() as session:
+        rows = (await session.execute(
+            select(LlmUsage.purpose, LlmUsage.user_id).where(LlmUsage.user_id == harness.user_id)
+        )).all()
+    assert sorted(r.purpose for r in rows) == ["assistant.chat", "assistant.setup"]
+
+
+async def _seed_mail(db: DatabaseConnection, owner: uuid.UUID, subject: str) -> uuid.UUID:
+    account_id, folder_id, message_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    async with db.session() as session:
+        await session.execute(text(
+            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
+            "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'u@example.com', "
+            "'\\x00' || convert_to('pw', 'UTF8'), false)"
+        ), {"id": account_id, "name": f"acct-{account_id}"})
+        await session.execute(text(
+            "INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :a, 'INBOX')"
+        ), {"id": folder_id, "a": account_id})
+        await session.execute(text(
+            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
+            "subject, from_addr, received_at) VALUES (:id, :a, :f, :uid, :t, :m, :s, "
+            "'x@example.com', now())"
+        ), {"id": message_id, "a": account_id, "f": folder_id, "uid": next(_uid),
+            "t": uuid.uuid4(), "m": f"<{message_id}@example.com>", "s": subject})
+    await own_account(db, account_id, owner)
+    return message_id
+
+
+@pytest.mark.asyncio
+async def test_receipts_and_chips_come_from_the_calls_not_from_the_model(
+    harness: Harness,
+) -> None:
+    own = await _seed_mail(harness.db, harness.user_id, "My invoice")
+    foreign = await _seed_mail(harness.db, await insert_user(harness.db), "Their secret")
+    harness.model.script += [
+        _call(count=2, kind="mail.move"),
+        fake_text(f"I moved 5 mails, including [[mail:{own}]] and [[mail:{foreign}]]."),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    receipt = (await harness.items(chat_id, "receipt"))[0]
+    assert len(receipt["rows"]) == 2
+    answer = (await harness.items(chat_id, "assistant_text"))[-1]
+    assert [c["label"] for c in answer["chips"]] == ["My invoice"]
+    assert str(foreign) not in answer["text"] and "Their secret" not in str(answer)
+    assert answer["text"].count("[[chip:0]]") == 1
+
+
+@pytest.mark.asyncio
+async def test_undo_takes_a_receipt_row_back_once(harness: Harness) -> None:
+    harness.model.script += [_call(kind="mail.flag"), fake_text("Flagged.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    receipt = (await harness.items(chat_id, "receipt"))[0]
+
+    async with harness.client() as client:
+        first = await client.post(f"/assistant/chats/{chat_id}/items/{receipt['id']}/undo",
+                                  json={})
+        second = await client.post(f"/assistant/chats/{chat_id}/items/{receipt['id']}/undo",
+                                   json={})
+
+    assert first.json()["rows"][0]["status"] == "undone"
+    assert second.json()["rows"][0]["status"] == "undone"
+    assert harness.tools.undone == [{"i": 0}]
+
+
+@pytest.mark.asyncio
+async def test_items_since_a_version_are_exactly_what_changed(harness: Harness) -> None:
+    harness.model.script += [fake_text("Hello.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "hi")
+    async with harness.client() as client:
+        before = (await client.get(f"/assistant/chats/{chat_id}/items")).json()
+    await harness.runner.drain()
+
+    async with harness.client() as client:
+        after = (await client.get(f"/assistant/chats/{chat_id}/items",
+                                  params={"since_version": before["version"]})).json()
+
+    assert [i["kind"] for i in after["items"]] == ["assistant_text"]
+    assert after["version"] > before["version"]
+    async with harness.db.session() as session:
+        count = await session.scalar(select(func.count()).select_from(AssistantItem)
+                                     .where(AssistantItem.chat_id == chat_id))
+    assert count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_chat_of_someone_else_is_not_found(harness: Harness) -> None:
+    other = await insert_user(harness.db)
+    chat_id = uuid.uuid4()
+    async with harness.db.session() as session:
+        session.add(AssistantChat(id=chat_id, user_id=other, starter_kind="blank"))
+
+    response = await harness.say(chat_id)
+
+    assert response.status_code == 404
+

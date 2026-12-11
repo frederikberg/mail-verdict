@@ -91,6 +91,7 @@ _order_file_pruner: Any | None = None
 _glacier_sweeper: Any | None = None
 _read_state_reconciler: Any | None = None
 _correspondent_harvester: Any | None = None
+_assistant_runner: Any | None = None
 _contract_ok: bool = False
 _liveness_server: ThreadingHTTPServer | None = None
 _liveness_thread: Thread | None = None
@@ -162,6 +163,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global _stalled_outbox_timer, _action_submission_pruner, _provider_alert_timer
     global _ownerless_alert_timer
     global _usage_exporter
+    global _assistant_runner
 
     config = get_config()
 
@@ -390,6 +392,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _correspondent_harvester = build_harvest_timer(db)
     await _correspondent_harvester.start()
 
+    from mail_verdict.assistant.runner import AssistantRunner, init_runner
+
+    _assistant_runner = AssistantRunner(db, config.assistant)
+    init_runner(_assistant_runner)
+    await _assistant_runner.start()
+
     async def _on_postimap_event(event: Any) -> None:
         """Dispatch a parsed postimap_events payload to EventRing, the
         pipeline's live-arrival enqueue, the spam feedback listener, and
@@ -563,6 +571,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await _read_state_reconciler.stop()
     if _correspondent_harvester:
         await _correspondent_harvester.stop()
+    if _assistant_runner:
+        from mail_verdict.assistant.runner import reset_runner
+
+        await _assistant_runner.stop()
+        reset_runner()
     if _embedding_components:
         await _embedding_components.stop()
     if _queue_manager:
@@ -591,6 +604,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _order_file_pruner = None
     _read_state_reconciler = None
     _correspondent_harvester = None
+    _assistant_runner = None
     _contract_ok = False
 
     from mail_verdict.core.anthropic_provider import reset_anthropic_provider

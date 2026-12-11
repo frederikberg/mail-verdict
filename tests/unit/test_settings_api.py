@@ -584,7 +584,7 @@ class TestPerTaskModels:
     def test_assistant_effort_is_checked_against_its_own_provider(
         self, client: TestClient,
     ) -> None:
-        resp = client.put("/settings/assistant", json={"data": {"provider": "anthropic"}})
+        resp = client.put("/settings/assistant", json={"data": {"reasoning_effort": "none"}})
         assert resp.status_code == 400
         assert "assistant.reasoning_effort" in resp.json()["detail"]
 
@@ -592,19 +592,18 @@ class TestPerTaskModels:
             "/settings/assistant",
             json={"data": {
                 "provider": "anthropic", "model": "claude-opus-5-5",
-                "reasoning_effort": "medium",
+                "reasoning_effort": "high",
             }},
         )
         assert resp.status_code == 200
 
-    def test_assistant_custom_provider_needs_its_own_base_url(self, client: TestClient) -> None:
-        client.put(
-            "/settings/ai",
-            json={"data": {"provider": "custom", "base_url": "https://ai.example.test/v1"}},
+    def test_assistant_takes_only_a_provider_its_chat_speaks(self, client: TestClient) -> None:
+        resp = client.put(
+            "/settings/assistant",
+            json={"data": {"provider": "openai", "reasoning_effort": "low"}},
         )
-        resp = client.put("/settings/assistant", json={"data": {"provider": "custom"}})
         assert resp.status_code == 400
-        assert "assistant.base_url" in resp.json()["detail"]
+        assert "assistant.provider" in resp.json()["detail"]
 
     def test_the_assistant_is_validated_on_import_too(self, client: TestClient) -> None:
         resp = client.post(

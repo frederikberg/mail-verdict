@@ -335,7 +335,9 @@ class SendRecipient(BaseModel):
     known: bool = True
 
 
-SendPreviewState = Literal["open", "sent", "kept_as_draft", "editing", "declined", "expired"]
+SendPreviewState = Literal[
+    "open", "sent", "kept_as_draft", "editing", "declined", "expired", "cancelled",
+]
 
 
 class SendPreviewItem(_ItemBase):
@@ -347,7 +349,8 @@ class SendPreviewItem(_ItemBase):
     (stays a draft) and `decline` (the draft is removed). `send` may carry
     `from_identity_id`, one of `from_options`. After `send`, `outbox_id`
     names the queued mail and `undo_send_until` is how long the ordinary
-    undo-send (`DELETE /api/outbox/{outbox_id}`) still works.
+    undo-send (`POST /api/outbox/pending/{outbox_id}/cancel`) still works;
+    a send taken back that way turns the item `cancelled`.
     """
 
     kind: Literal["send_preview"] = "send_preview"

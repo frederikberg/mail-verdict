@@ -53,6 +53,8 @@ jobs:
               - '.github/workflows/ci.yaml'
             ui:
               - 'ui/**'
+              # The rule sentences the web and the server must both produce.
+              - 'tests/fixtures/rule_sentences.json'
               - '.github/workflows/ci.yaml'
             image:
               - 'docker/**'
