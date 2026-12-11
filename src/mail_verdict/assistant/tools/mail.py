@@ -576,6 +576,8 @@ async def _run_move(ctx: ToolContext, args: MoveMailArgs, guard: Guard) -> ToolR
 async def _undo_move(ctx: ToolContext, data: dict[str, Any]) -> bool:
     try:
         (mail,) = await load_mails(ctx, [parse_id(data["mail_id"])])
+        if mail.folder_id != uuid.UUID(data["to"]):
+            return False  # moved again since, or already back: nothing of ours to take back
         response = await _act(
             ctx, mail.id, action="move", target_folder_id=uuid.UUID(data["from"]),
             expected_folder_id=uuid.UUID(data["to"]),
