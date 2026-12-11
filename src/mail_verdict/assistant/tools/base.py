@@ -22,6 +22,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
@@ -126,6 +127,7 @@ class ReceiptDraft:
         error: Why it failed, in plain words
         undo: What `ToolSpec.undo` needs to take the change back, or None
             for a change that cannot be; never shown to anyone
+        undo_until: When taking it back stops working, where that is known
     """
 
     sentence: str
@@ -134,6 +136,7 @@ class ReceiptDraft:
     status: ReceiptStatus = "ok"
     error: str | None = None
     undo: dict[str, Any] | None = None
+    undo_until: datetime | None = None
 
 
 @dataclass(frozen=True)

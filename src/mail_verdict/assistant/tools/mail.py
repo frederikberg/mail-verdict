@@ -1357,7 +1357,7 @@ async def _run_send(ctx: ToolContext, args: SendMailArgs, guard: Guard) -> ToolR
         }),
         receipts=[ReceiptDraft(
             f"Sent {quoted(draft.subject)} to {_who([*draft.to, *draft.cc, *draft.bcc])}{window}",
-            "send", undo=undo,
+            "send", undo=undo, undo_until=until,
         )],
     )
 
