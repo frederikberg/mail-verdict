@@ -19,11 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and the calls of one step changing more than 20 things together always wait for a yes; with "Ask
   before changes" on, every change does. A send preview warns about a recipient the person never
   wrote to and has in no contact, and a contact the assistant added or changed within the last day
-  does not count. A yes is carried out at once, while other cards of the same step may still wait.
-  A waiting card can be answered from any device, the first answer wins, and it expires after a
-  day. A run pauses after 25 model calls and asks whether to go on. Long chats are summarised for
-  the model past 100,000 tokens or on request, with a divider in the transcript. It runs on
-  Anthropic's API (`assistant.provider`), and can search the web when an administrator allows it.
+  does not count. A new event's card shows its location, description and repeat. A yes is carried
+  out at once, while other cards of the same step may still wait. A waiting card can be answered
+  from any device, the first answer wins, and it expires after a day. A run pauses after 25 model
+  calls and asks whether to go on. Long chats are summarised for the model past 100,000 tokens or
+  on request, with a divider in the transcript. It runs on Anthropic's API (`assistant.provider`),
+  and can search the web when an administrator allows it.
 - The API behind it under `/api/assistant`: chats, the items of a chat's transcript, answering
   and undoing them, per-chat secrets and attachments, a user's notes, and per-user allowances for
   admins. Five `assistant.*` events on the event stream, with their payload schemas in
