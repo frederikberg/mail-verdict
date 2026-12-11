@@ -549,7 +549,8 @@ async def test_a_long_chat_is_summarised_into_a_new_epoch_before_the_next_messag
     summary_request, answer_request = harness.model.requests[-2:]
     assert summary_request["allow_tools"] is False
     opening = answer_request["messages"][0]["content"]
-    assert any("Summary of the conversation so far" in b["text"] for b in opening)
+    (summary,) = [b["text"] for b in opening if "heaters" in b["text"]]
+    assert "not the person's words" in summary
     assert not any("first" in b.get("text", "") for m in answer_request["messages"]
                    for b in m["content"] if isinstance(b, dict))
     divider = (await harness.items(chat_id, "summary_divider"))[0]
