@@ -77,12 +77,24 @@ from mail_verdict.pipeline.revisions import (
     PipelineRevisionRepository,
     definition_to_document,
 )
-from mail_verdict.pipeline.stages.match import matches_message
 from mail_verdict.pipeline.template import current_or_template
 from mail_verdict.rules.conditions import render_condition_syntax
+from mail_verdict.rules.proposals import (
+    CONTROL_SIZE,
+    RuleChange,
+    caught_by_any,
+    checked_rule,
+    effects_of,
+    hits,
+    json_text,
+    load_control,
+    rule_changes,
+    stage_matches,
+    title,
+)
+from mail_verdict.rules.proposals import RuleProposalRefused as _Rejected
 
 if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     from mail_verdict.database.connection import DatabaseConnection
     from mail_verdict.settings.credentials import ProviderCredentialRepository
@@ -90,8 +102,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# How many of the account's newest mails a proposal is measured against.
-_CONTROL_SIZE = 100
 _MAX_SEARCHES = 3
 _MAX_ATTEMPTS = 3
 _BODY_EXCERPT_CHARS = 1200
@@ -109,9 +119,6 @@ _PREVIEW_EXAMPLES = 5
 ASSISTANT_DENIED_EFFECTS = frozenset(
     {"record_verdict", "enqueue_order", "notify", "expunge", "webhook"}
 )
-
-# The keys a match stage may carry; anything else is a model invention.
-_STAGE_KEYS = frozenset({"stage_id", "type", "name", "config", "enabled", "halt", "accounts"})
 
 SEARCH_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -161,30 +168,8 @@ class AssistantMessageNotFound(LookupError):
     gone, or a glacier row, which the assistant does not cover."""
 
 
-class _Rejected(ValueError):
-    """A candidate that failed validation; the text goes back to the model."""
-
-
 class _Disconnected(Exception):
     """The caller went away; the response will never be read."""
-
-
-@dataclass(frozen=True)
-class _RuleChange:
-    """One rule the proposal touches. `before` is None for an added rule,
-    `after` None for a removed one; a moved rule has both, identical."""
-
-    kind: str
-    before: dict[str, Any] | None
-    after: dict[str, Any] | None
-
-    @property
-    def stage_id(self) -> str:
-        return cast("str", (self.after or self.before or {})["stage_id"])
-
-    @property
-    def name(self) -> str:
-        return cast("str", (self.after or self.before or {})["name"])
 
 
 @dataclass(frozen=True)
@@ -193,7 +178,7 @@ class _Candidate:
     the rules in it that differ from the current one."""
 
     stages: list[dict[str, Any]]
-    changes: list[_RuleChange]
+    changes: list[RuleChange]
     message: str
 
 
@@ -215,19 +200,6 @@ class _Scene:
 #
 # Both name their columns: `messages` carries bodies and raw source, which
 # must never ride along into a sample sent to a model provider.
-
-
-def control_statement(account_id: uuid.UUID) -> Select[Any]:
-    """Ids of the account's newest non-draft, non-expunged messages."""
-    return (
-        select(Message.id)
-        .where(
-            Message.account_id == account_id, Message.expunged_at.is_(None),
-            Message.is_draft.is_(False),
-        )
-        .order_by(Message.received_at.desc().nulls_last())
-        .limit(_CONTROL_SIZE)
-    )
 
 
 def _like(term: str) -> str:
@@ -269,30 +241,6 @@ def search_count_statement(
 # --- Matching --------------------------------------------------------------
 
 
-def stage_matches(stage: dict[str, Any], view: MessageView, verdict: VerdictView | None) -> bool:
-    """Whether a `match` stage's condition holds for a message and the
-    stage applies to its account. Independent of `enabled`, and of whether
-    the pipeline would still run the stage on a mail already filed away --
-    the assistant is asked about mail the owner is looking at, wherever it
-    sits."""
-    if stage.get("type") != "match":
-        return False
-    accounts = stage.get("accounts")
-    if accounts and str(view.account_id) not in {str(a) for a in accounts}:
-        return False
-    when = (stage.get("config") or {}).get("when") or {}
-    try:
-        return matches_message(when, view, verdict)
-    except ValueError:
-        return False
-
-
-def _hits(stage: dict[str, Any] | None, control: list[MessageView]) -> list[bool]:
-    if stage is None:
-        return [False] * len(control)
-    return [stage_matches(stage, view, None) for view in control]
-
-
 # --- Prompt ------------------------------------------------------------------
 
 
@@ -321,36 +269,26 @@ def _model_view_of_stage(stage: dict[str, Any]) -> dict[str, Any]:
 
 def rules_text(stages: list[dict[str, Any]]) -> str:
     """The stage list as the JSON text the model edits."""
-    return _json_text([_model_view_of_stage(s) for s in stages])
+    return json_text([_model_view_of_stage(s) for s in stages])
 
 
 # --- Validation of one candidate ---------------------------------------------
 
 
-def _effects_of(stage: dict[str, Any] | None) -> list[Any]:
-    config = (stage or {}).get("config")
-    effects = config.get("effects") if isinstance(config, dict) else None
-    return effects if isinstance(effects, list) else []
-
-
 def _introduced_denied_kinds(before: dict[str, Any] | None, after: dict[str, Any]) -> list[str]:
     """Denied effect kinds present after the change that were not already
     present, identically, before it."""
-    existing = _effects_of(before)
+    existing = effects_of(before)
     kinds: set[str] = set()
-    for effect in _effects_of(after):
+    for effect in effects_of(after):
         if isinstance(effect, dict) and effect not in existing:
             kinds |= set(effect) & ASSISTANT_DENIED_EFFECTS
     return sorted(kinds)
 
 
-def _json_text(value: Any) -> str:
-    return json.dumps(value, indent=2, ensure_ascii=False)
-
-
-def _rule_change_out(c: _RuleChange) -> RuleAssistantRuleChange:
-    before = _json_text(c.before) if c.before is not None and c.kind != "moved" else None
-    after = _json_text(c.after) if c.after is not None else None
+def _rule_change_out(c: RuleChange) -> RuleAssistantRuleChange:
+    before = json_text(c.before) if c.before is not None and c.kind != "moved" else None
+    after = json_text(c.after) if c.after is not None else None
     return RuleAssistantRuleChange(
         kind=c.kind,  # type: ignore[arg-type]
         stage_id=c.stage_id, name=c.name, before_text=before, after_text=after,
@@ -424,7 +362,7 @@ def _parse_stages(scene: _Scene, text: str) -> list[dict[str, Any]]:
         elif original is not None and raw == original:
             stages.append(copy.deepcopy(original))
         else:
-            stages.append(_checked_rule(scene, raw))
+            stages.append(checked_rule(raw, {a["id"] for a in scene.accounts}))
     if kept_others != others:
         raise _Rejected(f"the stages {others} must all stay, in this order")
     ids = [s["stage_id"] for s in stages]
@@ -434,84 +372,13 @@ def _parse_stages(scene: _Scene, text: str) -> list[dict[str, Any]]:
     return stages
 
 
-def _checked_rule(scene: _Scene, raw: dict[str, Any]) -> dict[str, Any]:
-    """A new or changed match stage, its shape checked field by field."""
-    stage_id = raw.get("stage_id")
-    if not isinstance(stage_id, str) or not stage_id:
-        raise _Rejected("every rule needs a non-empty 'stage_id'")
-    unknown = sorted(set(raw) - _STAGE_KEYS)
-    if unknown:
-        raise _Rejected(f"rule {stage_id!r}: unknown keys {unknown}")
-    name = raw.get("name")
-    if not isinstance(name, str) or not name.strip():
-        raise _Rejected(f"rule {stage_id!r} needs a non-empty 'name'")
-    for flag in ("enabled", "halt"):
-        if not isinstance(raw.get(flag), bool):
-            raise _Rejected(f"rule {stage_id!r}: {flag!r} must be true or false")
-    known = {a["id"] for a in scene.accounts}
-    accounts = raw.get("accounts", "missing")
-    if accounts is not None and (
-        not isinstance(accounts, list) or not accounts
-        or not all(str(a) in known for a in accounts)
-    ):
-        raise _Rejected(
-            f"rule {stage_id!r}: 'accounts' must be null (every account) or a non-empty list "
-            f"of account ids from {sorted(known)}"
-        )
-    config = raw.get("config")
-    try:
-        _require_condition_and_effects(config)
-    except _Rejected as exc:
-        raise _Rejected(f"rule {stage_id!r}: {exc}") from None
-    return {
-        "stage_id": stage_id, "type": "match", "name": name.strip(), "config": config,
-        "enabled": raw["enabled"], "halt": raw["halt"],
-        "accounts": [str(a) for a in accounts] if accounts else None,
-    }
-
-
-def _rule_changes(
-    before: list[dict[str, Any]], after: list[dict[str, Any]],
-) -> list[_RuleChange]:
-    """Every rule that differs, in the new order, removed ones last. A rule
-    is moved when its content is unchanged but its place among the rules
-    both lists share is not."""
-    old = {s["stage_id"]: s for s in before}
-    new = {s["stage_id"]: s for s in after}
-    shared_before = [i for i in old if i in new]
-    shared_after = [i for i in new if i in old]
-    changes: list[_RuleChange] = []
-    for stage in after:
-        previous = old.get(stage["stage_id"])
-        if previous is None:
-            changes.append(_RuleChange("added", None, stage))
-        elif previous != stage:
-            changes.append(_RuleChange("changed", previous, stage))
-        elif (
-            stage["type"] == "match"
-            and shared_before.index(stage["stage_id"]) != shared_after.index(stage["stage_id"])
-        ):
-            changes.append(_RuleChange("moved", previous, stage))
-    changes.extend(_RuleChange("removed", s, None) for s in before if s["stage_id"] not in new)
-    return changes
-
-
-def _require_condition_and_effects(config: Any) -> None:
-    if not isinstance(config, dict):
-        raise _Rejected("'config' must be an object with 'when' and 'effects'")
-    if not config.get("when"):
-        raise _Rejected("'config.when' is empty, which would match every mail")
-    if not isinstance(config.get("effects"), list) or not config["effects"]:
-        raise _Rejected("'config.effects' must be a non-empty list")
-
-
 async def _validate(
     db: DatabaseConnection, scene: _Scene, data: dict[str, Any],
 ) -> _Candidate:
     """Turn the model's edits into a checked candidate or raise `_Rejected`
     with the reason, in the order the model can most easily act on."""
     stages = _parse_stages(scene, apply_edits(rules_text(scene.stages), data.get("edits")))
-    changes = _rule_changes(scene.stages, stages)
+    changes = rule_changes(scene.stages, stages)
     if not changes:
         raise _Rejected("the edits change nothing; answer with no edits if nothing should change")
     written = [c.after for c in changes if c.after is not None and c.kind != "moved"]
@@ -560,9 +427,9 @@ async def _validate(
     for change in changes:
         if change.after is None or change.kind == "moved":
             continue
-        caught = sum(_hits(change.after, scene.control))
-        newly = caught - sum(_hits(change.before, scene.control))
-        if newly > _CONTROL_SIZE // 2:
+        caught = sum(hits(change.after, scene.control))
+        newly = caught - sum(hits(change.before, scene.control))
+        if newly > CONTROL_SIZE // 2:
             raise _Rejected(
                 f"rule {change.stage_id!r} matches {caught} of the last {len(scene.control)} "
                 "mails -- far too broad"
@@ -573,34 +440,15 @@ async def _validate(
     )
 
 
-def _title(changes: list[_RuleChange]) -> str:
-    if len(changes) == 1:
-        change = changes[0]
-        verb = {
-            "added": "New rule", "changed": "Change rule", "moved": "Move rule",
-            "removed": "Remove rule",
-        }[change.kind]
-        return f'{verb} "{change.name}"'
-    counts = [
-        f"{n} {kind}" for kind in ("added", "changed", "moved", "removed")
-        if (n := sum(c.kind == kind for c in changes))
-    ]
-    return f"Change {len(changes)} rules: {', '.join(counts)}"
-
-
-def _caught_by_any(stages: list[dict[str, Any]], control: list[MessageView]) -> list[bool]:
-    return [any(stage_matches(stage, view, None) for stage in stages) for view in control]
-
-
 def _preview(scene: _Scene, candidate: _Candidate) -> RuleAssistantPreview | None:
     """What the touched rules catch among the newest mails, together,
     before and after."""
     if not scene.control:
         return None
-    before_hits = _caught_by_any(
+    before_hits = caught_by_any(
         [c.before for c in candidate.changes if c.before is not None], scene.control,
     )
-    after_hits = _caught_by_any(
+    after_hits = caught_by_any(
         [c.after for c in candidate.changes if c.after is not None], scene.control,
     )
     examples = [
@@ -617,7 +465,7 @@ def _preview(scene: _Scene, candidate: _Candidate) -> RuleAssistantPreview | Non
 def _denied_kinds_of(stage: dict[str, Any] | None) -> list[str]:
     return sorted(
         {
-            kind for effect in _effects_of(stage) if isinstance(effect, dict)
+            kind for effect in effects_of(stage) if isinstance(effect, dict)
             for kind in set(effect) & ASSISTANT_DENIED_EFFECTS
         }
     )
@@ -710,7 +558,7 @@ async def _load_scene(
                 )
             )
         ).all()
-        control = await _load_control(session, view.account_id)
+        control = await load_control(session, [view.account_id])
 
     verdict = await current_verdict_for_mail(db, message_id)
     definition = await current_or_template(PipelineRevisionRepository(db), scope.require_user())
@@ -727,12 +575,6 @@ async def _load_scene(
         accounts=accounts, folder_names={row.id: row.imap_name for row in folder_rows},
         control=control,
     )
-
-
-async def _load_control(session: AsyncSession, account_id: uuid.UUID) -> list[MessageView]:
-    ids = (await session.execute(control_statement(account_id))).scalars().all()
-    views = [await load_message_view(session, mail_id) for mail_id in ids]
-    return [v for v in views if v is not None]
 
 
 async def _search(
@@ -786,7 +628,7 @@ def _fake_answer(scene: _Scene) -> dict[str, Any]:
         },
         "enabled": True, "halt": False, "accounts": [str(scene.view.account_id)],
     }
-    rendered = _json_text([stage])[1:-1].strip("\n")
+    rendered = json_text([stage])[1:-1].strip("\n")
     edit = (
         {"old": "[]", "new": f"[\n{rendered}\n]"} if not scene.stages
         else {"old": "\n]", "new": f",\n{rendered}\n]"}
@@ -874,7 +716,7 @@ async def propose(
         change = RuleAssistantChange(
             base_revision=revision, enabled=scene.definition.enabled,
             stages=[_stage_out(s) for s in candidate.stages],
-            title=_title(candidate.changes),
+            title=title(candidate.changes),
             rules=[
                 _rule_change_out(c) for c in candidate.changes
             ],

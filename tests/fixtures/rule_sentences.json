@@ -1,0 +1,2806 @@
+[
+ {
+  "name": "sender_match a@b.c",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_match": "a@b.c"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender is a@b.c → move to trash",
+   "when": "sender is a@b.c",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "sender_match b.c",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_match": "b.c"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain b.c → move to trash",
+   "when": "sender domain b.c",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "sender_domain b.c",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_domain": "b.c"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain b.c → move to trash",
+   "when": "sender domain b.c",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "subject_contains sale",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": "sale"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "subject contains sale → move to trash",
+   "when": "subject contains sale",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "subject_matches ^x",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_matches": "^x"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "subject matches /^x/ → move to trash",
+   "when": "subject matches /^x/",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "body_contains hi",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "body_contains": "hi"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "body contains hi → move to trash",
+   "when": "body contains hi",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "body_matches y$",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "body_matches": "y$"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "body matches /y$/ → move to trash",
+   "when": "body matches /y$/",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "header_exists List-Id",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "header_exists": "List-Id"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "header List-Id exists → move to trash",
+   "when": "header List-Id exists",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "folder_is INBOX",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "folder_is": "INBOX"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "in INBOX → move to trash",
+   "when": "in INBOX",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "tag_is work",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "tag_is": "work"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "tagged work → move to trash",
+   "when": "tagged work",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "verdict_is spam",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "verdict_is": "spam"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "classified as spam → move to trash",
+   "when": "classified as spam",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "verdict_is ham",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "verdict_is": "ham"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "classified as not spam → move to trash",
+   "when": "classified as not spam",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "has_attachment True",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "has_attachment": true
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "has an attachment → move to trash",
+   "when": "has an attachment",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "has_attachment pdf",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "has_attachment": "pdf"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "has a pdf attachment → move to trash",
+   "when": "has a pdf attachment",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "has_attachment False",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "has_attachment": false
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "has an attachment → move to trash",
+   "when": "has an attachment",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "header_match",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "header_match": {
+      "field": "From",
+      "pattern": "bob"
+     }
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "header From matches /bob/ → move to trash",
+   "when": "header From matches /bob/",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "header_match bare",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "header_match": "x"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "header  matches // → move to trash",
+   "when": "header  matches //",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 0",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 0
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 0 B → move to trash",
+   "when": "larger than 0 B",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 1",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 1
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 1 B → move to trash",
+   "when": "larger than 1 B",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 1023",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 1023
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 1023 B → move to trash",
+   "when": "larger than 1023 B",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 1024",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 1024
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 1 KB → move to trash",
+   "when": "larger than 1 KB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 1536",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 1536
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 2 KB → move to trash",
+   "when": "larger than 2 KB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 102400",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 102400
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 100 KB → move to trash",
+   "when": "larger than 100 KB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 1048576",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 1048576
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 1 MB → move to trash",
+   "when": "larger than 1 MB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 1572864",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 1572864
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 1.5 MB → move to trash",
+   "when": "larger than 1.5 MB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 2097152",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 2097152
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 2 MB → move to trash",
+   "when": "larger than 2 MB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt 3250586",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 3250586
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 3.1 MB → move to trash",
+   "when": "larger than 3.1 MB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_lt 300 KB",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_lt": 307200
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "smaller than 300 KB → move to trash",
+   "when": "smaller than 300 KB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt text",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": "abc"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than NaN B → move to trash",
+   "when": "larger than NaN B",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt numeric text",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": "2048"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 2 KB → move to trash",
+   "when": "larger than 2 KB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt null",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": null
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 0 B → move to trash",
+   "when": "larger than 0 B",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "size_gt float",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "size_gt": 1536.5
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "larger than 2 KB → move to trash",
+   "when": "larger than 2 KB",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "subject_contains number",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": 5
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "subject contains 5 → move to trash",
+   "when": "subject contains 5",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "subject_contains float whole",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": 5
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "subject contains 5 → move to trash",
+   "when": "subject contains 5",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "subject_contains object",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": {
+      "a": [
+       1,
+       2,
+       {
+        "b": null
+       }
+      ],
+      "c": true
+     }
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "subject contains {\"a\":[1,2,{\"b\":null}],\"c\":true} → move to trash",
+   "when": "subject contains {\"a\":[1,2,{\"b\":null}],\"c\":true}",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "subject_contains unicode",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": "Übergrößenträger – 日本語 😀"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "subject contains Übergrößenträger – 日本語 😀 → move to trash",
+   "when": "subject contains Übergrößenträger – 日本語 😀",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "all",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "all": [
+      {
+       "subject_contains": "a"
+      },
+      {
+       "subject_contains": "b"
+      }
+     ]
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "subject contains a and subject contains b → do nothing",
+   "when": "subject contains a and subject contains b",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "all empty",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "all": []
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → do nothing",
+   "when": "every mail",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "any three",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "any": [
+      {
+       "subject_contains": "a"
+      },
+      {
+       "subject_contains": "b"
+      },
+      {
+       "subject_contains": "c"
+      }
+     ]
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "any of: subject contains a, subject contains b (+1) → do nothing",
+   "when": "any of: subject contains a, subject contains b (+1)",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "any two",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "any": [
+      {
+       "subject_contains": "a"
+      },
+      {
+       "subject_contains": "b"
+      }
+     ]
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "any of: subject contains a, subject contains b → do nothing",
+   "when": "any of: subject contains a, subject contains b",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "any one",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "any": [
+      {
+       "subject_contains": "a"
+      }
+     ]
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "any of: subject contains a → do nothing",
+   "when": "any of: subject contains a",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "any empty",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "any": []
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "any of:  → do nothing",
+   "when": "any of: ",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "not",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "not": {
+      "subject_contains": "a"
+     }
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "not subject contains a → do nothing",
+   "when": "not subject contains a",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "not any",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "not": {
+      "any": [
+       {
+        "subject_contains": "a"
+       },
+       {
+        "subject_contains": "b"
+       },
+       {
+        "subject_contains": "c"
+       }
+      ]
+     }
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "not any of: subject contains a, subject contains b (+1) → do nothing",
+   "when": "not any of: subject contains a, subject contains b (+1)",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "nested",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "all": [
+      {
+       "any": [
+        {
+         "subject_contains": "a"
+        },
+        {
+         "subject_contains": "b"
+        }
+       ]
+      },
+      {
+       "not": {
+        "subject_contains": "c"
+       }
+      }
+     ]
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "any of: subject contains a, subject contains b and not subject contains c → do nothing",
+   "when": "any of: subject contains a, subject contains b and not subject contains c",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "empty when",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → do nothing",
+   "when": "every mail",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "null when",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": null,
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → do nothing",
+   "when": "every mail",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "string when",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": "x",
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → do nothing",
+   "when": "every mail",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "long all",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "all": [
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-0"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-1"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-2"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-3"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-4"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-5"
+      }
+     ]
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "6 conditions → do nothing",
+   "when": "6 conditions",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "long any",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "any": [
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-0"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-1"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-2"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-3"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-4"
+      },
+      {
+       "subject_contains": "a-considerably-longer-phrase-number-5"
+      }
+     ]
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "any of 6 conditions → do nothing",
+   "when": "any of 6 conditions",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "long not",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "not": {
+      "all": [
+       {
+        "subject_contains": "a-considerably-longer-phrase-number-0"
+       },
+       {
+        "subject_contains": "a-considerably-longer-phrase-number-1"
+       },
+       {
+        "subject_contains": "a-considerably-longer-phrase-number-2"
+       },
+       {
+        "subject_contains": "a-considerably-longer-phrase-number-3"
+       },
+       {
+        "subject_contains": "a-considerably-longer-phrase-number-4"
+       },
+       {
+        "subject_contains": "a-considerably-longer-phrase-number-5"
+       }
+      ]
+     }
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "6 conditions → do nothing",
+   "when": "6 conditions",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "exactly 90",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "1 conditions → do nothing",
+   "when": "1 conditions",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "91 chars",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "1 conditions → do nothing",
+   "when": "1 conditions",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "astral width",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "1 conditions → do nothing",
+   "when": "1 conditions",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "astral just over",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "1 conditions → do nothing",
+   "when": "1 conditions",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "unknown condition",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "moon_phase": "full"
+    },
+    "effects": [
+     {
+      "teleport": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "moon_phase → teleport",
+   "when": "moon_phase",
+   "then": "teleport",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "multi key leaf",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "subject_contains": "a",
+     "sender_domain": "b"
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "subject contains a → do nothing",
+   "when": "subject contains a",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move by id",
+  "folders": {
+   "id-1": "Newsletter"
+  },
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "folder_id": "id-1"
+      }
+     },
+     {
+      "set_flags": {
+       "seen": true,
+       "flagged": true
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Newsletter, mark read, star",
+   "when": "every mail",
+   "then": "move to Newsletter, mark read, star",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move unknown id falls to name",
+  "folders": {
+   "id-1": "Newsletter"
+  },
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "folder_id": "zz",
+       "folder_name": "Receipts"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Receipts",
+   "when": "every mail",
+   "then": "move to Receipts",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move empty looked-up name",
+  "folders": {
+   "id-2": ""
+  },
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "folder_id": "id-2",
+       "folder_name": "X"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to a folder",
+   "when": "every mail",
+   "then": "move to a folder",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move by name",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "folder_name": "Receipts"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Receipts",
+   "when": "every mail",
+   "then": "move to Receipts",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move empty name",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "folder_name": "",
+       "special_use": "inbox"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Inbox",
+   "when": "every mail",
+   "then": "move to Inbox",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move special inbox",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "special_use": "inbox"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Inbox",
+   "when": "every mail",
+   "then": "move to Inbox",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move special junk",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "special_use": "junk"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Junk",
+   "when": "every mail",
+   "then": "move to Junk",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move special trash",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "special_use": "trash"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Trash",
+   "when": "every mail",
+   "then": "move to Trash",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move special archive",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "special_use": "archive"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Archive",
+   "when": "every mail",
+   "then": "move to Archive",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move special sent",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "special_use": "sent"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Sent",
+   "when": "every mail",
+   "then": "move to Sent",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move special drafts",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "special_use": "drafts"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to Drafts",
+   "when": "every mail",
+   "then": "move to Drafts",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move special flagged",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "special_use": "flagged"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to flagged",
+   "when": "every mail",
+   "then": "move to flagged",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move nothing",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to a folder",
+   "when": "every mail",
+   "then": "move to a folder",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move not object",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": "x"
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to a folder",
+   "when": "every mail",
+   "then": "move to a folder",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "move numeric id",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "move": {
+       "folder_id": 5
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → move to a folder",
+   "when": "every mail",
+   "then": "move to a folder",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "flags all",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "set_flags": {
+       "seen": false,
+       "flagged": false,
+       "answered": true,
+       "deleted": true
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → mark unread, remove star, mark answered, flag as deleted",
+   "when": "every mail",
+   "then": "mark unread, remove star, mark answered, flag as deleted",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "flags none",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "set_flags": {
+       "seen": "yes"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → do nothing",
+   "when": "every mail",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "keywords",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "keywords": {
+       "add": [
+        "k",
+        "l"
+       ],
+       "remove": [
+        "old"
+       ]
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → add keyword k, add keyword l, remove keyword old",
+   "when": "every mail",
+   "then": "add keyword k, add keyword l, remove keyword old",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "tag",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "tag": {
+       "add": [
+        "t"
+       ],
+       "remove": [
+        "old"
+       ]
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → add tag t, remove tag old",
+   "when": "every mail",
+   "then": "add tag t, remove tag old",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "tag non-list",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "tag": {
+       "add": "t"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → do nothing",
+   "when": "every mail",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "tag numbers",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "tag": {
+       "add": [
+        1,
+        2.5,
+        true,
+        null
+       ]
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → add tag 1, add tag 2.5, add tag true, add tag null",
+   "when": "every mail",
+   "then": "add tag 1, add tag 2.5, add tag true, add tag null",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "notify",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "notify": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → notify",
+   "when": "every mail",
+   "then": "notify",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "name": "canteen",
+       "url": "https://example.com"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to canteen",
+   "when": "every mail",
+   "then": "send to canteen",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook unnamed",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "url": "u"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to a webhook",
+   "when": "every mail",
+   "then": "send to a webhook",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "webhook numeric name",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "webhook": {
+       "name": 7
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → send to 7",
+   "when": "every mail",
+   "then": "send to 7",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "pipeline effects",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {},
+    "effects": [
+     {
+      "record_verdict": {
+       "is_spam": true
+      }
+     },
+     {
+      "enqueue_order": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "every mail → record verdict, queue for orders",
+   "when": "every mail",
+   "then": "record verdict, queue for orders",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "expunge",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_domain": "spam.example"
+    },
+    "effects": [
+     {
+      "expunge": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": true,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain spam.example → delete permanently",
+   "when": "sender domain spam.example",
+   "then": "delete permanently",
+   "stop": true,
+   "permanent": true
+  }
+ },
+ {
+  "name": "no effects",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_domain": "x"
+    },
+    "effects": []
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain x → do nothing",
+   "when": "sender domain x",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "effects missing",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_domain": "x"
+    },
+    "effects": null
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain x → do nothing",
+   "when": "sender domain x",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "effect not object",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_domain": "x"
+    },
+    "effects": [
+     "move",
+     3,
+     null,
+     {}
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain x → do nothing",
+   "when": "sender domain x",
+   "then": "do nothing",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "unknown effect",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_domain": "x"
+    },
+    "effects": [
+     {
+      "teleport": {
+       "to": "mars"
+      }
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain x → teleport",
+   "when": "sender domain x",
+   "then": "teleport",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "effect with two keys",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_domain": "x"
+    },
+    "effects": [
+     {
+      "trash": {},
+      "expunge": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain x → move to trash",
+   "when": "sender domain x",
+   "then": "move to trash",
+   "stop": false,
+   "permanent": true
+  }
+ },
+ {
+  "name": "halt",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "match",
+   "name": "r",
+   "config": {
+    "when": {
+     "sender_domain": "x"
+    },
+    "effects": [
+     {
+      "trash": {}
+     }
+    ]
+   },
+   "enabled": true,
+   "halt": true,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "sender domain x → move to trash",
+   "when": "sender domain x",
+   "then": "move to trash",
+   "stop": true,
+   "permanent": false
+  }
+ },
+ {
+  "name": "classify halt=False",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "classify",
+   "name": "r",
+   "config": {},
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "Reads every incoming mail with the administrator's model and decides whether it is spam",
+   "when": "Reads every incoming mail with the administrator's model and decides whether it is spam",
+   "then": "",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "classify halt=True",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "classify",
+   "name": "r",
+   "config": {},
+   "enabled": true,
+   "halt": true,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "Reads every incoming mail with the administrator's model and decides whether it is spam",
+   "when": "Reads every incoming mail with the administrator's model and decides whether it is spam",
+   "then": "",
+   "stop": true,
+   "permanent": false
+  }
+ },
+ {
+  "name": "orders halt=False",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "orders",
+   "name": "r",
+   "config": {},
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "Bundles orders and tickets found in mail into the Orders list, for accounts with that switched on",
+   "when": "Bundles orders and tickets found in mail into the Orders list, for accounts with that switched on",
+   "then": "",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "orders halt=True",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "orders",
+   "name": "r",
+   "config": {},
+   "enabled": true,
+   "halt": true,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "Bundles orders and tickets found in mail into the Orders list, for accounts with that switched on",
+   "when": "Bundles orders and tickets found in mail into the Orders list, for accounts with that switched on",
+   "then": "",
+   "stop": true,
+   "permanent": false
+  }
+ },
+ {
+  "name": "future halt=False",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "future",
+   "name": "r",
+   "config": {},
+   "enabled": true,
+   "halt": false,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "A “future” step",
+   "when": "A “future” step",
+   "then": "",
+   "stop": false,
+   "permanent": false
+  }
+ },
+ {
+  "name": "future halt=True",
+  "folders": {},
+  "stage": {
+   "stage_id": "r",
+   "type": "future",
+   "name": "r",
+   "config": {},
+   "enabled": true,
+   "halt": true,
+   "accounts": null
+  },
+  "expected": {
+   "sentence": "A “future” step",
+   "when": "A “future” step",
+   "then": "",
+   "stop": true,
+   "permanent": false
+  }
+ }
+]
