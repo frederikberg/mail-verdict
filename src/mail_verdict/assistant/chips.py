@@ -29,6 +29,7 @@ from mail_verdict.database.models import (
     DavCollection,
     DavObject,
     Folder,
+    GlacierMessage,
     Message,
     Order,
 )
@@ -45,6 +46,12 @@ _OWN_CHIP_MARKER = re.compile(r"\[\[chip:\d+\]\]")
 _PARTIAL_MARKER = re.compile(r"\[\[[a-z]*(:[0-9a-fA-F-]*)?\]?$")
 
 
+# What a mail chip is built from, named alike in messages and glacier_messages.
+_CHIP_COLUMNS = (
+    "id", "account_id", "folder_id", "subject", "from_addr", "received_at", "expunged_at",
+)
+
+
 def _parse(value: str) -> uuid.UUID | None:
     try:
         return uuid.UUID(value)
@@ -55,12 +62,16 @@ def _parse(value: str) -> uuid.UUID | None:
 async def mail_chip(
     session: AsyncSession, scope: Scope, message_id: uuid.UUID, *, as_thread: bool = False,
 ) -> Chip | None:
-    """A mail (or the conversation it is in), if the scope covers it."""
+    """A mail (or the conversation it is in), live or in the glacier, if the
+    scope covers it."""
+    live = select(*(Message.__table__.c[name] for name in _CHIP_COLUMNS))
+    glacier = select(*(GlacierMessage.__table__.c[name] for name in _CHIP_COLUMNS))
     row = (await session.execute(
-        select(
-            Message.id, Message.account_id, Message.folder_id, Message.subject,
-            Message.from_addr, Message.received_at, Message.expunged_at,
-        ).where(Message.id == message_id)
+        live.where(Message.id == message_id)
+        .union_all(glacier.where(
+            GlacierMessage.id == message_id, GlacierMessage.visible_at.is_not(None),
+        ))
+        .limit(1)
     )).first()
     if row is None or not scope.owns_account(row.account_id):
         return None
