@@ -28,6 +28,8 @@ observation rather than a bug, not this allowlist.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
+from html import unescape
 
 import nh3
 
@@ -103,6 +105,9 @@ _TASK_ITEM_RE = re.compile(r'<li data-checked="(true|false)">')
 # tag, leaving a bare <img> with nothing to show. There is nothing to
 # attach such an image to, so the tag itself goes too.
 _IMG_NO_SRC_RE = re.compile(r"<img(?![^>]*\bsrc=)[^>]*>")
+# A cid: image as sanitize_outbound_html's own output writes it -- nh3
+# always double-quotes an attribute value.
+_CID_IMG_RE = re.compile(r'<img\b[^>]*\bsrc="cid:([^"]*)"[^>]*>', re.IGNORECASE)
 
 
 def sanitize_outbound_html(html: str, *, allow_cid: bool = False) -> str:
@@ -159,3 +164,12 @@ def sanitize_outbound_html(html: str, *, allow_cid: bool = False) -> str:
     )
     cleaned = _PRE_OPEN_RE.sub(lambda m: f'<pre{m.group(1)} style="{_PRE_STYLE}">', cleaned)
     return cleaned
+
+
+def drop_unresolved_cid_images(html: str, content_ids: Collection[str]) -> str:
+    """Remove every cid: image of `html` (sanitize_outbound_html output
+    with allow_cid) whose content id is not in `content_ids`, so what is
+    left only references attachments that exist."""
+    return _CID_IMG_RE.sub(
+        lambda m: m.group(0) if unescape(m.group(1)) in content_ids else "", html,
+    )
