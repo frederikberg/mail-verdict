@@ -31,12 +31,6 @@ POST /api/assistant/chats/{chat_id}/attachments
     upload a file for a message
 GET /api/assistant/chats/{chat_id}/attachments/{attachment_id}
     download it
-GET /api/assistant/chats/{chat_id}/secrets
-    the chat's secrets: names and states
-PUT /api/assistant/chats/{chat_id}/secrets/{name}
-    set a secret's value
-DELETE /api/assistant/chats/{chat_id}/secrets/{name}
-    remove one
 GET /api/assistant/notes
     what the assistant keeps in mind about the caller
 PUT /api/assistant/notes
@@ -56,8 +50,8 @@ connected; what the run produces arrives as items, over the event stream
 (`assistant.item`) and from the items route.
 
 The only two requests that ever carry a secret's value are `POST
-/assistant/chats` (`secrets`) and `PUT .../secrets/{name}`. No response,
-item or event carries one.
+/assistant/chats` (`secrets`) and `PUT .../secrets/{name}`
+(api/assistant_secrets.py). No response, item or event carries one.
 """
 
 from __future__ import annotations
@@ -65,7 +59,7 @@ from __future__ import annotations
 import uuid
 from typing import NoReturn
 
-from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy import select
 
 from mail_verdict.api.assistant_schemas import (
@@ -79,7 +73,6 @@ from mail_verdict.api.assistant_schemas import (
     ChatDetail,
     ChatItem,
     ChatList,
-    ChatSecret,
     ChatSummary,
     ChatUpdateRequest,
     ItemAnswerRequest,
@@ -88,7 +81,6 @@ from mail_verdict.api.assistant_schemas import (
     ItemUndoRequest,
     MessageAccepted,
     MessageCreateRequest,
-    SecretSetRequest,
 )
 from mail_verdict.api.deps import current_scope, require_admin
 from mail_verdict.auth.scope import Scope
@@ -99,8 +91,6 @@ router = APIRouter(prefix="/assistant", tags=["assistant"])
 admin_router = APIRouter(
     prefix="/admin/assistant", tags=["assistant"], dependencies=[Depends(require_admin)],
 )
-
-_SECRET_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
 
 async def owned_chat(chat_id: uuid.UUID, scope: Scope = Depends(current_scope)) -> uuid.UUID:
@@ -301,39 +291,6 @@ async def upload_attachment(chat_id: uuid.UUID, file: UploadFile = File(...)) ->
 )
 async def download_attachment(chat_id: uuid.UUID, attachment_id: uuid.UUID) -> Response:
     """The bytes of a chat attachment."""
-    _not_implemented()
-
-
-@router.get(
-    "/chats/{chat_id}/secrets", response_model=list[ChatSecret],
-    dependencies=[Depends(owned_chat)],
-)
-async def list_secrets(chat_id: uuid.UUID) -> list[ChatSecret]:
-    """The chat's secrets: names and states."""
-    _not_implemented()
-
-
-@router.put(
-    "/chats/{chat_id}/secrets/{name}", response_model=ChatSecret,
-    dependencies=[Depends(owned_chat)],
-    responses={503: {"description": "the server has no encryption key to store a secret with"}},
-)
-async def set_secret(
-    chat_id: uuid.UUID, body: SecretSetRequest,
-    name: str = Path(pattern=_SECRET_NAME),
-) -> ChatSecret:
-    """Store a secret's value, replacing an earlier one of that name. A
-    secret request waiting for this name turns `filled` and the assistant
-    carries on."""
-    _not_implemented()
-
-
-@router.delete(
-    "/chats/{chat_id}/secrets/{name}", status_code=204, dependencies=[Depends(owned_chat)],
-)
-async def delete_secret(chat_id: uuid.UUID, name: str = Path(pattern=_SECRET_NAME)) -> None:
-    """Forget a secret's value. An account already using it keeps its own
-    copy."""
     _not_implemented()
 
 
