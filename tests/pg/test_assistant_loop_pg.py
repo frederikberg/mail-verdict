@@ -32,9 +32,16 @@ from mail_verdict.api import assistant as assistant_api
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.events import init_event_ring
 from mail_verdict.assistant import runner as runs
-from mail_verdict.assistant.loop import UNKNOWN_OUTCOME
-from mail_verdict.assistant.model import FakeChatModel, ModelReply, fake_text, fake_tool_calls
+from mail_verdict.assistant.loop import CUT_OFF, SETUP_EXEMPT_RUNS, UNKNOWN_OUTCOME, RunWorker
+from mail_verdict.assistant.model import (
+    FakeChatModel,
+    ModelReply,
+    ModelUnavailable,
+    fake_text,
+    fake_tool_calls,
+)
 from mail_verdict.assistant.policy import ActionKind, card_kind
+from mail_verdict.assistant.store import chat_write
 from mail_verdict.assistant.tools.base import (
     Plan,
     PlannedChange,
@@ -49,6 +56,8 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     AssistantChat,
     AssistantItem,
+    AssistantModelMessage,
+    AssistantNotes,
     AssistantRun,
     LlmUsage,
     User,
@@ -58,6 +67,7 @@ from mail_verdict.settings.service import (
     init_settings_service,
     reset_settings_service,
 )
+from mail_verdict.usage.tokens import TokenUsage
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.pipeline_pg import insert_user, own_account
 
@@ -673,3 +683,323 @@ async def test_declining_a_send_preview_discards_its_draft_and_sends_nothing(
 
     assert harness.tools.runs == []
     assert discarded == [uuid.UUID(DRAFT_ID)]
+
+
+def _results(messages: list[dict[str, Any]]) -> dict[str, str]:
+    """The tool results of a conversation, by call id."""
+    return {
+        b["tool_use_id"]: b["content"] for m in messages if isinstance(m["content"], list)
+        for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_result"
+    }
+
+
+def _two_sends() -> ModelReply:
+    return fake_tool_calls(
+        ("call-1", "change", {"count": 1, "kind": "mail.send"}),
+        ("call-2", "change", {"count": 1, "kind": "mail.send"}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_approved_send_goes_out_at_once_while_the_other_card_still_waits(
+    harness: Harness,
+) -> None:
+    harness.model.script += [_two_sends(), fake_text("Done.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    first, second = await harness.items(chat_id, "send_preview")
+
+    assert (await harness.answer(chat_id, uuid.UUID(first["id"]), "send")).status_code == 200
+    await harness.runner.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert (await harness.run_row(chat_id)).status == "waiting"
+    assert [c["state"] for c in await harness.items(chat_id, "send_preview")] == ["sent", "open"]
+
+    # Nobody answers the other one: it expires, and nothing more is sent.
+    async with harness.db.session() as session:
+        await session.execute(
+            update(AssistantItem).where(AssistantItem.id == uuid.UUID(second["id"]))
+            .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    await runs.expire_item(harness.db, chat_id, uuid.UUID(second["id"]))
+    await harness.runner.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert (await harness.run_row(chat_id)).status == "done"
+    told = _results(harness.model.requests[-1]["messages"])
+    assert told["call-1"] == "Moved 1 mails." and "Nobody answered" in told["call-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_message_after_one_send_was_approved_declines_only_the_other(
+    harness: Harness,
+) -> None:
+    harness.model.script += [_two_sends(), fake_text("Understood.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    first, _ = await harness.items(chat_id, "send_preview")
+    await harness.answer(chat_id, uuid.UUID(first["id"]), "send")
+    await harness.runner.drain()
+
+    assert (await harness.say(chat_id, "what about the second one?")).status_code == 202
+    await harness.runner.drain()
+
+    assert [c["state"] for c in await harness.items(chat_id, "send_preview")] == [
+        "sent", "declined",
+    ]
+    assert len(harness.tools.runs) == 1
+    told = _results(harness.model.requests[-1]["messages"])
+    assert told["call-1"] == "Moved 1 mails." and "declines" in told["call-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_an_approved_send_went_out_turns_its_card_declined(
+    harness: Harness,
+) -> None:
+    harness.model.script += [_call(kind="mail.send")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    card = (await harness.items(chat_id, "send_preview"))[0]
+    await harness.answer(chat_id, uuid.UUID(card["id"]), "send")
+
+    async with harness.client() as client:
+        assert (await client.post(f"/assistant/chats/{chat_id}/stop")).status_code == 202
+    await harness.runner.drain()
+
+    assert harness.tools.runs == []
+    assert (await harness.items(chat_id, "send_preview"))[0]["state"] == "declined"
+    assert any("was not sent" in n["text"] for n in await harness.items(chat_id, "notice"))
+
+
+@pytest.mark.asyncio
+async def test_an_answer_landing_just_before_the_run_waits_is_acted_on(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness.model.script += [_call(kind="mail.send"), fake_text("Sent.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    original = RunWorker.wait
+    answered: list[int] = []
+
+    async def answer_first(worker: RunWorker) -> bool:
+        if not answered:
+            answered.append(1)
+            card = (await harness.items(chat_id, "send_preview"))[0]
+            assert (await harness.answer(chat_id, uuid.UUID(card["id"]), "send")
+                    ).status_code == 200
+        waited: bool = await original(worker)
+        return waited
+
+    monkeypatch.setattr(RunWorker, "wait", answer_first)
+    await harness.runner.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert (await harness.run_row(chat_id)).status == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_call_in_an_answer_cut_off_at_the_token_limit_gets_a_result(
+    harness: Harness,
+) -> None:
+    cut = ModelReply(
+        content=[{"type": "tool_use", "id": "call-1", "name": "change",
+                  "input": {"count": 1, "kind": "mail.move"}}],
+        stop_reason="max_tokens", tokens=TokenUsage(input=100, output=16000), model="fake",
+    )
+    harness.model.script += [cut, fake_text("Hello again.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    await harness.say(chat_id, "and now?")
+    await harness.runner.drain()
+
+    assert harness.tools.runs == []
+    assert _results(harness.model.requests[-1]["messages"]) == {"call-1": CUT_OFF}
+
+
+@pytest.mark.asyncio
+async def test_changed_notes_never_leave_a_system_message_before_a_user_message(
+    harness: Harness,
+) -> None:
+    def fail(_messages: list[dict[str, Any]]) -> ModelReply:
+        raise ModelUnavailable("overloaded", "529")
+
+    harness.model.script += [fake_text("Hi."), fail, fake_text("Back.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "hello")
+    await harness.runner.drain()
+    async with harness.db.session() as session:
+        session.add(AssistantNotes(user_id=harness.user_id, body="- likes tea\n",
+                                   updated_at=datetime.now(UTC) + timedelta(seconds=5)))
+    await harness.say(chat_id, "second")
+    await harness.runner.drain()
+
+    await harness.say(chat_id, "third")
+    await harness.runner.drain()
+
+    messages = harness.model.requests[-1]["messages"]
+    roles = [m["role"] for m in messages]
+    assert messages[0]["role"] == "user"
+    for index, role in enumerate(roles):
+        if role == "system":
+            assert index == len(roles) - 1 or roles[index + 1] == "assistant", roles
+    assert any("likes tea" in b.get("text", "") for m in messages if m["role"] == "user"
+               for b in m["content"] if isinstance(b, dict))
+
+
+async def _exhaust(harness: Harness) -> None:
+    async with harness.db.session() as session:
+        await session.execute(update(User).where(User.id == harness.user_id)
+                              .values(assistant_monthly_allowance_tokens=1))
+        session.add(LlmUsage(
+            purpose="assistant.chat", provider="fake", model="fake", input_tokens=1000,
+            cache_read_tokens=0, cache_write_tokens=0, output_tokens=10, user_id=harness.user_id,
+        ))
+
+
+@pytest.mark.asyncio
+async def test_a_setup_chat_is_free_only_until_its_account_is_added(harness: Harness) -> None:
+    await _exhaust(harness)
+    setup = await harness.chat("setup_mail")
+    assert (await harness.say(setup, "my account")).status_code == 202
+    await harness.runner.drain()
+    async with chat_write(harness.db, setup) as write:
+        write.add_item("connection_test", {"state": "passed", "title": "Connecting", "rows": []},
+                       state="passed")
+
+    refused = await harness.say(setup, "now tidy my inbox")
+
+    assert refused.status_code == 429 and refused.json()["detail"] == "allowance_exhausted"
+
+
+@pytest.mark.asyncio
+async def test_a_setup_chat_is_free_for_a_bounded_number_of_runs(harness: Harness) -> None:
+    await _exhaust(harness)
+    setup = await harness.chat("setup_mail")
+    async with harness.db.session() as session:
+        session.add_all([
+            AssistantRun(id=uuid.uuid4(), chat_id=setup, kind="message", status="done",
+                         step_budget=1)
+            for _ in range(SETUP_EXEMPT_RUNS)
+        ])
+
+    assert (await harness.say(setup, "one more")).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_compacting_on_request_honours_the_allowance_and_the_switch(
+    harness: Harness,
+) -> None:
+    harness.model.script += [fake_text("Hello.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "hi")
+    await harness.runner.drain()
+    await _exhaust(harness)
+
+    async with harness.client() as client:
+        exhausted = await client.post(f"/assistant/chats/{chat_id}/compact")
+        async with harness.db.session() as session:
+            await session.execute(update(User).where(User.id == harness.user_id)
+                                  .values(assistant_enabled=False))
+        switched_off = await client.post(f"/assistant/chats/{chat_id}/compact")
+
+    assert exhausted.status_code == 429
+    assert switched_off.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_a_card_past_its_expiry_is_refused(harness: Harness) -> None:
+    harness.model.script += [_call(kind="event.delete"), fake_text("Not done.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    card = (await harness.items(chat_id, "confirmation"))[0]
+    async with harness.db.session() as session:
+        await session.execute(
+            update(AssistantItem).where(AssistantItem.id == uuid.UUID(card["id"]))
+            .values(expires_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+
+    response = await harness.answer(chat_id, uuid.UUID(card["id"]), "approve")
+    await harness.runner.drain()
+
+    assert response.status_code == 409
+    assert response.json()["item"]["state"] == "expired"
+    assert harness.tools.runs == []
+
+
+@pytest.mark.asyncio
+async def test_the_bulk_rule_counts_every_call_of_a_kind_in_the_turn(harness: Harness) -> None:
+    harness.model.script += [
+        fake_tool_calls(
+            ("call-1", "change", {"count": 20, "kind": "mail.move"}),
+            ("call-2", "change", {"count": 20, "kind": "mail.move"}),
+        ),
+        fake_text("Moved."),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert len(await harness.items(chat_id, "confirmation")) == 1
+    assert (await harness.run_row(chat_id)).status == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_a_lost_claim_stays_lost_when_the_same_runner_claims_the_run_again(
+    harness: Harness,
+) -> None:
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    first = await harness.runner.claim()
+    assert first is not None
+    async with harness.db.session() as session:
+        await session.execute(
+            update(AssistantRun).where(AssistantRun.id == first[0])
+            .values(lease_until=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    await harness.runner.reclaim()
+    second = await harness.runner.claim()
+
+    assert second is not None and second[0] == first[0]
+    assert not await harness.runner._renew(*first)
+    assert await harness.runner._renew(*second)
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_reclaimed_run_reports_a_begun_change_as_unknown(
+    harness: Harness,
+) -> None:
+    harness.tools.hang = asyncio.Event()
+    harness.model.script += [_call(kind="mail.move")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    dying = asyncio.create_task(harness.runner.drain())
+    await asyncio.wait_for(harness.tools.began.wait(), 10)
+    dying.cancel()
+    await asyncio.gather(dying, return_exceptions=True)
+    async with harness.db.session() as session:
+        await session.execute(
+            update(AssistantRun).where(AssistantRun.chat_id == chat_id)
+            .values(lease_until=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    await harness.runner.reclaim()
+
+    async with harness.client() as client:
+        assert (await client.post(f"/assistant/chats/{chat_id}/stop")).status_code == 202
+
+    async with harness.db.session() as session:
+        content = await session.scalar(
+            select(AssistantModelMessage.content).where(
+                AssistantModelMessage.chat_id == chat_id, AssistantModelMessage.role == "user",
+            ).order_by(AssistantModelMessage.seq.desc()).limit(1)
+        )
+    assert _results([{"content": content}]) == {"call-1": UNKNOWN_OUTCOME}
+    receipt = (await harness.items(chat_id, "receipt"))[0]
+    assert receipt["rows"][0]["sentence"].startswith("Might not be done")
