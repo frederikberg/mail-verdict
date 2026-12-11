@@ -90,10 +90,11 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U devuser -d mail_verdict_dev"]
-      interval: 3s
+      interval: 30s
       timeout: 3s
       retries: 10
-      start_period: 5s
+      start_period: 30s
+      start_interval: 2s
     volumes:
       - /tmp/mv-dev-pgdata:/var/lib/postgresql:Z
     restart: "no"
