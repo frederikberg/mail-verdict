@@ -22,6 +22,7 @@ import { formatTime } from "@/components/assistant/card-parts";
 import { useChatList } from "@/hooks/use-assistant";
 import { useChatActions, usePendingDeletes } from "@/hooks/use-chat-actions";
 import { groupChats } from "@/lib/assistant/chats";
+import { plainText } from "@/lib/assistant/markdown";
 import { cn } from "@/lib/utils";
 import type { ChatSummary } from "@/types/assistant";
 
@@ -72,7 +73,7 @@ const ChatRow = memo(function ChatRow({
             ) : chat.status === "failed" ? (
               <span className="text-destructive">Stopped with an error</span>
             ) : (
-              <span className="truncate">{chat.preview}</span>
+              <span className="truncate">{plainText(chat.preview)}</span>
             )}
           </span>
         </span>

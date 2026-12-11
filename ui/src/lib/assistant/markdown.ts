@@ -173,6 +173,60 @@ export function parseInline(src: string): Inline[] {
   return out;
 }
 
+function inlineText(nodes: Inline[], chipLabel: (index: number) => string): string {
+  return nodes
+    .map((node) => {
+      switch (node.type) {
+        case "text":
+        case "code":
+          return node.text;
+        case "break":
+          return " ";
+        case "chip":
+          return chipLabel(node.index);
+        default:
+          return inlineText(node.children, chipLabel);
+      }
+    })
+    .join("");
+}
+
+/**
+ * The text as one plain line, for a place that shows no formatting (a chat
+ * list's preview): emphasis, headings and list marks dropped, a link as its
+ * words, a chip as its label. Without the chips, or for a marker cut off at
+ * the end of a shortened text, a chip reads "…".
+ */
+export function plainText(src: string, chips?: readonly { label: string }[]): string {
+  const whole = src.replace(/\[\[?(?:c(?:h(?:i(?:p(?::\d*\]?)?)?)?)?)?$/, "…");
+  const label = (index: number) => chips?.[index]?.label ?? "…";
+  return parseMarkdown(whole)
+    .map((block) =>
+      block.type === "code"
+        ? block.text
+        : block.type === "list"
+          ? block.items.map((item) => inlineText(item, label)).join(", ")
+          : inlineText(block.children, label),
+    )
+    .join(" ")
+    // A bold run the shortening cut off before its closing mark.
+    .replace(/\*\*|__/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const ID_MENTION = new RegExp(
+  `\\s*[([]?(?:\`)?(?:[a-z_]*id[:= ]*)?${UUID}(?:\`)?[)\\]]?`,
+  "gi",
+);
+
+/** The text without the ids written into it (a summary the model wrote for
+ * itself names mails by id): they mean nothing to a person. */
+export function withoutIds(text: string): string {
+  return text.replace(ID_MENTION, "");
+}
+
 const BULLET = /^\s{0,3}[-*+]\s+(.*)$/;
 const ORDERED = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { parseInline, parseMarkdown } from "./markdown.ts";
+import { parseInline, parseMarkdown, plainText, withoutIds } from "./markdown.ts";
 import { renderMarkdown } from "./markdown-render.ts";
 import { chipAction, safeWebUrl } from "./chips.ts";
 import { eventChip, mailChip } from "./fixtures.ts";
@@ -84,4 +84,21 @@ test("a chip opens beside the chat, outside it, or nowhere", () => {
     url: "https://example.org/",
   });
   assert.equal(safeWebUrl("mailto:a@b.c"), null);
+});
+
+test("a plain line shows chips by their label and none of the markup", () => {
+  assert.equal(
+    plainText("I added [[chip:0]] to **your** rules:\n\n- one\n- [two](https://x.org)", [{ label: "Bike service" }]),
+    "I added Bike service to your rules: one, two",
+  );
+  // A preview is cut short by the server and carries no chips.
+  assert.equal(plainText("I added [[chip:0]] to **Trailhead Out"), "I added … to Trailhead Out");
+  assert.equal(plainText("Filed it under [[chi"), "Filed it under …");
+});
+
+test("ids written into a summary are taken out", () => {
+  assert.equal(
+    withoutIds("Asked about the invoice (id 3f2b8c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f) from Lena."),
+    "Asked about the invoice from Lena.",
+  );
 });
