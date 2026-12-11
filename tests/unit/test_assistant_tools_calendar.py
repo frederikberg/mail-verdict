@@ -119,6 +119,29 @@ async def test_an_event_with_guests_is_scheduling_and_says_who_is_mailed(
 
 
 @pytest.mark.asyncio
+async def test_an_invitation_shows_the_location_description_and_repeat_its_guests_get(
+    world: dict[str, Any],
+) -> None:
+    plan = await calendar._plan_create(context(), create_args(
+        guests=["anna@example.org"], location="Pontstraße 12", description="Bring the forms",
+        rrule="FREQ=WEEKLY;COUNT=6",
+    ))
+    shown = {c.label: c.after for c in plan.changes[0].changes}
+    assert shown == {
+        "Location": "Pontstraße 12", "Description": "Bring the forms",
+        "Repeats": "FREQ=WEEKLY;COUNT=6",
+    }
+
+    world["event"] = instance(attendees=[guest("anna@example.org")])
+    update = await calendar._plan_update(context(), calendar.UpdateEventArgs(
+        event_id=str(uuid.uuid4()), description="Bring the forms", rrule="FREQ=WEEKLY;COUNT=6",
+    ))
+    assert {c.label: c.after for c in update.changes[0].changes} == {
+        "Description": "Bring the forms", "Repeats": "FREQ=WEEKLY;COUNT=6",
+    }
+
+
+@pytest.mark.asyncio
 async def test_creating_where_nothing_can_be_written_or_invited_is_refused(
     world: dict[str, Any],
 ) -> None:

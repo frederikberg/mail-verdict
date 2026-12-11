@@ -226,8 +226,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   changing the rules and adding to the assistant's notes always wait for a yes, as do the calls of
   one step that together change more than 20 things. A send is shown whole first, as the draft it
   is, with a warning for each recipient the person has never written to and who is in none of their
-  contacts; a contact the assistant added or changed within the last day does not count. A waiting
-  card can be answered on any device, the first answer wins, and it expires after a day.
+  contacts; a contact the assistant added or changed within the last day does not count. A new
+  event's card shows the location, description and repeat its guests would receive. A waiting card
+  can be answered on any device, the first answer wins, and it expires after a day.
 - **Setting up an account.** Adding an account asks for the address and the password, then a
   chat finds the servers and tests the sign-in to incoming and outgoing mail (or the calendar and
   contacts server) before anything is added. The card shows each half as signed in or not, and

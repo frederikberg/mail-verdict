@@ -284,10 +284,20 @@ async def _plan_create(ctx: ToolContext, args: CreateEventArgs) -> Plan:
     warnings = [ItemWarning(
         code="guests_notified", text=f"An invitation is mailed to {_list(guests)}.",
     )] if guests else []
+    # What an invitation carries beyond title and time, written by the model.
+    fields = [
+        FieldChange(label=label, after=value)
+        for label, value in (
+            ("Location", request.location), ("Description", request.description),
+            ("Repeats", request.rrule),
+        )
+        if value
+    ]
     return Plan(
         kind=kind, warnings=warnings,
         changes=[PlannedChange(
             sentence=f"Add {quoted(request.summary)} on {when}{repeat} to {calendar.display_name}",
+            changes=fields,
         )],
     )
 
