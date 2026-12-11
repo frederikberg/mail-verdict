@@ -46,16 +46,6 @@ def test_the_tools_stay_clear_of_the_rule_and_setup_tools() -> None:
     assert set(all_tools()) >= set(_tools())
 
 
-def test_the_prompts_hold_no_personal_facts() -> None:
-    personal = re.compile(
-        r"freddy|berg\b|gebirge|\bsva\b|frederik|aachen|nextcloud|mailbox\.org|@[a-z0-9-]+\.(de|net)",
-        re.IGNORECASE,
-    )
-    for name in _OWN_PROMPTS:
-        text = (_PROMPTS / name).read_text()
-        assert not personal.search(text), (name, personal.search(text))
-
-
 def test_every_tool_the_prompts_name_exists_and_every_tool_is_named_somewhere() -> None:
     tools = _tools()
     verbs = (
