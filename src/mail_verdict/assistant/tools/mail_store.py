@@ -111,7 +111,8 @@ async def folder_names(ctx: ToolContext, folder_ids: set[uuid.UUID]) -> dict[uui
             )
         )
         for (glacier_folder,) in glaciers:
-            names[glacier_folder] = "Glacier"
+            if glacier_folder is not None:
+                names[glacier_folder] = "Glacier"
     return names
 
 
