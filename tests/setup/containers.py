@@ -52,6 +52,10 @@ POSTIMAP_SYNC_INTERVAL_S = 5
 DOVECOT_ALIAS = "dovecot"
 DOVECOT_IMAP_PORT = 31143
 DOVECOT_LMTP_PORT = 31024
+# SMTP submission: STARTTLS with the same self-signed certificate, signing in
+# against DOVECOT_PASSWORD -- the one SMTP server here that refuses a wrong
+# password (Mailpit accepts any). Reached on the network only.
+DOVECOT_SUBMISSION_PORT = 31587
 DOVECOT_PASSWORD = "e2e-test-password"  # noqa: S105 -- throwaway, container-local only
 DOVECOT_READY_TIMEOUT_S = 60
 
@@ -120,12 +124,13 @@ def build_postimap_container(network: Network) -> DockerContainer:
     """
     A PostIMAP container on the shared network, not yet started.
 
-    POSTIMAP_IMAP_TLS_REJECT_UNAUTHORIZED=false is set unconditionally:
-    Dovecot presents a self-signed certificate, so any account created
-    against it would otherwise sit in `error` forever (the same setting
-    compose.dev.yaml carries on its postimap service, for the same
-    reason). Harmless for a caller that never creates an account with
-    real IMAP settings.
+    POSTIMAP_IMAP_TLS_REJECT_UNAUTHORIZED=false and its SMTP counterpart are
+    set unconditionally: Dovecot presents a self-signed certificate, so any
+    account created against it would otherwise sit in `error` forever, and
+    a sign-in probe against its submission port would fail the certificate
+    check (the same settings compose.dev.yaml carries on its postimap
+    service, for the same reason). Harmless for a caller that never
+    creates an account with real IMAP settings.
     """
     return (
         DockerContainer(POSTIMAP_IMAGE)
@@ -136,6 +141,7 @@ def build_postimap_container(network: Network) -> DockerContainer:
         .with_env("POSTIMAP_DATABASE_NAME", POSTGRES_DB)
         .with_env("POSTIMAP_DATABASE_USER", POSTGRES_USER)
         .with_env("POSTIMAP_IMAP_TLS_REJECT_UNAUTHORIZED", "false")
+        .with_env("POSTIMAP_SMTP_TLS_REJECT_UNAUTHORIZED", "false")
         .with_env("POSTIMAP_SYNC_INTERVAL_SECONDS", str(POSTIMAP_SYNC_INTERVAL_S))
         .with_exposed_ports(POSTIMAP_HEALTH_PORT)
         .with_kwargs(labels=owner_labels())

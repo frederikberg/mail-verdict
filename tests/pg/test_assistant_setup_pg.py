@@ -1,30 +1,28 @@
 """
 Setting up an account from a chat, against a real PostIMAP and real mail
-and calendar servers: a sign-in that works leaves an account owned by the
-chat's user and a passed card; one that is refused, or whose insert
-raises, leaves no account at all and a failed card; an account under test
-is in nobody's list, stream or alerts; a test that never finished is
-cleaned up by the timer; and an account in error can be given a new
-password and re-tested.
+and calendar servers. Every test signs in through a PostIMAP sign-in probe
+first: one that works on every half leaves an account owned by the chat's
+user and a passed card with both halves signed in; one refused or
+unreachable on either half leaves no account and a failed card saying, per
+half, why; a PostIMAP too old to probe is said so and nothing is tried; and
+an account in error is given a new password only once that signed in.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 import pytest_asyncio
 from pydantic import SecretStr
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from testcontainers.core.container import DockerContainer
 
-from mail_verdict.alerts.ownerless import _ownerless
-from mail_verdict.api.admin import list_accounts, list_dav_accounts
+from mail_verdict.api.admin import list_dav_accounts
 from mail_verdict.assistant import secrets
-from mail_verdict.assistant.setup import apply, trial
+from mail_verdict.assistant.setup import progress
 from mail_verdict.assistant.tools import setup as tools
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
@@ -33,15 +31,18 @@ from mail_verdict.database.models import (
     AccountOwner,
     AccountPrefs,
     AssistantItem,
-    AssistantTrialAccount,
     DavAccount,
     DavAccountOwner,
+    PostimapInfo,
 )
 from tests.helpers.assistant_setup import SetupChat, close_setup_chat, new_setup_chat, setup_env
 from tests.setup.containers import (
     DOVECOT_ALIAS,
     DOVECOT_IMAP_PORT,
     DOVECOT_PASSWORD,
+    DOVECOT_SUBMISSION_PORT,
+    MAILPIT_ALIAS,
+    MAILPIT_SMTP_PORT,
     RADICALE_ALIAS,
     RADICALE_PORT,
 )
@@ -52,6 +53,7 @@ __all__ = ["setup_env"]
 @pytest_asyncio.fixture()
 async def setup_chat(
     migrated_db: DatabaseConnection, setup_env: None, dovecot_container: DockerContainer,
+    mailpit_container: DockerContainer,
 ) -> AsyncIterator[SetupChat]:
     yield await new_setup_chat(migrated_db)
     close_setup_chat()
@@ -64,7 +66,7 @@ def _email() -> str:
 def _mail_args(email: str, **overrides: Any) -> tools.MailAccountArgs:
     fields: dict[str, Any] = {
         "email": email, "display_name": f"Mail {email[:12]}", "imap_host": DOVECOT_ALIAS,
-        "imap_port": DOVECOT_IMAP_PORT, "smtp_host": "mailpit", "smtp_port": 1025,
+        "imap_port": DOVECOT_IMAP_PORT, "smtp_host": MAILPIT_ALIAS, "smtp_port": MAILPIT_SMTP_PORT,
     }
     return tools.MailAccountArgs(**{**fields, **overrides})
 
@@ -87,8 +89,21 @@ def _final_card(sc: SetupChat) -> dict[str, Any]:
     return fields | {k: v for u in sc.writer.updated for k, v in u.items() if k != "item_id"}
 
 
+def _rows(card: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {row["id"]: row for row in card["rows"]}
+
+
+async def _probes_left(db: DatabaseConnection, user: str) -> int:
+    """Probe rows still asking about this sign-in name."""
+    async with db.session() as session:
+        return int(await session.scalar(
+            text("SELECT count(*) FROM sign_in_probes WHERE imap_user = :u OR smtp_user = :u"),
+            {"u": user},
+        ) or 0)
+
+
 @pytest.mark.asyncio
-async def test_a_sign_in_that_works_leaves_an_owned_account_and_a_passed_card(
+async def test_a_sign_in_that_works_on_both_halves_leaves_an_owned_account_and_a_passed_card(
     setup_chat: SetupChat,
 ) -> None:
     sc = setup_chat
@@ -99,26 +114,24 @@ async def test_a_sign_in_that_works_leaves_an_owned_account_and_a_passed_card(
 
     card = _final_card(sc)
     assert card["state"] == "passed", (result.content, card)
-    rows = {row["id"]: row for row in card["rows"]}
-    assert rows["incoming"]["status"] == "ok"
-    assert rows["outgoing"]["status"] == "unchecked"
+    rows = _rows(card)
+    assert (rows["incoming"]["status"], rows["outgoing"]["status"]) == ("ok", "ok")
     account_id = uuid.UUID(card["account"]["id"])
     async with sc.db.session() as session:
         owner = await session.scalar(
             select(AccountOwner.user_id).where(AccountOwner.account_id == account_id)
         )
-        trial_left = await session.get(AssistantTrialAccount, account_id)
         prefs = await session.get(AccountPrefs, account_id)
-    assert owner == sc.user_id and trial_left is None and prefs is not None
+    assert owner == sc.user_id and prefs is not None
     assert account_id in (await Scope.for_user(sc.db, sc.user_id)).account_ids
     assert [r.sentence for r in result.receipts] == [f"Added the mail account {args.display_name}"]
     (used,) = await secrets.list_for_chat(sc.db, sc.chat_id)
     assert (used.state, used.used_for) == ("used", args.display_name)
-    assert (str(account_id), "account.changed") in [(k, e) for k, e, _ in sc.ring.events]
+    assert await _probes_left(sc.db, args.email) == 0, "the probe row is deleted once read"
 
 
 @pytest.mark.asyncio
-async def test_a_refused_sign_in_leaves_no_account_and_says_the_server_refused(
+async def test_a_refused_incoming_sign_in_leaves_no_account_and_passes_on_the_servers_words(
     setup_chat: SetupChat,
 ) -> None:
     sc = setup_chat
@@ -129,16 +142,55 @@ async def test_a_refused_sign_in_leaves_no_account_and_says_the_server_refused(
 
     card = _final_card(sc)
     assert card["state"] == "failed"
-    incoming = next(row for row in card["rows"] if row["id"] == "incoming")
-    assert (incoming["status"], incoming["reason"]) == ("failed", "auth")
-    assert result.receipts == [] and "Command failed" in result.content
+    rows = _rows(card)
+    assert (rows["incoming"]["status"], rows["incoming"]["reason"]) == ("failed", "auth")
+    assert rows["outgoing"]["status"] == "ok", "Mailpit takes any password"
+    assert result.receipts == [] and "Authentication failed" in result.content
     assert await _accounts_named(sc.db, f"{sc.user_id}/{args.display_name}") == 0
     (kept,) = await secrets.list_for_chat(sc.db, sc.chat_id)
     assert kept.state == "set", "a failed test keeps the secret for the next try"
+    assert await _probes_left(sc.db, args.email) == 0
 
 
 @pytest.mark.asyncio
-async def test_an_insert_that_raises_leaves_no_account_and_a_failed_card(
+async def test_a_refused_outgoing_sign_in_alone_leaves_no_account(setup_chat: SetupChat) -> None:
+    sc = setup_chat
+    await _store(sc, "password", DOVECOT_PASSWORD)
+    await _store(sc, "smtp_password", "not-the-password")
+    args = _mail_args(
+        _email(), smtp_host=DOVECOT_ALIAS, smtp_port=DOVECOT_SUBMISSION_PORT,
+        smtp_password_secret="smtp_password",
+    )
+
+    result = await tools._test_mail_account(await sc.ctx(), args, None)
+
+    rows = _rows(_final_card(sc))
+    assert rows["incoming"]["status"] == "ok"
+    assert (rows["outgoing"]["status"], rows["outgoing"]["reason"]) == ("failed", "auth")
+    assert "535" in result.content, result.content
+    assert await _accounts_named(sc.db, f"{sc.user_id}/{args.display_name}") == 0
+
+
+@pytest.mark.asyncio
+async def test_unreachable_servers_are_told_apart_per_half(setup_chat: SetupChat) -> None:
+    sc = setup_chat
+    await _store(sc, "password", DOVECOT_PASSWORD)
+    # No such name for incoming; a name that resolves, on a port nothing
+    # listens on, for outgoing.
+    args = _mail_args(_email(), imap_host="imap.nonexistent.invalid", smtp_port=1)
+
+    result = await tools._test_mail_account(await sc.ctx(), args, None)
+
+    card = _final_card(sc)
+    rows = _rows(card)
+    assert card["state"] == "failed", result.content
+    assert (rows["incoming"]["status"], rows["incoming"]["reason"]) == ("failed", "host_not_found")
+    assert (rows["outgoing"]["status"], rows["outgoing"]["reason"]) == ("failed", "refused")
+    assert await _accounts_named(sc.db, f"{sc.user_id}/{args.display_name}") == 0
+
+
+@pytest.mark.asyncio
+async def test_an_insert_that_raises_after_a_pass_leaves_no_account_and_a_failed_card(
     setup_chat: SetupChat, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sc = setup_chat
@@ -156,50 +208,31 @@ async def test_an_insert_that_raises_leaves_no_account_and_a_failed_card(
     second = _mail_args(_email(), display_name=first.display_name)
     result = await tools._test_mail_account(await sc.ctx(), second, None)
 
-    assert result.is_error
+    assert result.is_error and "could not be created" in result.content
     assert _final_card(sc)["state"] == "failed"
     assert await _accounts_named(sc.db, f"{sc.user_id}/{first.display_name}") == 1
-    async with sc.db.session() as session:
-        trials = await session.scalar(
-            select(func.count()).select_from(AssistantTrialAccount)
-            .where(AssistantTrialAccount.user_id == sc.user_id)
-        )
-    assert trials == 0
 
 
 @pytest.mark.asyncio
-async def test_an_account_under_test_is_in_no_list_stream_or_alert_and_the_timer_removes_it(
+async def test_a_postimap_too_old_to_probe_is_said_so_and_nothing_is_tried(
     setup_chat: SetupChat,
 ) -> None:
     sc = setup_chat
-    await _store(sc, "password", "x")
-    # An unreachable server: the test would wait, so the trial stays.
-    account_id = await apply.insert_trial_mail_account(
-        sc.db, owner=sc.user_id, chat_id=sc.chat_id, display_name="Under test",
-        imap_host="imap.nonexistent.invalid", imap_port=993, imap_user="u", imap_secret="password",
-        smtp_host=None, smtp_port=None, smtp_user=None, smtp_secret=None,
-    )
+    await _store(sc, "password", DOVECOT_PASSWORD)
+    args = _mail_args(_email())
     async with sc.db.session() as session:
-        assert await session.get(Account, account_id) is not None
+        running = await session.scalar(select(PostimapInfo.service_version))
+        await session.execute(update(PostimapInfo).values(service_version="1.12.0"))
+    try:
+        result = await tools._test_mail_account(await sc.ctx(), args, None)
+    finally:
+        async with sc.db.session() as session:
+            await session.execute(update(PostimapInfo).values(service_version=running))
 
-    scope = await Scope.for_user(sc.db, sc.user_id)
-    assert account_id not in scope.account_ids
-    assert str(account_id) not in scope.ring_keys()
-    assert account_id not in {a.id for a in await list_accounts()}
-    assert not any(str(account_id) in key for key in await _ownerless(sc.db))
-
-    await trial.clean_up_once(sc.db)
-    async with sc.db.session() as session:
-        assert await session.get(Account, account_id) is not None, "a fresh trial is left alone"
-        await session.execute(
-            update(AssistantTrialAccount)
-            .where(AssistantTrialAccount.account_id == account_id)
-            .values(created_at=datetime.now(timezone.utc) - timedelta(hours=1))
-        )
-    await trial.clean_up_once(sc.db)
-    async with sc.db.session() as session:
-        assert await session.get(Account, account_id) is None
-        assert await session.get(AssistantTrialAccount, account_id) is None
+    assert result.is_error and "1.12.0" in result.content and "1.13.0" in result.content
+    assert sc.writer.cards() == []
+    assert await _probes_left(sc.db, args.email) == 0
+    assert await _accounts_named(sc.db, f"{sc.user_id}/{args.display_name}") == 0
 
 
 @pytest.mark.asyncio
@@ -220,28 +253,38 @@ async def test_a_passed_card_counts_the_first_sync_until_it_is_done(setup_chat: 
                 payload={**item.payload, "folders_synced": 0, "folders_total": None},
             )
         )
-    await trial.progress_once(sc.db)
+    await progress.progress_once(sc.db)
     async with sc.db.session() as session:
         payload = (await session.get(AssistantItem, item.id)).payload  # type: ignore[union-attr]
     assert payload["folders_total"] and payload["folders_synced"] == payload["folders_total"]
 
 
 @pytest.mark.asyncio
-async def test_an_account_in_error_is_repaired_with_a_new_password(setup_chat: SetupChat) -> None:
+async def test_an_account_gets_a_new_password_only_once_it_signs_in(setup_chat: SetupChat) -> None:
     sc = setup_chat
     await _store(sc, "password", DOVECOT_PASSWORD)
     await tools._test_mail_account(await sc.ctx(), _mail_args(_email()), None)
     account_id = uuid.UUID(_final_card(sc)["account"]["id"])
     ref = {"account_id": account_id}
+    async with sc.db.session() as session:
+        before = await session.scalar(
+            select(Account.imap_password).where(Account.id == account_id)
+        )
 
     await _store(sc, "password", "a-wrong-one")
     sc.writer.updated.clear()
     wrong = await tools._replace_password(
         await sc.ctx(), tools.ReplacePasswordArgs(**ref), None,
     )
-    assert _final_card(sc)["state"] == "failed", wrong.content
-    checked = await tools._check_account(await sc.ctx(), tools.AccountRef(**ref), None)
-    assert "Command failed" in checked.content
+    card = _final_card(sc)
+    assert card["state"] == "failed", wrong.content
+    assert _rows(card)["incoming"]["reason"] == "auth"
+    assert wrong.receipts == [] and "not changed" in wrong.content
+    async with sc.db.session() as session:
+        after = await session.scalar(
+            select(Account.imap_password).where(Account.id == account_id)
+        )
+    assert after == before, "a password that did not sign in is never written"
 
     await _store(sc, "password", DOVECOT_PASSWORD)
     sc.writer.updated.clear()
@@ -249,6 +292,7 @@ async def test_an_account_in_error_is_repaired_with_a_new_password(setup_chat: S
         await sc.ctx(), tools.ReplacePasswordArgs(**ref), None,
     )
     assert _final_card(sc)["state"] == "passed", right.content
+    assert len(right.receipts) == 1
 
 
 @pytest.mark.asyncio
@@ -298,34 +342,12 @@ async def test_calendar_and_contacts_sign_in_works_or_leaves_nothing(
         display_name=f"Gone {uuid.uuid4().hex[:6]}",
     )
     result = await tools._test_dav_account(await sc.ctx(), bad, None)
-    assert _final_card(sc)["state"] == "failed", result.content
+    card = _final_card(sc)
+    assert card["state"] == "failed", result.content
+    assert _rows(card)["server"]["reason"] == "host_not_found"
     async with sc.db.session() as session:
         left = await session.scalar(
             select(func.count()).select_from(DavAccount)
             .where(DavAccount.name == f"{sc.user_id}/{bad.display_name}")
         )
     assert left == 0
-
-
-@pytest.mark.asyncio
-async def test_removing_a_user_takes_their_unfinished_sign_in_test_with_them(
-    setup_chat: SetupChat,
-) -> None:
-    from mail_verdict.api.admin import remove_user
-    from mail_verdict.auth.principal import OWNER_USER_ID, Principal
-
-    sc = setup_chat
-    await _store(sc, "password", "x")
-    account_id = await apply.insert_trial_mail_account(
-        sc.db, owner=sc.user_id, chat_id=sc.chat_id, display_name="Unfinished",
-        imap_host="imap.nonexistent.invalid", imap_port=993, imap_user="u", imap_secret="password",
-        smtp_host=None, smtp_port=None, smtp_user=None, smtp_secret=None,
-    )
-
-    await remove_user(
-        sc.user_id, principal=Principal(user_id=OWNER_USER_ID, subject="admin", is_admin=True),
-    )
-
-    async with sc.db.session() as session:
-        assert await session.get(Account, account_id) is None
-    assert not any(str(account_id) in key for key in await _ownerless(sc.db))

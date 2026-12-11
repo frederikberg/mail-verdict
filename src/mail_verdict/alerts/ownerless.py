@@ -5,9 +5,7 @@ An account with no account_owners row belongs to nobody: the pipeline skips
 its mail, its alerts reach no one, and no user sees it. MailVerdict writes
 the owner row in the same transaction as every account it creates, so such
 an account was created some other way -- directly in PostIMAP, say -- and
-nothing else would ever say so. The one exception is a trial account of a
-sign-in test (assistant/setup/trial.py), which has no owner on purpose for
-the seconds the test runs and is skipped here.
+nothing else would ever say so.
 
 This pass alerts the admins once per such account, mail or DAV, and
 dismisses the alert once the account has an owner or is gone. The alert is
@@ -32,7 +30,6 @@ from mail_verdict.database.models import (
     Account,
     AccountOwner,
     Alert,
-    AssistantTrialAccount,
     DavAccount,
     DavAccountOwner,
 )
@@ -67,20 +64,14 @@ async def _ownerless(db: DatabaseConnection) -> dict[str, tuple[str, bool]]:
             await session.execute(
                 select(Account.id, Account.name)
                 .outerjoin(AccountOwner, AccountOwner.account_id == Account.id)
-                .where(
-                    AccountOwner.account_id.is_(None),
-                    Account.id.not_in(select(AssistantTrialAccount.account_id)),
-                )
+                .where(AccountOwner.account_id.is_(None))
             )
         ).all()
         dav = (
             await session.execute(
                 select(DavAccount.id, DavAccount.name)
                 .outerjoin(DavAccountOwner, DavAccountOwner.dav_account_id == DavAccount.id)
-                .where(
-                    DavAccountOwner.dav_account_id.is_(None),
-                    DavAccount.id.not_in(select(AssistantTrialAccount.account_id)),
-                )
+                .where(DavAccountOwner.dav_account_id.is_(None))
             )
         ).all()
     found = {f"{DEDUPE_PREFIX}{row.id}": (account_display_name(row.name), False) for row in mail}

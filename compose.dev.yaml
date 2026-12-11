@@ -56,7 +56,7 @@ services:
     restart: "no"
 
   postimap:
-    image: ghcr.io/frederikberg/postimap:1.12.0
+    image: ghcr.io/frederikberg/postimap:1.13.0
     container_name: mv-postimap-dev
     environment:
       POSTIMAP_DATABASE_HOST: postgres
@@ -64,8 +64,9 @@ services:
       POSTIMAP_DATABASE_NAME: mail_verdict_dev
       POSTIMAP_DATABASE_USER: devuser
       # The dev mail server presents a self-signed certificate. Production
-      # must never set this -- it is why compose.yaml has no equivalent.
+      # must never set these -- it is why compose.yaml has no equivalent.
       POSTIMAP_IMAP_TLS_REJECT_UNAUTHORIZED: "false"
+      POSTIMAP_SMTP_TLS_REJECT_UNAUTHORIZED: "false"
       DB_PASSWORD: "${POSTGRES_PASSWORD}"
       ENCRYPTION_KEY: "${ENCRYPTION_KEY:-}"
     depends_on:

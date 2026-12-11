@@ -73,6 +73,12 @@ MIN_MESSAGE_APPEND_SERVICE_VERSION = (1, 11, 0)
 # imap_host and imap_port stay insert-only.
 MIN_IMAP_USER_UPDATE_SERVICE_VERSION = (1, 12, 0)
 
+# sign_in_probes -- testing IMAP, SMTP and DAV credentials without creating
+# an account -- exists, and is granted, from this PostIMAP service version
+# onward. contract_version stays 1: a new table and a new channel change
+# nothing an existing consumer does.
+MIN_SIGN_IN_PROBE_SERVICE_VERSION = (1, 13, 0)
+
 
 class ContractMismatchError(Exception):
     """Raised when the running PostIMAP's contract_version does not match."""
@@ -264,3 +270,16 @@ def supports_imap_user_update(info: PostimapVersionInfo) -> bool:
     return (
         _parse_service_version(info.service_version) >= MIN_IMAP_USER_UPDATE_SERVICE_VERSION
     )
+
+
+def supports_sign_in_probe(info: PostimapVersionInfo) -> bool:
+    """
+    Whether the running PostIMAP has the sign_in_probes table and grants.
+
+    Args:
+        info: Version info read from postimap_info
+
+    Returns:
+        True if service_version >= MIN_SIGN_IN_PROBE_SERVICE_VERSION
+    """
+    return _parse_service_version(info.service_version) >= MIN_SIGN_IN_PROBE_SERVICE_VERSION

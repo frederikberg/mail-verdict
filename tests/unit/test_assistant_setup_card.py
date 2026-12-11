@@ -1,7 +1,8 @@
 """
-A failed sign-in's reason, read from the error texts PostIMAP actually
-writes: these strings were captured from its test image against Dovecot,
-an unknown host, a closed port and an unreachable DAV server.
+An existing account's failed sign-in reason, read from the error texts
+PostIMAP actually writes into `state_error`: these strings were captured
+from its test image against Dovecot, an unknown host, a closed port and an
+unreachable DAV server.
 """
 
 from __future__ import annotations
@@ -23,6 +24,3 @@ from mail_verdict.assistant.setup.card import classify
 def test_observed_errors_get_their_reason(state_error: str, reason: str) -> None:
     assert classify(state_error, "host").reason == reason
 
-
-def test_nothing_reported_within_the_wait_is_a_timeout() -> None:
-    assert classify(None, "imap.example.com", timed_out=True).reason == "timeout"

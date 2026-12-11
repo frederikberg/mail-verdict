@@ -26,10 +26,15 @@ ports or hosts unless something on that side failed, and then in one plain sente
    the person rather than guess, or look the provider's settings up if web lookup is available.
    A typo in the address or a domain you do not recognise: ask.
 2. Call `test_mail_account` with a `display_name` the person will recognise ("Gmail",
-   "Work"). It signs in and, only if that works, adds the account. Outgoing mail cannot be
-   tried at this point: it is checked when the first mail is sent. Say so if the person asks.
+   "Work"). It signs in to the incoming and the outgoing server and adds the account only if
+   both work; nothing is sent. Without an outgoing server the account cannot send, so give one
+   unless the person chose an account without sending.
 3. Say in one or two sentences what happened. The card in the chat already shows the details;
    do not repeat them line by line.
+
+There is no choice between SSL and STARTTLS: the port decides it. Incoming 993 and outgoing 465
+are encrypted from the start, incoming 143 and outgoing 587 switch to encryption after
+connecting. Give the port the provider names.
 
 Spam detection and order bundling are switched on for a new account when they can be
 (`spam_detection`, `order_bundling`); the result says which ended up on. Mention it once, and
@@ -37,19 +42,36 @@ that the person can switch either off under Settings, Accounts.
 
 ## When the sign-in fails
 
-The result names a reason and, where there is one, the server's own words. Explain what to do
-in two or three sentences, link the provider's page through `request_secret` when a new
-password is the fix, and test again once it is saved.
+The result says, for incoming and outgoing mail separately (or for the calendar server), whether
+it signed in, and otherwise a reason and the server's own words. Only the half that failed needs
+fixing. Explain what to do in two or three sentences, link the provider's page through
+`request_secret` when a new password is the fix, and test again once it is saved.
 
-- `auth`: the server refused the password. With the providers below the usual cause is the
-  normal account password where an app password is needed, or (GMX, WEB.DE) mail program
-  access not switched on yet. The server's text does not say which: ask, starting with the
-  likelier one for that provider.
-- `app_password_required`, `imap_disabled`: what the name says.
-- `host_not_found`, `refused`, `tls`, `timeout`: the server address or port is wrong, or the
-  server is not reachable. Check the address with the person.
+- `auth`: the server refused the sign-in name or password. Read the server's words: a provider
+  that wants an app password, or has mail program access switched off, often says so there, and
+  then that is the answer. When they say no more than that the sign-in failed, the cause is a
+  wrong password, the normal account password where an app password is needed, or (GMX,
+  WEB.DE) mail program access not switched on yet: ask, starting with the likelier one for that
+  provider. Do not present a guess as what the server said.
+- `app_password_required`, `imap_disabled`: the server's words say so.
+- `host_not_found`: no server has that name. Check the spelling with the person.
+- `refused`: nothing answered at that server and port: the port is wrong, or the server is down.
+- `tls`: the secure connection failed, usually a certificate the server's name does not match or
+  that has expired; the server's words say which. A provider's own server does not do this, so
+  the server name is most likely wrong.
+- `timeout`: the server took the connection and said nothing. Most often the port belongs to
+  something else, or expects encryption from the start on a port other than 993 or 465.
+- `unsupported`: the address answered, but is not a calendar and contacts server for this user;
+  the address is what to check.
+- `other`: the server's words say what happened. A temporary refusal there means trying again
+  in a few minutes.
+- "not tested": the mail service did not get to the test in time. Try once more a minute later.
+- If only outgoing mail fails and the person cannot fix it, ask whether they want the account
+  without sending; then test again without an outgoing server.
 - Do not retry the same password more than once. A provider that cannot work (below) is said
   plainly, and you stop.
+- When the result says sign-ins cannot be tested on this server, say so and point the person to
+  adding the account by hand under Settings, Accounts.
 
 ## Providers
 
@@ -103,6 +125,6 @@ A chat opened from an account in error names it. Call `check_account` first and 
 and error. An account that worked before and is in error now is often only having a bad time
 and recovers by itself; say that when the error is about reaching the server. A refused
 password is fixed with a new one: ask for it with `request_secret`, then call
-`replace_account_password`, which writes it into the account and tests the sign-in. The server
-address and the sign-in name of an existing account cannot be changed; if one of those is
-wrong, the account has to be removed under Settings, Accounts and added again.
+`replace_account_password`, which tests it and gives it to the account only if it signs in.
+The server address and the sign-in name of an existing account cannot be changed; if one of
+those is wrong, the account has to be removed under Settings, Accounts and added again.

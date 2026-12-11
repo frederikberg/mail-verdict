@@ -19,7 +19,7 @@ POSTGRES_IMAGE = "pgvector/pgvector:pg18"
 # pinned default is what every ordinary run, and Renovate's own tracking,
 # uses.
 POSTIMAP_IMAGE = os.environ.get(
-    "MAIL_VERDICT_TEST_POSTIMAP_IMAGE", "ghcr.io/frederikberg/postimap:1.12.0",
+    "MAIL_VERDICT_TEST_POSTIMAP_IMAGE", "ghcr.io/frederikberg/postimap:1.13.0",
 )
 
 # renovate: datasource=docker depName=dovecot/dovecot versioning=docker

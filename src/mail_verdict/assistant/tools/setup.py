@@ -2,10 +2,11 @@
 Accounts: look at one in error, test a sign-in, create or repair one.
 
 The model names secrets, never values: every password argument is the name
-of a secret of the chat, which assistant/setup/apply.py writes into the
-account. A sign-in test puts a connection test card into the chat and
-keeps it up to date; what the model is told is the same result in words,
-with the server's own error text where there is one.
+of a secret of the chat, which assistant/setup/apply.py writes into a
+sign-in probe and, once that signed in, into the account. A sign-in test
+puts a connection test card into the chat and keeps it up to date; what the
+model is told is the same result in words, per half, with the server's own
+words where there are any.
 """
 
 from __future__ import annotations
@@ -17,9 +18,10 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import or_, select
 
+from mail_verdict.api.accounts import unset_orders_models
 from mail_verdict.api.assistant_schemas import ChatSecret
 from mail_verdict.assistant import secrets
-from mail_verdict.assistant.setup import apply, card, chat, repair, requests, trial
+from mail_verdict.assistant.setup import apply, card, chat, progress, repair, requests
 from mail_verdict.assistant.setup.providers import HELP_LINKS, HelpTopic
 from mail_verdict.assistant.tools.base import (
     Plan,
@@ -38,6 +40,12 @@ from mail_verdict.database.models import (
     DavAccount,
     DavAccountOwner,
 )
+from mail_verdict.postimap.contract import (
+    MIN_SIGN_IN_PROBE_SERVICE_VERSION,
+    read_postimap_info,
+    supports_sign_in_probe,
+)
+from mail_verdict.postimap.probes import HalfResult, ProbeResult
 
 _SECRET_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
@@ -72,6 +80,47 @@ async def _mark_used(ctx: ToolContext, names: list[str], used_for: str) -> None:
 def _failure_words(failure: card.Failure) -> str:
     said = f" The server said: {failure.server_said!r}." if failure.server_said else ""
     return f"{failure.text} (reason: {failure.reason}).{said}"
+
+
+def _half_words(label: str, host: str, half: HalfResult | None) -> str:
+    if half is None:
+        return f"{label} ({host}): not tested."
+    if half.signed_in:
+        return f"{label} ({host}): signed in."
+    return f"{label} ({host}): " + _failure_words(card.probe_failure(half, host))
+
+
+_NOT_RUN = (
+    "The mail service did not get to the test in time, so nothing was tested. Try once more in "
+    "a minute; if it happens again, the service is busy or down."
+)
+
+
+def _all_signed_in(result: ProbeResult | None, *halves: str) -> bool:
+    """Whether every half asked about signed in."""
+    if result is None:
+        return False
+    return all(
+        (half := getattr(result, name)) is not None and half.signed_in for name in halves
+    )
+
+
+async def _probe_unavailable(ctx: ToolContext) -> ToolResult | None:
+    """A tool error when the running PostIMAP cannot test a sign-in."""
+    async with ctx.db.session() as session:
+        info = await read_postimap_info(session)
+    if info is not None and supports_sign_in_probe(info):
+        return None
+    needed = ".".join(str(part) for part in MIN_SIGN_IN_PROBE_SERVICE_VERSION)
+    running = info.service_version if info else "unknown"
+    return ToolResult(
+        content=(
+            "Sign-ins cannot be tested on this server yet: its mail service (PostIMAP "
+            f"{running}) is older than {needed}. Nothing was tried or added. The account can "
+            "still be added by hand under Settings, Accounts, without a test."
+        ),
+        is_error=True,
+    )
 
 
 # --- Secrets -----------------------------------------------------------------
@@ -146,7 +195,7 @@ class MailAccountArgs(BaseModel):
         description="Name of the secret holding the password",
     )
     smtp_host: str | None = Field(default=None, max_length=255)
-    smtp_port: int | None = Field(default=587, ge=1, le=65535)
+    smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_user: str | None = Field(
         default=None, max_length=320,
         description="Sign-in name for sending; the address when omitted",
@@ -206,51 +255,56 @@ async def _test_mail_account(
     used = _mail_secrets(args)
     if missing := await _missing(ctx, used):
         return _missing_result(missing)
+    if unavailable := await _probe_unavailable(ctx):
+        return unavailable
 
+    imap = apply.MailServer(args.imap_host, args.imap_port, args.imap_user or args.email,
+                            args.password_secret)
+    smtp = apply.MailServer(args.smtp_host, args.smtp_port, args.smtp_user or args.email,
+                            used[1]) if args.smtp_host else None
     title = f"Connecting {args.email}"
     writer = chat.writer()
     item_id = await writer.add_item(
         ctx.chat_id, ctx.run_id, card.mail_running(title, args.imap_host, args.smtp_host),
     )
-    try:
-        account_id = await apply.insert_trial_mail_account(
-            ctx.db, owner=owner, chat_id=ctx.chat_id, display_name=args.display_name,
-            imap_host=args.imap_host, imap_port=args.imap_port,
-            imap_user=args.imap_user or args.email, imap_secret=args.password_secret,
-            smtp_host=args.smtp_host, smtp_port=args.smtp_port if args.smtp_host else None,
-            smtp_user=(args.smtp_user or args.email) if args.smtp_host else None,
-            smtp_secret=used[1] if args.smtp_host else None,
-        )
-    except apply.ApplyFailed as exc:
-        failure = card.Failure(reason="other", text="The account could not be created.",
-                               server_said=None)
+
+    async def failed_here(text: str, exc: apply.ApplyFailed) -> ToolResult:
+        failure = card.Failure(reason="other", text=text, server_said=None)
         await writer.update_item(
-            ctx.chat_id, item_id,
-            card.mail_failed(title, args.imap_host, args.smtp_host, failure),
+            ctx.chat_id, item_id, card.mail_failed(title, args.imap_host, args.smtp_host, failure),
         )
         if exc.code == "secret_missing" and exc.secret_name:
             return _missing_result([exc.secret_name])
-        return ToolResult(content="The account could not be created.", is_error=True)
+        return ToolResult(content=text, is_error=True)
 
-    sign_in = await trial.watch_mail(ctx.db, account_id)
-    adopted = sign_in.signed_in and await trial.adopt_mail(
-        ctx.db, account_id, owner, spam_detection=args.spam_detection,
-        order_bundling=args.order_bundling,
-    )
-    if not adopted:
-        await trial.discard(ctx.db, account_id)
-        failure = card.classify(sign_in.error, args.imap_host, timed_out=not sign_in.error)
+    try:
+        result = await apply.probe_mail(ctx.db, chat_id=ctx.chat_id, imap=imap, smtp=smtp)
+    except apply.ApplyFailed as exc:
+        return await failed_here("The sign-in could not be tested.", exc)
+
+    halves = ("imap", "smtp") if smtp else ("imap",)
+    if not _all_signed_in(result, *halves):
         await writer.update_item(
-            ctx.chat_id, item_id,
-            card.mail_failed(title, args.imap_host, args.smtp_host, failure),
+            ctx.chat_id, item_id, card.mail_tested(title, args.imap_host, args.smtp_host, result),
         )
-        return ToolResult(
-            content=f"The sign-in to {args.imap_host} failed, nothing was added. "
-            + _failure_words(failure),
+        if result is None:
+            return ToolResult(content=f"{_NOT_RUN} Nothing was added.")
+        lines = [_half_words("Incoming mail", args.imap_host, result.imap)]
+        if args.smtp_host:
+            lines.append(_half_words("Outgoing mail", args.smtp_host, result.smtp))
+        return ToolResult(content="The test failed, nothing was added.\n" + "\n".join(lines))
+
+    try:
+        account_id = await apply.add_mail_account(
+            ctx.db, owner=owner, chat_id=ctx.chat_id, display_name=args.display_name,
+            imap=imap, smtp=smtp, spam_enabled=args.spam_detection,
+            orders_enabled=args.order_bundling and not unset_orders_models(),
         )
+    except apply.ApplyFailed as exc:
+        return await failed_here("The account could not be created.", exc)
 
     await _mark_used(ctx, used, args.display_name)
-    found, synced, total = await trial.folders_found(ctx.db, account_id)
+    found, synced, total = await progress.folders_found(ctx.db, account_id)
     chip = card.account_chip(account_id, args.display_name, dav=False, address=args.email)
     await writer.update_item(ctx.chat_id, item_id, card.mail_passed(
         title, args.imap_host, args.smtp_host, chip, found, (synced, total),
@@ -258,12 +312,14 @@ async def _test_mail_account(
     async with ctx.db.session() as session:
         prefs = await session.get(AccountPrefs, account_id)
         spam, orders = (prefs.spam_enabled, prefs.orders_enabled) if prefs else (False, False)
+    signed_in = "Signed in to incoming and outgoing mail" if smtp else (
+        "Signed in to incoming mail (no outgoing server was given, so it cannot send)"
+    )
     return ToolResult(
         content=(
-            f"Signed in. The account “{args.display_name}” now exists (id {account_id}) and "
-            f"its first sync has begun: {found} folders found. Spam detection is "
-            f"{'on' if spam else 'off'}, order bundling {'on' if orders else 'off'}. Outgoing "
-            "mail was not tried: it is checked when the first mail is sent."
+            f"{signed_in}. The account “{args.display_name}” now exists (id {account_id}) and "
+            f"its first sync has begun: {found} folders found so far. Spam detection is "
+            f"{'on' if spam else 'off'}, order bundling {'on' if orders else 'off'}."
         ),
         receipts=[ReceiptDraft(
             sentence=f"Added the mail account {args.display_name}", icon="account", chips=[chip],
@@ -320,35 +376,48 @@ async def _test_dav_account(
     if missing := await _missing(ctx, [args.password_secret]):
         return _missing_result(missing)
 
+    if unavailable := await _probe_unavailable(ctx):
+        return unavailable
+
     host = _host_of(args.url)
     title = f"Connecting {host}"
     writer = chat.writer()
     item_id = await writer.add_item(ctx.chat_id, ctx.run_id, card.dav_running(title, host))
+
+    async def failed_here(text: str, exc: apply.ApplyFailed) -> ToolResult:
+        failure = card.Failure(reason="other", text=text, server_said=None)
+        await writer.update_item(ctx.chat_id, item_id, card.dav_failed(title, host, failure))
+        if exc.code == "secret_missing" and exc.secret_name:
+            return _missing_result([exc.secret_name])
+        return ToolResult(content=text, is_error=True)
+
     try:
-        account_id = await apply.insert_trial_dav_account(
+        result = await apply.probe_dav(
+            ctx.db, chat_id=ctx.chat_id, url=args.url, username=args.username,
+            password_secret=args.password_secret,
+        )
+    except apply.ApplyFailed as exc:
+        return await failed_here("The sign-in could not be tested.", exc)
+    if not _all_signed_in(result, "dav"):
+        half = result.dav if result else None
+        await writer.update_item(ctx.chat_id, item_id, card.dav_tested(title, host, half))
+        if result is None:
+            return ToolResult(content=f"{_NOT_RUN} Nothing was added.")
+        return ToolResult(
+            content="The test failed, nothing was added. "
+            + _half_words("Calendars and contacts", host, half),
+        )
+
+    try:
+        account_id = await apply.add_dav_account(
             ctx.db, owner=owner, chat_id=ctx.chat_id, display_name=args.display_name,
             url=args.url, username=args.username, password_secret=args.password_secret,
         )
     except apply.ApplyFailed as exc:
-        failure = card.Failure(reason="other", text="The account could not be created.",
-                               server_said=None)
-        await writer.update_item(ctx.chat_id, item_id, card.dav_failed(title, host, failure))
-        if exc.code == "secret_missing" and exc.secret_name:
-            return _missing_result([exc.secret_name])
-        return ToolResult(content="The account could not be created.", is_error=True)
-
-    sign_in = await trial.watch_dav(ctx.db, account_id)
-    adopted = sign_in.signed_in and await trial.adopt_dav(ctx.db, account_id, owner)
-    if not adopted:
-        await trial.discard(ctx.db, account_id)
-        failure = card.classify(sign_in.error, host, timed_out=not sign_in.error)
-        await writer.update_item(ctx.chat_id, item_id, card.dav_failed(title, host, failure))
-        return ToolResult(
-            content=f"The sign-in to {host} failed, nothing was added. " + _failure_words(failure),
-        )
+        return await failed_here("The account could not be created.", exc)
 
     await _mark_used(ctx, [args.password_secret], args.display_name)
-    calendars, addressbooks = await trial.collections_found(ctx.db, account_id)
+    calendars, addressbooks = await progress.collections_found(ctx.db, account_id)
     chip = card.account_chip(account_id, args.display_name, dav=True, address=None)
     await writer.update_item(
         ctx.chat_id, item_id, card.dav_passed(title, host, chip, calendars, addressbooks),
@@ -441,31 +510,79 @@ async def _replace_password(
     if health is None:
         return ToolResult(content="That is not one of the person's accounts.", is_error=True)
     is_mail = args.account_id is not None
-    used = [args.password_secret]
-    if is_mail and health.smtp_host:
-        used.append(args.smtp_password_secret or args.password_secret)
+    imap = smtp = None
+    if is_mail:
+        assert health.port is not None
+        imap = apply.MailServer(health.host, health.port, health.user, args.password_secret)
+        # An outgoing server that sends without signing in has no password.
+        if health.smtp_host and health.smtp_port and health.smtp_user:
+            smtp = apply.MailServer(
+                health.smtp_host, health.smtp_port, health.smtp_user,
+                args.smtp_password_secret or args.password_secret,
+            )
+    used = [args.password_secret] + ([smtp.secret] if smtp else [])
     if missing := await _missing(ctx, used):
         return _missing_result(missing)
+    if unavailable := await _probe_unavailable(ctx):
+        return unavailable
 
     title = f"Testing the new password for {health.name}"
     host = health.host if is_mail else _host_of(health.host)
+    smtp_host = smtp.host if smtp else None
     running = (
-        card.mail_running(title, host, health.smtp_host) if is_mail
-        else card.dav_running(title, host)
+        card.mail_running(title, host, smtp_host) if is_mail else card.dav_running(title, host)
     )
     writer = chat.writer()
     item_id = await writer.add_item(ctx.chat_id, ctx.run_id, running)
-    since = await repair.database_now(ctx.db)
+
+    async def failed_here(text: str, exc: apply.ApplyFailed) -> ToolResult:
+        failure = card.Failure(reason="other", text=text, server_said=None)
+        await writer.update_item(ctx.chat_id, item_id, (
+            card.mail_failed(title, host, smtp_host, failure) if is_mail
+            else card.dav_failed(title, host, failure)
+        ))
+        if exc.code == "secret_missing" and exc.secret_name:
+            return _missing_result([exc.secret_name])
+        return ToolResult(content=text, is_error=True)
+
+    try:
+        if imap is not None:
+            result = await apply.probe_mail(ctx.db, chat_id=ctx.chat_id, imap=imap, smtp=smtp)
+        else:
+            result = await apply.probe_dav(
+                ctx.db, chat_id=ctx.chat_id, url=health.host, username=health.user,
+                password_secret=args.password_secret,
+            )
+    except apply.ApplyFailed as exc:
+        return await failed_here("The new password could not be tested.", exc)
+
+    halves = ("imap", "smtp") if smtp else ("imap",) if is_mail else ("dav",)
+    if not _all_signed_in(result, *halves):
+        if is_mail:
+            await writer.update_item(
+                ctx.chat_id, item_id, card.mail_tested(title, host, smtp_host, result),
+            )
+        else:
+            half = result.dav if result else None
+            await writer.update_item(ctx.chat_id, item_id, card.dav_tested(title, host, half))
+        if result is None:
+            return ToolResult(content=f"{_NOT_RUN} The account was not changed.")
+        if is_mail:
+            lines = [_half_words("Incoming mail", host, result.imap)]
+            if smtp_host:
+                lines.append(_half_words("Outgoing mail", smtp_host, result.smtp))
+        else:
+            lines = [_half_words("Calendars and contacts", host, result.dav)]
+        return ToolResult(
+            content="The new password did not sign in; the account was not changed.\n"
+            + "\n".join(lines),
+        )
+
     try:
         if args.account_id is not None:
             await apply.replace_mail_passwords(
                 ctx.db, chat_id=ctx.chat_id, account_id=args.account_id,
-                imap_secret=args.password_secret,
-                smtp_secret=used[1] if len(used) > 1 else None,
-            )
-            restarted = await repair.database_now(ctx.db)
-            sign_in = await repair.watch_mail_restart(
-                ctx.db, args.account_id, since, restarted,
+                imap_secret=args.password_secret, smtp_secret=smtp.secret if smtp else None,
             )
         else:
             assert args.dav_account_id is not None
@@ -473,48 +590,22 @@ async def _replace_password(
                 ctx.db, chat_id=ctx.chat_id, dav_account_id=args.dav_account_id,
                 password_secret=args.password_secret,
             )
-            restarted = await repair.database_now(ctx.db)
-            sign_in = await repair.watch_dav_restart(
-                ctx.db, args.dav_account_id, since, restarted,
-            )
     except apply.ApplyFailed as exc:
-        failure = card.Failure(reason="other", text="The password could not be written.",
-                               server_said=None)
-        await writer.update_item(ctx.chat_id, item_id, (
-            card.mail_failed(title, host, health.smtp_host, failure) if is_mail
-            else card.dav_failed(title, host, failure)
-        ))
-        if exc.code == "secret_missing" and exc.secret_name:
-            return _missing_result([exc.secret_name])
-        return ToolResult(content="The password could not be written.", is_error=True)
+        return await failed_here("The password could not be written.", exc)
 
     account_id = args.account_id or args.dav_account_id
     assert account_id is not None
     chip = card.account_chip(account_id, health.name, dav=not is_mail, address=None)
-    if not sign_in.signed_in:
-        failure = card.classify(sign_in.error, host, timed_out=not sign_in.error)
-        await writer.update_item(ctx.chat_id, item_id, (
-            card.mail_failed(title, host, health.smtp_host, failure) if is_mail
-            else card.dav_failed(title, host, failure)
-        ))
-        return ToolResult(
-            content="The account now has the new password, but the sign-in failed. "
-            + _failure_words(failure),
-            receipts=[ReceiptDraft(
-                sentence=f"Gave {health.name} the new password", icon="account", chips=[chip],
-            )],
-        )
-
     await _mark_used(ctx, used, health.name)
     if is_mail:
-        found, synced, total = await trial.folders_found(ctx.db, account_id)
-        passed = card.mail_passed(title, host, health.smtp_host, chip, found, (synced, total))
+        found, synced, total = await progress.folders_found(ctx.db, account_id)
+        passed = card.mail_passed(title, host, smtp_host, chip, found, (synced, total))
     else:
-        calendars, addressbooks = await trial.collections_found(ctx.db, account_id)
+        calendars, addressbooks = await progress.collections_found(ctx.db, account_id)
         passed = card.dav_passed(title, host, chip, calendars, addressbooks)
     await writer.update_item(ctx.chat_id, item_id, passed)
     return ToolResult(
-        content=f"Signed in with the new password; “{health.name}” works again.",
+        content=f"Signed in with the new password, and “{health.name}” now has it.",
         receipts=[ReceiptDraft(
             sentence=f"Gave {health.name} the new password", icon="account", chips=[chip],
         )],
@@ -545,8 +636,9 @@ TOOLS: list[ToolSpec] = [
     ToolSpec(
         name="test_mail_account",
         description=(
-            "Sign in to a mail account with a secret of this chat and, if it works, add it to "
-            "the person's accounts. A failed sign-in adds nothing. Shows the result as a card."
+            "Sign in to a mail account's incoming and outgoing servers with a secret of this "
+            "chat and, if both work, add it to the person's accounts. A failed sign-in adds "
+            "nothing. Shows the result as a card."
         ),
         input_model=MailAccountArgs,
         plan=_plan_mail,
@@ -576,8 +668,9 @@ TOOLS: list[ToolSpec] = [
     ToolSpec(
         name="replace_account_password",
         description=(
-            "Give one of the person's accounts a new password from a secret of this chat and "
-            "test the sign-in. The server address and sign-in name cannot be changed."
+            "Test a new password from a secret of this chat against one of the person's "
+            "accounts and, only if it signs in, give the account that password. The server "
+            "address and sign-in name cannot be changed."
         ),
         input_model=ReplacePasswordArgs,
         plan=_plan_replace,
