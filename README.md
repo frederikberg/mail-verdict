@@ -40,7 +40,7 @@ A mail client is mostly the same everywhere. MailVerdict adds what the usual one
   edits calendars, contacts, tickets and rules -- the person's own, nothing else. Every change it
   makes is listed from the call itself; sending, inviting, deleting and rule changes always wait
   for a yes. It also sets up a new account: the address and the password, then it finds the
-  servers and tests the sign-in.
+  servers and tests the sign-in, incoming and outgoing, before the account is added.
 - **Rules from a sentence.** "These should go to Newsletter too" on an open mail proposes the rule
   change in a chat, shows what it would have caught in the last 100 mails, and waits for Accept.
   Rules can also post a message to a webhook.

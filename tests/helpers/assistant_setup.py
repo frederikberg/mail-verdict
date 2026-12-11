@@ -128,16 +128,21 @@ class SetupChat:
         )
 
 
-async def new_setup_chat(db: DatabaseConnection) -> SetupChat:
-    """A fresh user with a setup chat, a connected RecordingWriter and a
-    RecordingRing as the process's event ring. Call `close_setup_chat`
-    afterwards."""
+async def new_setup_chat(
+    db: DatabaseConnection, starter: dict[str, Any] | None = None,
+) -> SetupChat:
+    """A fresh user with a chat (a setup chat unless `starter` says
+    otherwise), a connected RecordingWriter and a RecordingRing as the
+    process's event ring. Call `close_setup_chat` afterwards."""
+    starter = starter or {"kind": "setup_mail"}
     await init_settings_service(db)
     user_id, chat_id = uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
         session.add(User(id=user_id, display_name=f"setup-{user_id.hex[:6]}"))
         await session.flush()
-        session.add(AssistantChat(id=chat_id, user_id=user_id, starter_kind="setup_mail"))
+        session.add(AssistantChat(
+            id=chat_id, user_id=user_id, starter_kind=starter["kind"], starter=starter,
+        ))
     writer = RecordingWriter(db)
     chat.connect(writer)
     ring = RecordingRing()

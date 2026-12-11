@@ -1253,12 +1253,17 @@ the code that inserts or updates an account and to nothing else. The model, the 
 and the logs hold its name. A request carrying a value that fails validation is answered without
 the values it sent (`api/quiet_validation.py`), unlike FastAPI's default 422.
 
-**A sign-in test is a trial account.** PostIMAP has no way to test credentials short of an
-account, so a test inserts one with no owner row and a row in `assistant_trial_accounts`: no
-scope covers it, so no list, stream or alert shows it. Signed in -- PostIMAP wrote `capabilities`
-(mail) or `principal_url` (calendar and contacts), which it does right after a login, long
-before the first sync is done -- the owner row is written and the account appears. Refused: the account is deleted. Only the incoming half can be seen this
-way, since PostIMAP signs in to the outgoing server when it first sends.
+**A sign-in is tested before anything exists.** A new account, and a new password for an
+existing one, go to PostIMAP's sign-in probe first (`sign_in_probes`, PostIMAP 1.13.0 or later):
+one row with the credentials, a result per half -- incoming, outgoing, calendars and contacts --
+with the server's own words, and no account. Only when every half signed in is the account
+created, owner row in the same transaction, or the new password written. The probe row is
+deleted once read; a probe PostIMAP did not get to in time counts as not tested. Against an
+older PostIMAP the tools say a sign-in cannot be tested and change nothing. A typed password
+goes, without a yes, only to the address's provider's own servers or a server under the
+address's domain, for the address the person typed when the chat was opened
+(`assistant/setup/providers.py`); any other server the model names waits for a yes that shows
+it.
 
 **Summarising is a new epoch.** Between two runs -- on request, or when the newest call's input
 passed `assistant.compact_at_tokens` -- one model call writes a summary of the current epoch, and

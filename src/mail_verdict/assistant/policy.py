@@ -49,6 +49,7 @@ ActionKind = Literal[
     "settings.retention",
     "notes.remember",
     "account.create",
+    "account.foreign_server",
     "account.credentials",
 ]
 ACTION_KINDS: tuple[str, ...] = get_args(ActionKind)
@@ -65,6 +66,10 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     # Goes on acting by itself.
     "rules.change": "always",
     "settings.retention": "always",
+    # Sends a typed password to a server the model named that is not known
+    # for the address (assistant/setup/providers.py); a failed sign-in has
+    # delivered it all the same.
+    "account.foreign_server": "always",
     # Can be taken back.
     "mail.draft": "switch",
     "mail.move": "switch",
@@ -89,7 +94,7 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
 # can never send a mail, write to guests or delete something.
 EXCLUSIVE_KINDS: frozenset[ActionKind] = frozenset({
     "mail.send", "event.scheduling", "event.respond", "event.delete", "contact.delete",
-    "order.delete", "rules.change", "settings.retention",
+    "order.delete", "rules.change", "settings.retention", "account.foreign_server",
 })
 
 # The card a waiting change is shown as, where it is not a plain confirmation.

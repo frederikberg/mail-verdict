@@ -30,10 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   receipts with Undo, confirmations, send previews, rule proposals and connection tests, and a
   preview column for what a chat points at. `Ctrl+Alt+A` opens it, `n` starts a new chat.
 - Adding an account in two steps: the address and password, then a chat that finds the servers
-  and tests the sign-in by trying it; a failed attempt leaves no account behind, and the outgoing
-  server is checked with the first mail sent. "Set up by hand" keeps the form. An account in error
-  offers "Fix with the assistant". Passwords typed for it are stored encrypted, used once and
-  forgotten after a day, and never reach the model.
+  and tests the sign-in to incoming and outgoing mail (or the calendar server) through PostIMAP's
+  sign-in probe before anything is created; the card shows each half with the server's own words,
+  and a failed test leaves nothing behind. "Set up by hand" keeps the form. An account in error
+  offers "Fix with the assistant", which gives it a new password only once that signed in.
+  Passwords typed for it are stored encrypted, used once and forgotten after a day, and never
+  reach the model; one goes to a server that is not the address's provider's own, or under its
+  domain, only after the person says yes to that server, and only setup and repair chats can ask
+  for one. Needs PostIMAP 1.13.0; against an older one the assistant says a sign-in cannot be
+  tested and adds nothing.
 - Settings → Assistant: this month's allowance, Ask before changes, technical details, and the
   notes the assistant keeps about you. Admin → Users: per person the assistant on or off, a
   monthly allowance and this month's use; the web lookup switch.
@@ -51,14 +56,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Admin account lists and ownerless-account alerts leave out an account whose sign-in is being
-  tested.
 - "Add rule" in the reader and "Describe a rule" on the Rules page open a chat; "Describe a rule"
   no longer asks for an example mail. The reader gains "Ask the assistant about this mail".
 - The `assistant` settings default to Anthropic's `claude-opus-5-5` at effort `medium`, and accept
   only `anthropic` or `fake` as provider.
 - `GET /api/settings/assistant` answers a user who is not an admin with their own three keys
   instead of `403`.
+- The compose files and the test image run PostIMAP 1.13.0, which can test a sign-in without an
+  account.
 - The Postgres healthcheck in `compose.yaml` and `compose.dev.yaml` runs every 30s once the
   container is up, and every 2s during its 30s start period (`start_interval`), so the services
   waiting on it still start as soon as it accepts connections.
