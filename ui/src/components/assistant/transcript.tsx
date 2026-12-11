@@ -105,7 +105,7 @@ export function Transcript({
         <Button
           size="sm"
           variant="secondary"
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-md"
+          className="absolute bottom-3 right-4 shadow-md"
           onClick={jumpToEnd}
         >
           <ArrowDown className="mr-1 h-3.5 w-3.5" />
