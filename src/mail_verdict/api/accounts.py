@@ -117,6 +117,16 @@ def _build_account_response(
     )
 
 
+def unset_orders_models() -> list[str]:
+    """The orders model tasks without a model, which an account's order
+    bundling cannot be switched on without."""
+    orders_settings = get_settings_service().get("orders")
+    return [
+        task for task in ("decide", "write")
+        if not str(orders_settings.get(f"{task}_model") or "").strip()
+    ]
+
+
 @router.get("", response_model=list[AccountResponse])
 async def list_accounts(scope: Scope = Depends(current_scope)) -> list[AccountResponse]:
     """List the caller's accounts with their preferences."""
@@ -217,11 +227,7 @@ async def update_account(
     prefs_values = {k: v for k, v in all_values.items() if k in prefs_fields}
 
     if prefs_values.get("orders_enabled") is True:
-        orders_settings = get_settings_service().get("orders")
-        unset = [
-            task for task in ("decide", "write")
-            if not str(orders_settings.get(f"{task}_model") or "").strip()
-        ]
+        unset = unset_orders_models()
         if unset:
             raise HTTPException(
                 status_code=409,
