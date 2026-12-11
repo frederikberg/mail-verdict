@@ -233,13 +233,20 @@ async def setup_exempt(session: AsyncSession, chat: AssistantChat) -> bool:
     )
     if passed is not None:
         return False
+    return await setup_runs_left(session, chat.user_id)
+
+
+async def setup_runs_left(session: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Whether the user has had fewer than
+    `assistant.setup_exempt_runs_per_day` runs left out of the allowance in
+    the last 24 hours."""
     limit = int(get_settings_service().get_for_user(
-        "assistant", chat.user_id)["setup_exempt_runs_per_day"])
+        "assistant", user_id)["setup_exempt_runs_per_day"])
     runs = int(await session.scalar(
         select(func.count()).select_from(AssistantRun)
         .join(AssistantChat, AssistantChat.id == AssistantRun.chat_id)
         .where(
-            AssistantChat.user_id == chat.user_id, AssistantRun.exempt.is_(True),
+            AssistantChat.user_id == user_id, AssistantRun.exempt.is_(True),
             AssistantRun.created_at >= _now() - timedelta(days=1),
         )
     ) or 0)

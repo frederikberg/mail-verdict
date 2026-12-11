@@ -97,7 +97,12 @@ from mail_verdict.api.quiet_validation import QuietValidationRoute
 from mail_verdict.assistant import chips as chip_builder
 from mail_verdict.assistant import runner as runs
 from mail_verdict.assistant.announce import announce_chat_deleted, announce_notes
-from mail_verdict.assistant.loop import SETUP_STARTERS, queue_note_run, setup_exempt
+from mail_verdict.assistant.loop import (
+    SETUP_STARTERS,
+    queue_note_run,
+    setup_exempt,
+    setup_runs_left,
+)
 from mail_verdict.assistant.model import AssistantUnavailable, build_model
 from mail_verdict.assistant.store import chat_summary, chat_write, item_out, waiting_item_id
 from mail_verdict.assistant.tools.base import ToolContext
@@ -197,10 +202,10 @@ async def _may_take_message(
         raise HTTPException(status_code=403, detail="assistant_disabled")
     if reason is not None:
         raise HTTPException(status_code=503, detail="assistant_unavailable")
-    if chat_id is None:
-        exempt = starter_kind in SETUP_STARTERS
-    else:
-        async with get_db_connection().session() as session:
+    async with get_db_connection().session() as session:
+        if chat_id is None:
+            exempt = starter_kind in SETUP_STARTERS and await setup_runs_left(session, user_id)
+        else:
             chat = await session.get(AssistantChat, chat_id)
             exempt = chat is not None and await setup_exempt(session, chat)
     if not exempt:

@@ -69,8 +69,11 @@ from mail_verdict.settings.service import (
     reset_settings_service,
 )
 from mail_verdict.usage.tokens import TokenUsage
+from tests.helpers.assistant_setup import setup_env
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.pipeline_pg import insert_user, own_account
+
+__all__ = ["setup_env"]
 
 _uid = itertools.count(1)
 
@@ -1207,7 +1210,7 @@ async def test_a_setup_chat_is_free_only_until_its_account_is_added(harness: Har
 
 @pytest.mark.asyncio
 async def test_setup_chats_are_free_for_a_bounded_number_of_runs_per_person(
-    harness: Harness,
+    harness: Harness, setup_env: None,
 ) -> None:
     await harness.settings(setup_exempt_runs_per_day=3)
     await _exhaust(harness)
@@ -1222,6 +1225,12 @@ async def test_setup_chats_are_free_for_a_bounded_number_of_runs_per_person(
     fresh = await harness.chat("setup_dav")
 
     assert (await harness.say(fresh, "one more")).status_code == 429
+    # A setup chat that would start on its own is refused rather than left silent.
+    async with harness.client() as client:
+        opened = await client.post("/assistant/chats", json={
+            "starter": {"kind": "setup_mail", "email": "anna@example.org"},
+        })
+    assert opened.status_code == 429 and opened.json()["detail"] == "allowance_exhausted"
 
 
 @pytest.mark.asyncio
