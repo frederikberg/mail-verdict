@@ -225,6 +225,14 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   yes, as do the calls of one step that together change more than 20 things. A send is shown
   whole first, as the draft it is. A waiting card can be answered on any device, the first answer
   wins, and it expires after a day.
+- **Setting up an account.** Adding an account asks for the address and the password, then a
+  chat finds the servers and tests the sign-in to incoming and outgoing mail (or the calendar and
+  contacts server) before anything is added. The card shows each half as signed in or not, and
+  why, in the server's own words where it gave any; the assistant explains what to do -- an app
+  password, mail program access to switch on, a server name to correct. A password the person
+  types goes only to the provider's own servers or ones under the address's domain unless the
+  person says yes to the server shown. "Fix with the assistant" on an account in error tests a
+  new password the same way and gives it to the account only once it signs in.
 - **Notes.** "Remember this" adds to the assistant's notes about the person, a plain page under
   Settings → Assistant they can read and edit.
 - **Long chats** are summarised for the assistant past about 100,000 tokens, or on request; the

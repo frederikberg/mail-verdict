@@ -13,16 +13,17 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import or_, select
 
 from mail_verdict.api.accounts import unset_orders_models
-from mail_verdict.api.assistant_schemas import ChatSecret
+from mail_verdict.api.assistant_schemas import ChatSecret, ItemWarning
 from mail_verdict.assistant import secrets
 from mail_verdict.assistant.setup import apply, card, chat, progress, repair, requests
-from mail_verdict.assistant.setup.providers import HELP_LINKS, HelpTopic
+from mail_verdict.assistant.setup.providers import HELP_LINKS, HelpTopic, server_known_for
 from mail_verdict.assistant.tools.base import (
     Plan,
     PlannedChange,
@@ -37,6 +38,7 @@ from mail_verdict.database.models import (
     Account,
     AccountOwner,
     AccountPrefs,
+    AssistantChat,
     DavAccount,
     DavAccountOwner,
 )
@@ -53,6 +55,37 @@ _SECRET_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 def _host_of(url: str) -> str:
     rest = url.split("://", 1)[-1]
     return rest.split("/", 1)[0] or url
+
+
+async def _chat_starter(ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    """The chat's starter kind and what it was opened with -- what the
+    person chose, never the model."""
+    async with ctx.db.session() as session:
+        row = (
+            await session.execute(
+                select(AssistantChat.starter_kind, AssistantChat.starter)
+                .where(AssistantChat.id == ctx.chat_id)
+            )
+        ).one_or_none()
+    return (row.starter_kind, row.starter or {}) if row else ("", {})
+
+
+def _foreign_server_plan(sentence: str, servers: str) -> Plan:
+    """A test that sends a typed password to servers the model named and
+    that are not known for the person's address: it waits for a yes that
+    shows them."""
+    return Plan(
+        kind="account.foreign_server",
+        changes=[PlannedChange(sentence=sentence)],
+        warnings=[ItemWarning(
+            code="other", level="danger",
+            text=(
+                f"Your password goes to {servers} as soon as you say yes, even if the sign-in "
+                "then fails. These are not the known servers for your address. Say yes only "
+                "if your provider told you to use them."
+            ),
+        )],
+    )
 
 
 async def _missing(ctx: ToolContext, names: list[str]) -> list[str]:
@@ -162,6 +195,19 @@ class RequestSecretArgs(BaseModel):
 async def _request_secret(
     ctx: ToolContext, args: RequestSecretArgs, guard: dict[str, Any] | None,
 ) -> ToolResult:
+    from mail_verdict.assistant.loop import SETUP_STARTERS
+
+    kind, _starter = await _chat_starter(ctx)
+    if kind not in SETUP_STARTERS:
+        return ToolResult(
+            content=(
+                "A password can only be asked for in a chat that adds or repairs an account, "
+                "and this chat does neither. Do not ask for one here, not in a message either. "
+                "Point the person to Settings, Accounts: Add account starts a setup chat, and "
+                "an account in error offers Fix with the assistant."
+            ),
+            is_error=True,
+        )
     await requests.ask(
         chat_id=ctx.chat_id, run_id=ctx.run_id, name=args.name, prompt=args.prompt,
         field_label=args.field_label, help_link=HELP_LINKS[args.help] if args.help else None,
@@ -216,9 +262,22 @@ def _mail_secrets(args: MailAccountArgs) -> list[str]:
 
 
 async def _plan_mail(ctx: ToolContext, args: MailAccountArgs) -> Plan:
-    return Plan(kind="account.create", changes=[
-        PlannedChange(sentence=f"Add the mail account {args.email} as {args.display_name}"),
-    ])
+    _kind, starter = await _chat_starter(ctx)
+    typed = str(starter.get("email") or "")
+    hosts = [args.imap_host] + ([args.smtp_host] if args.smtp_host else [])
+    if typed.lower() == args.email.lower() and all(
+        server_known_for(typed, host) for host in hosts
+    ):
+        return Plan(kind="account.create", changes=[
+            PlannedChange(sentence=f"Add the mail account {args.email} as {args.display_name}"),
+        ])
+    servers = f"{args.imap_host} (port {args.imap_port})"
+    if args.smtp_host:
+        servers += f" and {args.smtp_host} (port {args.smtp_port})"
+    return _foreign_server_plan(
+        f"Test the password for {args.email} at {servers}, and add the account if it signs in",
+        servers,
+    )
 
 
 async def _mail_clash(ctx: ToolContext, owner: uuid.UUID, args: MailAccountArgs) -> str | None:
@@ -340,9 +399,23 @@ class DavAccountArgs(BaseModel):
 
 
 async def _plan_dav(ctx: ToolContext, args: DavAccountArgs) -> Plan:
-    return Plan(kind="account.create", changes=[PlannedChange(
-        sentence=f"Add the calendars and contacts at {_host_of(args.url)} as {args.display_name}",
-    )])
+    _kind, starter = await _chat_starter(ctx)
+    host = (urlsplit(args.url).hostname or "").lower()
+    typed_url = str(starter.get("url") or "")
+    typed_user = str(starter.get("username") or "")
+    if host and (
+        host == (urlsplit(typed_url).hostname or "").lower() or server_known_for(typed_user, host)
+    ):
+        return Plan(kind="account.create", changes=[PlannedChange(
+            sentence=f"Add the calendars and contacts at {_host_of(args.url)} as "
+            f"{args.display_name}",
+        )])
+    server = _host_of(args.url)
+    return _foreign_server_plan(
+        f"Test the password for {args.username} at {server}, and add the calendars and "
+        "contacts if it signs in",
+        server,
+    )
 
 
 async def _test_dav_account(
@@ -627,7 +700,8 @@ TOOLS: list[ToolSpec] = [
         name="request_secret",
         description=(
             "Put a key field into the chat for a password or other secret the person has to "
-            "enter. Never ask for a password in a message. End your turn after calling it."
+            "enter; only in a chat that adds or repairs an account. Never ask for a password "
+            "in a message. End your turn after calling it."
         ),
         input_model=RequestSecretArgs,
         run=_request_secret,
@@ -638,7 +712,8 @@ TOOLS: list[ToolSpec] = [
         description=(
             "Sign in to a mail account's incoming and outgoing servers with a secret of this "
             "chat and, if both work, add it to the person's accounts. A failed sign-in adds "
-            "nothing. Shows the result as a card."
+            "nothing. Servers that are not the provider's own for the address the person "
+            "typed wait for their yes first. Shows the result as a card."
         ),
         input_model=MailAccountArgs,
         plan=_plan_mail,

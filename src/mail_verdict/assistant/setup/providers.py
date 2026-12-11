@@ -1,9 +1,15 @@
 """
-The provider help pages a setup card may link to.
+What setup knows about mail providers: the help pages a setup card may link
+to, and the servers a typed password may go to without asking.
 
-The model names one of these by its key; the address shown on a card comes
+The model names a help page by its key; the address shown on a card comes
 from this table, never from the model, so a card drawn by the app can only
 send the person to the provider's own page.
+
+A password typed for an address goes, without asking, only to that
+provider's own servers or to a server under the address's own domain;
+anything else is a server the model named, and the person confirms it
+before the password leaves (assistant/tools/setup.py).
 """
 
 from __future__ import annotations
@@ -56,3 +62,41 @@ HELP_LINKS: dict[HelpTopic, HelpLink] = {
         "https://docs.nextcloud.com/server/latest/user_manual/en/session_management.html",
     ),
 }
+
+
+# The mail servers of the providers the setup prompt names, by the domains
+# of their addresses.
+_PROVIDER_SERVERS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (frozenset({"gmail.com", "googlemail.com"}),
+     frozenset({"imap.gmail.com", "smtp.gmail.com"})),
+    (frozenset({"icloud.com", "me.com", "mac.com"}),
+     frozenset({"imap.mail.me.com", "smtp.mail.me.com"})),
+    (frozenset({"gmx.de", "gmx.net", "gmx.at", "gmx.ch"}),
+     frozenset({"imap.gmx.net", "mail.gmx.net"})),
+    (frozenset({"web.de"}), frozenset({"imap.web.de", "smtp.web.de"})),
+)
+
+
+def _bare(name: str) -> str:
+    return name.strip().lower().rstrip(".")
+
+
+def server_known_for(address: str, host: str) -> bool:
+    """
+    Whether a password for `address` may go to `host` without asking.
+
+    Args:
+        address: A mail address, or a sign-in name of that shape
+        host: A server name
+
+    Returns:
+        True for the address's provider's own server, or a server that is
+        the address's domain or under it
+    """
+    domain = _bare(address.rpartition("@")[2]) if "@" in address else ""
+    host = _bare(host)
+    if "." not in domain or not host:
+        return False
+    if host == domain or host.endswith(f".{domain}"):
+        return True
+    return any(domain in domains and host in hosts for domains, hosts in _PROVIDER_SERVERS)

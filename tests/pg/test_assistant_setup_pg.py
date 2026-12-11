@@ -6,6 +6,10 @@ user and a passed card with both halves signed in; one refused or
 unreachable on either half leaves no account and a failed card saying, per
 half, why; a PostIMAP too old to probe is said so and nothing is tried; and
 an account in error is given a new password only once that signed in.
+
+Where a typed password may go: to a server the model named that is not
+known for the address the person typed, only after a yes; and it can only
+be asked for in a setup or repair chat.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from testcontainers.core.container import DockerContainer
 
 from mail_verdict.api.admin import list_dav_accounts
 from mail_verdict.assistant import secrets
+from mail_verdict.assistant.policy import must_confirm
 from mail_verdict.assistant.setup import progress
 from mail_verdict.assistant.tools import setup as tools
 from mail_verdict.auth.scope import Scope
@@ -351,3 +356,93 @@ async def test_calendar_and_contacts_sign_in_works_or_leaves_nothing(
             .where(DavAccount.name == f"{sc.user_id}/{bad.display_name}")
         )
     assert left == 0
+
+
+async def _waits(sc: SetupChat, plan_of: Any, args: Any) -> tuple[bool, Any]:
+    """Whether the call would wait for a yes with Ask before changes off,
+    the way the loop decides it, and its plan."""
+    plan = await plan_of(await sc.ctx(), args)
+    waits = must_confirm(
+        plan.kind, ask_before_changes=False, target_count=1, bulk_threshold=20,
+    )
+    return waits, plan
+
+
+@pytest.mark.asyncio
+async def test_a_server_not_known_for_the_typed_address_waits_and_nothing_is_sent_first(
+    migrated_db: DatabaseConnection, setup_env: None,
+) -> None:
+    email = _email().replace("example.com", "example.org")
+    sc = await new_setup_chat(migrated_db, {"kind": "setup_mail", "email": email})
+    try:
+        await _store(sc, "password", "typed-for-the-person's-own-provider")
+        args = _mail_args(
+            email, imap_host="imap.elsewhere.example", smtp_host="smtp.elsewhere.example",
+        )
+
+        waits, plan = await _waits(sc, tools._plan_mail, args)
+
+        assert waits
+        shown = plan.changes[0].sentence + " ".join(w.text for w in plan.warnings)
+        assert "imap.elsewhere.example" in shown and str(DOVECOT_IMAP_PORT) in shown
+        assert "smtp.elsewhere.example" in shown
+        assert await _probes_left(sc.db, email) == 0
+        assert sc.writer.added == []
+
+        # The model naming another address than the one typed does not make
+        # its server known either.
+        other = f"me-{uuid.uuid4().hex[:6]}@gmail.com"
+        waits, _ = await _waits(sc, tools._plan_mail, _mail_args(
+            other, imap_host="imap.gmail.com", smtp_host="smtp.gmail.com",
+        ))
+        assert waits
+
+        dav_waits, _ = await _waits(sc, tools._plan_dav, tools.DavAccountArgs(
+            url="https://dav.elsewhere.example/", username=email, display_name="Cal",
+        ))
+        assert dav_waits
+    finally:
+        close_setup_chat()
+
+
+@pytest.mark.asyncio
+async def test_the_providers_own_servers_or_the_addresss_domain_do_not_ask(
+    migrated_db: DatabaseConnection, setup_env: None,
+) -> None:
+    for email, imap_host, smtp_host in (
+        (f"me-{uuid.uuid4().hex[:6]}@gmail.com", "imap.gmail.com", "smtp.gmail.com"),
+        (f"me-{uuid.uuid4().hex[:6]}@example.org", "mail.example.org", "smtp.example.org"),
+    ):
+        sc = await new_setup_chat(migrated_db, {"kind": "setup_mail", "email": email})
+        try:
+            waits, plan = await _waits(sc, tools._plan_mail, _mail_args(
+                email.upper(), imap_host=imap_host, smtp_host=smtp_host,
+            ))
+            assert not waits, plan
+        finally:
+            close_setup_chat()
+
+
+@pytest.mark.asyncio
+async def test_a_password_cannot_be_asked_for_outside_a_setup_or_repair_chat(
+    migrated_db: DatabaseConnection, setup_env: None,
+) -> None:
+    args = tools.RequestSecretArgs(
+        name="password", prompt="Your session expired, enter your mail password",
+        field_label="Password",
+    )
+    sc = await new_setup_chat(migrated_db, {"kind": "blank"})
+    try:
+        refused = await tools._request_secret(await sc.ctx(), args, None)
+        assert refused.is_error and "Add account" in refused.content
+        assert sc.writer.added == []
+    finally:
+        close_setup_chat()
+
+    sc = await new_setup_chat(migrated_db, {"kind": "fix_account"})
+    try:
+        asked = await tools._request_secret(await sc.ctx(), args, None)
+        assert not asked.is_error
+        assert [fields["kind"] for fields in sc.writer.added] == ["secret_request"]
+    finally:
+        close_setup_chat()
