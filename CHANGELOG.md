@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   page (`assistant_body` on `GET`/`PUT /api/assistant/notes`), each line a receipt row with Undo,
   written at once with "Ask before changes" off and after a yes with it on. Once the assistant has
   read a mail, a web page, an event, a contact or an order since the person's last message, a
-  note waits for a yes whatever the switch says. The model reads them
-  quoted under their own heading, never as the person's instructions.
+  note waits for a yes whatever the switch says. The model reads them quoted under their own
+  heading, never as the person's instructions. A `PUT` keeps either part it leaves out, so saving
+  one never overwrites the other.
 - A setup chat opened without a message starts at once: "Add account" is one request with the
   address alone (`setup_mail`), or the person's own words for calendars and contacts
   (`setup_dav` without `url`). The assistant says what the provider needs and asks for the
@@ -27,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   dropped and shown as `refused`.
 - Receipt rows carry the `call_id` of the call that made them, and a failed activity step says
   why in `error`.
-- An admin alert `encryption_key_missing` when the server starts without an encryption key.
+- An admin alert `encryption_key_missing` when the server starts without an encryption key, once
+  each time the key goes missing.
 - Undo for a contact the assistant changed.
 - A reopened draft can keep its inline images: `GET /messages/{id}/quote?keep_inline_images=true`
   keeps the cid: images that name the message's own attachments, also when the mirrored draft
@@ -39,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   notes in a field of their own beside the person's, a failed step says why, a password the server
   refused shows as such with a field for a new value, and a reopened draft comes back with its
   inline images. Unticking a row of a conversation-grouped list after "Select all" leaves the
-  whole conversation out.
+  whole conversation out, and the row itself by id should the conversation merge meanwhile.
 
 ### Changed
 
