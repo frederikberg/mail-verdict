@@ -389,7 +389,7 @@ closed set. Every item carries `id`, `chat_id`, `seq` (its place in the transcri
 | `activity` | What it is looking at | `summary` as one line; `steps` unfold it, each a sentence with chips; `external` marks a step that sent something off the server (a web search, its query in the sentence) |
 | `receipt` | Changes that were made | One row per change: `icon`, `sentence`, `chips`, `status` (`ok`, `failed` with `error`, `undone`), and Undo where `can_undo` |
 | `confirmation` | Changes waiting for a yes | `title`, `rows` (imperative `sentence`, `chips` of `total_count` things, `changes` as field/before/after for an edit), tick boxes when `selectable`, `warnings`, the `actions` as buttons |
-| `send_preview` | A mail waiting to be sent | From (`from_identity`, changeable among `from_options`), `to`/`cc`/`bcc` with `known: false` marked, `subject`, `body_text`, `attachments`, `warnings`, the `actions` |
+| `send_preview` | A mail waiting to be sent | From (`from_identity`, changeable among `from_options`; `identity_id` null for the account's own address), `to`/`cc`/`bcc` with `known: false` marked, `subject`, `body_text`, `attachments`, `warnings`, the `actions`; after Send, `outbox_id` and `undo_send_until` for the ordinary undo-send (`POST /outbox/pending/{outbox_id}/cancel`), which turns the item `cancelled` |
 | `rule_proposal` | A change to the rules waiting for Accept | `title`, each of `rules` as `sentence_before`/`sentence_after` (JSON and `diff` for a details view), `accounts`, `test`, `warnings`, the `actions` |
 | `secret_request` | The assistant needs a value only the person has | `prompt`, a masked field labelled `field_label`, Save (`PUT .../secrets/{secret_name}`), `help_url` |
 | `connection_test` | A sign-in test of an account being set up | One row per half (`incoming`, `outgoing`, `server`, `folders`) with `status` and `text`; on `passed`, the `account` chip and the first sync's `folders_synced` of `folders_total` |
@@ -438,8 +438,10 @@ read-only sheet on a client that has no calendar or contacts screen.
   mail), `setup_mail`, `setup_dav` or `fix_account`. The server turns the starter into the
   assistant's instruction; a client sends none. With `text` the assistant starts at once, and
   `secrets` (`[{name, value}]`) are stored first -- which is the whole of "Add account": the
-  address in the starter, the password as the secret named `password`, the person's note as
-  `text`.
+  address in the starter, the password as the secret named `password`, and the visible first
+  message ("Set up anna@example.com" and the person's note) as `text`. The server adds the
+  starter's instruction for the model only; it never writes a message in the person's name.
+  `client_id` makes a repeat answer with the chat the first request made; it needs `text`.
 - `POST /assistant/chats/{chat_id}/messages` says something: `202` with the message as its item.
   `409 run_active` while the assistant is still working (stop it first), `429
   allowance_exhausted`, `503 assistant_unavailable`, `403 assistant_disabled`; a refused message
@@ -466,8 +468,9 @@ curl -X POST localhost:8080/api/assistant/chats/$CHAT/items/$ITEM/answer \
 ```
 
 with `decision` set to the action's `id`. `approve_selected` names the ticked rows in `row_ids`;
-`send` may pick the sender with `from_identity_id`. The first answer wins, from whichever device:
-a later one gets `409 already_answered` with the item as it now is, and every client sees the item
+`send` may pick the sender with `from_identity_id`; `decline` on a send preview removes its draft.
+The first answer wins, from whichever device: a later one gets `409` with
+`{"detail": "already_answered", "item": {...}}`, the item as it now is, and every client sees the item
 change through `assistant.item`, with `answer` saying which decision, when and from which
 sign-in. Each thing an approval covers is checked against how it is at that moment; one that
 changed meanwhile is left alone and its row says so (`outcome: skipped`). An item nobody answers
@@ -509,7 +512,8 @@ Every insert or change of an item raises the chat's `version` and stamps the ite
 each arrives whole as `assistant.item` on `/events`; a client replaces what it holds for that
 `id` unless it already holds a higher `version`. After a reconnect that could not replay, or a
 `resync`, `GET .../items?since_version=N` returns exactly what was added or changed since N.
-`before_seq` pages back through a long transcript. A growing `assistant_text` arrives as repeated
+`since_version` returns every change, however many; `before_seq` pages back through a long
+transcript. A growing `assistant_text` arrives as repeated
 `assistant.item` events, each with the whole text so far.
 
 | Event | `data` |
@@ -526,7 +530,8 @@ All five go to the chat's owner only. Their schemas are in
 ### Around the chats
 
 - `GET /assistant` says whether the assistant can answer the caller (`available`,
-  `unavailable_reason`), which `provider` their words and mail go to, whether web lookup is on,
+  `unavailable_reason`: `no_provider_key`, `provider_unsupported` -- the assistant speaks
+  Anthropic's API only -- or `disabled_for_user`), which `provider` their words and mail go to, whether web lookup is on,
   the caller's `allowance` (`used_fraction`, `exhausted`, `resets_at`) and how many chats wait.
 - `GET`/`PUT /assistant/notes` is what the assistant keeps in mind about the caller, as plain
   text they can edit.

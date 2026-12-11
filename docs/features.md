@@ -195,13 +195,43 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   delivery is queued, retried when the receiver is unavailable, never repeated once it succeeded,
   and raises an alert when it gives up. Mail that predates a rule can be sent once, oldest first,
   through the API. Only an administrator may write a webhook rule.
-- **Rule assistant:** from an open mail, the "Add rule" icon -- or "Describe a rule" on the Rules
-  page, which first asks for a recent mail the rule is about -- takes a sentence ("these should go to
-  Newsletter too", "split this rule by sender") and proposes one change to the rules, which may
-  add, change, reorder or remove several rules at once. It shows the explanation, each affected
-  rule as it is and as it would be, and what the touched rules would have caught among the last
-  100 mails, for Accept or Decline as a whole, with each rule also written as a sentence. Nothing
-  is kept, and it never proposes permanent deletion or a webhook.
+- **Rules from a sentence:** "Add rule" on an open mail and "Describe a rule" on the Rules page
+  open an assistant chat (below). The assistant looks at similar mail and proposes the change as a
+  card: each affected rule as a sentence before and after, what the touched rules would have
+  caught among the last 100 mails, and warnings for anything that must not be overlooked
+  (permanent deletion, a webhook, a notification, a rule that catches too much, an earlier rule
+  that stops the mail first). Nothing changes until Accept; a reply in the chat refines the
+  proposal instead.
+
+## The assistant
+
+- **One assistant, in chats kept on the server.** The Assistant page (`Ctrl+Alt+A`, `n` for a new
+  chat) lists chats beside Mail; the open chat sits in the middle and whatever it points at --
+  a mail, an event, a contact, a ticket -- opens beside it. A chat can also start from an open mail
+  ("Ask the assistant about this mail"), from Add rule, or from adding an account. The work runs
+  on the server, so a chat continues on any device, and an answer is there when the phone is
+  unlocked again.
+- **What it can do** is what the person can do with their own mail, calendar, contacts, orders and
+  rules: search and read, draft and send, file, flag and tag, add and change events and contacts,
+  answer invitations, read and change tickets, propose rules, and look something up on the web
+  where the administrator allows it. No admin work, no provider keys, no deleting a folder or an
+  account.
+- **What it did is written by the app.** What it looked at is one quiet line; each change is a
+  receipt row written from the call itself, with Undo for a move, a flag, a tag, something it
+  created and a rule change. "Show technical details" adds the calls, the model and the tokens.
+- **Ask before changes.** A switch at the top of every chat, one value per person, off by default.
+  Off, what can be taken back happens at once. Sending a mail, inviting guests or answering an
+  invitation, deleting an event, a contact or an order, and changing the rules always wait for a
+  yes, as does one step changing more than 20 things. A send is shown whole first, as the draft
+  it is. A waiting card can be answered on any device, the first answer wins, and it expires after
+  a day.
+- **Notes.** "Remember this" adds to the assistant's notes about the person, a plain page under
+  Settings → Assistant they can read and edit.
+- **Long chats** are summarised for the assistant past about 100,000 tokens, or on request; the
+  person's own transcript keeps everything, with a divider where the summary begins.
+- **Allowance.** Chats are paid by the instance's provider key; an administrator sets a monthly
+  allowance per person and sees each person's use (amounts, never content). Setting up an
+  account through the assistant does not count.
 
 ## Glacier storage
 
@@ -288,8 +318,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   provider twice: once for spam classification and once for the embedding behind semantic search.
   A third time for orders and tickets, on an account with that feature on and a mail that passes
   its first filter. This is a deliberate design choice, not something a setting turns off. The
-  rule assistant sends the open mail's excerpt, the rule set, and the sender and subject of a
-  handful of other mails to the model provider each time it is used, and only then. Which
+  assistant sends what the person writes, and everything it reads to answer -- mail text and
+  headers, events, contacts, order facts and codes, the rules -- to the model provider, on
+  request and only then; a web lookup sends its query out as well and is shown as such. The
+  first time someone opens the assistant they are told so. Which
   provider each task uses is a setting ([Configuration](../README.md#configuration)).
 
 ## MCP server
@@ -352,7 +384,7 @@ mail client: a `mailto:` link opens the composer filled in from the link.
 
 - From any page, `Ctrl+Alt+1` to `Ctrl+Alt+9` jump to mail, calendar, contacts, orders & tickets,
   spam review, the search page, accounts, admin processing (administrators only) and settings,
-  and `Ctrl+Alt+0` to the rules. `/`
+  and `Ctrl+Alt+0` to the rules; `Ctrl+Alt+A` opens the assistant. `/`
   focuses search, `Ctrl+B` shows or hides the sidebar, and `?` lists every shortcut.
 - The calendar has its own (`t` today, `d`/`w`/`m`/`a` views, `n` new event, `j`/`k` and the
   arrows for the next and previous period), and orders & tickets step through the list with
