@@ -110,6 +110,7 @@ from mail_verdict.database.models import (
     AssistantItem,
     AssistantRun,
     AssistantSecret,
+    GlacierMessage,
     Message,
     SignIn,
     User,
@@ -261,13 +262,20 @@ async def _detail(chat_id: uuid.UUID, scope: Scope) -> ChatDetail:
 
 
 async def _check_starter(scope: Scope, starter: ChatStarter) -> None:
-    """403 for a starter naming a mail or an account that is not the
-    caller's."""
+    """403 for a starter naming a mail (live or in the glacier) or an
+    account that is not the caller's."""
     if starter.message_id is not None:
         async with get_db_connection().session() as session:
             account_id = await session.scalar(
                 select(Message.account_id).where(Message.id == starter.message_id)
             )
+            if account_id is None:
+                account_id = await session.scalar(
+                    select(GlacierMessage.account_id).where(
+                        GlacierMessage.id == starter.message_id,
+                        GlacierMessage.visible_at.is_not(None),
+                    )
+                )
         scope.require_account(account_id)
     if starter.account_id is not None:
         scope.require_account(starter.account_id)

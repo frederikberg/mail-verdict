@@ -11,8 +11,13 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from sqlalchemy import select, text
 
 from mail_verdict.assistant.model import fake_text, fake_tool_calls
+from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage
+from tests.helpers.auth import act_as, user_scope
+from tests.helpers.pipeline_pg import own_account
 from tests.pg.test_assistant_loop_pg import Harness, _call, harness  # noqa: F401
 
 
@@ -64,3 +69,54 @@ async def test_the_details_of_an_activity_line_list_its_calls(
 
     calls = details["calls"]
     assert isinstance(calls, list) and [c["tool"] for c in calls] == ["look"]
+
+
+async def _glaciered_mail(db: DatabaseConnection, user_id: uuid.UUID) -> uuid.UUID:
+    """A mail that lives only in the glacier, on an account `user_id` owns.
+    Returns its id."""
+    account_id, glacier_folder_id, mail_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, "
+                "imap_password, is_active) VALUES (:id, :name, 'imap.example.com', 993, "
+                "'user@example.com', '\\x00' || convert_to('pw', 'UTF8'), false)"
+            ),
+            {"id": account_id, "name": f"acct-{account_id}"},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO glacier_messages (id, account_id, folder_id, thread_id, "
+                "message_id, subject, from_addr, raw_source, size_bytes, received_at, "
+                "msg_key, state, visible_at, glaciered_at) VALUES (:id, :account_id, "
+                ":folder_id, :id, :header, 'Old invoice', 'sender@example.com', :raw, 1, "
+                "now(), :key, 'glaciered', now(), now())"
+            ),
+            {
+                "id": mail_id, "account_id": account_id, "folder_id": glacier_folder_id,
+                "header": f"<{mail_id}@example.com>", "raw": b"x", "key": f"msg-{mail_id}",
+            },
+        )
+    await own_account(db, account_id, user_id)
+    return mail_id
+
+
+@pytest.mark.asyncio
+async def test_a_chat_opens_from_a_glaciered_mail_of_the_callers_own_account(
+    harness: Harness,  # noqa: F811
+) -> None:
+    mail_id = await _glaciered_mail(harness.db, harness.user_id)
+    async with harness.db.session() as session:
+        account_id = await session.scalar(
+            select(GlacierMessage.account_id).where(GlacierMessage.id == mail_id)
+        )
+    body = {"starter": {"kind": "mail", "message_id": str(mail_id)}}
+
+    async with harness.client() as client:
+        act_as(harness.app, user_scope(harness.user_id, [account_id]))
+        opened = await client.post("/assistant/chats", json=body)
+        act_as(harness.app, user_scope(harness.user_id))
+        refused = await client.post("/assistant/chats", json=body)
+
+    assert opened.status_code == 201, opened.text
+    assert refused.status_code == 403
