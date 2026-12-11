@@ -403,10 +403,15 @@ read-only sheet on a client that has no calendar or contacts screen.
   `intent` of `ask`, `summarise`, `draft_reply` or `add_to_calendar`), `rule` (with or without a
   mail), `setup_mail`, `setup_dav` or `fix_account`. The server turns the starter into the
   assistant's instruction; a client sends none. With `text` the assistant starts at once, and
-  `secrets` (`[{name, value}]`) are stored first -- which is the whole of "Add account": the
-  address in the starter, the password as the secret named `password`, and the visible first
-  message ("Set up anna@example.com" and the person's note) as `text`. The server adds the
-  starter's instruction for the model only; it never writes a message in the person's name.
+  `secrets` (`[{name, value}]`) are stored first. A setup chat starts at once without `text`
+  too, the assistant speaking first, so "Add account" is one request: `setup_mail` with the
+  address alone, after which the assistant says what the provider needs (an app password for
+  Gmail, say) and asks for the password through a `secret_request`; or `setup_dav` with the
+  person's own words as `text` ("add my Nextcloud calendar"), after which the server's address
+  and the sign-in name are settled in the chat and only the password goes through a key field.
+  `url` and `username` on a `setup_dav` starter, and `secrets` on any, are still taken. The
+  server adds the starter's instruction for the model only; it never writes a message in the
+  person's name.
   A `mail` starter with the intent `ask` waits for the person's own words. For `summarise`,
   `draft_reply` and `add_to_calendar` the server's instruction already names the wish, and a
   client that wants the assistant to start at once opens the chat with a visible first message
@@ -467,8 +472,11 @@ share of the newest mails it would have caught), `shadowed` (an earlier rule sto
 first), `misses_origin`. Only what a hand-written rule would also fail is refused outright.
 
 `POST .../items/{item_id}/undo` takes back rows of a receipt where `can_undo`: a move, a flag, a
-tag, something the assistant created, a change to the rules, a send inside its undo window (`undo_until` on
-the row). An edit is not undoable, and a draft's row stops being undoable once the draft is sent.
+tag, something the assistant created, a change to a contact, a change to the rules, a line it
+added to its notes, a send inside its undo window (`undo_until` on the row). Other edits are not
+undoable, and a draft's row stops being undoable once the draft is sent. Rows of one receipt that
+share a `call_id` were made by one call of the assistant's. A failed activity step says why in
+`error`.
 `GET .../items/{item_id}/details` returns the calls, model and token counts behind an item.
 
 ### Secrets
@@ -477,9 +485,14 @@ A value typed into a key field travels in exactly two requests: `secrets` of `PO
 /assistant/chats`, and `PUT /assistant/chats/{chat_id}/secrets/{name}` with `{"value": ...}`. It
 is stored encrypted and used by the server to create or test an account. No response, item, event
 or model input carries it: `GET .../secrets` and the `assistant.secrets` event list `name`,
-`state` (`set`, `used`, `expired`, `removed`), `used_for` and timestamps. The first secret of a
-setup is named `password`; further ones are named by the person. A secret not used by an account
-within `assistant.secret_lifetime_hours` is forgotten.
+`state` (`set`, `used`, `expired`, `removed`, or `refused` for a value a server turned down at
+sign-in), `used_for` and timestamps. The first secret of a setup is named `password`; further
+ones are named by the person, and a new value saved under a refused name replaces it. A secret
+not used by an account within `assistant.secret_lifetime_hours` is forgotten. A chat message sent
+while a `secret_request` is open and that looks like the value asked for (one word mixing letters
+with digits or symbols, or a Google app password) is kept as that secret instead, never reaches
+the model, and a `secret_in_message` notice says so; the message's item reads as a password kept
+in the key field.
 
 ### Keeping a chat current
 
@@ -511,7 +524,11 @@ All five go to the chat's owner only. Their schemas are in
   server has no `ENCRYPTION_KEY` to keep the passwords with, and a setup chat is refused `503`), whether web lookup is on,
   the caller's `allowance` (`used_fraction`, `exhausted`, `resets_at`) and how many chats wait.
 - `GET`/`PUT /assistant/notes` is what the assistant keeps in mind about the caller, as plain
-  text they can edit.
+  text they can edit, in two parts: `body`, written by the person, and `assistant_body`, the lines
+  the assistant added itself (each one a receipt row with Undo; it asks first only while
+  `ask_before_changes` is on). A `PUT` without `assistant_body` leaves that part as it is. The
+  model reads the two apart, the assistant's own lines as its notes and never as the person's
+  instructions.
 - `POST .../attachments` uploads an image or PDF for a later message's `attachment_ids`. `403
   assistant_disabled` when the assistant is off for the caller; `413` past `max_attachment_bytes` or
   once the chat holds `assistant.max_attachments_per_chat` files.
@@ -548,7 +565,7 @@ code. Everything is under `/api` and every id is a UUID unless noted.
 | Embeddings | `/embeddings` | Coverage status and on-demand backfill (admin only), semantic search (see above) |
 | Settings | `/settings` | Every runtime-configurable behaviour by category (each AI task — `ai`, `semantic`, `assistant`, and `orders`' `decide_*`/`write_*`/`read_*` keys — names its own provider and model), the write-only provider-key extension (accepted on any category), and `GET /settings/providers` for key presence and the task breakers — see [Config and settings never overlap](../README.md#configuration). `PUT /settings/{category}` takes the fields to change wrapped as `{"data": {...}}`, not the bare object — the "Set a provider key" example above shows the shape; a bare dict is a `422`. Each key is either the instance's (admin) or the caller's own (user): an admin reads and writes every key, anyone else only the user keys (mail, calendar, `outbox.undo_send_seconds`, `orders.language`/`filter`/`auto_close_*`), and a write naming an admin key is a `403`. `GET /settings/schema` answers `{category: {key: {scope, type}}}` for everyone; `GET /settings/providers` and `POST /settings/import` are admin-only |
 | Image exceptions | `/accounts/{id}/image-exceptions` | Per-sender/per-domain allowlist for remote image loading |
-| Alerts | `/alerts` | The caller's durable, in-app alert list (`kind` is `mail` for new mail, `outbox_stalled` for a message stuck on its way out, `webhook_failed` for a webhook delivery that gave up, `provider_unavailable` for an AI provider that stayed suspended and `account_unowned` for a mail or DAV account nobody owns — both admins only — and `access_key_refused` when one of the caller's scoped access keys asked for something its scopes do not allow, at most once per key and day) and its dismiss surface; every alert and every registered device is one user's, so a device id of someone else's is `403` and dismissing someone else's alert changes nothing, scoped to the caller's own folder preference the same way the SSE and push paths already are: `folder_ids` plus `folder_scoped=true` restricts it, omitted or `folder_scoped=false` leaves it unrestricted; `GET /alerts/unseen-count` reports the unseen total and `by_kind`, and `POST /alerts/dismiss-all` takes repeatable `kind` parameters to dismiss only those kinds; `GET /alerts/vapid-public-key` and `/alerts/subscriptions` are the Web Push half — the applicationServerKey a browser passes to `PushManager.subscribe()`, and registering (`read_sync: true` from an Android helper-app registration: the only Web Push device sent the silent `read-sync` message), updating (`alert_folder_ids`, `muted_channels`) or removing that browser's own subscription (`400` for an endpoint that is, or resolves to, a loopback, private, link-local or other non-public address). `available: false` on the VAPID endpoint means no `ENCRYPTION_KEY` is configured server-side, the same condition that keeps a provider API key from being stored. The native half: `GET /alerts/native-push` says whether a native app can register here and through which relays (`reason` when not), `POST /alerts/subscriptions/native` registers or refreshes a device under its `installation_id` (the relay ticket and a base64 32-byte content key, both write-only; `400` for a relay not in `push.relay_urls`, `503` when native push is unavailable), and `POST /alerts/subscriptions/{id}/test` sends one device a test push (`410` if it turned out to be gone, `502` if refused). A subscription's `transport` is `webpush` (a browser) or `native` (a phone app, iPhone or Android). `GET /alerts/badge` is the notification badge — `?subscription_id=` for a registered device's own scope, or `folder_ids`/`folder_scoped` as on the list — and `POST /alerts/lookup` returns which of up to 200 alert ids still exist, dismissed or not. See [architecture.md](architecture.md#alerts-and-push-notifications) |
+| Alerts | `/alerts` | The caller's durable, in-app alert list (`kind` is `mail` for new mail, `outbox_stalled` for a message stuck on its way out, `webhook_failed` for a webhook delivery that gave up, `provider_unavailable` for an AI provider that stayed suspended, `account_unowned` for a mail or DAV account nobody owns and `encryption_key_missing` for a server started without `ENCRYPTION_KEY`, which the assistant needs to add accounts — all three admins only — and `access_key_refused` when one of the caller's scoped access keys asked for something its scopes do not allow, at most once per key and day) and its dismiss surface; every alert and every registered device is one user's, so a device id of someone else's is `403` and dismissing someone else's alert changes nothing, scoped to the caller's own folder preference the same way the SSE and push paths already are: `folder_ids` plus `folder_scoped=true` restricts it, omitted or `folder_scoped=false` leaves it unrestricted; `GET /alerts/unseen-count` reports the unseen total and `by_kind`, and `POST /alerts/dismiss-all` takes repeatable `kind` parameters to dismiss only those kinds; `GET /alerts/vapid-public-key` and `/alerts/subscriptions` are the Web Push half — the applicationServerKey a browser passes to `PushManager.subscribe()`, and registering (`read_sync: true` from an Android helper-app registration: the only Web Push device sent the silent `read-sync` message), updating (`alert_folder_ids`, `muted_channels`) or removing that browser's own subscription (`400` for an endpoint that is, or resolves to, a loopback, private, link-local or other non-public address). `available: false` on the VAPID endpoint means no `ENCRYPTION_KEY` is configured server-side, the same condition that keeps a provider API key from being stored. The native half: `GET /alerts/native-push` says whether a native app can register here and through which relays (`reason` when not), `POST /alerts/subscriptions/native` registers or refreshes a device under its `installation_id` (the relay ticket and a base64 32-byte content key, both write-only; `400` for a relay not in `push.relay_urls`, `503` when native push is unavailable), and `POST /alerts/subscriptions/{id}/test` sends one device a test push (`410` if it turned out to be gone, `502` if refused). A subscription's `transport` is `webpush` (a browser) or `native` (a phone app, iPhone or Android). `GET /alerts/badge` is the notification badge — `?subscription_id=` for a registered device's own scope, or `folder_ids`/`folder_scoped` as on the list — and `POST /alerts/lookup` returns which of up to 200 alert ids still exist, dismissed or not. See [architecture.md](architecture.md#alerts-and-push-notifications) |
 | Notifications | `/accounts/{id}/notifications`, `/notifications` | The durable, acknowledgeable record of a write that never reached the server — see [architecture.md](architecture.md#notifications). `GET /notifications` lists every account's at once, inactive accounts included, newest first |
 | Unified view | `/unified`, `/accounts/{id}/emoji` | Views merging any set of folders across accounts. `/unified/views` creates, renames (the name is how the mail URL and `GET /unified/mails?folder_name=` address a view, so it is unique -- 409 otherwise), sets or clears an emoji on, and deletes a view; deleting one touches no folder or message. `/unified/folders` lists every view in sidebar order with its member folders and counts (an active account's undeleted folders only), and `/unified/folder-order` reads and writes that order by name. Which views a folder belongs to is `unified_view_ids` on the folder itself, set as a complete list through `PATCH /folders/{id}/prefs` -- one folder may sit in several views. `/unified/mails` lists one view's messages and pages, threads and filters (`threaded`, `is_seen`, `before`/`after`/`around`) exactly as `/accounts/{id}/messages` does, a conversation spanning two member folders being one row |
 | Assistant | `/assistant`, `/admin/assistant` | Chats with the assistant, their items, secrets and attachments, the caller's notes, and for admins each user's allowance -- see [The assistant](#the-assistant). A chat of another user is a `404` |

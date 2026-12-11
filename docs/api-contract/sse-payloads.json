@@ -92,7 +92,7 @@
       "type": "object"
     },
     "ActivityStep": {
-      "description": "One thing the assistant looked at, in plain words. `external` marks\na step that sent something outside this server (a web search, whose\nquery is in the sentence).",
+      "description": "One thing the assistant looked at, in plain words. `external` marks\na step that sent something outside this server (a web search, whose\nquery is in the sentence). `error` says, for a `failed` step, why it\nfailed (\"Searching by meaning isn't set up on this server\").",
       "properties": {
         "chips": {
           "default": [],
@@ -101,6 +101,18 @@
           },
           "title": "Chips",
           "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
         },
         "external": {
           "default": false,
@@ -401,7 +413,7 @@
       "type": "object"
     },
     "ChatSecret": {
-      "description": "A secret of a chat: its name and what became of it, never its\nvalue. `used_for` is the account it went into once that worked.",
+      "description": "A secret of a chat: its name and what became of it, never its\nvalue. `used_for` is the account it went into once that worked.\n`refused` is a value a server turned down at sign-in; it is gone, and\nsaving a new value under the same name replaces it.",
       "properties": {
         "created_at": {
           "format": "date-time",
@@ -422,7 +434,8 @@
             "set",
             "used",
             "expired",
-            "removed"
+            "removed",
+            "refused"
           ],
           "title": "State",
           "type": "string"
@@ -1344,7 +1357,7 @@
       "type": "object"
     },
     "NoticeItem": {
-      "description": "A line from the app itself: the run was stopped, the month's\nallowance is used up, the assistant cannot answer right now. `actions`\nis set where the notice asks something (`step_limit`: `continue`,\n`stop`) and emptied once answered.",
+      "description": "A line from the app itself: the run was stopped, the month's\nallowance is used up, the assistant cannot answer right now. `actions`\nis set where the notice asks something (`step_limit`: `continue`,\n`stop`) and emptied once answered. `secret_in_message`: a message sent\nwhile a key field was open looked like the value asked for, so it was\nkept as that secret and never reached the assistant.",
       "properties": {
         "actions": {
           "default": [],
@@ -1537,12 +1550,24 @@
       "type": "object"
     },
     "ReceiptRow": {
-      "description": "One change that was made, or could not be. `sentence` says what\nhappened (\"Moved Invoice 4411 to Receipts\"); for `failed` it says what\ndid not, and `error` why. `can_undo` is whether `POST\n.../items/{item_id}/undo` would take this row back right now; where\nthat ends at a known time (a send's undo window), `undo_until` is when,\nand Undo is no longer offered past it.",
+      "description": "One change that was made, or could not be. `sentence` says what\nhappened (\"Moved Invoice 4411 to Receipts\"); for `failed` it says what\ndid not, and `error` why. `can_undo` is whether `POST\n.../items/{item_id}/undo` would take this row back right now; where\nthat ends at a known time (a send's undo window), `undo_until` is when,\nand Undo is no longer offered past it. `call_id` names the one call of\nthe assistant's that made the change: rows sharing it came from the\nsame call (\"move these 25 mails\") and may be shown as one line.",
       "properties": {
         "at": {
           "format": "date-time",
           "title": "At",
           "type": "string"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
         },
         "can_undo": {
           "default": false,

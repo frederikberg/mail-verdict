@@ -206,13 +206,15 @@ ActivityState = Literal["running", "done", "stopped", "failed"]
 class ActivityStep(BaseModel):
     """One thing the assistant looked at, in plain words. `external` marks
     a step that sent something outside this server (a web search, whose
-    query is in the sentence)."""
+    query is in the sentence). `error` says, for a `failed` step, why it
+    failed ("Searching by meaning isn't set up on this server")."""
 
     id: str
     sentence: str
     state: ActivityState
     chips: list[Chip] = []
     external: bool = False
+    error: str | None = None
 
 
 class ActivityItem(_ItemBase):
@@ -241,7 +243,9 @@ class ReceiptRow(BaseModel):
     did not, and `error` why. `can_undo` is whether `POST
     .../items/{item_id}/undo` would take this row back right now; where
     that ends at a known time (a send's undo window), `undo_until` is when,
-    and Undo is no longer offered past it."""
+    and Undo is no longer offered past it. `call_id` names the one call of
+    the assistant's that made the change: rows sharing it came from the
+    same call ("move these 25 mails") and may be shown as one line."""
 
     id: uuid.UUID
     icon: ReceiptIcon = "other"
@@ -252,6 +256,7 @@ class ReceiptRow(BaseModel):
     error: str | None = None
     can_undo: bool = False
     undo_until: datetime | None = None
+    call_id: str | None = None
 
 
 class ReceiptItem(_ItemBase):
@@ -518,7 +523,9 @@ class NoticeItem(_ItemBase):
     """A line from the app itself: the run was stopped, the month's
     allowance is used up, the assistant cannot answer right now. `actions`
     is set where the notice asks something (`step_limit`: `continue`,
-    `stop`) and emptied once answered."""
+    `stop`) and emptied once answered. `secret_in_message`: a message sent
+    while a key field was open looked like the value asked for, so it was
+    kept as that secret and never reached the assistant."""
 
     kind: Literal["notice"] = "notice"
     level: NoticeLevel = "info"
@@ -561,9 +568,11 @@ class ChatStarter(BaseModel):
       do about it in `intent`.
     - `rule`: "Add rule" on a mail (`message_id`), or "Describe a rule"
       with none.
-    - `setup_mail`: adding a mail account for `email`.
-    - `setup_dav`: adding a calendar and contacts server at `url`, signing
-      in as `username`.
+    - `setup_mail`: adding a mail account for `email`, the address alone;
+      the assistant asks for the password through a secret request.
+    - `setup_dav`: adding calendars and contacts. `url` and `username` are
+      optional: without them the person says in `text` what they want to
+      add ("my Nextcloud calendar") and the assistant asks for the rest.
     - `fix_account`: an account in error, as `account_id` or
       `dav_account_id`.
 
@@ -603,12 +612,14 @@ class ChatSummary(BaseModel):
     updated_at: datetime
 
 
-SecretState = Literal["set", "used", "expired", "removed"]
+SecretState = Literal["set", "used", "expired", "removed", "refused"]
 
 
 class ChatSecret(BaseModel):
     """A secret of a chat: its name and what became of it, never its
-    value. `used_for` is the account it went into once that worked."""
+    value. `used_for` is the account it went into once that worked.
+    `refused` is a value a server turned down at sign-in; it is gone, and
+    saving a new value under the same name replaces it."""
 
     name: str
     state: SecretState
@@ -647,10 +658,12 @@ class SecretInput(BaseModel):
 
 class ChatCreateRequest(BaseModel):
     """Open a chat. With `text` the assistant starts answering at once;
-    `secrets` are stored before it does. `timezone` is the device's IANA
-    zone, which the assistant reads dates in. `client_id` is any string
-    unique to this attempt: repeating the request with it answers with the
-    chat the first one made."""
+    `secrets` are stored before it does. A setup chat (`setup_mail`,
+    `setup_dav`, `fix_account`) starts at once without `text` too: the
+    assistant speaks first, so one request is the whole of "Add account".
+    `timezone` is the device's IANA zone, which the assistant reads dates
+    in. `client_id` is any string unique to this attempt: repeating the
+    request with it answers with the chat the first one made."""
 
     starter: ChatStarter = ChatStarter()
     text: str | None = Field(default=None, max_length=20000)
@@ -788,16 +801,22 @@ class AssistantState(BaseModel):
 
 
 class AssistantNotes(BaseModel):
-    """What the assistant keeps in mind about the person, as plain text."""
+    """What the assistant keeps in mind about the person, as plain text, in
+    two parts: `body` is what the person wrote themselves, `assistant_body`
+    what the assistant wrote down on its own (one line each, every one
+    with a receipt). The person may edit or clear both."""
 
     body: str = Field(max_length=20000)
+    assistant_body: str = Field(default="", max_length=20000)
     updated_at: datetime | None = None
 
 
 class AssistantNotesUpdate(BaseModel):
-    """Replace the notes."""
+    """Replace the notes. `assistant_body` left out (null) keeps what the
+    assistant wrote."""
 
     body: str = Field(max_length=20000)
+    assistant_body: str | None = Field(default=None, max_length=20000)
 
 
 class AdminAssistantUser(BaseModel):
