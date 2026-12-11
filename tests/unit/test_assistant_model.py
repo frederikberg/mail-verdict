@@ -21,7 +21,12 @@ import pytest
 from anthropic.types.beta import BetaMessage
 
 from mail_verdict.assistant.chips import hide_markers
-from mail_verdict.assistant.model import AnthropicChatModel, ModelUnavailable, replayable
+from mail_verdict.assistant.model import (
+    AnthropicChatModel,
+    ModelUnavailable,
+    placed,
+    replayable,
+)
 from mail_verdict.usage.allowance import month_bounds
 
 _MESSAGE = {
@@ -121,6 +126,7 @@ async def test_the_request_keeps_old_thinking_usable_and_caches_the_prefix() -> 
     assert request["output_config"] == {"effort": "medium"}
     assert request["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert request["tools"][-1]["type"].startswith("web_search")
+    assert request["tools"][-1]["max_uses"] > 0
     assert request["tool_choice"] == {"type": "none"}
 
 
@@ -173,3 +179,18 @@ def test_the_month_turns_over_at_new_year() -> None:
     start, end = month_bounds(datetime(2026, 12, 31, 23, 0, tzinfo=UTC))
 
     assert (start, end) == (datetime(2026, 12, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
+
+
+def test_a_system_message_never_stands_before_a_user_message() -> None:
+    note = {"role": "system", "content": "Notes changed."}
+    answered = [{"role": "user", "content": "a"}, note, {"role": "assistant", "content": "b"}]
+    unanswered = [
+        {"role": "user", "content": [{"type": "text", "text": "a"}]}, note,
+        {"role": "user", "content": "c"},
+    ]
+
+    assert placed(answered) == answered
+    assert placed([*answered[:2]]) == answered[:2]
+    folded = placed(unanswered)
+    assert [m["role"] for m in folded] == ["user", "user"]
+    assert "Notes changed." in folded[0]["content"][-1]["text"]
