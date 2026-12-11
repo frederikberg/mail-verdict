@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -16,14 +17,17 @@ import pytest_asyncio
 from sqlalchemy import text
 
 import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
+from mail_verdict.api.assistant_schemas import Chip, ReceiptRow
 from mail_verdict.assistant.tools import mail, notes
 from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal
-from mail_verdict.assistant.tools.mail_store import load_mails
+from mail_verdict.assistant.tools.mail_store import known_recipients, load_mails
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import AssistantChat, AssistantItem
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
+from tests.helpers.pipeline_pg import insert_user
 
 
 class World:
@@ -283,6 +287,70 @@ async def test_a_send_shows_the_stored_draft_flags_strangers_and_goes_out_once(
     assert undo is not None
     assert await mail._undo_send(ctx, undo) is True
     assert await mail._undo_send(ctx, undo) is False
+
+
+@pytest.mark.asyncio
+async def test_a_contact_the_assistant_wrote_lately_does_not_make_its_address_known(
+    migrated_db: DatabaseConnection,
+) -> None:
+    user = await insert_user(migrated_db)
+    dav_account, book = uuid.uuid4(), uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    async with migrated_db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO dav_accounts (id, name, url, username, password) VALUES (:id, :name, "
+                "'https://dav.example.com/', 'me@example.org', '\\x00' || convert_to('pw', 'UTF8'))"
+            ),
+            {"id": dav_account, "name": f"dav-{dav_account}"},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
+                "VALUES (:id, :account, 'addressbook', :slug, 'Contacts')"
+            ),
+            {"id": book, "account": dav_account, "slug": f"c-{book}"},
+        )
+        contact_ids = {}
+        for address in ("anna@example.org", "planted@example.net", "lena@example.org"):
+            contact_ids[address] = uuid.uuid4()
+            await session.execute(
+                text(
+                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, summary, "
+                    "emails) VALUES (:id, :account, :book, 'addressbook', 'BEGIN:VCARD\r\n"
+                    "END:VCARD\r\n', :address, ARRAY[:address])"
+                ),
+                {"id": contact_ids[address], "account": dav_account, "book": book,
+                 "address": address},
+            )
+        chat = AssistantChat(user_id=user, starter_kind="blank")
+        session.add(chat)
+        await session.flush()
+        for seq, (address, at) in enumerate(
+            (("planted@example.net", now), ("lena@example.org", now - timedelta(days=2))), start=1,
+        ):
+            row = ReceiptRow(
+                id=uuid.uuid4(), icon="contact", sentence=f"Added the contact {address}",
+                status="ok", at=at,
+                chips=[Chip(kind="contact", id=str(contact_ids[address]), label=address)],
+            )
+            session.add(AssistantItem(
+                chat_id=chat.id, seq=seq, version=seq, kind="receipt",
+                payload={"rows": [row.model_dump(mode="json")]}, created_at=at, updated_at=at,
+            ))
+    ctx = ToolContext(
+        db=migrated_db,
+        scope=Scope(user_id=user, is_admin=False, dav_account_ids=frozenset({dav_account})),
+        owner_is_admin=False, chat_id=chat.id, run_id=uuid.uuid4(),
+    )
+
+    known = await known_recipients(
+        ctx, ["Anna@example.org", "planted@example.net", "lena@example.org"],
+    )
+
+    assert known == {
+        "Anna@example.org": True, "planted@example.net": False, "lena@example.org": True,
+    }
 
 
 @pytest.mark.asyncio

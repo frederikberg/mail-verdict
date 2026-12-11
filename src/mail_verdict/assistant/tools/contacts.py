@@ -5,8 +5,8 @@ a group is a change of their categories.
 
 Every list a change gives (emails, phones, addresses, urls, categories)
 replaces the whole list, so the confirmation shows old and new side by side.
-A created contact can be taken back while it is unchanged; a deletion always
-asks.
+A created contact can be taken back while it is unchanged; a change that
+adds, removes or replaces an email address and a deletion always ask.
 """
 
 from __future__ import annotations
@@ -352,6 +352,11 @@ def _changes(contact: ContactResponse, request: ContactUpdateRequest) -> list[Fi
     return out
 
 
+def _addresses(emails: list[ContactEmailIO]) -> set[str]:
+    """A contact's email addresses, compared case-insensitively."""
+    return {e.email.strip().lower() for e in emails}
+
+
 def _update_request(args: UpdateContactArgs) -> ContactUpdateRequest:
     fields = _io(args)
     if args.name is not None:
@@ -363,11 +368,15 @@ async def _plan_update(ctx: ToolContext, args: UpdateContactArgs) -> Plan:
     contact = await _contact(ctx, args.contact_id)
     if contact.read_only:
         raise ToolRefusal(f"The address book {contact.addressbook_name} is read-only.")
-    changes = _changes(contact, _update_request(args))
+    request = _update_request(args)
+    changes = _changes(contact, request)
     if not changes:
         raise ToolRefusal("Nothing would change.")
+    readdressed = args.emails is not None and _addresses(contact.emails) != _addresses(
+        request.emails or [],
+    )
     return Plan(
-        kind="contact.update",
+        kind="contact.emails" if readdressed else "contact.update",
         changes=[PlannedChange(
             sentence=f"Change the contact {contact.summary}", chips=[contact_chip(contact)],
             changes=changes,

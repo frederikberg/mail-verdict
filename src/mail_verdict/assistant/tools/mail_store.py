@@ -8,19 +8,21 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing
 from mail_verdict.auth.ownership import account_display_name
-from mail_verdict.calendar.repository import DavObjectRepository
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
+    AssistantChat,
+    AssistantItem,
     Correspondent,
+    DavObject,
     Folder,
     GlacierMessage,
     Identity,
@@ -178,10 +180,41 @@ async def own_identities(ctx: ToolContext, account_id: uuid.UUID) -> list[Identi
         return list(rows.scalars().all())
 
 
+# How long a contact the assistant added or changed does not make its
+# addresses known: long enough that an address planted by a mail the
+# assistant read cannot vouch for itself in the same conversation.
+ASSISTANT_CONTACT_DISTRUST = timedelta(days=1)
+
+
+async def _contacts_the_assistant_wrote(session: Any, user_id: uuid.UUID) -> set[uuid.UUID]:
+    """The contacts named in the user's own receipts of a change made within
+    ASSISTANT_CONTACT_DISTRUST: what the assistant added or changed. The
+    address books record no author, the receipts do."""
+    since = datetime.now(timezone.utc) - ASSISTANT_CONTACT_DISTRUST
+    payloads = await session.scalars(
+        select(AssistantItem.payload).join(
+            AssistantChat, AssistantChat.id == AssistantItem.chat_id,
+        ).where(
+            AssistantChat.user_id == user_id, AssistantItem.kind == "receipt",
+            AssistantItem.updated_at >= since,
+        )
+    )
+    return {
+        uuid.UUID(chip["id"])
+        for payload in payloads
+        for row in payload.get("rows", [])
+        if row.get("status") == "ok" and datetime.fromisoformat(row["at"]) >= since
+        for chip in row.get("chips", [])
+        if chip.get("kind") == "contact"
+    }
+
+
 async def known_recipients(ctx: ToolContext, addresses: list[str]) -> dict[str, bool]:
-    """Whether each address is one the person knows: in one of their address
-    books, or someone they have written to from one of their accounts.
-    Mail only received from an address does not make it known."""
+    """Whether each address is one the person knows: someone they have
+    written to from one of their accounts, or in a contact of theirs that the
+    assistant has not added or changed within ASSISTANT_CONTACT_DISTRUST.
+    Mail only received from an address does not make it known, and neither
+    does a contact the assistant itself just wrote."""
     wanted = {a.strip().lower() for a in addresses if a.strip()}
     if not wanted:
         return {}
@@ -193,10 +226,23 @@ async def known_recipients(ctx: ToolContext, addresses: list[str]) -> dict[str, 
             )
         )
         known = {row[0] for row in rows}
-    contacts = DavObjectRepository(ctx.db)
-    for address in wanted - known:
-        if await contacts.find_by_email(address, ctx.scope) is not None:
-            known.add(address)
+        unsure = wanted - known
+        if unsure:
+            distrusted = await _contacts_the_assistant_wrote(session, ctx.scope.require_user())
+            contacts = await session.execute(
+                select(DavObject.emails).where(
+                    DavObject.kind == "addressbook", DavObject.deleted_at.is_(None),
+                    ctx.scope.dav_account_filter(DavObject.account_id),
+                    DavObject.id.not_in(distrusted),
+                    or_(*(
+                        func.strpos(func.lower(func.array_to_string(DavObject.emails, ",")),
+                                    address) > 0
+                        for address in unsure
+                    )),
+                )
+            )
+            for (emails,) in contacts:
+                known |= {(e or "").strip().lower() for e in emails or []} & unsure
     return {a: a.strip().lower() in known for a in addresses}
 
 
