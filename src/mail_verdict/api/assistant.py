@@ -84,6 +84,7 @@ from mail_verdict.api.assistant_schemas import (
     ChatSummary,
     ChatUpdateRequest,
     Chip,
+    ItemAction,
     ItemAnswerRequest,
     ItemDetails,
     ItemsPage,
@@ -602,8 +603,9 @@ async def _keep_typed_secret(
     """
     A message that is the value an open key field asks for, typed into the
     message field instead: kept as that secret, never stored as words or
-    sent to the model, and said so in a `secret_in_message` notice. The
-    request then turns `filled` and the assistant carries on, as after Save.
+    sent to the model, and said so in a `secret_in_message` notice that
+    offers to take it back. The request then turns `filled` and the
+    assistant carries on, as after Save.
 
     Returns:
         What the message route answers, or None for an ordinary message
@@ -612,16 +614,29 @@ async def _keep_typed_secret(
 
     from mail_verdict.assistant import secrets
     from mail_verdict.assistant.setup.requests import (
+        NOT_THE_PASSWORD,
+        awaited_secret_name,
         looks_like_secret,
-        open_request_name,
         secret_saved,
     )
     from mail_verdict.settings.credentials import EncryptionUnavailableError
 
     db = get_db_connection()
-    name = await open_request_name(db, chat_id)
+    name = await awaited_secret_name(db, chat_id)
     if name is None or not looks_like_secret(body.text):
         return None
+    if body.client_id is not None:
+        async with chat_write(db, chat_id) as write:
+            earlier = await write.session.scalar(
+                select(AssistantItem).where(
+                    AssistantItem.chat_id == chat_id, AssistantItem.client_id == body.client_id,
+                )
+            )
+            if earlier is not None:  # a retry of a message already taken
+                return MessageAccepted(
+                    chat=chat_summary(write.chat, await waiting_item_id(write.session, chat_id)),
+                    item=item_out(earlier),  # type: ignore[arg-type]
+                )
     try:
         await secrets.store(db, chat_id=chat_id, name=name, value=SecretStr(body.text.strip()))
     except EncryptionUnavailableError as exc:
@@ -634,8 +649,11 @@ async def _keep_typed_secret(
         write.add_item("notice", {
             "level": "warning", "code": "secret_in_message",
             "text": "That looked like the password, so it went into the key field instead of "
-                    "the chat. The assistant never saw it.",
-        })
+                    "the chat. The assistant never saw it. If it was not the password, say so "
+                    "and type it again.",
+            "actions": [ItemAction(id=NOT_THE_PASSWORD, label="That was not the password")
+                        .model_dump()],
+        }, internal={"secret_name": name})
         await write.session.flush()
         accepted = MessageAccepted(
             chat=chat_summary(write.chat, await waiting_item_id(write.session, chat_id)),

@@ -489,10 +489,14 @@ or model input carries it: `GET .../secrets` and the `assistant.secrets` event l
 sign-in), `used_for` and timestamps. The first secret of a setup is named `password`; further
 ones are named by the person, and a new value saved under a refused name replaces it. A secret
 not used by an account within `assistant.secret_lifetime_hours` is forgotten. A chat message sent
-while a `secret_request` is open and that looks like the value asked for (one word mixing letters
-with digits or symbols, or a Google app password) is kept as that secret instead, never reaches
+while a `secret_request` is open and is what the chat waits on (no message of the person's and no
+question of the assistant's came after it), and that looks like the value asked for (one word
+mixing letters with digits or symbols that is not an address, a server with a port or path, or a
+lowercase sign-in name; or a Google app password), is kept as that secret instead, never reaches
 the model, and a `secret_in_message` notice says so; the message's item reads as a password kept
-in the key field.
+in the key field. The notice's action `not_password` (answered like any item, and never making
+the chat wait) drops the value, opens the key field again and has the assistant ask what was
+meant. A retry with the same `client_id` answers with the item already stored.
 
 ### Keeping a chat current
 

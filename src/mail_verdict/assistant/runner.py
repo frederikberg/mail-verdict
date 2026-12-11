@@ -59,6 +59,7 @@ from mail_verdict.assistant.loop import (
     tool_calls,
 )
 from mail_verdict.assistant.model import APP_NOTE_PREFIX, build_model
+from mail_verdict.assistant.setup.requests import NOT_THE_PASSWORD, typed_secret_taken_back
 from mail_verdict.assistant.store import (
     WAITING_KINDS,
     ChatWrite,
@@ -95,7 +96,7 @@ _DECISION_STATES: dict[str, dict[str, str]] = {
     },
     "rule_proposal": {"accept": "accepted", "decline": "declined"},
     "secret_request": {"cancel": "cancelled"},
-    "notice": {"continue": "answered", "stop": "answered"},
+    "notice": {"continue": "answered", "stop": "answered", NOT_THE_PASSWORD: "answered"},
 }
 # A yes whose change the work ended before making: what the person is told.
 _NOT_MADE: dict[tuple[str, str], str] = {
@@ -374,19 +375,26 @@ async def answer_item(
             named are not its own
     """
     secret_note: str | None = None
+    taken_back: str | None = None
     orphaned: ChatItem | None = None
     await expire_item(db, chat_id, item_id)
     async with chat_write(db, chat_id) as write:
         item = await write.item(item_id)
         if item is None:
             raise ItemNotFound(str(item_id))
-        if item.kind not in _ANSWERABLE or item.state != "open" or (
+        # The notice of a typed secret belongs to the chat, not to a run, and
+        # never makes it wait: it is answerable while it offers its action.
+        typed_secret = item.kind == "notice" and item.payload.get("code") == "secret_in_message"
+        is_open = bool(item.payload.get("actions")) and item.payload.get("answer") is None \
+            if typed_secret else item.state == "open"
+        if item.kind not in _ANSWERABLE or not is_open or (
                 item.expires_at is not None and item.expires_at < _now()):
             raise AlreadyAnswered(item_out(item))
         run = await write.session.scalar(
             select(AssistantRun).where(AssistantRun.id == item.run_id).with_for_update()
         ) if item.run_id else None
-        if item.kind != "secret_request" and (
+        of_the_chat = item.kind == "secret_request" or typed_secret
+        if not of_the_chat and (
                 run is None or run.status not in ACTIVE_STATES or run.stop_requested):
             # Its run has ended or is stopping, so nothing would carry a yes
             # out: the item closes unanswered and the answer is refused.
@@ -416,7 +424,9 @@ async def answer_item(
                 internal["from_identity_id"] = str(from_identity_id)
             write.update_item(item, _closing_changes(item, state, answer), state=state,
                               internal=internal)
-            if item.kind == "secret_request":
+            if decision == NOT_THE_PASSWORD:
+                taken_back = str(item.internal["secret_name"])
+            elif item.kind == "secret_request":
                 secret_note = (
                     f"The person cancelled the request for the secret "
                     f"“{item.payload.get('secret_name')}”."
@@ -449,6 +459,8 @@ async def answer_item(
         raise AlreadyAnswered(orphaned)
     if secret_note is not None:
         await continue_chat(db, chat_id, secret_note)
+    if taken_back is not None:
+        await typed_secret_taken_back(db, chat_id, taken_back)
     wake()
     return result
 

@@ -87,6 +87,11 @@ def test_an_account_name_is_one_printable_line(name: str) -> None:
         ("https://cloud.example.org/", False),
         ("993", False),
         ("2026-12-15", False),
+        ("fberg_92", False),
+        ("anna.schmidt", False),
+        ("imap.gmx.net:993", False),
+        ("cloud.example.org/nextcloud", False),
+        ("Sommer2024!", True),
     ],
 )
 def test_a_message_counts_as_a_typed_password_only_when_it_looks_like_one(

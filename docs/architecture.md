@@ -1261,7 +1261,9 @@ the code that inserts or updates an account and to nothing else. The model, the 
 and the logs hold its name. A value a server refused at sign-in is dropped and the secret shown
 `refused` until a new one is saved under its name. A chat message sent while a key field is open
 and shaped like the value asked for (`assistant/setup/requests.py`) is stored as that secret
-instead of as a message, so it never reaches the model. A request carrying a value that fails validation is answered without
+instead of as a message, so it never reaches the model -- only while the key field is what the
+chat waits on, with nothing of the person's and no question of the assistant's after it, and the
+notice saying so offers to drop the value again. A request carrying a value that fails validation is answered without
 the values it sent (`api/quiet_validation.py`), unlike FastAPI's default 422. Saving one fills
 the key field and tells the model in a note from the app, which starts a run; while a run is in
 progress the note waits in it and starts its run once that one ends (not after a stop), or goes
