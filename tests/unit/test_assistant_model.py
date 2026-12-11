@@ -66,6 +66,8 @@ class _Stream:
 class _Client:
     """Records requests; answers with `_MESSAGE` or raises `error`."""
 
+    api_key = "sk-ant-api03-configured-key"
+
     def __init__(self, error: Exception | None = None) -> None:
         self.requests: list[dict[str, Any]] = []
         self.error = error
@@ -145,6 +147,30 @@ async def test_a_failed_call_is_reported_by_its_kind(status: int, reason: str) -
         await _model(client).reply(system="S", tools=[], messages=[])
 
     assert raised.value.reason == reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "error_class"), [
+    (401, anthropic.AuthenticationError), (404, anthropic.NotFoundError),
+])
+async def test_a_refusal_carries_the_providers_words_without_key_material(
+    status: int, error_class: type[anthropic.APIStatusError],
+) -> None:
+    said = (
+        f"invalid key {_Client.api_key}, hint sk-ant-****wxyz; "
+        "model: claude-not-a-model"
+    )
+    request = httpx.Request("POST", "https://api.example/v1/messages")
+    body = {"type": "error", "error": {"type": "x", "message": said}}
+    response = httpx.Response(status, request=request, json=body)
+    client = _Client(error_class("refused", response=response, body=body))
+
+    with pytest.raises(ModelUnavailable) as raised:
+        await _model(client).reply(system="S", tools=[], messages=[])
+
+    shown = raised.value.provider_said
+    assert shown is not None and "claude-not-a-model" in shown
+    assert _Client.api_key not in shown and "wxyz" not in shown
 
 
 def test_after_a_fallback_only_text_and_paired_server_calls_of_the_declined_part_remain() -> None:

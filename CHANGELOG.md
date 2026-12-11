@@ -50,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   sentence is also produced by the server.
 - A webhook rule's sentence on the Rules page, and the warning on a proposal, name the host the
   webhook posts to.
+- When the provider refuses the assistant's key or model, an admin's chat shows the provider's
+  reason with anything key-shaped taken out; other users see that the assistant cannot answer
+  right now.
 - Token usage of the assistant is recorded per user (`llm_usage.user_id`, purposes
   `assistant.chat` and `assistant.setup`); a setup chat does not count against the allowance
   until its account is added.

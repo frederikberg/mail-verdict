@@ -243,7 +243,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   person's own transcript keeps everything, with a divider where the summary begins.
 - **Allowance.** Chats are paid by the instance's provider key; an administrator sets a monthly
   allowance per person and sees each person's use (amounts, never content). Setting up an
-  account through the assistant does not count until the account is added.
+  account through the assistant does not count until the account is added. When the provider
+  refuses the key or the configured model, an administrator's chat says the provider's reason;
+  everyone else is told the assistant cannot answer right now.
 
 ## Glacier storage
 
