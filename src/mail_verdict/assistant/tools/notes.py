@@ -85,8 +85,9 @@ async def _read_notes(ctx: ToolContext, args: NoArgs, guard: Guard) -> ToolResul
 class RememberArgs(BaseModel):
     note: str = Field(
         min_length=1, max_length=500,
-        description="One fact or preference, as a short sentence about the person or how to "
-        "work for them",
+        description="One fact or preference as a short sentence addressed to the person, who "
+        'reads and edits these notes: "You always bring dessert to book club", "Your Work '
+        'calendar is read-only"',
     )
 
 
@@ -138,7 +139,8 @@ TOOLS: list[ToolSpec] = [
         "remember",
         "Add a line to the person's notes so that later chats know it: a correction, a "
         "preference, a fact about their calendars or contacts. Only when they ask you to "
-        "remember something or correct you.",
+        "remember something or correct you. Write the line in the second person (\"You "
+        "prefer short mails\"), never about \"the person\".",
         RememberArgs, _run_remember, plan=_plan_remember, undo=_undo_remember,
     ),
 ]
