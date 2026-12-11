@@ -92,6 +92,7 @@ _glacier_sweeper: Any | None = None
 _read_state_reconciler: Any | None = None
 _correspondent_harvester: Any | None = None
 _assistant_runner: Any | None = None
+_assistant_setup_timers: list[Any] = []
 _contract_ok: bool = False
 _liveness_server: ThreadingHTTPServer | None = None
 _liveness_thread: Thread | None = None
@@ -163,7 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global _stalled_outbox_timer, _action_submission_pruner, _provider_alert_timer
     global _ownerless_alert_timer
     global _usage_exporter
-    global _assistant_runner
+    global _assistant_runner, _assistant_setup_timers
 
     config = get_config()
 
@@ -392,11 +393,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _correspondent_harvester = build_harvest_timer(db)
     await _correspondent_harvester.start()
 
-    from mail_verdict.assistant.runner import AssistantRunner, init_runner
+    from mail_verdict.assistant.runner import AssistantRunner, StoreChatWriter, init_runner
+    from mail_verdict.assistant.setup import chat as setup_chat
+    from mail_verdict.assistant.setup.timers import create_timers as create_setup_timers
 
     _assistant_runner = AssistantRunner(db, config.assistant)
     init_runner(_assistant_runner)
+    setup_chat.connect(StoreChatWriter(db))
     await _assistant_runner.start()
+    _assistant_setup_timers = create_setup_timers(db)
+    for timer in _assistant_setup_timers:
+        await timer.start()
 
     async def _on_postimap_event(event: Any) -> None:
         """Dispatch a parsed postimap_events payload to EventRing, the
@@ -571,6 +578,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await _read_state_reconciler.stop()
     if _correspondent_harvester:
         await _correspondent_harvester.stop()
+    for timer in _assistant_setup_timers:
+        await timer.stop()
+    _assistant_setup_timers = []
     if _assistant_runner:
         from mail_verdict.assistant.runner import reset_runner
 
