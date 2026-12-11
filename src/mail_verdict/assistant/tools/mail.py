@@ -239,6 +239,8 @@ async def _search_meaning(ctx: ToolContext, args: SearchMeaningArgs) -> ToolResu
         ]),
         sentence=f"Searched your mail for “{args.query}” by meaning",
         chips=[mail_chip(h.message) for h in hits[:10]],
+        # The query text is embedded by the configured embeddings provider.
+        external=True,
     )
 
 
