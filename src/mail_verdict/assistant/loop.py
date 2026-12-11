@@ -130,6 +130,8 @@ DECLINED_BY_MESSAGE = (
     "was done."
 )
 STOPPED = "The person stopped the work before this ran. Nothing was done."
+# How a receipt row of a change whose outcome is unknown begins.
+MIGHT_NOT_BE_DONE = "Might not be done"
 NOT_RUN = "Your answer ended before this call could run. Nothing was done."
 CUT_OFF = "The answer was cut off before this call was complete. Nothing was done."
 UNKNOWN_OUTCOME = (
@@ -1348,7 +1350,7 @@ async def record_unknown_outcome(
     row says it might not be done, and the model is told the outcome is
     unknown."""
     await add_receipts(write, run, call, [
-        ReceiptDraft(sentence=f"Might not be done: {s}", status="failed",
+        ReceiptDraft(sentence=f"{MIGHT_NOT_BE_DONE}: {s}", status="failed",
                      error="The work was interrupted while this was being done.")
         for s in sentences or [call.name]
     ], None, undoable=False)
@@ -1396,9 +1398,15 @@ async def finish_run(
     """End a run: its row, the chat's status, and a notice where there is
     one to give."""
     if stopped_notice:
-        made = await changes_made(write, run.id)
-        notice = ("info", "stopped", "Stopped. Nothing was changed." if made == 0 else
-                  f"Stopped. {made} change{'s were' if made != 1 else ' was'} made.")
+        made, unsure = await changes_made(write, run.id)
+        said = []
+        if made:
+            said.append(f"{made} change{'s were' if made != 1 else ' was'} made")
+        if unsure:
+            said.append(f"{unsure} might not be done")
+        notice = ("info", "stopped",
+                  f"Stopped. {', '.join(said)}." if said else
+                  "Stopped. Nothing was changed.")
     if notice is not None:
         level, code, text = notice
         write.add_item("notice", {"level": level, "code": code, "text": text}, run_id=run.id)
@@ -1411,12 +1419,18 @@ async def finish_run(
     write.touch(status="failed" if status == "failed" else "idle")
 
 
-async def changes_made(write: ChatWrite, run_id: uuid.UUID) -> int:
-    """How many changes a run made: its receipt rows that succeeded."""
+async def changes_made(write: ChatWrite, run_id: uuid.UUID) -> tuple[int, int]:
+    """How many changes a run made, and how many it began without anyone
+    seeing them end: its receipt rows that succeeded, and those saying
+    they might not be done."""
     receipts = (await write.session.scalars(
         select(AssistantItem.payload).where(
             AssistantItem.chat_id == write.chat.id, AssistantItem.run_id == run_id,
             AssistantItem.kind == "receipt",
         )
     )).all()
-    return sum(1 for payload in receipts for row in payload["rows"] if row["status"] == "ok")
+    rows = [row for payload in receipts for row in payload["rows"]]
+    return (
+        sum(1 for row in rows if row["status"] == "ok"),
+        sum(1 for row in rows if row["sentence"].startswith(MIGHT_NOT_BE_DONE)),
+    )
