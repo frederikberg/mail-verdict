@@ -102,8 +102,9 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # Input tokens of a chat's newest model call at which its earlier
         # messages are summarised before the next run.
         "compact_at_tokens": 100000,
-        # One call changing more things than this waits for a yes even
-        # with "Ask before changes" off (assistant/policy.py). 0: never.
+        # The calls of one run that together change more things of one
+        # kind than this wait for a yes even with "Ask before changes" off
+        # (assistant/policy.py). 0: never.
         "bulk_confirm_threshold": 20,
         # Files one chat may hold; an upload past it is refused. The size
         # of one file is config (assistant.max_attachment_bytes).
