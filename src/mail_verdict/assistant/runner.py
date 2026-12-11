@@ -6,7 +6,10 @@ A run is a row of assistant_runs, not a request: saying something stores
 the message, inserts a `queued` run and wakes the worker. The worker in
 this process claims queued runs (FOR UPDATE SKIP LOCKED) under a lease it
 renews while it works (loop.py does the work), up to
-`assistant.max_concurrent_runs` at a time. A partial unique index allows one
+`assistant.max_concurrent_runs` at a time. Each claim has an id of its own,
+which every write and renewal checks, so a task whose lease ran out is
+locked out even when this same process claims the run again. A partial
+unique index allows one
 active run per chat, so two requests can never start two.
 
 Two timers, each behind its own advisory lock:
@@ -479,8 +482,11 @@ class AssistantRunner:
         if event is not None:
             event.set()
 
-    async def claim(self) -> uuid.UUID | None:
-        """Take the oldest queued run under a lease, or None."""
+    async def claim(self) -> tuple[uuid.UUID, str] | None:
+        """Take the oldest queued run under a lease: its id and the id of
+        this claim, which no other claim shares (RunWorker); None when
+        nothing is queued."""
+        claim_id = f"{self.worker_id}:{uuid.uuid4().hex[:12]}"
         async with self.db.session() as session:
             run_id: uuid.UUID | None = await session.scalar(
                 text(
@@ -490,23 +496,23 @@ class AssistantRunner:
                     "WHERE id = (SELECT id FROM assistant_runs WHERE status = 'queued' "
                     "ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id"
                 ),
-                {"me": self.worker_id, "lease": self.config.run_lease_seconds},
+                {"me": claim_id, "lease": self.config.run_lease_seconds},
             )
-        return run_id
+        return None if run_id is None else (run_id, claim_id)
 
-    async def work_on(self, run_id: uuid.UUID) -> None:
+    async def work_on(self, run_id: uuid.UUID, claim_id: str) -> None:
         """Work on a claimed run, renewing its lease meanwhile."""
         stop_event = asyncio.Event()
         self._stops[run_id] = stop_event
         worker = RunWorker(
-            self.db, run_id=run_id, worker_id=self.worker_id,
+            self.db, run_id=run_id, claim_id=claim_id,
             model_factory=self.model_factory, tools=self.tools, stop_event=stop_event,
         )
         work = asyncio.ensure_future(worker.execute())
         try:
             while not work.done():
                 await asyncio.wait({work}, timeout=self.config.run_lease_seconds / 3)
-                if not work.done() and not await self._renew(run_id):
+                if not work.done() and not await self._renew(run_id, claim_id):
                     work.cancel()
             await asyncio.gather(work, return_exceptions=True)
         except asyncio.CancelledError:
@@ -515,16 +521,17 @@ class AssistantRunner:
             await asyncio.gather(work, return_exceptions=True)
             raise
         finally:
-            self._stops.pop(run_id, None)
+            if self._stops.get(run_id) is stop_event:
+                del self._stops[run_id]
 
-    async def _renew(self, run_id: uuid.UUID) -> bool:
+    async def _renew(self, run_id: uuid.UUID, claim_id: str) -> bool:
         async with self.db.session() as session:
             renewed = await session.scalar(
                 text(
                     "UPDATE assistant_runs SET lease_until = now() + make_interval(secs => :lease) "
                     "WHERE id = :id AND claimed_by = :me AND status = 'running' RETURNING id"
                 ),
-                {"id": run_id, "me": self.worker_id, "lease": self.config.run_lease_seconds},
+                {"id": run_id, "me": claim_id, "lease": self.config.run_lease_seconds},
             )
         return renewed is not None
 
@@ -532,8 +539,8 @@ class AssistantRunner:
         """Work on queued runs one after the other until none is left.
         Returns how many."""
         count = 0
-        while (run_id := await self.claim()) is not None:
-            await self.work_on(run_id)
+        while (claimed := await self.claim()) is not None:
+            await self.work_on(*claimed)
             count += 1
         return count
 
@@ -541,23 +548,23 @@ class AssistantRunner:
         while True:
             await self._slots.acquire()
             try:
-                run_id = await self.claim()
+                claimed = await self.claim()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Claiming an assistant run failed")
-                run_id = None
-            if run_id is None:
+                claimed = None
+            if claimed is None:
                 self._slots.release()
                 await wait_for_work(self._wake, poll_interval=self.config.poll_interval_seconds)
                 continue
-            task = asyncio.create_task(self._work_and_release(run_id))
+            task = asyncio.create_task(self._work_and_release(*claimed))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
-    async def _work_and_release(self, run_id: uuid.UUID) -> None:
+    async def _work_and_release(self, run_id: uuid.UUID, claim_id: str) -> None:
         try:
-            await self.work_on(run_id)
+            await self.work_on(run_id, claim_id)
         except Exception:
             logger.exception("Assistant run raised", extra={"run_id": str(run_id)})
         finally:
