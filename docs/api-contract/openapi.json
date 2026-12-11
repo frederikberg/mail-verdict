@@ -16668,6 +16668,9 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "description": "`assistant_disabled`: switched off for this user"
+          },
           "409": {
             "description": "`run_active`: the assistant is still working"
           },
@@ -16680,6 +16683,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "description": "`allowance_exhausted`: this month's allowance is used up"
+          },
+          "503": {
+            "description": "`assistant_unavailable`: no usable model provider"
           }
         },
         "summary": "Compact Chat",

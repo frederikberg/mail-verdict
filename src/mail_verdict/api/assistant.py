@@ -553,7 +553,12 @@ async def stop_run(chat_id: uuid.UUID) -> ChatSummary:
 @router.post(
     "/chats/{chat_id}/compact", response_model=ChatSummary, status_code=202,
     dependencies=[Depends(owned_chat)],
-    responses={409: {"description": "`run_active`: the assistant is still working"}},
+    responses={
+        403: {"description": "`assistant_disabled`: switched off for this user"},
+        409: {"description": "`run_active`: the assistant is still working"},
+        429: {"description": "`allowance_exhausted`: this month's allowance is used up"},
+        503: {"description": "`assistant_unavailable`: no usable model provider"},
+    },
 )
 async def compact_chat(chat_id: uuid.UUID) -> ChatSummary:
     """Summarise the chat's earlier messages for the assistant now. The
