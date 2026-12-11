@@ -107,7 +107,8 @@ class TestNavigationShellUi:
         footer_links = page.locator('[data-slot="sidebar-footer"]').get_by_role("link")
         names = footer_links.all_text_contents()
         assert names.index("Mail") == names.index("Search") + 1
-        assert names.index("Calendar") == names.index("Mail") + 1
+        # The Assistant entry sits directly under Mail, before Calendar.
+        assert names.index("Mail") < names.index("Calendar")
 
         page.get_by_role("link", name="Mail", exact=True).click()
         expect(folder(page, inbox_folder["id"])).to_be_visible(timeout=15_000)

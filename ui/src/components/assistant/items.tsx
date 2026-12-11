@@ -191,7 +191,6 @@ function AssistantText({ item }: { item: AssistantTextItem }) {
         ),
       }),
     // `chips` is the item's own array: it changes exactly when the item does.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [item.text, item.chips],
   );
   const placed = useMemo(() => inlineChipIndices(item.text), [item.text]);
@@ -311,7 +310,11 @@ function Receipt({ item }: { item: ReceiptItem }) {
               <span
                 className={cn(
                   "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full",
-                  failed ? "bg-red-600/15 text-red-700 dark:text-red-300" : undone ? "bg-muted text-muted-foreground" : "bg-green-600/15 text-green-700 dark:text-green-300",
+                  failed
+                    ? "bg-red-600/15 text-red-700 dark:text-red-300"
+                    : row.status === "ok"
+                      ? "bg-green-600/15 text-green-700 dark:text-green-300"
+                      : "bg-muted text-muted-foreground",
                 )}
               >
                 {failed ? <X className="h-3 w-3" /> : <Icon className="h-3 w-3" />}

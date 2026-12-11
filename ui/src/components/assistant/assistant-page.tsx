@@ -6,7 +6,7 @@
  * list, or one chat, with a chip opening in a sheet from the bottom.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Plus, Sparkles } from "lucide-react";
 
@@ -43,7 +43,9 @@ function useNewChatShortcut() {
 
 export function AssistantPage() {
   const params = useSearchParams();
-  const view = parseAssistantView(new URLSearchParams(params.toString()));
+  const search = params.toString();
+  // One object per address, so a re-render hands the chat the same view.
+  const view = useMemo(() => parseAssistantView(new URLSearchParams(search)), [search]);
   const key = viewKey(view);
   const isMobile = useIsMobile() === true;
   const [preview, setPreview] = useState<PreviewTarget | null>(null);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { Component, useEffect, useRef, type ReactNode } from "react";
 import { ArrowDown, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,32 @@ import { ItemView } from "@/components/assistant/items";
 import { useTranscriptScroll } from "@/hooks/use-transcript-scroll";
 import type { TranscriptWindow } from "@/lib/assistant/items";
 import { cn } from "@/lib/utils";
+
+/** An item whose shape this client cannot draw is drawn as its fallback
+ * text instead of taking the chat down. A newer version of the item gets a
+ * fresh try, without remounting an item that draws fine. */
+class ItemBoundary extends Component<{ version: number; fallback: string; children: ReactNode }, { failedAt: number | null }> {
+  state = { failedAt: null as number | null };
+
+  static getDerivedStateFromError() {
+    return { failedAt: -1 };
+  }
+
+  componentDidCatch() {
+    this.setState({ failedAt: this.props.version });
+  }
+
+  componentDidUpdate(prev: { version: number }) {
+    if (this.state.failedAt !== null && prev.version !== this.props.version) this.setState({ failedAt: null });
+  }
+
+  render() {
+    if (this.state.failedAt !== null) {
+      return <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{this.props.fallback}</p>;
+    }
+    return this.props.children;
+  }
+}
 
 /**
  * The chat's items, oldest at the top. Every loaded item is rendered --
@@ -59,7 +85,9 @@ export function Transcript({
         <div ref={setContent} className="relative mx-auto flex max-w-3xl flex-col gap-3">
           {items.map((item) => (
             <div key={item.id} data-item-id={item.id} data-kind={item.kind}>
-              <ItemView item={item} />
+              <ItemBoundary version={item.version} fallback={item.fallback_text}>
+                <ItemView item={item} />
+              </ItemBoundary>
             </div>
           ))}
         </div>
