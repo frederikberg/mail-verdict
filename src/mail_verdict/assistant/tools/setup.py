@@ -197,7 +197,8 @@ class RequestSecretArgs(BaseModel):
 
     name: str = Field(
         pattern=_SECRET_NAME,
-        description="The name to store it under, e.g. password or smtp_password",
+        description="The name to store it under, e.g. password or smtp_password. For a "
+        "replacement of a value a server refused, that value's own name: saving replaces it",
     )
     prompt: str = Field(
         max_length=300, description="One sentence telling the person what to enter",
