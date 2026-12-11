@@ -1117,6 +1117,28 @@ async def test_the_bulk_rule_counts_every_call_of_a_kind_in_the_turn(harness: Ha
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["notes.remember", "contact.emails"])
+async def test_a_change_that_always_asks_never_shares_its_card(
+    harness: Harness, kind: str,
+) -> None:
+    await harness.settings(ask_before_changes=True)
+    harness.model.script += [
+        fake_tool_calls(
+            ("call-1", "change", {"count": 1, "kind": "mail.move"}),
+            ("call-2", "change", {"count": 1, "kind": kind}),
+        ),
+        fake_text("Done."),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    cards = await harness.items(chat_id, "confirmation")
+    assert sorted(len(c["rows"]) for c in cards) == [1, 1]
+    assert all(not c["selectable"] for c in cards)
+
+
+@pytest.mark.asyncio
 async def test_a_lost_claim_stays_lost_when_the_same_runner_claims_the_run_again(
     harness: Harness,
 ) -> None:
