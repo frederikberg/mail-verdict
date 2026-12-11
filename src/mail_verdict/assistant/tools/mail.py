@@ -820,10 +820,13 @@ async def _plan_create_folder(ctx: ToolContext, args: CreateFolderArgs) -> Plan:
     inside = ""
     if args.parent_folder_id:
         parent = parse_id(args.parent_folder_id, "parent_folder_id")
-        names = await folder_names(ctx, {parent})
-        if parent not in names:
-            raise ToolRefusal("That parent folder does not exist.")
-        inside = f" inside {names[parent]}"
+        try:
+            parent_name, is_glacier = await target_folder(ctx, account, parent)
+        except ToolRefusal:
+            raise ToolRefusal("That parent folder does not exist in this account.") from None
+        if is_glacier:
+            raise ToolRefusal("A folder cannot be created inside the Glacier.")
+        inside = f" inside {parent_name}"
     return Plan(
         kind="folder.create",
         changes=[PlannedChange(
