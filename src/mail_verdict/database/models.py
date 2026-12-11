@@ -782,6 +782,15 @@ class User(Base):
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
     )
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the assistant answers this user at all, and the tokens a month
+    # of their chats may spend; NULL takes
+    # assistant.default_monthly_allowance_tokens.
+    assistant_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true"),
+    )
+    assistant_monthly_allowance_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True,
+    )
 
     __table_args__ = (CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),)
 
@@ -2659,3 +2668,303 @@ class CorrespondentCursor(Base):
     last_uid: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
     __table_args__ = (Index("idx_correspondent_cursors_account", "account_id"),)
+
+
+# --- The assistant ---------------------------------------------------------
+#
+# A chat is a user's own; everything under it hangs off the chat row and goes
+# with it (ON DELETE CASCADE). None of these tables has a foreign key onto a
+# PostIMAP table: an item names mail, events and contacts by id inside its
+# JSON, and a target that is gone is shown as gone.
+
+
+class AssistantChat(Base):
+    """One conversation with the assistant.
+
+    `version` counts every insert and change of an item of this chat; an item
+    carries the value it was last written at, so a client that holds version
+    N asks for what changed since. `next_seq` numbers items in transcript
+    order. `context_epoch` is which stretch of assistant_model_messages the
+    model currently reads: summarising earlier messages starts a new epoch
+    and never rewrites an old one.
+    """
+
+    __tablename__ = "assistant_chats"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    # 'auto' until the person renames the chat; an automatic title never
+    # replaces one a person set.
+    title_source: Mapped[str] = mapped_column(
+        Text, nullable=False, default="auto", server_default="auto",
+    )
+    starter_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    # What the chat was opened from (api/assistant_schemas.py ChatStarter).
+    starter: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
+    )
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="idle", server_default="idle")
+    preview: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    version: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0"),
+    )
+    next_seq: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1"),
+    )
+    context_epoch: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0"),
+    )
+    # Input tokens of the newest model call: how full the model's view is.
+    context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('idle', 'running', 'waiting', 'failed')", name="ck_assistant_chats_status",
+        ),
+        CheckConstraint(
+            "title_source IN ('auto', 'user')", name="ck_assistant_chats_title_source",
+        ),
+        Index("ix_assistant_chats_user_updated", "user_id", "updated_at"),
+    )
+
+
+class AssistantItem(Base):
+    """One thing in a chat's transcript, as every client draws it.
+
+    `payload` holds the fields of its kind exactly as the API returns them
+    (api/assistant_schemas.py); `internal` holds what only the server reads
+    -- the tool call an open confirmation would carry out, what an undo
+    needs, the raw call for the technical details -- and is never returned
+    by a route that returns items. `state` repeats the payload's own state
+    for the queries that look for open items.
+    """
+
+    __tablename__ = "assistant_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    chat_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    state: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fallback_text: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
+    )
+    internal: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
+    )
+    # The id a client gave the message it sent, so a repeated request
+    # answers with the first one's item instead of a second message.
+    client_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("chat_id", "seq", name="uq_assistant_items_chat_seq"),
+        UniqueConstraint("chat_id", "client_id", name="uq_assistant_items_chat_client_id"),
+        Index("ix_assistant_items_chat_version", "chat_id", "version"),
+        Index(
+            "ix_assistant_items_open_expiry", "expires_at",
+            postgresql_where=text("state = 'open' AND expires_at IS NOT NULL"),
+        ),
+    )
+
+
+class AssistantRun(Base):
+    """One piece of work the assistant does in a chat: from a message of
+    the person's (or a request to summarise) until the model is done. The
+    row is also the queue entry a worker claims, with a lease so a run cut
+    short by a restart is picked up again.
+
+    `pending` holds the open model turn while the run waits for a person:
+    the results of the tool calls already made, kept until every call of
+    that turn has one.
+    """
+
+    __tablename__ = "assistant_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    chat_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+    )
+    kind: Mapped[str] = mapped_column(
+        Text, nullable=False, default="message", server_default="message",
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="queued", server_default="queued",
+    )
+    steps: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    # Steps allowed before the run pauses and asks; raised by "Continue".
+    step_budget: Mapped[int] = mapped_column(Integer, nullable=False)
+    stop_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+    )
+    # A setup run is not counted against its user's allowance.
+    exempt: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+    )
+    timezone: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pending: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    claimed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('message', 'compact')", name="ck_assistant_runs_kind"),
+        CheckConstraint(
+            "status IN ('queued', 'running', 'waiting', 'done', 'stopped', 'failed')",
+            name="ck_assistant_runs_status",
+        ),
+        # One run at a time per chat.
+        Index(
+            "uq_assistant_runs_active_chat", "chat_id", unique=True,
+            postgresql_where=text("status IN ('queued', 'running', 'waiting')"),
+        ),
+        Index("ix_assistant_runs_status_lease", "status", "lease_until"),
+    )
+
+
+class AssistantModelMessage(Base):
+    """The conversation as the model reads it: one provider message per row,
+    its content blocks stored exactly as they were sent or received and
+    replayed unchanged. Append-only. The transcript a person reads is
+    assistant_items; this is never returned by the API.
+    """
+
+    __tablename__ = "assistant_model_messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    chat_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "chat_id", "epoch", "seq", name="uq_assistant_model_messages_chat_epoch_seq",
+        ),
+    )
+
+
+class AssistantSecret(Base):
+    """A value a person typed into a key field of a chat, encrypted like a
+    provider key (core/encryption.py). Read only by assistant/secrets.py,
+    which hands it to the code that creates or tests an account and to
+    nothing else. `encrypted_value` is NULL once the secret is used up,
+    expired or removed; the row stays so the chat can say what became of it.
+    """
+
+    __tablename__ = "assistant_secrets"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    chat_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_value: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="set", server_default="set")
+    # The account the value went into, as its display name.
+    used_for: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("chat_id", "name", name="uq_assistant_secrets_chat_name"),
+        CheckConstraint(
+            "state IN ('set', 'used', 'expired', 'removed')", name="ck_assistant_secrets_state",
+        ),
+        Index(
+            "ix_assistant_secrets_expiry", "expires_at",
+            postgresql_where=text("encrypted_value IS NOT NULL"),
+        ),
+    )
+
+
+class AssistantAttachment(Base):
+    """An image or document a person attached to a chat message. `data` is
+    read only by the download route and by the code that builds the model's
+    input; a list query never names it."""
+
+    __tablename__ = "assistant_attachments"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    chat_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+    )
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+
+    __table_args__ = (Index("ix_assistant_attachments_chat", "chat_id"),)
+
+
+class AssistantNotes(Base):
+    """What the assistant keeps in mind about one person, as a page they can
+    read and edit. One row per user."""
+
+    __tablename__ = "assistant_notes"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+
+
+class AssistantTrialAccount(Base):
+    """A mail or DAV account inserted only to see whether its sign-in
+    works. It has no owner row while it is here, so no scope covers it and
+    nobody sees it; a test that passes writes the owner row and removes this
+    one, a test that fails deletes the account. `account_id` has no foreign
+    key onto PostIMAP's tables.
+    """
+
+    __tablename__ = "assistant_trial_accounts"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    chat_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('mail', 'dav')", name="ck_assistant_trial_accounts_kind"),
+        Index("ix_assistant_trial_accounts_user_id", "user_id"),
+    )

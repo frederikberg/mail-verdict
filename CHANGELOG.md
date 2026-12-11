@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The assistant's API under `/api/assistant`: chats, the items of a chat's transcript, answering
+  and undoing them, per-chat secrets and attachments, a user's notes, and per-user allowances for
+  admins. The routes are declared and check access; they answer `501` until the assistant itself
+  is in. Five `assistant.*` events on the event stream, with their payload schemas in
+  `docs/api-contract/sse-payloads.json`.
+- `assistant` settings: `ask_before_changes`, `show_technical_details` and
+  `provider_notice_acknowledged` per user, and for admins the step limit, the summarising
+  threshold, the bulk threshold, how long a confirmation and a secret are kept, the default
+  monthly allowance and the web lookup switch.
+
+### Changed
+
+- `GET /api/settings/assistant` answers a user who is not an admin with their own three keys
+  instead of `403`.
+
+### Deprecated
+
+- `POST /api/pipeline/assistant`.
+
 ## [9.9.0] - 2026-12-05
 
 ### Added

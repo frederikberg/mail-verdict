@@ -368,6 +368,173 @@ only for an unscoped query naming a model that isn't active — `cutover_ready`/
 when it isn't; 100% coverage is not the bar, since a real mailbox always has a few messages that
 permanently fail to embed.
 
+## The assistant
+
+`/api/assistant` is a model that reads and changes the caller's own mail, calendar, contacts,
+orders and rules, in chats kept on the server. A client sends words and button presses and draws
+what comes back; it never runs a tool, never builds a sentence about what happened and never
+decides whether something needs a yes. The work runs on the server whether or not a client stays
+connected, so a chat continues on any device.
+
+### A chat is a list of items
+
+`GET /assistant/chats/{chat_id}/items` returns the transcript as items, each with a `kind` from a
+closed set. Every item carries `id`, `chat_id`, `seq` (its place in the transcript), `version`,
+`run_id`, `created_at`, `updated_at` and `fallback_text`.
+
+| `kind` | What it is | What a client draws |
+|---|---|---|
+| `user_message` | What the person wrote | `text`, `attachments`, and on a chat's first message the `chips` of what it was opened on |
+| `assistant_text` | The assistant's words | `text` as restricted Markdown, `[[chip:N]]` markers replaced by `chips[N]`, `sources` as a quiet line under it; `streaming` while it grows |
+| `activity` | What it is looking at | `summary` as one line; `steps` unfold it, each a sentence with chips; `external` marks a step that sent something off the server (a web search, its query in the sentence) |
+| `receipt` | Changes that were made | One row per change: `icon`, `sentence`, `chips`, `status` (`ok`, `failed` with `error`, `undone`), and Undo where `can_undo` |
+| `confirmation` | Changes waiting for a yes | `title`, `rows` (imperative `sentence`, `chips` of `total_count` things, `changes` as field/before/after for an edit), tick boxes when `selectable`, `warnings`, the `actions` as buttons |
+| `send_preview` | A mail waiting to be sent | From (`from_identity`, changeable among `from_options`), `to`/`cc`/`bcc` with `known: false` marked, `subject`, `body_text`, `attachments`, `warnings`, the `actions` |
+| `rule_proposal` | A change to the rules waiting for Accept | `title`, each of `rules` as `sentence_before`/`sentence_after` (JSON and `diff` for a details view), `accounts`, `test`, `warnings`, the `actions` |
+| `secret_request` | The assistant needs a value only the person has | `prompt`, a masked field labelled `field_label`, Save (`PUT .../secrets/{secret_name}`), `help_url` |
+| `connection_test` | A sign-in test of an account being set up | One row per half (`incoming`, `outgoing`, `server`, `folders`) with `status` and `text`; on `passed`, the `account` chip and the first sync's `folders_synced` of `folders_total` |
+| `summary_divider` | Earlier messages were summarised for the assistant | `text` as a thin divider, `note` under it, `summary` on request; everything above stays in the transcript |
+| `notice` | A line from the app itself | `text` by `level`; `code` says which (`stopped`, `step_limit`, `allowance_low`, `allowance_exhausted`, `unavailable`, ...); `actions` where it asks something |
+
+Three rules keep an older client working as this grows:
+
+- An item whose `kind` it does not know is drawn as its `fallback_text`.
+- A chip whose `kind` it does not know is drawn as its `label` and opens nothing.
+- Fields are only ever added. An enum value it does not know (a state, a status, an icon, a
+  warning code) is drawn as the neutral case.
+
+`assistant_text` is the only text a model wrote. Every other sentence, label, chip and warning is
+written by the server from the call it made or is about to make, so where the two disagree the
+card is right. A client renders no image and no HTML from `text` and loads nothing from another
+server for it.
+
+### Chips
+
+A chip points at one real thing and is labelled from that thing: `kind`, `id`, `label`, `detail`,
+and `missing` when the thing is gone (drawn greyed, opens nothing). What `id` names and where to
+read more:
+
+| `kind` | `id` | Read more | Also set |
+|---|---|---|---|
+| `mail` | message id | `GET /messages/{id}` | `account_id`, `folder_id`, `date` |
+| `thread` | id of one message of the conversation | `GET /messages/{id}/thread` | `account_id` |
+| `event` | calendar object id | `GET /calendar/events/{id}` | `collection_id` (its calendar), `recurrence_id`, `starts_at`, `ends_at`, `all_day`, `color` |
+| `contact` | contact id | `GET /contacts/{id}` | `collection_id` (its address book), `address` |
+| `order` | order or ticket id | `GET /orders/{id}` | |
+| `rule` | the rule's `stage_id` | `GET /pipeline` | `detail` is the rule as a sentence |
+| `folder` | folder id | | `account_id` |
+| `account` | mail account id, or DAV account id when `dav` | | `address` |
+| `calendar`, `addressbook` | collection id | | `color` |
+| `secret` | the secret's name | | never a value |
+| `link` | | | `url`, shown before it is opened |
+
+An event or contact chip carries enough to draw its row, and the two read routes are enough for a
+read-only sheet on a client that has no calendar or contacts screen.
+
+### Talking
+
+- `POST /assistant/chats` opens a chat from a `starter`: `blank`, `mail` (an open mail, with an
+  `intent` of `ask`, `summarise`, `draft_reply` or `add_to_calendar`), `rule` (with or without a
+  mail), `setup_mail`, `setup_dav` or `fix_account`. The server turns the starter into the
+  assistant's instruction; a client sends none. With `text` the assistant starts at once, and
+  `secrets` (`[{name, value}]`) are stored first -- which is the whole of "Add account": the
+  address in the starter, the password as the secret named `password`, the person's note as
+  `text`.
+- `POST /assistant/chats/{chat_id}/messages` says something: `202` with the message as its item.
+  `409 run_active` while the assistant is still working (stop it first), `429
+  allowance_exhausted`, `503 assistant_unavailable`, `403 assistant_disabled`; a refused message
+  is not stored, so the client keeps the text. `client_id` makes a repeat safe. `timezone` is the
+  device's IANA zone.
+- `POST .../stop` ends the run. What was changed stays, as receipts, and a `stopped` notice says
+  how far it got.
+- `POST .../compact` summarises earlier messages for the assistant now. It also happens by itself
+  between two runs once the model's view of the chat passes `assistant.compact_at_tokens`. The
+  transcript is never shortened.
+
+A chat's `status` is `idle`, `running`, `waiting` (an item waits for the person:
+`waiting_item_id`) or `failed`. A run that has made `assistant.max_steps_per_run` model calls
+pauses with a `step_limit` notice offering `continue` and `stop`.
+
+### Answering a waiting item
+
+A `confirmation`, `send_preview`, `rule_proposal`, `secret_request` or `notice` that waits lists
+its buttons in `actions` (`id`, `label`, `style`). Pressing one is
+
+```bash
+curl -X POST localhost:8080/api/assistant/chats/$CHAT/items/$ITEM/answer \
+  -H 'content-type: application/json' -d '{"decision": "approve"}'
+```
+
+with `decision` set to the action's `id`. `approve_selected` names the ticked rows in `row_ids`;
+`send` may pick the sender with `from_identity_id`. The first answer wins, from whichever device:
+a later one gets `409 already_answered` with the item as it now is, and every client sees the item
+change through `assistant.item`, with `answer` saying which decision, when and from which
+sign-in. Each thing an approval covers is checked against how it is at that moment; one that
+changed meanwhile is left alone and its row says so (`outcome: skipped`). An item nobody answers
+turns `expired` after `assistant.confirmation_expiry_hours`, and nothing is changed. Sending a
+chat message while an item waits declines it.
+
+Which changes wait is decided by the server from the kind of change (`assistant/policy.py`):
+what reaches another person (a mail, an invitation, an answer to one), what is destroyed for good,
+any change to the rules and settings that go on acting by themselves always wait; one call
+changing more than `assistant.bulk_confirm_threshold` things waits; everything else waits only
+while the caller's `assistant.ask_before_changes` setting is on. That switch, and
+`assistant.show_technical_details`, are ordinary user settings: `PUT /settings/assistant`, synced
+by `settings.changed`.
+
+A warning on a waiting item is `{code, level, text}` with `level` `caution` or `danger`, and for a
+rule the `stage_id` it is about; `text` is what to show. A rule proposal may carry any effect a
+hand-written rule may. What makes it safe is that it exists only after `accept`, and that its
+warnings say what it would do: `permanent_delete`, `webhook`, `notify`, `too_broad` (with the
+share of the newest mails it would have caught), `shadowed` (an earlier rule stops the mail
+first), `misses_origin`. Only what a hand-written rule would also fail is refused outright.
+
+`POST .../items/{item_id}/undo` takes back rows of a receipt where `can_undo`: a move, a flag, a
+tag, something the assistant created, a change to the rules. An edit is not undoable.
+`GET .../items/{item_id}/details` returns the calls, model and token counts behind an item.
+
+### Secrets
+
+A value typed into a key field travels in exactly two requests: `secrets` of `POST
+/assistant/chats`, and `PUT /assistant/chats/{chat_id}/secrets/{name}` with `{"value": ...}`. It
+is stored encrypted and used by the server to create or test an account. No response, item, event
+or model input carries it: `GET .../secrets` and the `assistant.secrets` event list `name`,
+`state` (`set`, `used`, `expired`, `removed`), `used_for` and timestamps. The first secret of a
+setup is named `password`; further ones are named by the person. A secret not used by an account
+within `assistant.secret_lifetime_hours` is forgotten.
+
+### Keeping a chat current
+
+Every insert or change of an item raises the chat's `version` and stamps the item with it. Live,
+each arrives whole as `assistant.item` on `/events`; a client replaces what it holds for that
+`id` unless it already holds a higher `version`. After a reconnect that could not replay, or a
+`resync`, `GET .../items?since_version=N` returns exactly what was added or changed since N.
+`before_seq` pages back through a long transcript. A growing `assistant_text` arrives as repeated
+`assistant.item` events, each with the whole text so far.
+
+| Event | `data` |
+|---|---|
+| `assistant.chat` | `{chat}`: a chat was opened or its row changed (title, status, preview) |
+| `assistant.chat_deleted` | `{chat_id}` |
+| `assistant.item` | `{chat_id, item}` |
+| `assistant.secrets` | `{chat_id, secrets}`: names and states |
+| `assistant.notes` | `{updated_at}`: the caller's notes changed |
+
+All five go to the chat's owner only. Their schemas are in
+[`api-contract/sse-payloads.json`](api-contract/sse-payloads.json).
+
+### Around the chats
+
+- `GET /assistant` says whether the assistant can answer the caller (`available`,
+  `unavailable_reason`), which `provider` their words and mail go to, whether web lookup is on,
+  the caller's `allowance` (`used_fraction`, `exhausted`, `resets_at`) and how many chats wait.
+- `GET`/`PUT /assistant/notes` is what the assistant keeps in mind about the caller, as plain
+  text they can edit.
+- `POST .../attachments` uploads an image or PDF for a later message's `attachment_ids`.
+- `GET /admin/assistant/users` and `PATCH /admin/assistant/users/{user_id}` (admin) show each
+  user's allowance and use in tokens and set `enabled` and `monthly_allowance_tokens`. No admin
+  route returns a chat.
+
 ## Endpoint groups
 
 One line each; the OpenAPI document has every parameter, every response field, every status
@@ -400,6 +567,7 @@ code. Everything is under `/api` and every id is a UUID unless noted.
 | Alerts | `/alerts` | The caller's durable, in-app alert list (`kind` is `mail` for new mail, `outbox_stalled` for a message stuck on its way out, `webhook_failed` for a webhook delivery that gave up, `provider_unavailable` for an AI provider that stayed suspended and `account_unowned` for a mail or DAV account nobody owns — both admins only — and `access_key_refused` when one of the caller's scoped access keys asked for something its scopes do not allow, at most once per key and day) and its dismiss surface; every alert and every registered device is one user's, so a device id of someone else's is `403` and dismissing someone else's alert changes nothing, scoped to the caller's own folder preference the same way the SSE and push paths already are: `folder_ids` plus `folder_scoped=true` restricts it, omitted or `folder_scoped=false` leaves it unrestricted; `GET /alerts/unseen-count` reports the unseen total and `by_kind`, and `POST /alerts/dismiss-all` takes repeatable `kind` parameters to dismiss only those kinds; `GET /alerts/vapid-public-key` and `/alerts/subscriptions` are the Web Push half — the applicationServerKey a browser passes to `PushManager.subscribe()`, and registering (`read_sync: true` from an Android helper-app registration: the only Web Push device sent the silent `read-sync` message), updating (`alert_folder_ids`, `muted_channels`) or removing that browser's own subscription (`400` for an endpoint that is, or resolves to, a loopback, private, link-local or other non-public address). `available: false` on the VAPID endpoint means no `ENCRYPTION_KEY` is configured server-side, the same condition that keeps a provider API key from being stored. The native half: `GET /alerts/native-push` says whether a native app can register here and through which relays (`reason` when not), `POST /alerts/subscriptions/native` registers or refreshes a device under its `installation_id` (the relay ticket and a base64 32-byte content key, both write-only; `400` for a relay not in `push.relay_urls`, `503` when native push is unavailable), and `POST /alerts/subscriptions/{id}/test` sends one device a test push (`410` if it turned out to be gone, `502` if refused). A subscription's `transport` is `webpush` (a browser) or `native` (a phone app, iPhone or Android). `GET /alerts/badge` is the notification badge — `?subscription_id=` for a registered device's own scope, or `folder_ids`/`folder_scoped` as on the list — and `POST /alerts/lookup` returns which of up to 200 alert ids still exist, dismissed or not. See [architecture.md](architecture.md#alerts-and-push-notifications) |
 | Notifications | `/accounts/{id}/notifications`, `/notifications` | The durable, acknowledgeable record of a write that never reached the server — see [architecture.md](architecture.md#notifications). `GET /notifications` lists every account's at once, inactive accounts included, newest first |
 | Unified view | `/unified`, `/accounts/{id}/emoji` | Views merging any set of folders across accounts. `/unified/views` creates, renames (the name is how the mail URL and `GET /unified/mails?folder_name=` address a view, so it is unique -- 409 otherwise), sets or clears an emoji on, and deletes a view; deleting one touches no folder or message. `/unified/folders` lists every view in sidebar order with its member folders and counts (an active account's undeleted folders only), and `/unified/folder-order` reads and writes that order by name. Which views a folder belongs to is `unified_view_ids` on the folder itself, set as a complete list through `PATCH /folders/{id}/prefs` -- one folder may sit in several views. `/unified/mails` lists one view's messages and pages, threads and filters (`threaded`, `is_seen`, `before`/`after`/`around`) exactly as `/accounts/{id}/messages` does, a conversation spanning two member folders being one row |
+| Assistant | `/assistant`, `/admin/assistant` | Chats with the assistant, their items, secrets and attachments, the caller's notes, and for admins each user's allowance -- see [The assistant](#the-assistant). A chat of another user is a `404` |
 | Orders | `/orders` | The orders/tickets register — see [architecture.md](architecture.md#orders). Every route acts for the caller: an entry or file of another user is a `404`, and `POST /orders/catch-up` naming an account that is not the caller's is a `403`. `GET /orders` lists the caller's entries newest activity (a mail or a file) first, cursor-paginated through `before` (the id of the last entry of the previous page; the next page continues in the same sort), hidden until an order has its first AI-written text; `?state=open` narrows to ones still expecting something to happen, `?favorites=true` to favorites in any state, `?kind=ticket|order|other` to one kind (default `all`), and `?q=` to orders where every word of it (any order, typo-tolerant) matches the merchant, subject, status or summary. `?sort=event` orders by `timeline_date` instead — the ticket's `event_start`, else the UTC date of the entry's first activity, newest date first — for a timeline around today. Each entry carries `kind` (`ticket`: somewhere to be on a date; `order`: goods or a one-off service handed over; `other`: subscriptions, claims, service cases) with `kind_set_by` (`ai` or `user`), `event_start`/`event_end`, `timeline_date`, `first_activity_at`/`last_activity_at`, `mail_count`/`file_count`, `is_favorite`, `is_sealed`, `open_set_by` (`ai`, `user` or `auto`) and `expected_until` (a date or null). `PATCH /orders/{id}` (`{"is_favorite"?, "is_open"?, "is_sealed"?, "kind"?}`, an omitted field is left alone) sets the flags and answers the detail: `is_open` and `kind` record that a person decided it, which the model's rewrites then leave alone (`is_open` until a new mail arrives, as does the automatic close; `kind` for good), and a sealed order is never offered to the order agent and takes no further mail. `GET /orders/{id}` returns the full detail: title, markdown summary, `facts` (typed key facts in display order — order, booking, ticket, invoice and tracking numbers, dates, times, amounts, places, seats, persons, links and barcodes; a tracking number with a known `carrier` carries a `tracking_url` built by the server, a `code` fact a `code` with its format, printable payload and `image_url`), `documents` (every readable attachment of its mails and every file added to it, with the extraction `method`, `page_count`, `barcode_count` and a `download_url`; an inline image of a mail that held no text and no code is not listed) and its mails in time order, each resolved fresh to where it is now (`mailbox`/`glacier`/`gone`). `GET /orders/{id}/codes/{fact_id}.png?scale=8` draws a `code` fact as a PNG a scanner reads (the stored payload encoded again, 1 to 16 pixels per module). `POST /orders/files` (multipart: `file`, optional `order_id`) adds a file by hand — any type: a PDF, image, Wallet pass, calendar file, text, HTML or XML is read, anything else (a Word file, an archive, a HEIC photo) is stored and listed with extraction method `none`, the type judged by its content and name — at most `order_files.max_file_bytes` (`413`) and, with `order_id`, within the entry's file and size limits (`413`; `404` for an unknown entry). It answers `202` at once with `{file_id, order_id, status, last_error}`; the orders queue then reads the file and places it — into `order_id`, else the entry the model picks or a new one, and never refused as "not about an order" — so `status` goes from `pending` to `attached` (with `order_id`) or `failed` (with `last_error`), at `GET /orders/files/{file_id}`, and the entry announces `order.updated` once it is written. A file that failed in an entry it was added to is listed there as a document with method `failed`, and can be downloaded or deleted until it is pruned. The same bytes added again while the first copy is pending or placed answer with that copy. `GET /orders/{id}/files/{file_id}` downloads the bytes; `DELETE /orders/{id}/files/{file_id}` deletes the file with its document and codes (`204`), rewrites the entry, or deletes it when nothing else is left of it — mail attachments are never touched. `DELETE /orders/{id}` deletes the entry without touching any mail, and removes its files. `POST /orders/{id}/rewrite` re-runs the write call. `POST /orders/{id}/merge` (`{"into": "<order id>"}`) moves every mail, document, file and number into another entry and deletes this one — the repair for one purchase split into two. `POST /orders/{id}/mails/{mail_key}/detach` (`mail_key` is the mail's own row id, not its durable key; body `{"move_to": "<order id>" \| null}`) removes a mail, or moves it to another entry — that mail is never bundled automatically again either way — and answers the detail of the order the mail left, or 204 with no body when removing the last mail deleted it. `POST /orders/catch-up` (`{"account_id", "days", "dry_run"}`) sweeps recent mail after switching the feature on for an account, or after widening the window; `dry_run` answers a count with nothing enqueued |
 | Stats | `/stats` | Dashboard aggregates: spam metrics, accuracy trend, per-account sync summary |
 | Events | `/events` | Server-Sent Events stream — see below |
@@ -438,9 +606,10 @@ Every event name the stream can carry is listed in
 
 A client mirroring the API by hand can check itself against the committed snapshot in
 [`api-contract/`](api-contract/) — the same OpenAPI document `/api/openapi.json` serves (with its
-version written as `0.0.0`) and the SSE event names. It changes only through a reviewed commit, so
-pinning a client to a commit sha of it gives a fixed contract to test against. SSE payload shapes
-are not in it; they are described here and in [architecture.md](architecture.md).
+version written as `0.0.0`), the SSE event names, and the JSON Schema of the assistant events'
+payloads (`sse-payloads.json`). It changes only through a reviewed commit, so pinning a client to a
+commit sha of it gives a fixed contract to test against. The payloads of the other events are not
+in it; they are described here and in [architecture.md](architecture.md).
 
 The MCP server at `/mcp` (FastMCP, streamable-http transport) wraps a curated subset of this
 same functionality — search, read, organise, send, reply, spam feedback, semantic search, and

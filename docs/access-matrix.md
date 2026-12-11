@@ -41,6 +41,8 @@ open is refused with 403 `scope_required`.
 | `GET /api/admin/access-keys` | full access only |
 | `GET /api/admin/accounts` | full access only |
 | `PUT /api/admin/accounts/{account_id}/owner` | full access only |
+| `GET /api/admin/assistant/users` | full access only |
+| `PATCH /api/admin/assistant/users/{user_id}` | full access only |
 | `GET /api/admin/dav-accounts` | full access only |
 | `PUT /api/admin/dav-accounts/{dav_account_id}/owner` | full access only |
 | `GET /api/admin/pipeline/overview` | full access only |
@@ -68,6 +70,26 @@ open is refused with 403 `scope_required`.
 | `GET /api/alerts/unseen-count` | full access only |
 | `GET /api/alerts/vapid-public-key` | full access only |
 | `POST /api/alerts/{alert_id}/dismiss` | full access only |
+| `GET /api/assistant` | full access only |
+| `GET /api/assistant/chats` | full access only |
+| `POST /api/assistant/chats` | full access only |
+| `DELETE /api/assistant/chats/{chat_id}` | full access only |
+| `GET /api/assistant/chats/{chat_id}` | full access only |
+| `PATCH /api/assistant/chats/{chat_id}` | full access only |
+| `POST /api/assistant/chats/{chat_id}/attachments` | full access only |
+| `GET /api/assistant/chats/{chat_id}/attachments/{attachment_id}` | full access only |
+| `POST /api/assistant/chats/{chat_id}/compact` | full access only |
+| `GET /api/assistant/chats/{chat_id}/items` | full access only |
+| `POST /api/assistant/chats/{chat_id}/items/{item_id}/answer` | full access only |
+| `GET /api/assistant/chats/{chat_id}/items/{item_id}/details` | full access only |
+| `POST /api/assistant/chats/{chat_id}/items/{item_id}/undo` | full access only |
+| `POST /api/assistant/chats/{chat_id}/messages` | full access only |
+| `GET /api/assistant/chats/{chat_id}/secrets` | full access only |
+| `DELETE /api/assistant/chats/{chat_id}/secrets/{name}` | full access only |
+| `PUT /api/assistant/chats/{chat_id}/secrets/{name}` | full access only |
+| `POST /api/assistant/chats/{chat_id}/stop` | full access only |
+| `GET /api/assistant/notes` | full access only |
+| `PUT /api/assistant/notes` | full access only |
 | `GET /api/auth/config` | full access only |
 | `GET /api/calendar/events` | `calendar:read`, `calendar:write` |
 | `POST /api/calendar/events` | `calendar:write` |

@@ -508,7 +508,7 @@ async def _account_id_for_mail(
     return account_id
 
 
-@router.post("/assistant", response_model=RuleAssistantResponse)
+@router.post("/assistant", response_model=RuleAssistantResponse, deprecated=True)
 async def rule_assistant(
     body: RuleAssistantRequest, request: Request, scope: Scope = Depends(current_scope),
 ) -> RuleAssistantResponse | Response:
