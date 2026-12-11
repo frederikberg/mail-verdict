@@ -777,6 +777,80 @@ async def test_a_stop_before_an_approved_send_went_out_turns_its_card_declined(
 
 
 @pytest.mark.asyncio
+async def test_a_stop_while_an_approved_send_goes_out_ends_the_run_and_closes_the_other_card(
+    harness: Harness,
+) -> None:
+    harness.model.script += [_two_sends(), fake_text("Done.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    first, second = await harness.items(chat_id, "send_preview")
+    harness.tools.hang = asyncio.Event()
+    assert (await harness.answer(chat_id, uuid.UUID(first["id"]), "send")).status_code == 200
+    work = asyncio.ensure_future(harness.runner.drain())
+    await asyncio.wait_for(harness.tools.began.wait(), 30)
+
+    async with harness.client() as client:
+        assert (await client.post(f"/assistant/chats/{chat_id}/stop")).status_code == 202
+    harness.tools.hang.set()
+    await work
+
+    assert (await harness.run_row(chat_id)).status == "stopped"
+    assert [c["state"] for c in await harness.items(chat_id, "send_preview")] == [
+        "sent", "declined",
+    ]
+    late = await harness.answer(chat_id, uuid.UUID(second["id"]), "send")
+    await harness.runner.drain()
+    assert late.status_code == 409
+    assert len(harness.tools.runs) == 1
+    assert "1 change was made" in (await harness.items(chat_id, "notice"))[-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_failing_after_an_approved_send_closes_the_other_card(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness.model.script += [_two_sends(), fake_text("Done.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    first, second = await harness.items(chat_id, "send_preview")
+
+    async def broken(worker: RunWorker) -> bool:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(RunWorker, "wait", broken)
+    await harness.answer(chat_id, uuid.UUID(first["id"]), "send")
+    await harness.runner.drain()
+
+    assert (await harness.run_row(chat_id)).status == "failed"
+    assert [c["state"] for c in await harness.items(chat_id, "send_preview")] == [
+        "sent", "declined",
+    ]
+    assert (await harness.answer(chat_id, uuid.UUID(second["id"]), "send")).status_code == 409
+    assert len(harness.tools.runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_open_card_of_a_run_that_ended_is_refused(harness: Harness) -> None:
+    harness.model.script += [_call(kind="mail.send")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    card = (await harness.items(chat_id, "send_preview"))[0]
+    async with harness.db.session() as session:
+        await session.execute(update(AssistantRun).where(AssistantRun.chat_id == chat_id)
+                              .values(status="failed"))
+
+    response = await harness.answer(chat_id, uuid.UUID(card["id"]), "send")
+    await harness.runner.drain()
+
+    assert response.status_code == 409
+    assert response.json()["item"]["state"] != "sent"
+    assert harness.tools.runs == []
+
+
+@pytest.mark.asyncio
 async def test_an_answer_landing_just_before_the_run_waits_is_acted_on(
     harness: Harness, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
