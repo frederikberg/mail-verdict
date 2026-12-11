@@ -696,6 +696,10 @@ async def undo_receipt(
                 undone.add(row_id)
         except Exception:  # an undo that fails leaves the row as it was
             continue
+    for row_id in undone:
+        pending_send_id = (undo[row_id]["data"] or {}).get("pending_send_id")
+        if pending_send_id:
+            await runs.mark_send_cancelled(db, uuid.UUID(pending_send_id))
     async with chat_write(db, chat_id) as write:
         item = await write.item(item_id)
         assert item is not None

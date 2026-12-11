@@ -82,6 +82,7 @@ ALWAYS_ASK: list[ActionKind] = [
     "order.delete", "rules.change",
 ]
 DRAFT_ID = str(uuid.uuid4())
+SENT_ID = str(uuid.uuid4())
 _APPROVE = {"confirmation": "approve", "send_preview": "send", "rule_proposal": "accept"}
 
 
@@ -120,6 +121,8 @@ class Tools:
     runs: list[tuple[ChangeArgs, dict[str, Any] | None]] = field(default_factory=list)
     undone: list[dict[str, Any]] = field(default_factory=list)
     hang: asyncio.Event | None = None
+    # A send answers as the real one does: its outbox id and an undoable receipt.
+    queues_sends: bool = False
     began: asyncio.Event = field(default_factory=asyncio.Event)
 
     def specs(self) -> dict[str, ToolSpec]:
@@ -143,6 +146,14 @@ class Tools:
             self.began.set()
             if self.hang is not None:
                 await self.hang.wait()
+            if self.queues_sends and args.kind == "mail.send":
+                return ToolResult(
+                    content=json.dumps({"sent": True, "outbox_id": SENT_ID}),
+                    receipts=[ReceiptDraft(
+                        sentence="Sent “Hello” to you@example.com", icon="send",
+                        undo={"pending_send_id": SENT_ID},
+                    )],
+                )
             return ToolResult(content=f"Moved {args.count} mails.", receipts=[
                 ReceiptDraft(sentence=f"Moved mail {i} to Archive", icon="move", undo={"i": i})
                 for i in range(args.count)
@@ -769,6 +780,46 @@ async def test_a_draft_that_was_sent_no_longer_offers_undo(harness: Harness) -> 
     assert {r["id"]: r["can_undo"] for r in receipt["rows"]} == {
         sent_row: False, other_row: True,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("through", ["send_preview_card", "receipt_row"])
+async def test_a_send_taken_back_reads_as_not_sent_on_every_surface_and_to_the_model(
+    harness: Harness, through: str,
+) -> None:
+    harness.tools.queues_sends = True
+    harness.model.script += [_call(kind="mail.send"), fake_text("Sent.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    card = (await harness.items(chat_id, "send_preview"))[0]
+    await harness.answer(chat_id, uuid.UUID(card["id"]), "send")
+    await harness.runner.drain()
+    receipt = (await harness.items(chat_id, "receipt"))[0]
+    assert receipt["rows"][0]["can_undo"] is True
+
+    if through == "receipt_row":
+        async with harness.client() as client:
+            response = await client.post(
+                f"/assistant/chats/{chat_id}/items/{receipt['id']}/undo", json={})
+        assert response.status_code == 200
+    else:
+        await runs.mark_send_cancelled(harness.db, uuid.UUID(SENT_ID))
+
+    assert (await harness.items(chat_id, "send_preview"))[0]["state"] == "cancelled"
+    row = (await harness.items(chat_id, "receipt"))[0]["rows"][0]
+    assert (row["status"], row["can_undo"]) == ("undone", False)
+    assert (await harness.run_row(chat_id)).status == "done"
+
+    harness.model.script += [fake_text("Understood.")]
+    await harness.say(chat_id, "Did that go out?")
+    await harness.runner.drain()
+    told = [
+        m["content"] if isinstance(m["content"], str)
+        else " ".join(str(b.get("text", "")) for b in m["content"])
+        for m in harness.model.requests[-1]["messages"]
+    ]
+    assert sum("The mail was not sent" in t for t in told) == 1
 
 
 @pytest.mark.asyncio
