@@ -114,6 +114,7 @@ test("an answer reads with its device and time", () => {
   const at = (iso: string) => iso.slice(11, 16);
   assert.equal(answerLine({ decision: "approve", at: "2026-12-11T14:02:00Z", device: "iPhone" }, at), "Approved on iPhone, 14:02");
   assert.equal(answerLine({ decision: "something_new", at: "2026-12-11T14:02:00Z" }, at), "Answered, 14:02");
+  assert.equal(answerLine({ decision: "send", at: "2026-12-11T14:02:00Z" }, at), "Send pressed, 14:02");
 });
 
 test("a send preview taken back reads as cancelled, and every state after the answer has words", () => {

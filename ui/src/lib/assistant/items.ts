@@ -130,7 +130,8 @@ const DECISION_WORDS: Record<string, string> = {
   approve_selected: "Approved in part",
   decline: "Declined",
   accept: "Accepted",
-  send: "Sent",
+  // The press, not the outcome: a send can still be cancelled after it.
+  send: "Send pressed",
   edit: "Opened in the composer",
   keep: "Kept as a draft",
   cancel: "Cancelled",
