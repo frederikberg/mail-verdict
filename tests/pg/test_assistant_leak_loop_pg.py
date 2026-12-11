@@ -4,7 +4,9 @@ A secret's value stays out of everything a real assistant run touches.
 An account-setup chat is driven through the real loop with the real setup
 tools and a scripted model: the model asks for a password, the person types
 it into the key field (the secrets route), the run carries on, lists the
-secrets and tests the sign-in, which the server refuses. Then neither typed
+secrets and tests the sign-in on servers outside the address's domain, which
+waits for a yes; once the person approves it, PostIMAP's sign-in probe runs
+and the server refuses the password. Then neither typed
 value may appear in any request the model was sent (system prompt, tool
 list, every message and tool result), in any item or text column of any
 assistant_* table (the model's transcript included), in any event put on
@@ -128,6 +130,20 @@ async def test_no_secret_value_reaches_the_model_the_items_events_responses_or_l
             )
             bodies.append(saved.text)
             assert saved.status_code == 200, saved.text
+        await runner.drain()
+
+        # The test servers are not under the address's domain, so the
+        # sign-in waits for a yes showing them; the person gives it.
+        waiting = (await client.get(f"/assistant/chats/{chat_id}/items")).json()["items"]
+        bodies.append(json.dumps(waiting))
+        asked = next(i for i in waiting if i["kind"] == "confirmation" and i["state"] == "open")
+        assert DOVECOT_ALIAS in json.dumps(asked), asked
+        approved = await client.post(
+            f"/assistant/chats/{chat_id}/items/{asked['id']}/answer",
+            json={"decision": "approve"},
+        )
+        bodies.append(approved.text)
+        assert approved.status_code == 200, approved.text
         await runner.drain()
         bodies.append((await client.get(f"/assistant/chats/{chat_id}/items")).text)
         bodies.append((await client.get(f"/assistant/chats/{chat_id}")).text)
