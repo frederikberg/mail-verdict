@@ -217,12 +217,12 @@ async def test_a_file_document_links_to_the_file_download_route(
 
 
 async def test_facts_come_out_in_order_with_tracking_links_and_codes(
-    migrated_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, number: str,
 ) -> None:
     async with migrated_db.session() as session:
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.store_identifier_facts(
-            session, order_id, [("order_number", "NK-48213")],
+            session, order_id, [("order_number", number)],
         )
         document_id = (
             await session.execute(
