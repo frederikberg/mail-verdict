@@ -10,8 +10,9 @@ ActionKind). The table below says, per kind, whether a call of it waits:
 - "switch": it waits only while the switch is on.
 - "never": it never waits.
 
-Two things sit on top of the table: one call that changes more things than
-`assistant.bulk_confirm_threshold` waits regardless of its kind, and a kind
+Two things sit on top of the table: the calls of one model turn that
+together change more things of one kind than
+`assistant.bulk_confirm_threshold` wait regardless of their kind, and a kind
 in EXCLUSIVE_KINDS never shares a confirmation with another change.
 
 The decision is taken here from the kind of the call the model made. No
@@ -67,12 +68,12 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     # Goes on acting by itself.
     "rules.change": "always",
     "settings.retention": "always",
+    "notes.remember": "always",  # the notes open every later chat as the person's own word
+    "contact.emails": "always",  # a contact's addresses decide where later mail to them goes
     # Sends a typed password to a server the model named that is not known
     # for the address (assistant/setup/providers.py); a failed sign-in has
     # delivered it all the same.
     "account.foreign_server": "always",
-    "notes.remember": "always",  # the notes open every later chat as the person's own word
-    "contact.emails": "always",  # a contact's addresses decide where later mail to them goes
     # Can be taken back.
     "mail.draft": "switch",
     "mail.move": "switch",
@@ -120,7 +121,8 @@ def must_confirm(
     Args:
         kind: The kind of change the call makes
         ask_before_changes: The person's switch (assistant.ask_before_changes)
-        target_count: How many things the call changes
+        target_count: How many things the turn's calls of this kind change
+            together, this call included
         bulk_threshold: assistant.bulk_confirm_threshold; 0 switches the
             bulk rule off
     """
