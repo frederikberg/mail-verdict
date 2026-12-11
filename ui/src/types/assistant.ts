@@ -164,7 +164,9 @@ export interface ConfirmationItem extends ItemBase {
 }
 
 export interface SendIdentity {
-  identity_id: string;
+  /** Null is the account's own address where it has no identity row;
+   * choosing it sends without `from_identity_id`. */
+  identity_id: string | null;
   account_id: string;
   address: string;
   name?: string | null;
@@ -176,7 +178,7 @@ export interface SendRecipient {
   known?: boolean;
 }
 
-export type SendPreviewState = "open" | "sent" | "kept_as_draft" | "editing" | "declined" | "expired";
+export type SendPreviewState = "open" | "sent" | "kept_as_draft" | "editing" | "declined" | "expired" | "cancelled";
 
 export interface SendPreviewItem extends ItemBase {
   kind: "send_preview";

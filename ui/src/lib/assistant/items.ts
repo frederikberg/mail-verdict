@@ -7,7 +7,7 @@
  * `version` is the current one, and the order of arrival never matters.
  */
 
-import type { ChatItem, ItemsPage, KnownChatItem } from "@/types/assistant";
+import type { ChatItem, ItemAnswerRequest, ItemsPage, KnownChatItem, SendIdentity } from "@/types/assistant";
 
 export const KNOWN_ITEM_KINDS: ReadonlySet<string> = new Set<KnownChatItem["kind"]>([
   "user_message", "assistant_text", "activity", "receipt", "confirmation", "send_preview",
@@ -132,4 +132,41 @@ export function answerLine(
   const verb = DECISION_WORDS[answer.decision] ?? "Answered";
   const where = answer.device ? ` on ${answer.device}` : "";
   return `${verb}${where}, ${formatTime(answer.at)}`;
+}
+
+/** What a send preview says once it is no longer waiting. A state this
+ * client has no word for reads as nothing. */
+export function sendStateWords(state: string): string {
+  switch (state) {
+    case "sent":
+      return "Sent";
+    case "kept_as_draft":
+      return "Kept as a draft";
+    case "editing":
+      return "Opened in the composer";
+    case "declined":
+      return "Not sent";
+    case "cancelled":
+      return "Sending cancelled. Nothing was sent.";
+    case "expired":
+      return "Not answered in time. Nothing was sent.";
+    default:
+      return "";
+  }
+}
+
+/** A sender as a value a form control can hold: an identity's id, or the
+ * empty string for an account's own address with no identity row. */
+export function senderKey(sender: SendIdentity): string {
+  return sender.identity_id ?? "";
+}
+
+/** The answer to a send preview. `from_identity_id` is named only for a
+ * sender other than the one the card showed that has an identity; the
+ * account's own address is what a send without it uses. */
+export function sendAnswer(decision: string, chosenKey: string, shown: SendIdentity): ItemAnswerRequest {
+  if (decision === "send" && chosenKey !== "" && chosenKey !== senderKey(shown)) {
+    return { decision, from_identity_id: chosenKey };
+  }
+  return { decision };
 }
