@@ -130,6 +130,8 @@ BULK_COUNTS = "bulk_counts"
 # Where a run keeps the app's notes that arrived while it was working
 # (runner.continue_chat); they are delivered once it ends.
 HELD_NOTES = "held_notes"
+# Notes for the model that wait in the run until the open turn has its results.
+SYSTEM_NOTES = "system_notes"
 # How often a growing answer is written out while it streams.
 STREAM_UPDATE_SECONDS = 1.0
 # How much of a call's result the technical details keep.
@@ -1481,11 +1483,20 @@ async def close_open_turn(
         blocks.append(_tool_result(call.id, result["content"], result["is_error"]))
     if blocks:
         await write.append_model_message("user", blocks)
+    await flush_system_notes(write, run)
     pending = {
         k: v for k, v in run.pending.items()
         if k not in ("turn", "results", "begun", "waiting", "activity_item", "receipt_item")
     }
     run.pending = pending
+
+
+async def flush_system_notes(write: ChatWrite, run: AssistantRun) -> None:
+    """Put the notes that waited in the run into the conversation the model
+    reads, as system messages."""
+    for note in run.pending.get(SYSTEM_NOTES, []):
+        await write.append_model_message("system", note)
+    run.pending = {k: v for k, v in run.pending.items() if k != SYSTEM_NOTES}
 
 
 async def finish_run(
@@ -1495,6 +1506,7 @@ async def finish_run(
     """End a run: its row, the chat's status, and a notice where there is
     one to give. A stopped run (`stopped_notice`) also tells the model its
     request was abandoned."""
+    await flush_system_notes(write, run)
     if stopped_notice:
         await write.append_model_message("user", [
             {"type": "text", "text": f"{APP_NOTE_PREFIX} {STOPPED_REQUEST}"},

@@ -47,6 +47,7 @@ from mail_verdict.assistant.loop import (
     DECLINED_BY_MESSAGE,
     HELD_NOTES,
     STOPPED,
+    SYSTEM_NOTES,
     ModelFactory,
     RunWorker,
     close_open_turn,
@@ -688,7 +689,9 @@ async def expire_item(db: DatabaseConnection, chat_id: uuid.UUID, item_id: uuid.
 
 async def mark_send_cancelled(db: DatabaseConnection, outbox_id: uuid.UUID) -> None:
     """A send the assistant made was taken back through undo-send: its send
-    preview turns `cancelled`, so no device keeps saying "Sent"."""
+    preview turns `cancelled` and its receipt row reads as taken back, so no
+    device keeps saying "Sent", and the model is told the mail was not
+    sent (no run starts for it)."""
     async with db.session() as session:
         found = (await session.execute(
             select(AssistantItem.id, AssistantItem.chat_id).where(
@@ -700,8 +703,59 @@ async def mark_send_cancelled(db: DatabaseConnection, outbox_id: uuid.UUID) -> N
         with contextlib.suppress(LookupError):
             async with chat_write(db, chat_id) as write:
                 item = await write.item(item_id)
-                if item is not None and item.payload.get("state") == "sent":
-                    write.update_item(item, {"state": "cancelled"}, state="cancelled")
+                if item is None or item.payload.get("state") != "sent":
+                    continue
+                write.update_item(item, {"state": "cancelled"}, state="cancelled")
+                await _retire_send_receipt(write, outbox_id)
+                subject = item.payload.get("subject")
+                of = f" “{subject}”" if subject else ""
+                await add_system_note(write, (
+                    f"The person took back the send of the draft{of} within its undo window. "
+                    "The mail was not sent."
+                ))
+
+
+async def _retire_send_receipt(write: ChatWrite, pending_send_id: uuid.UUID) -> None:
+    """The receipt rows of a send now taken back read as undone."""
+    receipts = (await write.session.scalars(
+        select(AssistantItem).where(
+            AssistantItem.chat_id == write.chat.id, AssistantItem.kind == "receipt",
+        )
+    )).all()
+    for receipt in receipts:
+        taken = {
+            row_id for row_id, entry in receipt.internal.get("undo", {}).items()
+            if (entry.get("data") or {}).get("pending_send_id") == str(pending_send_id)
+        }
+        if taken:
+            write.update_item(receipt, {"rows": [
+                {**r, "status": "undone", "can_undo": False} if r["id"] in taken else r
+                for r in receipt.payload["rows"]
+            ]})
+
+
+async def add_system_note(write: ChatWrite, note: str) -> None:
+    """
+    Leave the model a note about something that happened outside a run,
+    without starting one. It joins the conversation as a system message,
+    which the request places where the provider accepts one. While a run is
+    between a turn's tool calls and their results the note waits in the run
+    and follows the results.
+    """
+    run = await _active_run(write)
+    last = await write.session.scalar(
+        select(AssistantModelMessage).where(
+            AssistantModelMessage.chat_id == write.chat.id,
+            AssistantModelMessage.epoch == write.chat.context_epoch,
+        ).order_by(AssistantModelMessage.seq.desc()).limit(1)
+    )
+    open_turn = last is not None and last.role == "assistant" and any(
+        isinstance(b, dict) and b.get("type") == "tool_use" for b in last.content
+    )
+    if run is not None and open_turn:
+        run.pending = {**run.pending, SYSTEM_NOTES: [*run.pending.get(SYSTEM_NOTES, []), note]}
+        return
+    await write.append_model_message("system", note)
 
 
 class StoreChatWriter:
