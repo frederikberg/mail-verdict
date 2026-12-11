@@ -30,6 +30,7 @@ import { SecretDetails } from "@/components/assistant/secrets";
 import { resolveCalendarColor } from "@/components/calendar/colors";
 import { useCalendars } from "@/hooks/use-calendars";
 import { chipAction } from "@/lib/assistant/chips";
+import { linkLabel } from "@/lib/assistant/link-label";
 import { extractSenderName } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Chip } from "@/types/assistant";
@@ -90,19 +91,11 @@ function ChipFace({ chip }: { chip: Chip }) {
         </span>
       )}
       {chip.kind === "link" && chip.url && (
-        <span className="min-w-0 truncate text-muted-foreground">{hostOf(chip.url)}</span>
+        <span className="min-w-0 truncate text-muted-foreground">{linkLabel(chip.url)}</span>
       )}
       {chip.missing && <span className="shrink-0 text-muted-foreground">· no longer exists</span>}
     </>
   );
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
 }
 
 /** The words a chip is announced and hovered with. */

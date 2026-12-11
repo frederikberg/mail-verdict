@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { groupChats, upsertChat } from "./chats.ts";
 import { diffWords } from "./word-diff.ts";
 import { assistantHref, parseAssistantView } from "./url.ts";
-import { draftChatRequest, secretNameProblem, setupMailRequest } from "./starters.ts";
+import { draftChatRequest, secretNameProblem, setupDavRequest, setupMailRequest } from "./starters.ts";
 import type { ChatSummary } from "../../types/assistant.ts";
 
 function chat(id: string, updated: string, version = 1): ChatSummary {
@@ -60,13 +60,15 @@ test("every view survives its own address", () => {
   assert.deepEqual(parseAssistantView(new URLSearchParams("new=mail")), { kind: "none" });
 });
 
-test("only a setup carries secrets, and its first message is the person's own words", () => {
+test("a mail setup opens from the address alone, a server setup from the person's words", () => {
   const draft = draftChatRequest({ kind: "rule", messageId: "m1" }, "these to Newsletter", "id1");
   assert.equal("secrets" in draft, false);
-  const setup = setupMailRequest(" anna@example.com ", [{ name: "password", value: "x" }], "  IMAP is on 1993 ", "id2");
-  assert.equal(setup.text, "Set up anna@example.com\n\nIMAP is on 1993");
-  assert.equal(setup.starter?.email, "anna@example.com");
-  assert.equal(setupMailRequest("a@b.c", [], "  ", "id3").text, "Set up a@b.c");
+  const mail = setupMailRequest(" anna@example.com ", "id2");
+  assert.equal(mail.starter?.email, "anna@example.com");
+  assert.equal(mail.text, undefined);
+  const dav = setupDavRequest(" my Nextcloud is cloud.example.org ", "id3");
+  assert.equal(dav.text, "my Nextcloud is cloud.example.org");
+  assert.equal(dav.starter?.kind, "setup_dav");
 });
 
 test("secret names follow the server's rule before anything is sent", () => {

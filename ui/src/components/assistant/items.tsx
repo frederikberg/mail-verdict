@@ -64,6 +64,7 @@ import { useItemAnswer, useReceiptUndo } from "@/hooks/use-assistant-actions";
 import { useToast } from "@/hooks/use-toast";
 import { api, ApiError } from "@/lib/api";
 import { safeWebUrl } from "@/lib/assistant/chips";
+import { linkLabel } from "@/lib/assistant/link-label";
 import { lineChips, receiptLines, sentenceAfterWindow, undoDeadline, type ReceiptLine } from "@/lib/assistant/receipts";
 import { isKnownItem, sendAnswer, sendStateWords, senderKey } from "@/lib/assistant/items";
 import { withoutIds } from "@/lib/assistant/markdown";
@@ -159,17 +160,11 @@ function UserMessage({ item }: { item: UserMessageItem }) {
 /** A link in the assistant's text, with the address it goes to shown
  * beside the words, so where it leads is visible before it is opened. */
 function TextLink({ href, children }: { href: string; children: React.ReactNode }) {
-  let shown = href;
-  try {
-    const url = new URL(href);
-    shown = url.protocol === "mailto:" ? url.pathname : url.host;
-  } catch {
-    // Kept as written.
-  }
+  const shown = linkLabel(href);
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" title={href} className="text-primary underline underline-offset-2">
       {children}
-      <span className="ml-1 text-xs text-muted-foreground no-underline">({shown})</span>
+      <span className="ml-1 break-all text-xs text-muted-foreground no-underline">({shown})</span>
     </a>
   );
 }
@@ -274,6 +269,7 @@ function Activity({ item }: { item: ActivityItem }) {
               <span className={cn(step.state === "failed" && "text-destructive")}>
                 {step.sentence}
                 {step.state === "failed" && <FailedMark />}
+                {step.state === "failed" && step.error && <span className="font-normal">: {step.error}</span>}
               </span>
               {(step.chips?.length ?? 0) > 0 && <ChipRow chips={step.chips!} />}
             </li>

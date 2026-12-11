@@ -101,6 +101,8 @@ export interface ActivityStep {
   state: Open<ActivityState>;
   chips?: Chip[];
   external?: boolean;
+  /** Why a `failed` step failed, in plain words. */
+  error?: string | null;
 }
 
 export interface ActivityItem extends ItemBase {
@@ -125,6 +127,9 @@ export interface ReceiptRow {
   error?: string | null;
   can_undo?: boolean;
   undo_until?: string | null;
+  /** The one tool call that made the row: rows sharing it came from the
+   * same call and fold into one line. */
+  call_id?: string | null;
 }
 
 export interface ReceiptItem extends ItemBase {
@@ -335,7 +340,7 @@ export interface ChatSummary {
   updated_at: string;
 }
 
-export type SecretState = "set" | "used" | "expired" | "removed";
+export type SecretState = "set" | "used" | "refused" | "expired" | "removed";
 
 export interface ChatSecret {
   name: string;
@@ -443,8 +448,18 @@ export interface AssistantState {
 }
 
 export interface AssistantNotes {
+  /** What the person wrote themselves. */
   body: string;
+  /** What the assistant wrote down on its own, one line each. */
+  assistant_body: string;
   updated_at?: string | null;
+}
+
+/** The notes' two parts as saved; `assistant_body` left out keeps what the
+ * assistant wrote. */
+export interface AssistantNotesUpdate {
+  body: string;
+  assistant_body?: string;
 }
 
 export interface AdminAssistantUser {

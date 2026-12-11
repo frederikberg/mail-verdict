@@ -19,7 +19,7 @@ import {
   windowFromNewest,
   type TranscriptWindow,
 } from "@/lib/assistant/items";
-import type { AdminAssistantUserUpdate, ChatItem, ChatSummary } from "@/types/assistant";
+import type { AdminAssistantUserUpdate, AssistantNotesUpdate, ChatItem, ChatSummary } from "@/types/assistant";
 
 /** Items asked for when a chat is opened, and per page back. */
 const PAGE_SIZE = 100;
@@ -149,7 +149,7 @@ export function useAssistantNotes() {
 export function useSaveAssistantNotes() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: string) => api.assistant.saveNotes(body),
+    mutationFn: (update: AssistantNotesUpdate) => api.assistant.saveNotes(update),
     onSuccess: (notes) => qc.setQueryData(assistantKeys.notes, notes),
   });
 }

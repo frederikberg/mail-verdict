@@ -8,7 +8,10 @@
  *
  * Rows say the same thing when their sentences match once the one quoted
  * name in each is taken out -- the server writes a mail's subject in
- * curly quotes, and a row carries the chip of the thing it names.
+ * curly quotes, and a row carries the chip of the thing it names -- and
+ * they came from the same call of the assistant's (`call_id`): two calls
+ * that happen to say the same thing stay two lines. Rows of an older chat
+ * carry no call id and fold by their sentences alone.
  */
 
 import type { Chip, ReceiptRow } from "@/types/assistant";
@@ -37,7 +40,7 @@ function shape(row: ReceiptRow): { key: string; template: string; kind: string }
   const kind = row.chips[0].kind;
   if (!PLURAL[kind] || !QUOTED.test(row.sentence)) return null;
   const template = row.sentence.replace(QUOTED, "\u0000");
-  return { key: `${row.icon ?? ""}|${row.status}|${kind}|${template}`, template, kind };
+  return { key: `${row.call_id ?? ""}|${row.icon ?? ""}|${row.status}|${kind}|${template}`, template, kind };
 }
 
 export function receiptLines(rows: readonly ReceiptRow[]): ReceiptLine[] {

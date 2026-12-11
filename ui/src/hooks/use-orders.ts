@@ -132,12 +132,12 @@ export function useDetachMail() {
       mailKey: string;
       moveTo?: string | null;
     }) => api.orders.detachMail(orderId, mailKey, moveTo),
-    onSuccess: (detail, { orderId, moveTo }) => {
+    onSuccess: ({ order }, { orderId, moveTo }) => {
       queryClient.invalidateQueries({ queryKey: ["orders", "list"] });
-      if (detail === null) {
+      if (order === null) {
         queryClient.removeQueries({ queryKey: orderKeys.detail(orderId) });
       } else {
-        queryClient.setQueryData(orderKeys.detail(orderId), detail);
+        queryClient.setQueryData(orderKeys.detail(orderId), order);
       }
       if (moveTo) queryClient.invalidateQueries({ queryKey: orderKeys.detail(moveTo) });
     },

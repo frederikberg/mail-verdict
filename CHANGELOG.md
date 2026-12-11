@@ -30,8 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   detail carries its `content_id`.
 - "Select all" in a list grouped by conversation can leave out a whole conversation:
   `exclude_thread_ids` in a bulk action's `scope`.
+- The web app shows what the server added to the assistant: the notes page has the assistant's own
+  notes in a field of their own beside the person's, a failed step says why, a password the server
+  refused shows as such with a field for a new value, and a reopened draft comes back with its
+  inline images. Unticking a row of a conversation-grouped list after "Select all" leaves the
+  whole conversation out.
 
 ### Changed
+
+- Adding an account in the web app starts from the mail address alone, or from a few words about a
+  calendar and contacts server, and opens the chat in which the assistant asks for the password;
+  the form no longer has password fields.
+- A receipt folds the rows of one call into one line, and two calls that say the same thing stay
+  two lines.
+- A link in the assistant's text or a link chip shows the host and as much of the path and query as
+  tells two links to one site apart.
 
 - Deleting a unified view and having an order's title and summary written anew always wait for
   a yes.

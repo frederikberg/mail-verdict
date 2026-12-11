@@ -9,6 +9,8 @@ import { ComposeForm, type ComposeFormControls } from "@/components/mail/compose
 import { DiscardChangesDialog } from "@/components/mail/discard-changes-dialog";
 import { parseQuotedMessageAttrs } from "@/components/mail/editor/quoted-message-node";
 import { useMessageQuote } from "@/hooks/use-mails";
+import { fetchAttachmentFiles } from "@/lib/attachment-files";
+import { inlineImageAttachments } from "@/lib/inline-images";
 import { useIdentities } from "@/hooks/use-identities";
 import { matchIdentity } from "@/lib/identities";
 import {
@@ -57,12 +59,46 @@ function draftQuotedText(bodyText: string | null, quoteHtml: string): string {
   return index >= 0 ? bodyText.slice(index) : "";
 }
 
+/** The files of the draft's inline images, once downloaded: undefined while
+ * they load, an empty list for a draft without any. Held in state, never in
+ * the query cache, which persists to storage and cannot hold a File. */
+interface DraftInlineImages {
+  images?: { contentId: string; file: File }[];
+  error?: string;
+}
+
+function useDraftInlineImages(mail: MessageDetail, html: string | undefined): DraftInlineImages {
+  const [state, setState] = useState<(DraftInlineImages & { key: string }) | null>(null);
+  const key = html === undefined ? null : `${mail.id}:${html}`;
+  useEffect(() => {
+    if (key === null || html === undefined) return;
+    let current = true;
+    const wanted = inlineImageAttachments(html, mail.attachments);
+    fetchAttachmentFiles(mail.id, wanted)
+      .then((files) => {
+        if (current) setState({ key, images: wanted.map((a, i) => ({ contentId: a.content_id!, file: files[i] })) });
+      })
+      .catch((err: unknown) => {
+        if (current) setState({ key, error: err instanceof Error ? err.message : "An image could not be downloaded." });
+      });
+    return () => {
+      current = false;
+    };
+    // `mail.attachments` belongs to `mail.id`, which `key` names.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return state !== null && state.key === key ? state : {};
+}
+
 export function DraftEditor({ mail, onDone }: DraftEditorProps) {
   const toAddrs = Array.isArray(mail.to_addrs) ? (mail.to_addrs as string[]) : [];
   const ccAddrs = Array.isArray(mail.cc_addrs) ? (mail.cc_addrs as string[]) : [];
   const bccAddrs = Array.isArray(mail.bcc_addrs) ? (mail.bcc_addrs as string[]) : [];
 
-  const { data: quote, isLoading } = useMessageQuote(mail.id);
+  // The draft's own inline images stay in its quote, and go back to the
+  // editor as the files they were so a resend carries them again.
+  const { data: quote, isLoading } = useMessageQuote(mail.id, { keepInlineImages: true });
+  const inline = useDraftInlineImages(mail, quote?.html);
   const { data: identities } = useIdentities(mail.account_id);
   const defaultIdentityId = matchIdentity([mail.from_addr], identities);
   const quotedText = quote ? draftQuotedText(mail.body_text, quote.html) : "";
@@ -137,7 +173,11 @@ export function DraftEditor({ mail, onDone }: DraftEditorProps) {
         <h2 className="text-lg font-semibold leading-tight">Editing draft</h2>
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-4">
-        {isLoading || !quote ? (
+        {inline.error ? (
+          <p role="alert" className="text-sm text-destructive">
+            Could not open the draft: {inline.error}
+          </p>
+        ) : isLoading || !quote || !inline.images ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             Loading draft...
@@ -151,6 +191,7 @@ export function DraftEditor({ mail, onDone }: DraftEditorProps) {
             defaultSubject={mail.subject ?? ""}
             defaultIdentityId={defaultIdentityId}
             defaultBodyHtml={quote.html}
+            initialInlineImages={inline.images}
             quotedText={quotedText}
             inReplyTo={mail.in_reply_to ?? undefined}
             references={mail.references ?? undefined}

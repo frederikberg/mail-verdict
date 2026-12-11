@@ -66,6 +66,7 @@ import type {
   NotificationCountResponse,
   NotificationResponse,
   OrderCatchUpResponse,
+  OrderDetachResponse,
   OrderDetail,
   OrderFileStatus,
   OrderKind,
@@ -110,6 +111,7 @@ import type {
   AdminAssistantUser,
   AdminAssistantUserUpdate,
   AssistantNotes,
+  AssistantNotesUpdate,
   AssistantState,
   AttachmentInfo,
   ChatCreateRequest,
@@ -436,8 +438,8 @@ export const api = {
     },
 
     /** The message's body as safe-to-send HTML, for a reply or forward quote. */
-    quote(id: string): Promise<MessageQuoteResponse> {
-      return request(`/messages/${id}/quote`);
+    quote(id: string, options: { keepInlineImages?: boolean } = {}): Promise<MessageQuoteResponse> {
+      return request(`/messages/${id}/quote${options.keepInlineImages ? "?keep_inline_images=true" : ""}`);
     },
   },
 
@@ -1212,7 +1214,7 @@ export const api = {
     /** Removes one mail from its order, or moves it to another --
      * `mailKey` is the mail's OrderMail.key (order_mails.id), not its
      * durable msg_key. Never re-bundled automatically either way. */
-    detachMail(orderId: string, mailKey: string, moveTo?: string | null): Promise<OrderDetail | null> {
+    detachMail(orderId: string, mailKey: string, moveTo?: string | null): Promise<OrderDetachResponse> {
       return request(`/orders/${orderId}/mails/${mailKey}/detach`, {
         method: "POST",
         body: JSON.stringify({ move_to: moveTo ?? null }),
@@ -1321,8 +1323,8 @@ export const api = {
     notes(): Promise<AssistantNotes> {
       return request("/assistant/notes");
     },
-    saveNotes(body: string): Promise<AssistantNotes> {
-      return request("/assistant/notes", { method: "PUT", body: JSON.stringify({ body }) });
+    saveNotes(update: AssistantNotesUpdate): Promise<AssistantNotes> {
+      return request("/assistant/notes", { method: "PUT", body: JSON.stringify(update) });
     },
     adminUsers(): Promise<AdminAssistantUser[]> {
       return request("/admin/assistant/users");
