@@ -27,8 +27,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from mail_verdict.api.assistant_schemas import Chip
-from mail_verdict.assistant.tools.base import ToolResult
+from mail_verdict.api.assistant_schemas import Chip, ReceiptIcon
+from mail_verdict.assistant.tools.base import ReceiptDraft, ToolResult
 
 # What the loop hands `run`: the plan's guard, or None when the call did not wait.
 Guard = dict[str, Any] | None
@@ -45,7 +45,17 @@ MAX_TEXT = 20000
 
 class ToolRefusal(Exception):
     """A call a tool turns down. The message is plain words for the model
-    and, through it, the person; it never holds data of anyone else's."""
+    and, through it, the person; it never holds data of anyone else's.
+
+    Attributes:
+        technical: The message is an endpoint's or a validator's own
+            wording (`refusing()`), right for the model to correct its call
+            but not for a receipt a person reads
+    """
+
+    def __init__(self, message: str, *, technical: bool = False) -> None:
+        super().__init__(message)
+        self.technical = technical
 
 
 @contextmanager
@@ -58,15 +68,17 @@ def refusing() -> Iterator[None]:
     except HTTPException as exc:
         if exc.status_code in (403, 404):
             raise ToolRefusal(NOT_FOUND) from None
-        raise ToolRefusal(str(exc.detail)) from None
+        raise ToolRefusal(str(exc.detail), technical=True) from None
     except ValidationError as exc:
         problems = "; ".join(
             f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" if e["loc"] else e["msg"]
             for e in exc.errors()
         )
-        raise ToolRefusal(problems) from None
+        raise ToolRefusal(problems, technical=True) from None
     except ValueError as exc:
-        raise ToolRefusal(str(exc).splitlines()[0] if str(exc) else "Invalid value.") from None
+        raise ToolRefusal(
+            str(exc).splitlines()[0] if str(exc) else "Invalid value.", technical=True,
+        ) from None
 
 
 def parse_id(value: str, what: str = "id") -> uuid.UUID:
@@ -124,6 +136,34 @@ def _json_default(value: Any) -> Any:
 def failure(message: str) -> ToolResult:
     """A run that could not do what was asked."""
     return ToolResult(content=message, is_error=True)
+
+
+# Endpoint refusals a person can be told as they are, in their words.
+_PLAIN_REFUSALS = {
+    "This calendar is read-only": "This calendar is read-only.",
+    "calendar has no identity": "This calendar has no sending address linked, so it cannot "
+    "send invitations.",
+    "dtend must be after dtstart": "The end has to be after the start.",
+}
+NOT_ACCEPTED = "It was not accepted as asked; the assistant was told why."
+
+
+def plain_reason(exc: ToolRefusal) -> str:
+    """Why a change failed, for the receipt a person reads: a tool's own
+    refusal as it is, an endpoint's wording only where it reads plainly."""
+    if exc.technical:
+        return _PLAIN_REFUSALS.get(str(exc), NOT_ACCEPTED)
+    if str(exc) == NOT_FOUND:
+        return "It no longer exists."
+    return str(exc)
+
+
+def refused_change(sentence: str, icon: ReceiptIcon, exc: ToolRefusal) -> ToolResult:
+    """A changing run that did nothing: the model is told the refusal as it
+    came, the receipt says what did not happen and why in plain words."""
+    return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
+        sentence, icon, status="failed", error=plain_reason(exc),
+    )])
 
 
 def zone(name: str | None) -> ZoneInfo | timezone:

@@ -475,3 +475,98 @@ async def test_a_unified_view_is_created_filled_renamed_and_deleted(world: World
     assert plan.changes[0].sentence.endswith("(its folders and mail stay)")
     listing = json.loads((await mail._list_views(ctx, mail.NoArgs())).content)
     assert [v for v in listing if v["id"] == view["id"]] == []
+
+
+async def _own_calendar(world: World) -> tuple[ToolContext, uuid.UUID]:
+    """A calendar of the person's, and a context whose scope holds it."""
+    dav_account, calendar_id = uuid.uuid4(), uuid.uuid4()
+    async with world.db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO dav_accounts (id, name, url, username, password) VALUES (:id, :name, "
+                "'https://dav.example.com/', 'me@example.org', '\\x00' || convert_to('pw', 'UTF8'))"
+            ),
+            {"id": dav_account, "name": f"dav-{dav_account}"},
+        )
+        await session.execute(
+            text("INSERT INTO dav_account_owners (dav_account_id, user_id) VALUES (:a, :u)"),
+            {"a": dav_account, "u": OWNER_USER_ID},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
+                "VALUES (:id, :account, 'calendar', 'home', 'Home')"
+            ),
+            {"id": calendar_id, "account": dav_account},
+        )
+    scope = Scope(
+        user_id=OWNER_USER_ID, is_admin=False, account_ids=frozenset({world.account}),
+        dav_account_ids=frozenset({dav_account}),
+    )
+    return ToolContext(
+        db=world.db, scope=scope, owner_is_admin=False, chat_id=uuid.uuid4(),
+        run_id=uuid.uuid4(), timezone="Europe/Berlin",
+    ), calendar_id
+
+
+@pytest.mark.asyncio
+async def test_an_events_time_is_changed_through_the_real_route(world: World) -> None:
+    from zoneinfo import ZoneInfo
+
+    from mail_verdict.assistant.tools import calendar
+
+    ctx, calendar_id = await _own_calendar(world)
+    created = await calendar._run_create(ctx, calendar.CreateEventArgs(
+        calendar_id=str(calendar_id), summary="Bike service", start="2026-12-15T17:00:00",
+    ), None)
+    assert created.is_error is False, created.content
+    event_id = json.loads(created.content)["event_id"]
+
+    args = calendar.UpdateEventArgs(
+        event_id=event_id, start="2026-12-15T18:00:00", end="2026-12-15T19:00:00",
+    )
+    plan = await calendar._plan_update(ctx, args)
+    changed = await calendar._run_update(ctx, args, plan.guard)
+
+    assert changed.is_error is False, changed.content
+    assert [r.status for r in changed.receipts] == ["ok"]
+    event = await calendar._event(ctx, event_id)
+    berlin = ZoneInfo("Europe/Berlin")
+    assert event.dtstart == datetime(2026, 12, 15, 18, 0, tzinfo=berlin)
+    assert event.dtend == datetime(2026, 12, 15, 19, 0, tzinfo=berlin)
+    assert event.tz == "Europe/Berlin"
+
+
+@pytest.mark.asyncio
+async def test_a_change_the_calendar_refuses_reads_plainly_on_the_receipt(world: World) -> None:
+    from mail_verdict.assistant.tools import calendar
+
+    ctx, calendar_id = await _own_calendar(world)
+    created = await calendar._run_create(ctx, calendar.CreateEventArgs(
+        calendar_id=str(calendar_id), summary="Book club", start="2026-12-16T19:00:00",
+    ), None)
+    event_id = json.loads(created.content)["event_id"]
+
+    inverted = calendar.UpdateEventArgs(event_id=event_id, end="2026-12-16T18:00:00")
+    result = await calendar._run_update(ctx, inverted, None)
+
+    assert result.is_error is True
+    assert "dtend" in result.content
+    (receipt,) = result.receipts
+    assert receipt.status == "failed"
+    assert receipt.error and "dtend" not in receipt.error
+
+
+@pytest.mark.asyncio
+async def test_a_new_event_given_with_an_offset_keeps_that_instant(world: World) -> None:
+    from mail_verdict.assistant.tools import calendar
+
+    ctx, calendar_id = await _own_calendar(world)
+    created = await calendar._run_create(ctx, calendar.CreateEventArgs(
+        calendar_id=str(calendar_id), summary="Call", start="2026-12-17T08:00:00+00:00",
+    ), None)
+    assert created.is_error is False, created.content
+
+    event = await calendar._event(ctx, json.loads(created.content)["event_id"])
+    assert event.dtstart == datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
+    assert event.tz == "Europe/Berlin"

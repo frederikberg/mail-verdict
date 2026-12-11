@@ -53,6 +53,7 @@ from mail_verdict.assistant.tools.common import (
     contact_chip,
     failure,
     parse_id,
+    refused_change,
     refusing,
 )
 from mail_verdict.calendar.repository import DavObjectRepository
@@ -294,10 +295,7 @@ async def _run_create(ctx: ToolContext, args: CreateContactArgs, guard: Guard) -
                 ctx.scope,
             )
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            f"Could not add the contact {args.name.strip()}", "contact", status="failed",
-            error=str(exc),
-        )])
+        return refused_change(f"Could not add the contact {args.name.strip()}", "contact", exc)
     return ToolResult(
         content=as_json(_detail(made)),
         receipts=[ReceiptDraft(
@@ -396,9 +394,7 @@ async def _run_update(ctx: ToolContext, args: UpdateContactArgs, guard: Guard) -
         with refusing():
             updated = await update_contact(contact.id, _update_request(args), ctx.scope)
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not change the contact", "contact", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not change the contact", "contact", exc)
     return ToolResult(
         content=as_json(_detail(updated)),
         receipts=[ReceiptDraft(
@@ -431,9 +427,7 @@ async def _run_delete(ctx: ToolContext, args: ContactIdArgs, guard: Guard) -> To
         with refusing():
             await delete_contact(contact.id, ctx.scope)
     except ToolRefusal as exc:
-        return ToolResult(content=str(exc), is_error=True, receipts=[ReceiptDraft(
-            "Could not delete the contact", "delete", status="failed", error=str(exc),
-        )])
+        return refused_change("Could not delete the contact", "delete", exc)
     return ToolResult(
         content=as_json({"deleted": True}),
         receipts=[ReceiptDraft(f"Deleted the contact {contact.summary}", "delete")],
