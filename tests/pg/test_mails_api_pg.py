@@ -22,7 +22,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from mail_verdict.api.mails import account_router, router
 from mail_verdict.database.connection import DatabaseConnection
@@ -297,3 +297,50 @@ class TestBulkActionConfirmMessageCount:
             )
         assert resp.status_code == 200
         assert resp.json()["affected_count"] == len(ids)
+
+
+async def _seed_two_conversations_and_a_single(
+    migrated_db: DatabaseConnection,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, list[uuid.UUID], list[uuid.UUID]]:
+    """One inbox holding a three-message conversation, a two-message one
+    and a message of its own: the excluded thread's id, its messages, and
+    every other message."""
+    async with migrated_db.session() as session:
+        account_a, inbox_a, _junk_a = await _seed_account_two_folders(session)
+        ids = await _seed_messages(session, account_a, inbox_a, 6)
+        excluded_thread, kept_thread = uuid.uuid4(), uuid.uuid4()
+        for thread_id, members in ((excluded_thread, ids[:3]), (kept_thread, ids[3:5])):
+            await session.execute(
+                text("UPDATE messages SET thread_id = :t WHERE id = ANY(:ids)"),
+                {"t": thread_id, "ids": members},
+            )
+        await session.commit()
+    return account_a, inbox_a, excluded_thread, ids[:3], ids[3:]
+
+
+class TestBulkActionExcludesWholeConversations:
+    def test_an_excluded_conversation_is_left_untouched_and_the_rest_is_acted_on(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        account_a, inbox_a, excluded_thread, excluded, others = client.portal.call(
+            _seed_two_conversations_and_a_single, migrated_db,
+        )
+
+        with patch("mail_verdict.api.mails.get_db_connection", return_value=migrated_db):
+            resp = client.post(
+                f"/accounts/{account_a}/messages/bulk-action",
+                json={
+                    "action": "mark_read",
+                    "scope": {
+                        "folder_id": str(inbox_a),
+                        "exclude_thread_ids": [str(excluded_thread)],
+                        "snapshot_at": datetime.now(UTC).isoformat(),
+                    },
+                },
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["affected_count"] == len(others)
+
+        by_id = client.portal.call(_is_seen_by_id, migrated_db, excluded + others)
+        assert not any(by_id[i] for i in excluded)
+        assert all(by_id[i] for i in others)

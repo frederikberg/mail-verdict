@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   why in `error`.
 - An admin alert `encryption_key_missing` when the server starts without an encryption key.
 - Undo for a contact the assistant changed.
+- A reopened draft can keep its inline images: `GET /messages/{id}/quote?keep_inline_images=true`
+  keeps the cid: images that name the message's own attachments, and an attachment in the message
+  detail carries its `content_id`.
+- "Select all" in a list grouped by conversation can leave out a whole conversation:
+  `exclude_thread_ids` in a bulk action's `scope`.
 
 ### Changed
 
@@ -37,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   "you".
 - A non-admin's write of their own orders settings is no longer refused over the instance's model
   settings.
+- Removing a mail from an order always answers `200` with `{"order": ...}`, the order being `null`
+  when that was its last mail and the order is gone, instead of an empty `204` in that case.
 
 ## [10.0.0] - 2026-12-11
 

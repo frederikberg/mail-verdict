@@ -1,8 +1,7 @@
 """
-The orders API's detach endpoint against a real database: the one status
-code the design's own endpoint table specifies but no existing test
-asserted on -- pg-layer tests call the repository function directly, the
-browser tests only assert on DOM state.
+The orders API's detach endpoint against a real database: what it answers
+when the order survives and when it is gone -- pg-layer tests call the
+repository function directly, the browser tests only assert on DOM state.
 """
 
 from __future__ import annotations
@@ -72,7 +71,7 @@ async def _seed_order(migrated_db: DatabaseConnection) -> uuid.UUID:
 
 
 class TestDetachAnswersTheDocumentedStatus:
-    def test_emptying_an_order_answers_204_with_no_body(
+    def test_emptying_an_order_answers_a_null_order(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
         order_id = client.portal.call(_seed_order, migrated_db)
@@ -84,10 +83,10 @@ class TestDetachAnswersTheDocumentedStatus:
         with patch("mail_verdict.api.orders.get_db_connection", return_value=migrated_db):
             resp = client.post(f"/orders/{order_id}/mails/{mail_key}/detach", json={})
 
-        assert resp.status_code == 204, resp.text
-        assert resp.content == b""
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"order": None}
 
-    def test_emptying_an_order_by_moving_its_last_mail_also_answers_204(
+    def test_emptying_an_order_by_moving_its_last_mail_also_answers_a_null_order(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
         source_id = client.portal.call(_seed_order, migrated_db)
@@ -103,8 +102,8 @@ class TestDetachAnswersTheDocumentedStatus:
                 json={"move_to": str(target_id)},
             )
 
-        assert resp.status_code == 204, resp.text
-        assert resp.content == b""
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"order": None}
 
     def test_a_detach_that_leaves_mail_behind_answers_200_with_the_order(
         self, client: TestClient, migrated_db: DatabaseConnection,
@@ -123,7 +122,7 @@ class TestDetachAnswersTheDocumentedStatus:
             resp = client.post(f"/orders/{order_id}/mails/{mail_key_2}/detach", json={})
 
         assert resp.status_code == 200, resp.text
-        assert resp.json()["id"] == str(order_id)
+        assert resp.json()["order"]["id"] == str(order_id)
 
 
 async def _seed_written(
