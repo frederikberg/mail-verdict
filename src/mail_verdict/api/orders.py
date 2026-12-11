@@ -45,6 +45,7 @@ from mail_verdict.api.schemas import (
     OrderCatchUpResponse,
     OrderCodeOut,
     OrderDetachRequest,
+    OrderDetachResponse,
     OrderDetail,
     OrderDocumentOut,
     OrderFactOut,
@@ -657,15 +658,16 @@ async def merge_order(
     return detail
 
 
-@router.post("/{order_id}/mails/{mail_key}/detach", response_model=None)
+@router.post("/{order_id}/mails/{mail_key}/detach", response_model=OrderDetachResponse)
 async def detach_mail(
     order_id: uuid.UUID, mail_key: uuid.UUID, request: OrderDetachRequest,
     scope: Scope = Depends(current_scope),
-) -> OrderDetail | Response:
+) -> OrderDetachResponse:
     """Remove a mail from its order, optionally moving it to another --
     never bundled automatically again either way (uq_order_mails_account
     _msg_key holds; the job row for it is left as-is so a catch-up never
-    reconsiders it)."""
+    reconsiders it). Answers the order it left, or a null order when
+    that was its last mail and the order is gone."""
     user_id = scope.require_user()
     db = get_db_connection()
     async with db.session() as session:
@@ -711,9 +713,7 @@ async def detach_mail(
     if request.move_to is not None:
         await _announce(user_id, request.move_to, "updated")
     await _announce(user_id, order_id, "deleted" if order_deleted else "updated")
-    if detail is None:
-        return Response(status_code=204)
-    return detail
+    return OrderDetachResponse(order=detail)
 
 
 @router.post("/catch-up", response_model=OrderCatchUpResponse)

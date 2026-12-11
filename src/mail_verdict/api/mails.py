@@ -61,7 +61,10 @@ from mail_verdict.core.content_disposition import content_disposition
 from mail_verdict.core.cursor import after_cursor, before_cursor
 from mail_verdict.core.envelope_sender import envelope_sender, return_path_option
 from mail_verdict.core.image_sanitizer import restore_remote_images, strip_remote_images
-from mail_verdict.core.outbound_sanitizer import sanitize_outbound_html
+from mail_verdict.core.outbound_sanitizer import (
+    drop_unresolved_cid_images,
+    sanitize_outbound_html,
+)
 from mail_verdict.core.sanitizer import (
     rewrite_remote_images,
     sanitize_email_html,
@@ -1034,6 +1037,7 @@ def _to_message_detail(
         attachments=[
             AttachmentSummary(
                 id=a.id, filename=a.filename, content_type=a.content_type, size_bytes=a.size_bytes,
+                content_id=a.content_id.strip("<>") if a.content_id else None,
             )
             for a in attachments
         ],
@@ -1450,7 +1454,9 @@ def _text_to_html(text: str) -> str:
 
 
 @router.get("/{message_id}/quote", response_model=MessageQuoteResponse)
-async def get_message_quote(message_id: uuid.UUID) -> MessageQuoteResponse:
+async def get_message_quote(
+    message_id: uuid.UUID, keep_inline_images: bool = False,
+) -> MessageQuoteResponse:
     """
     A message's body as HTML, shaped for local display, for embedding as a
     reply or forward quote in the compose editor.
@@ -1476,6 +1482,12 @@ async def get_message_quote(message_id: uuid.UUID) -> MessageQuoteResponse:
     before a message actually leaves -- an allowlist decision about what
     loads automatically in this reader is not a decision about what the
     person being forwarded to gets to see.
+
+    keep_inline_images is for reopening a draft, which carries its own
+    inline images along: a cid: image naming one of this message's own
+    attachments stays as its cid: reference (the attachment's content_id
+    in MessageDetail), for the client to attach again inline under the
+    same content id. Any other cid: image is still dropped.
     """
     db = get_db_connection()
     async with db.session() as session:
@@ -1488,6 +1500,7 @@ async def get_message_quote(message_id: uuid.UUID) -> MessageQuoteResponse:
             )
         )
         row = result.one_or_none()
+        content_id_query = select(Attachment.content_id).where(Attachment.message_id == message_id)
         if row is None:
             glacier_id = await resolve_glacier_id(session, message_id)
             if glacier_id is not None:
@@ -1498,6 +1511,16 @@ async def get_message_quote(message_id: uuid.UUID) -> MessageQuoteResponse:
                     ).where(GlacierMessage.id == glacier_id)
                 )
                 row = glacier_result.one_or_none()
+                content_id_query = select(GlacierAttachment.content_id).where(
+                    GlacierAttachment.glacier_message_id == glacier_id,
+                )
+        content_ids: set[str] = set()
+        if row is not None and row[0] and keep_inline_images:
+            content_ids = {
+                cid.strip("<>")
+                for cid in (await session.execute(content_id_query)).scalars()
+                if cid
+            }
 
     if row is None:
         raise HTTPException(status_code=404, detail="Message not found")
@@ -1515,7 +1538,11 @@ async def get_message_quote(message_id: uuid.UUID) -> MessageQuoteResponse:
         # has -- restoring those is what this endpoint needs, to quote a
         # remote image as the sender's own absolute URL rather than as
         # this reader's internal placeholder.
-        sanitized = sanitize_outbound_html(restore_remote_images(sanitize_email_html(body_html)))
+        sanitized = sanitize_outbound_html(
+            restore_remote_images(sanitize_email_html(body_html)), allow_cid=bool(content_ids),
+        )
+        if content_ids:
+            sanitized = drop_unresolved_cid_images(sanitized, content_ids)
         display_html = rewrite_remote_images(sanitized)
         if await is_sender_image_allowed(account_id, from_addr):
             display_html = restore_remote_images(display_html)
@@ -2579,6 +2606,10 @@ async def _resolve_scope_ids(
         stmt = stmt.where(Message.is_seen.is_(False))
     if scope.exclude_ids:
         stmt = stmt.where(Message.id != all_(scope.exclude_ids))  # type: ignore[arg-type]
+    if scope.exclude_thread_ids:
+        stmt = stmt.where(
+            Message.thread_id != all_(scope.exclude_thread_ids),  # type: ignore[arg-type]
+        )
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
@@ -2653,6 +2684,10 @@ async def _resolve_glacier_scope_ids(
         stmt = stmt.where(GlacierMessage.is_seen.is_(False))
     if scope.exclude_ids:
         stmt = stmt.where(GlacierMessage.id != all_(scope.exclude_ids))  # type: ignore[arg-type]
+    if scope.exclude_thread_ids:
+        stmt = stmt.where(
+            GlacierMessage.thread_id != all_(scope.exclude_thread_ids),  # type: ignore[arg-type]
+        )
     result = await session.execute(stmt)
     return list(result.scalars().all())
 

@@ -39,6 +39,12 @@ class AttachmentSummary(BaseModel):
     filename: str | None = None
     content_type: str | None = None
     size_bytes: int | None = None
+    content_id: str | None = Field(
+        default=None,
+        description="The Content-ID without angle brackets -- the value a "
+        "cid:<content_id> reference in the body resolves to -- for an "
+        "attachment the body shows inline; null for an ordinary one.",
+    )
 
     model_config = {"from_attributes": True}
 
@@ -281,6 +287,12 @@ class BulkActionScope(BaseModel):
     folder_id: uuid.UUID
     filter: Literal["unread", "all"] | None = None
     exclude_ids: list[uuid.UUID] = Field(default_factory=list)
+    exclude_thread_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        description="Conversations left out whole: no message of these "
+        "thread_ids is acted on -- what unticking a row of a list grouped "
+        "by conversation after 'select all' means.",
+    )
     snapshot_at: datetime = Field(
         description=(
             "The instant the client minted this selection (from "
@@ -2203,6 +2215,14 @@ class OrderMergeRequest(BaseModel):
 
 class OrderDetachRequest(BaseModel):
     move_to: uuid.UUID | None = None
+
+
+class OrderDetachResponse(BaseModel):
+    """The order a mail was removed from, as it stands afterwards."""
+
+    order: OrderDetail | None = Field(
+        description="Null when removing the mail emptied the order and deleted it.",
+    )
 
 
 class OrderCatchUpRequest(BaseModel):

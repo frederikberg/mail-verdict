@@ -2058,6 +2058,18 @@
       "AttachmentSummary": {
         "description": "Attachment metadata (no data).",
         "properties": {
+          "content_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Content-ID without angle brackets -- the value a cid:<content_id> reference in the body resolves to -- for an attachment the body shows inline; null for an ordinary one.",
+            "title": "Content Id"
+          },
           "content_type": {
             "anyOf": [
               {
@@ -2390,6 +2402,15 @@
               "type": "string"
             },
             "title": "Exclude Ids",
+            "type": "array"
+          },
+          "exclude_thread_ids": {
+            "description": "Conversations left out whole: no message of these thread_ids is acted on -- what unticking a row of a list grouped by conversation after 'select all' means.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Exclude Thread Ids",
             "type": "array"
           },
           "filter": {
@@ -8212,6 +8233,27 @@
           }
         },
         "title": "OrderDetachRequest",
+        "type": "object"
+      },
+      "OrderDetachResponse": {
+        "description": "The order a mail was removed from, as it stands afterwards.",
+        "properties": {
+          "order": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrderDetail"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when removing the mail emptied the order and deleted it."
+          }
+        },
+        "required": [
+          "order"
+        ],
+        "title": "OrderDetachResponse",
         "type": "object"
       },
       "OrderDetail": {
@@ -20015,7 +20057,7 @@
     },
     "/messages/{message_id}/quote": {
       "get": {
-        "description": "A message's body as HTML, shaped for local display, for embedding as a\nreply or forward quote in the compose editor.\n\nReads the raw body_html column rather than the display-shaped one\nget_message returns: that copy has cid: images rewritten to local,\nunauthenticated attachment URLs, which means nothing to a message\nactually being sent. Starting from the raw column and running it\nthrough the same outbound sanitiser every other producer of\noutbox.body_html goes through keeps that mapping in one place -- a\nremote image quotes as the sender's own absolute URL, a cid: or\nlocally-rewritten one simply disappears, since there is nothing to\nattach it to.\n\nThat real-URL form is then rewritten to the same data-x-src/data-x-bg\nplaceholder the reading pane uses, and restored only if this message's\nown sender is already allowlisted -- the read path's own rule, applied\nhere too because the editor's quote node renders this HTML locally\n(assigns it to innerHTML), where an unrewritten remote image would\nfetch on every reply, reply-all, forward and reopened draft regardless\nof whether the sender has ever been allowed to. Whatever placeholder\nsurvives that is restored again, unconditionally, by create_outbox()\nbefore a message actually leaves -- an allowlist decision about what\nloads automatically in this reader is not a decision about what the\nperson being forwarded to gets to see.",
+        "description": "A message's body as HTML, shaped for local display, for embedding as a\nreply or forward quote in the compose editor.\n\nReads the raw body_html column rather than the display-shaped one\nget_message returns: that copy has cid: images rewritten to local,\nunauthenticated attachment URLs, which means nothing to a message\nactually being sent. Starting from the raw column and running it\nthrough the same outbound sanitiser every other producer of\noutbox.body_html goes through keeps that mapping in one place -- a\nremote image quotes as the sender's own absolute URL, a cid: or\nlocally-rewritten one simply disappears, since there is nothing to\nattach it to.\n\nThat real-URL form is then rewritten to the same data-x-src/data-x-bg\nplaceholder the reading pane uses, and restored only if this message's\nown sender is already allowlisted -- the read path's own rule, applied\nhere too because the editor's quote node renders this HTML locally\n(assigns it to innerHTML), where an unrewritten remote image would\nfetch on every reply, reply-all, forward and reopened draft regardless\nof whether the sender has ever been allowed to. Whatever placeholder\nsurvives that is restored again, unconditionally, by create_outbox()\nbefore a message actually leaves -- an allowlist decision about what\nloads automatically in this reader is not a decision about what the\nperson being forwarded to gets to see.\n\nkeep_inline_images is for reopening a draft, which carries its own\ninline images along: a cid: image naming one of this message's own\nattachments stays as its cid: reference (the attachment's content_id\nin MessageDetail), for the client to attach again inline under the\nsame content id. Any other cid: image is still dropped.",
         "operationId": "get_message_quote_messages__message_id__quote_get",
         "parameters": [
           {
@@ -20026,6 +20068,16 @@
               "format": "uuid",
               "title": "Message Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "keep_inline_images",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Keep Inline Images",
+              "type": "boolean"
             }
           }
         ],
@@ -20758,7 +20810,7 @@
     },
     "/orders/{order_id}/mails/{mail_key}/detach": {
       "post": {
-        "description": "Remove a mail from its order, optionally moving it to another --\nnever bundled automatically again either way (uq_order_mails_account\n_msg_key holds; the job row for it is left as-is so a catch-up never\nreconsiders it).",
+        "description": "Remove a mail from its order, optionally moving it to another --\nnever bundled automatically again either way (uq_order_mails_account\n_msg_key holds; the job row for it is left as-is so a catch-up never\nreconsiders it). Answers the order it left, or a null order when\nthat was its last mail and the order is gone.",
         "operationId": "detach_mail_orders__order_id__mails__mail_key__detach_post",
         "parameters": [
           {
@@ -20796,7 +20848,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OrderDetachResponse"
+                }
               }
             },
             "description": "Successful Response"
