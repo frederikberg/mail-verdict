@@ -222,16 +222,16 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - **Ask before changes.** A switch at the top of every chat, one value per person, off by default.
   Off, what can be taken back happens at once. Sending a mail, inviting guests or answering an
   invitation, deleting an event, a contact or an order, and changing the rules always wait for a
-  yes, as does one step changing more than 20 things. A send is shown whole first, as the draft
-  it is. A waiting card can be answered on any device, the first answer wins, and it expires after
-  a day.
+  yes, as do the calls of one step that together change more than 20 things. A send is shown
+  whole first, as the draft it is. A waiting card can be answered on any device, the first answer
+  wins, and it expires after a day.
 - **Notes.** "Remember this" adds to the assistant's notes about the person, a plain page under
   Settings → Assistant they can read and edit.
 - **Long chats** are summarised for the assistant past about 100,000 tokens, or on request; the
   person's own transcript keeps everything, with a divider where the summary begins.
 - **Allowance.** Chats are paid by the instance's provider key; an administrator sets a monthly
   allowance per person and sees each person's use (amounts, never content). Setting up an
-  account through the assistant does not count.
+  account through the assistant does not count until the account is added.
 
 ## Glacier storage
 
