@@ -1175,10 +1175,9 @@ async def test_the_bulk_rule_counts_on_across_the_turns_of_a_run(harness: Harnes
 async def test_a_change_that_always_asks_never_shares_its_card(
     harness: Harness, kind: str,
 ) -> None:
-    await harness.settings(ask_before_changes=True)
     harness.model.script += [
         fake_tool_calls(
-            ("call-1", "change", {"count": 1, "kind": "mail.move"}),
+            ("call-1", "change", {"count": 21, "kind": "mail.move"}),
             ("call-2", "change", {"count": 1, "kind": kind}),
         ),
         fake_text("Done."),
