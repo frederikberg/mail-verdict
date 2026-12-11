@@ -56,7 +56,6 @@ import {
   CardFrame,
   TechnicalDetails,
   Warnings,
-  formatTime,
   hasDanger,
 } from "@/components/assistant/card-parts";
 import { SaveKeyField } from "@/components/assistant/key-field";
@@ -70,6 +69,7 @@ import { isKnownItem, sendAnswer, sendStateWords, senderKey } from "@/lib/assist
 import { withoutIds } from "@/lib/assistant/markdown";
 import { inlineChipIndices, renderMarkdown } from "@/lib/assistant/markdown-render";
 import { diffWords, type WordPart } from "@/lib/assistant/word-diff";
+import { formatMoment } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type {
   ActivityItem,
@@ -374,7 +374,7 @@ function ReceiptLineView({
         {folded && unfolded && <ChipRow chips={lineChips(line)} max={line.rows.length} />}
         {failed && first.error && <span className="text-xs text-red-700 dark:text-red-300">{first.error}</span>}
         <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-          <span>{formatTime(last.at)}</span>
+          <span>{formatMoment(last.at)}</span>
           {folded && (
             <button
               type="button"
@@ -487,7 +487,7 @@ function Confirmation({ item }: { item: ConfirmationItem }) {
           disabledIds={ticked.length === 0 ? new Set(["approve_selected"]) : undefined}
         />
       )}
-      {open && item.expires_at && <p className="text-xs text-muted-foreground">Waits until {formatTime(item.expires_at)}</p>}
+      {open && item.expires_at && <p className="text-xs text-muted-foreground">Waits until {formatMoment(item.expires_at)}</p>}
       <AnsweredLine answer={item.answer} />
       <TechnicalDetails itemId={item.id} />
     </CardFrame>

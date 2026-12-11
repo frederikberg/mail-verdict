@@ -18,11 +18,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { StarterIcon } from "@/components/assistant/starter-icon";
-import { formatTime } from "@/components/assistant/card-parts";
 import { useChatList } from "@/hooks/use-assistant";
 import { useChatActions, usePendingDeletes } from "@/hooks/use-chat-actions";
 import { groupChats } from "@/lib/assistant/chats";
 import { plainText } from "@/lib/assistant/markdown";
+import { formatRelativeDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { ChatSummary } from "@/types/assistant";
 
@@ -57,7 +57,7 @@ const ChatRow = memo(function ChatRow({
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-baseline gap-2">
             <span className="min-w-0 flex-1 truncate font-medium">{chat.title}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">{formatTime(chat.updated_at)}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{formatRelativeDate(chat.updated_at)}</span>
           </span>
           <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
             {chat.status === "waiting" ? (
