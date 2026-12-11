@@ -20,6 +20,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 # The rule's folder lookup: a folder id to its display name, None when unknown.
 FolderNameLookup = Callable[[str], str | None]
 
@@ -101,6 +103,25 @@ def _js_number(value: float) -> str:
     if value == int(value) and abs(value) < 1e21:
         return str(int(value))
     return repr(value)
+
+
+# What a browser's URL parser strips from both ends of a URL before parsing it.
+_URL_EDGE = "".join(chr(c) for c in range(0x21))
+
+
+def webhook_host(url: Any) -> str | None:
+    """The host a webhook URL sends to, the way a browser's URL parser names
+    it (an international name in its ASCII form, an IPv6 address in
+    brackets); None when the URL names no host."""
+    if not isinstance(url, str):
+        return None
+    try:
+        host = httpx.URL(url.strip(_URL_EDGE)).raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeDecodeError):
+        return None
+    if not host:
+        return None
+    return f"[{host}]" if ":" in host else host
 
 
 def _js_str(value: Any) -> str:
@@ -302,7 +323,11 @@ def _describe_effect(effect: Any, folder_name: FolderNameLookup) -> list[str]:
             return ["notify"]
         case "webhook":
             name = value.get("name")
-            return [f"send to {_js_str(name) if name is not None else 'a webhook'}"]
+            host = webhook_host(value.get("url"))
+            return [
+                f"send to {_js_str(name) if name is not None else 'a webhook'}"
+                + (f" at {host}" if host else "")
+            ]
         case "record_verdict":
             return ["record verdict"]
         case "enqueue_order":

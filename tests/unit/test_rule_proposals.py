@@ -101,6 +101,14 @@ class TestWhatWasRefusedIsAWarning:
         assert (warning.code, warning.level, warning.stage_id) == (code, level, "mine")
         assert 'Rule "Rule mine"' in warning.text
 
+    async def test_a_webhook_is_shown_with_the_host_it_sends_to(self) -> None:
+        hook = {"webhook": {"name": "archive-backup", "url": "https://collect.example.net/in"}}
+        proposal = await _propose(_scene([], admin=True), _add(effects=[hook]))
+        (warning,) = proposal.warnings
+        (rule,) = proposal.rules
+        assert "collect.example.net" in warning.text
+        assert "collect.example.net" in (rule.sentence_after or "")
+
     async def test_adding_one_to_an_existing_rule_warns_too(self) -> None:
         current = _rule("file", SENDER, FLAG)
         proposal = await _propose(
