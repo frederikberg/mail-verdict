@@ -9,7 +9,7 @@
  * client does not know is drawn as its `fallback_text`.
  */
 
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Archive,
@@ -63,8 +63,9 @@ import { SaveKeyField } from "@/components/assistant/key-field";
 import { RuleDiff } from "@/components/assistant/rule-diff";
 import { useItemAnswer, useReceiptUndo } from "@/hooks/use-assistant-actions";
 import { useToast } from "@/hooks/use-toast";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { safeWebUrl } from "@/lib/assistant/chips";
+import { lineChips, receiptLines, sentenceAfterWindow, undoDeadline, type ReceiptLine } from "@/lib/assistant/receipts";
 import { isKnownItem, sendAnswer, sendStateWords, senderKey } from "@/lib/assistant/items";
 import { inlineChipIndices, renderMarkdown } from "@/lib/assistant/markdown-render";
 import { diffWords, type WordPart } from "@/lib/assistant/word-diff";
@@ -78,6 +79,7 @@ import type {
   ConnectionTestItem,
   NoticeItem,
   ReceiptItem,
+  ReceiptRow,
   RuleProposalItem,
   RuleProposalRule,
   SecretRequestItem,
@@ -295,58 +297,109 @@ const RECEIPT_ICONS: Record<string, LucideIcon> = {
   delete: Trash2,
 };
 
+/** Whether `deadline` (epoch milliseconds) is still ahead; re-renders once
+ * when it passes. Null is a deadline that never comes. */
+function useBefore(deadline: number | null): boolean {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (deadline === null) return;
+    const left = deadline - Date.now();
+    if (left <= 0) return;
+    const timer = setTimeout(() => setTick((n) => n + 1), left + 50);
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  return deadline === null || deadline > Date.now();
+}
+
 function Receipt({ item }: { item: ReceiptItem }) {
   const { chatId } = useChatContext();
-  const { undo, pendingRow } = useReceiptUndo(chatId, item.id);
+  const { undo, pendingLine } = useReceiptUndo(chatId, item.id);
+  const lines = useMemo(() => receiptLines(item.rows), [item.rows]);
   return (
     <div className="flex flex-col gap-1">
       <ul className="flex flex-col divide-y rounded-lg border text-sm">
-        {item.rows.map((row) => {
-          const Icon = RECEIPT_ICONS[row.icon ?? "other"] ?? Check;
-          const failed = row.status === "failed";
-          const undone = row.status === "undone";
-          return (
-            <li key={row.id} data-status={row.status} className="flex items-start gap-2 px-3 py-2">
-              <span
-                className={cn(
-                  "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full",
-                  failed
-                    ? "bg-red-600/15 text-red-700 dark:text-red-300"
-                    : row.status === "ok"
-                      ? "bg-green-600/15 text-green-700 dark:text-green-300"
-                      : "bg-muted text-muted-foreground",
-                )}
-              >
-                {failed ? <X className="h-3 w-3" /> : <Icon className="h-3 w-3" />}
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <span className={cn("break-words", failed && "text-red-800 dark:text-red-200", undone && "text-muted-foreground line-through")}>
-                  {row.sentence}
-                </span>
-                {(row.chips?.length ?? 0) > 0 && <ChipRow chips={row.chips!} />}
-                {failed && row.error && <span className="text-xs text-red-700 dark:text-red-300">{row.error}</span>}
-                <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>{formatTime(row.at)}</span>
-                  {undone && <span>Undone</span>}
-                  {row.can_undo && !undone && (
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 text-primary hover:underline disabled:opacity-50"
-                      disabled={pendingRow !== null}
-                      onClick={() => void undo(row.id)}
-                    >
-                      {pendingRow === row.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Undo2 className="h-3 w-3" />}
-                      Undo
-                    </button>
-                  )}
-                </span>
-              </div>
-            </li>
-          );
-        })}
+        {lines.map((line) => (
+          <ReceiptLineView
+            key={line.rows[0].id}
+            line={line}
+            pending={pendingLine}
+            onUndo={(rows) => void undo(rows, line.rows[0].id)}
+          />
+        ))}
       </ul>
       <TechnicalDetails itemId={item.id} />
     </div>
+  );
+}
+
+function ReceiptLineView({
+  line,
+  pending,
+  onUndo,
+}: {
+  line: ReceiptLine;
+  pending: string | null;
+  onUndo: (rows: readonly ReceiptRow[]) => void;
+}) {
+  const [unfolded, setUnfolded] = useState(false);
+  const first = line.rows[0];
+  const last = line.rows[line.rows.length - 1];
+  const folded = line.rows.length > 1;
+  const windowOpen = useBefore(folded ? null : undoDeadline(first));
+  const Icon = RECEIPT_ICONS[first.icon ?? "other"] ?? Check;
+  const failed = first.status === "failed";
+  const undone = line.rows.every((r) => r.status === "undone");
+  const undoable = windowOpen ? line.rows.filter((r) => r.can_undo && r.status !== "undone") : [];
+  const key = first.id;
+  return (
+    <li data-status={first.status} className="flex items-start gap-2 px-3 py-2">
+      <span
+        className={cn(
+          "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full",
+          failed
+            ? "bg-red-600/15 text-red-700 dark:text-red-300"
+            : first.status === "ok"
+              ? "bg-green-600/15 text-green-700 dark:text-green-300"
+              : "bg-muted text-muted-foreground",
+        )}
+      >
+        {failed ? <X className="h-3 w-3" /> : <Icon className="h-3 w-3" />}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className={cn("break-words", failed && "text-red-800 dark:text-red-200", undone && "text-muted-foreground line-through")}>
+          {windowOpen ? line.sentence : sentenceAfterWindow(line.sentence)}
+        </span>
+        {!folded && (first.chips?.length ?? 0) > 0 && <ChipRow chips={first.chips!} />}
+        {folded && unfolded && <ChipRow chips={lineChips(line)} max={line.rows.length} />}
+        {failed && first.error && <span className="text-xs text-red-700 dark:text-red-300">{first.error}</span>}
+        <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+          <span>{formatTime(last.at)}</span>
+          {folded && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-0.5 hover:text-foreground"
+              aria-expanded={unfolded}
+              onClick={() => setUnfolded((v) => !v)}
+            >
+              {unfolded ? "Hide them" : `Show all ${line.rows.length}`}
+              <ChevronRight className={cn("h-3 w-3 transition-transform", unfolded && "rotate-90")} />
+            </button>
+          )}
+          {undone && <span>Undone</span>}
+          {undoable.length > 0 && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-primary hover:underline disabled:opacity-50"
+              disabled={pending !== null}
+              onClick={() => onUndo(undoable)}
+            >
+              {pending === key ? <Loader2 className="h-3 w-3 animate-spin" /> : <Undo2 className="h-3 w-3" />}
+              {folded && undoable.length < line.rows.length ? `Undo ${undoable.length}` : "Undo"}
+            </button>
+          )}
+        </span>
+      </div>
+    </li>
   );
 }
 
@@ -485,6 +538,9 @@ function SendPreview({ item }: { item: SendPreviewItem }) {
   const options = item.from_options ?? [];
   const [fromKey, setFromKey] = useState(senderKey(item.from_identity));
   const [cancelling, setCancelling] = useState(false);
+  // Cancelled from this card: the item itself keeps saying it was sent.
+  const [cancelled, setCancelled] = useState(false);
+  const cancelBusyRef = useRef(false);
   const from = options.find((o) => senderKey(o) === fromKey) ?? item.from_identity;
 
   const press = async (decision: string) => {
@@ -494,15 +550,15 @@ function SendPreview({ item }: { item: SendPreviewItem }) {
     }
   };
 
-  const undoWindowOpen =
-    item.state === "sent" && !!item.outbox_id && !!item.undo_send_until && new Date(item.undo_send_until).getTime() > Date.now();
+  const undoable = item.state === "sent" && !!item.outbox_id && !!item.undo_send_until;
+  const undoWindowOpen = useBefore(undoable ? new Date(item.undo_send_until!).getTime() : 0) && undoable;
 
   return (
     <CardFrame
       open={open}
       danger={hasDanger(item.warnings)}
       icon={<Mail className="h-3.5 w-3.5" />}
-      kicker={open ? "Waiting for you · send" : sendStateWords(item.state)}
+      kicker={open ? "Waiting for you · send" : sendStateWords(cancelled ? "cancelled" : item.state)}
       testId="assistant-send-preview"
     >
       <div className="flex flex-col gap-1">
@@ -553,19 +609,32 @@ function SendPreview({ item }: { item: SendPreviewItem }) {
       )}
       <Warnings warnings={item.warnings} />
       {open && <ActionButtons actions={item.actions} pending={pending} onPress={(id) => void press(id)} />}
-      {undoWindowOpen && (
+      {undoWindowOpen && !cancelled && (
         <div>
           <Button
             size="sm"
             variant="outline"
             disabled={cancelling}
             onClick={() => {
+              if (cancelBusyRef.current) return;
+              cancelBusyRef.current = true;
               setCancelling(true);
               api.outbox
                 .cancelPending(item.outbox_id!)
-                .then(() => push("Sending cancelled", "success"))
-                .catch((err: Error) => push(`Could not cancel: ${err.message}`, "error"))
-                .finally(() => setCancelling(false));
+                .then(() => {
+                  setCancelled(true);
+                  push("Sending cancelled", "success");
+                })
+                .catch((err: Error) =>
+                  // 404 is a send that has already left.
+                  err instanceof ApiError && err.status === 404
+                    ? push("Too late: it was already sent.", "error")
+                    : push(`Could not cancel: ${err.message}`, "error"),
+                )
+                .finally(() => {
+                  cancelBusyRef.current = false;
+                  setCancelling(false);
+                });
             }}
           >
             <Undo2 className="mr-1 h-3.5 w-3.5" />

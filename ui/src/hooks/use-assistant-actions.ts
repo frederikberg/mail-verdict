@@ -9,7 +9,8 @@ import { writeItem } from "@/hooks/use-assistant";
 import { useToast } from "@/hooks/use-toast";
 import { api, ApiError } from "@/lib/api";
 import { assistantKeys } from "@/lib/assistant/cache";
-import type { ItemAnswerRequest } from "@/types/assistant";
+import { undoShortfall } from "@/lib/assistant/receipts";
+import type { ItemAnswerRequest, ReceiptItem, ReceiptRow } from "@/types/assistant";
 
 export function useItemAnswer(chatId: string | null, itemId: string) {
   const qc = useQueryClient();
@@ -46,29 +47,34 @@ export function useItemAnswer(chatId: string | null, itemId: string) {
   return { answer, pending };
 }
 
+/** Undo for a receipt's lines: `rows` are the rows one Undo stands for,
+ * `key` names the line while it is pending. */
 export function useReceiptUndo(chatId: string | null, itemId: string) {
   const qc = useQueryClient();
   const { push } = useToast();
   const busyRef = useRef(false);
-  const [pendingRow, setPendingRow] = useState<string | null>(null);
+  const [pendingLine, setPendingLine] = useState<string | null>(null);
 
   const undo = useCallback(
-    async (rowId: string) => {
-      if (!chatId || busyRef.current) return;
+    async (rows: readonly ReceiptRow[], key: string) => {
+      if (!chatId || busyRef.current || rows.length === 0) return;
       busyRef.current = true;
-      setPendingRow(rowId);
+      setPendingLine(key);
       try {
-        writeItem(qc, chatId, await api.assistant.undo(chatId, itemId, [rowId]));
+        const item = await api.assistant.undo(chatId, itemId, rows.map((r) => r.id));
+        writeItem(qc, chatId, item);
+        const shortfall = item.kind === "receipt" ? undoShortfall(rows, (item as ReceiptItem).rows) : null;
+        if (shortfall) push(shortfall, "info");
       } catch (err) {
         qc.invalidateQueries({ queryKey: assistantKeys.items(chatId) });
         push(`Could not undo: ${err instanceof Error ? err.message : "unknown error"}`, "error");
       } finally {
         busyRef.current = false;
-        setPendingRow(null);
+        setPendingLine(null);
       }
     },
     [chatId, itemId, qc, push],
   );
 
-  return { undo, pendingRow };
+  return { undo, pendingLine };
 }
