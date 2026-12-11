@@ -335,11 +335,15 @@ async def test_remember_writes_only_the_assistants_part_and_undo_takes_back_only
     async def read(ctx: Any) -> tuple[str, str]:
         return page["body"], page["own"]
 
-    async def write_own(ctx: Any, own: str) -> None:
-        page["own"] = own
+    async def change_own(ctx: Any, change: Any) -> bool:
+        changed = change(page["own"])
+        if changed is None:
+            return False
+        page["own"] = changed
+        return True
 
     monkeypatch.setattr(notes, "_read", read)
-    monkeypatch.setattr(notes, "_write_own", write_own)
+    monkeypatch.setattr(notes, "_change_own", change_own)
     args = notes.RememberArgs(note="Birthdays are in the contacts, never in a calendar")
 
     plan = await notes._plan_remember(context(), args)
@@ -373,11 +377,15 @@ async def test_a_note_brought_up_to_date_replaces_the_old_line_and_undo_brings_i
     async def read(ctx: Any) -> tuple[str, str]:
         return "", page["own"]
 
-    async def write_own(ctx: Any, own: str) -> None:
-        page["own"] = own
+    async def change_own(ctx: Any, change: Any) -> bool:
+        changed = change(page["own"])
+        if changed is None:
+            return False
+        page["own"] = changed
+        return True
 
     monkeypatch.setattr(notes, "_read", read)
-    monkeypatch.setattr(notes, "_write_own", write_own)
+    monkeypatch.setattr(notes, "_change_own", change_own)
     args = notes.RememberArgs(
         note="Your Work calendar takes changes since November",
         replaces="Your Work calendar is read-only",
