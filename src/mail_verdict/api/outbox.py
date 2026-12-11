@@ -683,6 +683,9 @@ async def cancel_outbox_pending(
         )
     if resolved:
         await announce_alerts_dismissed(db, event_ring, resolved)
+    from mail_verdict.assistant.runner import mark_send_cancelled
+
+    await mark_send_cancelled(db, pending_send_id)
 
 
 def _pending_to_response(

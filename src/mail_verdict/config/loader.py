@@ -424,6 +424,18 @@ class OrderFilesConfig(BaseModel):
     failed_retention_days: int
 
 
+class AssistantConfig(BaseModel):
+    """How the assistant's runs are worked on, and what a chat may carry --
+    see config.yaml for what each one bounds."""
+
+    max_concurrent_runs: int
+    run_lease_seconds: float
+    poll_interval_seconds: float
+    sweep_interval_seconds: float
+    max_attachment_bytes: int
+    attachment_content_types: list[str]
+
+
 class InfraConfig(BaseModel):
     """
     Infrastructure configuration (file-based, requires restart).
@@ -451,6 +463,7 @@ class InfraConfig(BaseModel):
     webhooks: WebhooksConfig
     extraction: ExtractionConfig
     order_files: OrderFilesConfig
+    assistant: AssistantConfig
 
 
 _config_instance: InfraConfig | None = None
@@ -504,6 +517,7 @@ def get_config() -> InfraConfig:
                 webhooks=WebhooksConfig(**(cfg.get("webhooks") or {})),
                 extraction=ExtractionConfig(**(cfg.get("extraction") or {})),
                 order_files=OrderFilesConfig(**(cfg.get("order_files") or {})),
+                assistant=AssistantConfig(**(cfg.get("assistant") or {})),
             )
         except ValidationError as exc:
             raise ConfigError(f"Invalid configuration: {exc}") from exc

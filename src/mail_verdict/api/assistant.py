@@ -45,9 +45,9 @@ route dependency (`owned_chat`): a chat of someone else's answers 404, the
 same as one that does not exist, so its id says nothing.
 
 Nothing here runs the model. Saying something stores the message and
-queues a run, which the server works on whether or not a client stays
-connected; what the run produces arrives as items, over the event stream
-(`assistant.item`) and from the items route.
+queues a run (assistant/runner.py), which the server works on whether or
+not a client stays connected; what the run produces arrives as items, over
+the event stream (`assistant.item`) and from the items route.
 
 The only two requests that ever carry a secret's value are `POST
 /assistant/chats` (`secrets`) and `PUT .../secrets/{name}`
@@ -58,15 +58,19 @@ a request failing validation is answered without the values it sent
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
-from typing import NoReturn
+from datetime import UTC, datetime, timedelta
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
-from sqlalchemy import select
+from fastapi.responses import JSONResponse
+from sqlalchemy import and_, delete, func, or_, select
 
 from mail_verdict.api.assistant_schemas import (
     AdminAssistantUser,
     AdminAssistantUserUpdate,
+    AssistantAllowance,
     AssistantNotes,
     AssistantNotesUpdate,
     AssistantState,
@@ -75,25 +79,57 @@ from mail_verdict.api.assistant_schemas import (
     ChatDetail,
     ChatItem,
     ChatList,
+    ChatStarter,
     ChatSummary,
     ChatUpdateRequest,
+    Chip,
     ItemAnswerRequest,
     ItemDetails,
     ItemsPage,
     ItemUndoRequest,
     MessageAccepted,
     MessageCreateRequest,
+    ToolCallDetail,
 )
 from mail_verdict.api.deps import current_scope, require_admin
 from mail_verdict.api.quiet_validation import QuietValidationRoute
+from mail_verdict.assistant import chips as chip_builder
+from mail_verdict.assistant import runner as runs
+from mail_verdict.assistant.announce import announce_chat_deleted, announce_notes
+from mail_verdict.assistant.loop import SETUP_STARTERS
+from mail_verdict.assistant.model import AssistantUnavailable, build_model
+from mail_verdict.assistant.store import chat_summary, chat_write, item_out, waiting_item_id
+from mail_verdict.assistant.tools.base import ToolContext
+from mail_verdict.auth.principal import current_principal
 from mail_verdict.auth.scope import Scope
+from mail_verdict.config.loader import get_config
 from mail_verdict.database.connection import get_db_connection
-from mail_verdict.database.models import AssistantChat
+from mail_verdict.database.models import (
+    AssistantAttachment,
+    AssistantChat,
+    AssistantItem,
+    AssistantRun,
+    AssistantSecret,
+    Message,
+    SignIn,
+    User,
+)
+from mail_verdict.database.models import AssistantNotes as NotesRow
+from mail_verdict.settings.service import get_settings_service
+from mail_verdict.usage.allowance import (
+    allowance_for,
+    effective_allowance,
+    month_bounds,
+    used_tokens,
+)
 
 router = APIRouter(prefix="/assistant", tags=["assistant"], route_class=QuietValidationRoute)
 admin_router = APIRouter(
     prefix="/admin/assistant", tags=["assistant"], dependencies=[Depends(require_admin)],
 )
+
+# The name of the company each provider sends the person's words to.
+_PROVIDER_NAMES = {"anthropic": "Anthropic"}
 
 
 async def owned_chat(chat_id: uuid.UUID, scope: Scope = Depends(current_scope)) -> uuid.UUID:
@@ -115,12 +151,150 @@ def _not_implemented() -> NoReturn:
     raise HTTPException(status_code=501, detail="not_implemented")
 
 
+def _settings(user_id: uuid.UUID) -> dict[str, Any]:
+    return get_settings_service().get_for_user("assistant", user_id)
+
+
+async def _unavailable_reason(user_id: uuid.UUID) -> str | None:
+    """Why the assistant cannot answer this user, or None."""
+    async with get_db_connection().session() as session:
+        enabled = await session.scalar(select(User.assistant_enabled).where(User.id == user_id))
+    if not enabled:
+        return "disabled_for_user"
+    try:
+        await build_model(_settings(user_id))
+    except AssistantUnavailable as exc:
+        return exc.reason
+    return None
+
+
+async def _may_take_message(user_id: uuid.UUID, starter_kind: str) -> None:
+    """Refuse a message the assistant would not answer: switched off for the
+    user (403), no model (503), the month's allowance used up (429; never
+    for a setup chat)."""
+    reason = await _unavailable_reason(user_id)
+    if reason == "disabled_for_user":
+        raise HTTPException(status_code=403, detail="assistant_disabled")
+    if reason is not None:
+        raise HTTPException(status_code=503, detail="assistant_unavailable")
+    if starter_kind not in SETUP_STARTERS:
+        allowance = await allowance_for(get_db_connection(), user_id)
+        if allowance.exhausted:
+            raise HTTPException(status_code=429, detail="allowance_exhausted")
+
+
+async def _warn_allowance_low(chat_id: uuid.UUID, user_id: uuid.UUID, starter_kind: str) -> None:
+    """Once a month per chat, a quiet line when four fifths of the
+    allowance are used."""
+    if starter_kind in SETUP_STARTERS:
+        return
+    db = get_db_connection()
+    allowance = await allowance_for(db, user_id)
+    if not allowance.limited or allowance.used_fraction < 0.8 or allowance.exhausted:
+        return
+    start, _ = month_bounds(datetime.now(UTC))
+    async with chat_write(db, chat_id) as write:
+        warned = await write.session.scalar(
+            select(AssistantItem.id).where(
+                AssistantItem.chat_id == chat_id, AssistantItem.kind == "notice",
+                AssistantItem.payload["code"].astext == "allowance_low",
+                AssistantItem.created_at >= start,
+            ).limit(1)
+        )
+        if warned is None:
+            write.add_item("notice", {
+                "level": "info", "code": "allowance_low",
+                "text": "Most of this month's allowance for the assistant is used.",
+            })
+
+
+async def _origin(scope: Scope, starter: dict[str, Any]) -> Chip | None:
+    """The chip of what a chat was opened on."""
+    async with get_db_connection().session() as session:
+        if starter.get("message_id"):
+            return await chip_builder.mail_chip(session, scope, uuid.UUID(starter["message_id"]))
+        if starter.get("account_id"):
+            return await chip_builder.account_chip(
+                session, scope, uuid.UUID(starter["account_id"]),
+            )
+    return None
+
+
+async def _secrets_of(chat_id: uuid.UUID) -> list[Any]:
+    async with get_db_connection().session() as session:
+        has_any = await session.scalar(
+            select(AssistantSecret.id).where(AssistantSecret.chat_id == chat_id).limit(1)
+        )
+    if has_any is None:
+        return []
+    from mail_verdict.assistant import secrets
+
+    return await secrets.list_for_chat(get_db_connection(), chat_id)
+
+
+async def _detail(chat_id: uuid.UUID, scope: Scope) -> ChatDetail:
+    async with get_db_connection().session() as session:
+        chat = await session.get(AssistantChat, chat_id)
+        if chat is None:
+            raise HTTPException(status_code=404, detail="no such chat")
+        summary = chat_summary(chat, await waiting_item_id(session, chat_id))
+    return ChatDetail(
+        **summary.model_dump(),
+        starter=ChatStarter.model_validate(chat.starter or {}),
+        origin=await _origin(scope, chat.starter or {}),
+        secrets=await _secrets_of(chat_id),
+        context_tokens=chat.context_tokens,
+        compact_at_tokens=int(_settings(chat.user_id)["compact_at_tokens"]),
+    )
+
+
+async def _check_starter(scope: Scope, starter: ChatStarter) -> None:
+    """403 for a starter naming a mail or an account that is not the
+    caller's."""
+    if starter.message_id is not None:
+        async with get_db_connection().session() as session:
+            account_id = await session.scalar(
+                select(Message.account_id).where(Message.id == starter.message_id)
+            )
+        scope.require_account(account_id)
+    if starter.account_id is not None:
+        scope.require_account(starter.account_id)
+    if starter.dav_account_id is not None:
+        scope.require_dav_account(starter.dav_account_id)
+
+
 @router.get("", response_model=AssistantState)
 async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
     """Whether the assistant can answer the caller, and how much of this
     month's allowance they have used."""
-    scope.require_user()
-    _not_implemented()
+    user_id = scope.require_user()
+    settings = _settings(user_id)
+    reason = await _unavailable_reason(user_id)
+    allowance = await allowance_for(get_db_connection(), user_id)
+    async with get_db_connection().session() as session:
+        waiting = int(await session.scalar(
+            select(func.count()).select_from(AssistantChat).where(
+                AssistantChat.user_id == user_id, AssistantChat.status == "waiting",
+            )
+        ) or 0)
+    config = get_config().assistant
+    return AssistantState(
+        available=reason is None,
+        unavailable_reason=reason,  # type: ignore[arg-type]
+        provider=_PROVIDER_NAMES.get(str(settings["provider"])),
+        web_lookup=bool(settings["web_lookup_enabled"]),
+        allowance=AssistantAllowance(
+            limited=allowance.limited, used_fraction=allowance.used_fraction,
+            exhausted=allowance.exhausted, resets_at=allowance.resets_at,
+        ),
+        waiting_chats=waiting,
+        max_attachment_bytes=config.max_attachment_bytes,
+        attachment_content_types=list(config.attachment_content_types),
+    )
+
+
+def _cursor(chat: AssistantChat) -> str:
+    return f"{chat.updated_at.isoformat()}|{chat.id}"
 
 
 @router.get("/chats", response_model=ChatList)
@@ -132,8 +306,33 @@ async def list_chats(
 ) -> ChatList:
     """The caller's chats, newest activity first. `q` keeps those whose
     title contains it."""
-    scope.require_user()
-    _not_implemented()
+    user_id = scope.require_user()
+    query = select(AssistantChat).where(AssistantChat.user_id == user_id)
+    if q:
+        query = query.where(AssistantChat.title.ilike(f"%{q}%"))
+    if cursor:
+        try:
+            at_text, id_text = cursor.split("|", 1)
+            at, last_id = datetime.fromisoformat(at_text), uuid.UUID(id_text)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="bad cursor") from exc
+        query = query.where(or_(
+            AssistantChat.updated_at < at,
+            and_(AssistantChat.updated_at == at, AssistantChat.id < last_id),
+        ))
+    query = query.order_by(AssistantChat.updated_at.desc(), AssistantChat.id.desc()).limit(
+        limit + 1,
+    )
+    async with get_db_connection().session() as session:
+        chats = list((await session.scalars(query)).all())
+        page = chats[:limit]
+        summaries = [
+            chat_summary(c, await waiting_item_id(session, c.id) if c.status == "waiting" else None)
+            for c in page
+        ]
+    return ChatList(
+        chats=summaries, next_cursor=_cursor(page[-1]) if len(chats) > limit else None,
+    )
 
 
 @router.post(
@@ -151,27 +350,91 @@ async def create_chat(
 ) -> ChatDetail:
     """Open a chat from a starter. With `text`, the message is stored and
     the assistant starts on it; the refusals above apply only then."""
-    scope.require_user()
-    _not_implemented()
+    user_id = scope.require_user()
+    await _check_starter(scope, body.starter)
+    db = get_db_connection()
+    if body.text is not None and body.client_id is not None:
+        async with db.session() as session:
+            earlier = await session.scalar(
+                select(AssistantItem.chat_id)
+                .join(AssistantChat, AssistantChat.id == AssistantItem.chat_id)
+                .where(AssistantChat.user_id == user_id,
+                       AssistantItem.client_id == body.client_id)
+                .limit(1)
+            )
+        if earlier is not None:
+            return await _detail(earlier, scope)
+    if body.text is not None:
+        await _may_take_message(user_id, body.starter.kind)
+    starter = body.starter.model_dump(mode="json", exclude_none=True)
+    async with db.session() as session:
+        chat = AssistantChat(
+            id=uuid.uuid4(), user_id=user_id, starter_kind=body.starter.kind, starter=starter,
+        )
+        session.add(chat)
+    if body.secrets:
+        from mail_verdict.assistant import secrets
+        from mail_verdict.settings.credentials import EncryptionUnavailableError
+
+        try:
+            for secret in body.secrets:
+                await secrets.store(db, chat_id=chat.id, name=secret.name, value=secret.value)
+        except EncryptionUnavailableError as exc:
+            async with db.session() as session:
+                await session.execute(delete(AssistantChat).where(AssistantChat.id == chat.id))
+            raise HTTPException(status_code=503, detail="no_encryption_key") from exc
+    origin = await _origin(scope, starter)
+    if body.text is not None:
+        await runs.queue_message(
+            db, chat.id, text_=body.text, attachments=[], timezone=body.timezone,
+            client_id=body.client_id,
+            chips=[origin.model_dump(mode="json")] if origin is not None else [],
+        )
+    else:
+        async with chat_write(db, chat.id) as write:
+            write.touch()
+    return await _detail(chat.id, scope)
 
 
 @router.get("/chats/{chat_id}", response_model=ChatDetail, dependencies=[Depends(owned_chat)])
-async def get_chat(chat_id: uuid.UUID) -> ChatDetail:
+async def get_chat(chat_id: uuid.UUID, scope: Scope = Depends(current_scope)) -> ChatDetail:
     """One chat, with the names and states of its secrets."""
-    _not_implemented()
+    return await _detail(chat_id, scope)
 
 
 @router.patch("/chats/{chat_id}", response_model=ChatSummary, dependencies=[Depends(owned_chat)])
 async def update_chat(chat_id: uuid.UUID, body: ChatUpdateRequest) -> ChatSummary:
     """Rename a chat. The title then stays as given."""
-    _not_implemented()
+    async with chat_write(get_db_connection(), chat_id) as write:
+        write.chat.title = body.title
+        write.chat.title_source = "user"
+        write.touch()
+        await write.session.flush()
+        return chat_summary(write.chat, await waiting_item_id(write.session, chat_id))
 
 
 @router.delete("/chats/{chat_id}", status_code=204, dependencies=[Depends(owned_chat)])
 async def delete_chat(chat_id: uuid.UUID) -> None:
     """Delete a chat with its items, secrets and attachments, ending a run
     in progress. What the assistant changed stays changed."""
-    _not_implemented()
+    async with get_db_connection().session() as session:
+        chat = await session.scalar(
+            select(AssistantChat).where(AssistantChat.id == chat_id).with_for_update()
+        )
+        if chat is None:
+            raise HTTPException(status_code=404, detail="no such chat")
+        user_id = chat.user_id
+        running = (await session.scalars(
+            select(AssistantRun.id).where(
+                AssistantRun.chat_id == chat_id, AssistantRun.status == "running",
+            )
+        )).all()
+        await session.delete(chat)
+    runner = runs.get_runner()
+    for run_id in running:
+        if runner is not None:
+            runner.request_stop(run_id)
+    await announce_chat_deleted(user_id, chat_id)
 
 
 @router.get(
@@ -189,7 +452,27 @@ async def list_items(
     back from there. `since_version` returns instead every item added or
     changed after that version, which is how a client catches up after a
     reconnect or a `resync` event."""
-    _not_implemented()
+    async with get_db_connection().session() as session:
+        # The version first: an item written after this read carries a
+        # higher one and is fetched again by the next catch-up, never missed.
+        version = int(await session.scalar(
+            select(AssistantChat.version).where(AssistantChat.id == chat_id)
+        ) or 0)
+        query = select(AssistantItem).where(AssistantItem.chat_id == chat_id)
+        if since_version is not None:
+            rows = list((await session.scalars(
+                query.where(AssistantItem.version > since_version).order_by(AssistantItem.seq)
+            )).all())
+            return ItemsPage(items=[item_out(r) for r in rows], version=version)
+        if before_seq is not None:
+            query = query.where(AssistantItem.seq < before_seq)
+        rows = list((await session.scalars(
+            query.order_by(AssistantItem.seq.desc()).limit(limit + 1)
+        )).all())
+    return ItemsPage(
+        items=[item_out(r) for r in reversed(rows[:limit])], version=version,
+        has_more=len(rows) > limit,
+    )
 
 
 @router.post(
@@ -207,7 +490,28 @@ async def post_message(chat_id: uuid.UUID, body: MessageCreateRequest) -> Messag
     answer arrives as items. A waiting confirmation, send preview or rule
     proposal in the chat is declined first. A refused message is not
     stored."""
-    _not_implemented()
+    db = get_db_connection()
+    async with db.session() as session:
+        chat = await session.get(AssistantChat, chat_id)
+        assert chat is not None
+        attachments = list((await session.scalars(
+            select(AssistantAttachment).where(
+                AssistantAttachment.chat_id == chat_id,
+                AssistantAttachment.id.in_(body.attachment_ids),
+            )
+        )).all()) if body.attachment_ids else []
+    if len(attachments) != len(set(body.attachment_ids)):
+        raise HTTPException(status_code=422, detail="unknown attachment")
+    await _may_take_message(chat.user_id, chat.starter_kind)
+    try:
+        summary, item = await runs.queue_message(
+            db, chat_id, text_=body.text, attachments=attachments, timezone=body.timezone,
+            client_id=body.client_id,
+        )
+    except runs.RunActive as exc:
+        raise HTTPException(status_code=409, detail="run_active") from exc
+    await _warn_allowance_low(chat_id, chat.user_id, chat.starter_kind)
+    return MessageAccepted(chat=summary, item=item)  # type: ignore[arg-type]
 
 
 @router.post(
@@ -217,7 +521,7 @@ async def post_message(chat_id: uuid.UUID, body: MessageCreateRequest) -> Messag
 async def stop_run(chat_id: uuid.UUID) -> ChatSummary:
     """End the run in progress. Changes already made stay, listed as
     receipts; a waiting item is declined. Without a run, nothing happens."""
-    _not_implemented()
+    return await runs.stop_chat(get_db_connection(), chat_id)
 
 
 @router.post(
@@ -228,7 +532,22 @@ async def stop_run(chat_id: uuid.UUID) -> ChatSummary:
 async def compact_chat(chat_id: uuid.UUID) -> ChatSummary:
     """Summarise the chat's earlier messages for the assistant now. The
     transcript keeps every item and gains a summary divider."""
-    _not_implemented()
+    try:
+        return await runs.queue_compaction(get_db_connection(), chat_id)
+    except runs.RunActive as exc:
+        raise HTTPException(status_code=409, detail="run_active") from exc
+
+
+async def _device_label() -> str | None:
+    """The label of the sign-in the request came from."""
+    principal = current_principal()
+    if principal is None or principal.sign_in_id is None:
+        return None
+    async with get_db_connection().session() as session:
+        name: str | None = await session.scalar(
+            select(SignIn.name).where(SignIn.id == principal.sign_in_id)
+        )
+    return name
 
 
 @router.post(
@@ -243,12 +562,34 @@ async def compact_chat(chat_id: uuid.UUID) -> ChatSummary:
 async def answer_item(
     chat_id: uuid.UUID, item_id: uuid.UUID, body: ItemAnswerRequest,
     scope: Scope = Depends(current_scope),
-) -> ChatItem:
+) -> Any:
     """Press a button of a waiting item. The first answer wins, from
     whichever device; the run carries on with it. Each thing an approval
     covers is checked against how it is now, and one changed meanwhile is
     left alone and reported in its row."""
-    _not_implemented()
+    try:
+        return await runs.answer_item(
+            get_db_connection(), chat_id, item_id, decision=body.decision,
+            row_ids=body.row_ids, from_identity_id=body.from_identity_id,
+            device=await _device_label(),
+        )
+    except runs.ItemNotFound as exc:
+        raise HTTPException(status_code=404, detail="no such item") from exc
+    except runs.InvalidDecision as exc:
+        raise HTTPException(status_code=422, detail=f"invalid {exc}") from exc
+    except runs.AlreadyAnswered as exc:
+        return JSONResponse(status_code=409, content={
+            "detail": "already_answered", "item": exc.item.model_dump(mode="json"),
+        })
+
+
+def _tools() -> dict[str, Any]:
+    runner = runs.get_runner()
+    if runner is not None:
+        return runner.tools
+    from mail_verdict.assistant.tools.registry import all_tools
+
+    return all_tools()
 
 
 @router.post(
@@ -262,7 +603,50 @@ async def undo_receipt(
     """Take back rows of a receipt: a move, a flag, a tag, something the
     assistant created, a change to the rules. A row whose thing has
     changed since stays as it is, and keeps `can_undo` false."""
-    _not_implemented()
+    db = get_db_connection()
+    wanted = {str(r) for r in body.row_ids} if body.row_ids is not None else None
+    # Claimed under the chat's lock, so two requests never undo one row twice.
+    async with chat_write(db, chat_id) as write:
+        item = await write.item(item_id)
+        if item is None or item.kind != "receipt":
+            raise HTTPException(status_code=404, detail="no such receipt")
+        undo = item.internal.get("undo", {})
+        claimed = [
+            r["id"] for r in item.payload["rows"]
+            if r.get("can_undo") and r["id"] in undo and (wanted is None or r["id"] in wanted)
+        ]
+        if claimed:
+            write.update_item(item, {"rows": [
+                {**r, "can_undo": False} if r["id"] in claimed else r
+                for r in item.payload["rows"]
+            ]})
+        user_id, run_id = write.chat.user_id, item.run_id
+    owner = await Scope.for_user(db, user_id)
+    context = ToolContext(
+        db=db, scope=dataclasses.replace(owner, is_admin=False), owner_is_admin=owner.is_admin,
+        chat_id=chat_id, run_id=run_id or uuid.uuid4(),
+    )
+    tools = _tools()
+    undone = set()
+    for row_id in claimed:
+        entry = undo[row_id]
+        spec = tools.get(entry["tool"])
+        if spec is None or spec.undo is None:
+            continue
+        try:
+            if await spec.undo(context, entry["data"]):
+                undone.add(row_id)
+        except Exception:  # an undo that fails leaves the row as it was
+            continue
+    async with chat_write(db, chat_id) as write:
+        item = await write.item(item_id)
+        assert item is not None
+        if undone:
+            write.update_item(item, {"rows": [
+                {**r, "status": "undone"} if r["id"] in undone else r
+                for r in item.payload["rows"]
+            ]})
+        return item_out(item)
 
 
 @router.get(
@@ -271,7 +655,20 @@ async def undo_receipt(
 )
 async def get_item_details(chat_id: uuid.UUID, item_id: uuid.UUID) -> ItemDetails:
     """The calls behind an item, the model and its token counts."""
-    _not_implemented()
+    async with get_db_connection().session() as session:
+        item = await session.scalar(
+            select(AssistantItem).where(
+                AssistantItem.id == item_id, AssistantItem.chat_id == chat_id,
+            )
+        )
+    if item is None:
+        raise HTTPException(status_code=404, detail="no such item")
+    internal = item.internal
+    return ItemDetails(
+        item_id=item.id, model=internal.get("model"),
+        input_tokens=internal.get("input_tokens"), output_tokens=internal.get("output_tokens"),
+        calls=[ToolCallDetail.model_validate(c) for c in internal.get("calls", [])],
+    )
 
 
 @router.post(
@@ -285,7 +682,23 @@ async def get_item_details(chat_id: uuid.UUID, item_id: uuid.UUID) -> ItemDetail
 async def upload_attachment(chat_id: uuid.UUID, file: UploadFile = File(...)) -> AttachmentInfo:
     """Upload an image or a PDF to name in a later message's
     `attachment_ids`."""
-    _not_implemented()
+    from mail_verdict.api.outbox import _read_capped_attachment
+
+    config = get_config().assistant
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in config.attachment_content_types:
+        raise HTTPException(status_code=415, detail="unsupported content type")
+    data = await _read_capped_attachment(file, config.max_attachment_bytes)
+    row = AssistantAttachment(
+        id=uuid.uuid4(), chat_id=chat_id, filename=file.filename or "attachment",
+        content_type=content_type, size_bytes=len(data), data=data,
+    )
+    async with get_db_connection().session() as session:
+        session.add(row)
+    return AttachmentInfo(
+        id=row.id, filename=row.filename, content_type=row.content_type,
+        size_bytes=row.size_bytes,
+    )
 
 
 @router.get(
@@ -294,14 +707,32 @@ async def upload_attachment(chat_id: uuid.UUID, file: UploadFile = File(...)) ->
 )
 async def download_attachment(chat_id: uuid.UUID, attachment_id: uuid.UUID) -> Response:
     """The bytes of a chat attachment."""
-    _not_implemented()
+    from mail_verdict.core.content_disposition import content_disposition
+
+    async with get_db_connection().session() as session:
+        row = (await session.execute(
+            select(AssistantAttachment.filename, AssistantAttachment.content_type,
+                   AssistantAttachment.data)
+            .where(AssistantAttachment.id == attachment_id,
+                   AssistantAttachment.chat_id == chat_id)
+        )).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such attachment")
+    return Response(
+        content=row.data, media_type=row.content_type,
+        headers={"Content-Disposition": content_disposition(row.filename)},
+    )
 
 
 @router.get("/notes", response_model=AssistantNotes)
 async def get_notes(scope: Scope = Depends(current_scope)) -> AssistantNotes:
     """What the assistant keeps in mind about the caller."""
-    scope.require_user()
-    _not_implemented()
+    user_id = scope.require_user()
+    async with get_db_connection().session() as session:
+        row = await session.get(NotesRow, user_id)
+    if row is None:
+        return AssistantNotes(body="", updated_at=None)
+    return AssistantNotes(body=row.body, updated_at=row.updated_at)
 
 
 @router.put("/notes", response_model=AssistantNotes)
@@ -309,15 +740,49 @@ async def put_notes(
     body: AssistantNotesUpdate, scope: Scope = Depends(current_scope),
 ) -> AssistantNotes:
     """Replace the caller's notes."""
-    scope.require_user()
-    _not_implemented()
+    user_id = scope.require_user()
+    now = datetime.now(UTC)
+    async with get_db_connection().session() as session:
+        row = await session.get(NotesRow, user_id, with_for_update=True)
+        if row is None:
+            session.add(NotesRow(user_id=user_id, body=body.body, updated_at=now))
+        else:
+            row.body = body.body
+            row.updated_at = now
+    await announce_notes(user_id, now)
+    return AssistantNotes(body=body.body, updated_at=now)
+
+
+async def _admin_rows(user_ids: list[uuid.UUID] | None = None) -> list[AdminAssistantUser]:
+    db = get_db_connection()
+    query = select(User).order_by(User.display_name)
+    if user_ids is not None:
+        query = query.where(User.id.in_(user_ids))
+    async with db.session() as session:
+        users = list((await session.scalars(query)).all())
+    now = datetime.now(UTC)
+    this_start, this_end = month_bounds(now)
+    last_start, _ = month_bounds(this_start - timedelta(days=1))
+    ids = [u.id for u in users]
+    this_month = await used_tokens(db, ids, this_start, this_end)
+    last_month = await used_tokens(db, ids, last_start, this_start)
+    return [
+        AdminAssistantUser(
+            user_id=u.id, display_name=u.display_name, enabled=u.assistant_enabled,
+            monthly_allowance_tokens=u.assistant_monthly_allowance_tokens,
+            effective_allowance_tokens=effective_allowance(u.assistant_monthly_allowance_tokens),
+            used_tokens_this_month=this_month.get(u.id, 0),
+            used_tokens_last_month=last_month.get(u.id, 0),
+        )
+        for u in users
+    ]
 
 
 @admin_router.get("/users", response_model=list[AdminAssistantUser])
 async def list_assistant_users() -> list[AdminAssistantUser]:
     """Every user's allowance and what their chats used this month and
     last. Amounts only."""
-    _not_implemented()
+    return await _admin_rows()
 
 
 @admin_router.patch("/users/{user_id}", response_model=AdminAssistantUser)
@@ -326,4 +791,14 @@ async def update_assistant_user(
 ) -> AdminAssistantUser:
     """Switch the assistant on or off for a user, or set their monthly
     allowance."""
-    _not_implemented()
+    async with get_db_connection().session() as session:
+        user = await session.get(User, user_id, with_for_update=True)
+        if user is None:
+            raise HTTPException(status_code=404, detail="no such user")
+        if body.enabled is not None:
+            user.assistant_enabled = body.enabled
+        if body.use_default:
+            user.assistant_monthly_allowance_tokens = None
+        elif body.monthly_allowance_tokens is not None:
+            user.assistant_monthly_allowance_tokens = body.monthly_allowance_tokens
+    return (await _admin_rows([user_id]))[0]

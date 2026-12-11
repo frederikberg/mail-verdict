@@ -2066,7 +2066,7 @@
       "type": "object"
     },
     "SendPreviewItem": {
-      "description": "A mail the assistant wants to send, shown whole before anything\nleaves. It exists as a draft (`draft_message_id`, in `account_id`).\n\nActions: `send`, `edit` (the client opens the draft in its composer;\nthe item becomes `editing` and the assistant sends nothing), `keep`\n(stays a draft) and `decline` (the draft is removed). `send` may carry\n`from_identity_id`, one of `from_options`. After `send`, `outbox_id`\nnames the queued mail and `undo_send_until` is how long the ordinary\nundo-send (`DELETE /api/outbox/{outbox_id}`) still works.",
+      "description": "A mail the assistant wants to send, shown whole before anything\nleaves. It exists as a draft (`draft_message_id`, in `account_id`).\n\nActions: `send`, `edit` (the client opens the draft in its composer;\nthe item becomes `editing` and the assistant sends nothing), `keep`\n(stays a draft) and `decline` (the draft is removed). `send` may carry\n`from_identity_id`, one of `from_options`. After `send`, `outbox_id`\nnames the queued mail and `undo_send_until` is how long the ordinary\nundo-send (`POST /api/outbox/pending/{outbox_id}/cancel`) still works;\na send taken back that way turns the item `cancelled`.",
       "properties": {
         "account_id": {
           "format": "uuid",
@@ -2230,7 +2230,8 @@
             "kept_as_draft",
             "editing",
             "declined",
-            "expired"
+            "expired",
+            "cancelled"
           ],
           "title": "State",
           "type": "string"

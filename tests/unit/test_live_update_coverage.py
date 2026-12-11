@@ -56,6 +56,10 @@ _MAX_CALL_DEPTH = 4
 # cannot quietly describe something that is no longer true, and a new
 # unannounced write fails until it is either announced or written down.
 _UNANNOUNCED: dict[str, str] = {
+    "POST /assistant/chats/{chat_id}/attachments": (
+        "An uploaded file is part of nothing until a message names it; the message that "
+        "does is announced as an assistant.item carrying the attachment."
+    ),
     "POST /accounts": (
         "The account row is PostIMAP's own and its notification is what a second browser "
         "reacts to; the preferences row is written in the same request and read with it."

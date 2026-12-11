@@ -40,6 +40,14 @@ if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
 
 
+class ToolRefused(Exception):
+    """A call the tool will not make, raised from `plan` or `run`: the
+    request itself is wrong (an unknown folder, a rule a person could not
+    write by hand either), not the tool. Its text is what the model is
+    told, so it must say what to change; no card is shown and nothing is
+    done."""
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """What a call runs with.
@@ -140,6 +148,11 @@ class ToolResult:
         chips: For a reading call, what was looked at
         external: The call sent something outside this server
         receipts: For a changing call, one per change made or failed
+        stale: For a call that waited: what it was approved on changed
+            meanwhile (a rule revision moved, a mail was filed elsewhere), so
+            nothing was done; `content` tells the model what to do instead
+        card: For a call that waited on a card, fields of that card to set
+            from the result: a send's `outbox_id` and `undo_send_until`
     """
 
     content: str
@@ -148,6 +161,8 @@ class ToolResult:
     chips: list[Chip] = field(default_factory=list)
     external: bool = False
     receipts: list[ReceiptDraft] = field(default_factory=list)
+    stale: bool = False
+    card: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -81,15 +81,19 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
     SettingCategory.ASSISTANT: {
         # The assistant's model: it reads whatever mail, events, contacts and
         # orders its user asks it about.
-        # Same provider vocabulary, defaults and validation as the ai
-        # category, but its own values: changing one never moves the other.
-        "provider": "openai",
-        "model": "gpt-6-luna",
-        "reasoning_effort": "none",
-        "max_tokens": 8000,
+        # Its own values, apart from the ai category's: changing one never
+        # moves the other. The chat assistant speaks Anthropic's Messages API
+        # only ("anthropic"), or "fake" for local use without a key; with any
+        # other provider it reports itself unavailable. `reasoning_effort` is
+        # the Messages API's effort level.
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "reasoning_effort": "medium",
+        # Output tokens of one model call, thinking included.
+        "max_tokens": 16000,
         "base_url": None,
-        # Per-model-call timeout. The assistant retries a rejected answer
-        # up to three times, each a full call.
+        # How long one model call may go without receiving anything before
+        # it counts as failed.
         "call_timeout_seconds": 60.0,
         # --- The chat assistant (assistant/) ---
         # Model calls one run may make before it pauses and asks whether

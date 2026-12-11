@@ -16,6 +16,10 @@ from typing import Any
 
 KNOWN_PROVIDERS = frozenset({"anthropic", "openai", "custom", "fake"})
 
+# The chat assistant runs a tool loop over Anthropic's Messages API only
+# (assistant/model.py); "fake" answers without a key.
+ASSISTANT_PROVIDERS = frozenset({"anthropic", "fake"})
+
 # No embedding model of Anthropic's own to select here, unlike ai.provider.
 SEMANTIC_KNOWN_PROVIDERS = frozenset({"openai", "custom", "fake"})
 
@@ -103,6 +107,11 @@ _ASSISTANT_MINIMUMS: dict[str, int] = {
 def validate_assistant_settings(effective: dict[str, Any]) -> None:
     """Validate a merged assistant settings dict as it would read after a write."""
     validate_task_model("assistant.", effective)
+    provider = str(effective.get("provider", "")).lower()
+    if provider not in ASSISTANT_PROVIDERS:
+        raise ValueError(
+            f"assistant.provider must be one of {sorted(ASSISTANT_PROVIDERS)}, got {provider!r}"
+        )
     validate_token_budget("assistant.max_tokens", effective.get("max_tokens"))
     for key, lowest in _ASSISTANT_MINIMUMS.items():
         value = effective.get(key)

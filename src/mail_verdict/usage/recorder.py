@@ -1,11 +1,12 @@
 """
 Recording a paid model response's tokens as an llm_usage row.
 
-The calls that reach a provider pass through two places, and both record
+The calls that reach a provider pass through three places, and each records
 here once per response, as it arrives: pipeline/context.py's ModelGateway
 (every structured call of every task, each retry attempt its own row,
-since each is billed) and embeddings/provider.py (stored messages and
-search queries).
+since each is billed), embeddings/provider.py (stored messages and
+search queries) and the assistant's chats (assistant/loop.py), whose rows
+carry the user the chat belongs to.
 
 A failed write is logged and swallowed: losing one usage row must never
 fail the call it describes, which has already been paid for.
@@ -14,6 +15,7 @@ fail the call it describes, which has already been paid for.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
@@ -32,6 +34,11 @@ logger = logging.getLogger(__name__)
 _RENAMED_CATEGORIES: dict[str, str] = {"ai": "verdict"}
 EMBEDDING_PURPOSE = "embedding"
 QUERY_EMBEDDING_PURPOSE = "embedding.query"
+# A model call of an assistant chat, and of a chat setting up an account;
+# only the first counts against a user's monthly allowance
+# (usage/allowance.py).
+ASSISTANT_CHAT_PURPOSE = "assistant.chat"
+ASSISTANT_SETUP_PURPOSE = "assistant.setup"
 
 
 def gateway_purpose(category: str) -> str:
@@ -55,6 +62,7 @@ class UsageRecorder:
 
     async def record(
         self, *, provider: str, base_url: str | None, model: str, tokens: TokenUsage,
+        user_id: uuid.UUID | None = None,
     ) -> None:
         """
         Write one response's usage. Never raises.
@@ -64,6 +72,7 @@ class UsageRecorder:
             base_url: The compatible server's address, for "custom"
             model: The model the request named
             tokens: The response's token counts
+            user_id: Who the call was made for, where one person is
         """
         try:
             async with self._db.session() as session:
@@ -75,6 +84,7 @@ class UsageRecorder:
                     cache_read_tokens=tokens.cache_read,
                     cache_write_tokens=tokens.cache_write,
                     output_tokens=tokens.output,
+                    user_id=user_id,
                 ))
         except Exception:
             logger.exception(

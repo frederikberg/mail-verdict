@@ -261,6 +261,31 @@ order_files:
   # GET /api/orders/files/{file_id}.
   failed_retention_days: 7
 
+# The assistant's chats (assistant/). How a run is worked on is
+# infrastructure; what the assistant does is the `assistant` settings.
+assistant:
+  # Runs this server works on at the same time. Each holds a model call or a
+  # tool call open, not a CPU.
+  max_concurrent_runs: 4
+  # How long a claimed run stays this server's without a heartbeat. A run
+  # whose lease ran out (the process died) is queued again and picked up
+  # where it stopped; a change that had begun is reported as of unknown
+  # outcome, never made twice.
+  run_lease_seconds: 60
+  # How often the worker looks for queued runs when nothing woke it, and how
+  # often expired leases and unanswered confirmations are looked for.
+  poll_interval_seconds: 5
+  sweep_interval_seconds: 60
+  # A file attached to a chat message: the largest one, and the types the
+  # model reads (images and PDFs).
+  max_attachment_bytes: 10485760
+  attachment_content_types:
+    - image/png
+    - image/jpeg
+    - image/gif
+    - image/webp
+    - application/pdf
+
 database:
   url: "${MAIL_VERDICT_DATABASE_URL}"
   pool_size: 10
