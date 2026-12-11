@@ -1,0 +1,61 @@
+"""
+Where a typed password may be sent: the server a setup tool is given is
+parsed once, strictly, and what comes out is what is checked, shown and
+handed to PostIMAP. Addresses that two URL parsers read differently -- a
+backslash, a user name, a host written as a number -- are refused rather
+than interpreted.
+"""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from mail_verdict.assistant.tools import setup as tools
+
+# Each of these names a server PostIMAP's URL parser would read as another
+# host than Python's, or carries credentials of its own.
+_AMBIGUOUS_URLS = [
+    "https://evil.example\\@cloud.example.org/remote.php/dav/",
+    "https://evil.example\\.cloud.example.org/",
+    "https://cloud.example.org@evil.example/",
+    "https://me:secret@cloud.example.org/",
+    "https://2130706433/",
+    "https://0x7f.1/",
+    "https://evil%2eexample/",
+    "https://cloud.example.org\t.evil.example/",
+    "https://[::1]/",
+]
+
+
+@pytest.mark.parametrize("url", _AMBIGUOUS_URLS)
+def test_a_calendar_address_two_parsers_could_read_apart_is_refused(url: str) -> None:
+    with pytest.raises(ValidationError, match="plain http or https address"):
+        tools.DavAccountArgs(url=url, username="me@example.org", display_name="Cal")
+
+
+@pytest.mark.parametrize("host", [
+    "imap.example.org\\@evil.example", "me@imap.example.org", "imap.example.org:993",
+    "imaps://imap.example.org", "imap.exämple.org", "imap.example.org evil.example", "2130706433",
+])
+def test_a_mail_server_that_is_not_a_plain_name_is_refused(host: str) -> None:
+    with pytest.raises(ValidationError, match="plain server name"):
+        tools.MailAccountArgs(email="me@example.org", display_name="Mail", imap_host=host)
+    with pytest.raises(ValidationError, match="plain server name"):
+        tools.MailAccountArgs(
+            email="me@example.org", display_name="Mail", imap_host="imap.example.org",
+            smtp_host=host,
+        )
+
+
+def test_the_address_used_is_rebuilt_from_what_was_checked() -> None:
+    args = tools.DavAccountArgs(
+        url="HTTPS://Cloud.Example.ORG.:0443/remote.php/dav/?a=1#@evil.example",
+        username="me", display_name="Cal",
+    )
+    mail = tools.MailAccountArgs(
+        email="me@example.org", display_name="Mail", imap_host="IMAP.Example.org.",
+    )
+
+    assert args.url == "https://cloud.example.org/remote.php/dav/?a=1"
+    assert mail.imap_host == "imap.example.org"

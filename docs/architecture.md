@@ -1265,9 +1265,14 @@ created, owner row in the same transaction, or the new password written. The pro
 deleted once read; a probe PostIMAP did not get to in time counts as not tested. Against an
 older PostIMAP the tools say a sign-in cannot be tested and change nothing. A typed password
 goes, without a yes, only to the address's provider's own servers or a server under the
-address's domain, for the address the person typed when the chat was opened
-(`assistant/setup/providers.py`); any other server the model names waits for a yes that shows
-it.
+address's domain, for the address the person typed when the chat was opened, and only on
+the usual encrypted ports (993 or 143 incoming, 465 or 587 outgoing, https on its own port for
+calendars) (`assistant/setup/providers.py`); any other server or port the model names waits for
+a yes that shows it. The server is parsed once, strictly -- a plain host name, a calendar
+address without user name, backslash or control characters, rebuilt from its parts -- and that
+one result is what is checked, shown on the card and handed to PostIMAP, so no second parser
+can read another host out of it. A repair chat gives a new password only to the account it was
+opened for.
 
 **Summarising is a new epoch.** Between two runs -- on request, or when the newest call's input
 passed `assistant.compact_at_tokens` -- one model call writes a summary of the current epoch, and

@@ -42,7 +42,13 @@ from mail_verdict.assistant.tools import setup as tools
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import AssistantSecret, Base
-from tests.helpers.assistant_setup import SetupChat, close_setup_chat, new_setup_chat, setup_env
+from tests.helpers.assistant_setup import (
+    SetupChat,
+    close_setup_chat,
+    new_setup_chat,
+    open_for_repair,
+    setup_env,
+)
 from tests.setup.containers import (
     DOVECOT_ALIAS,
     DOVECOT_IMAP_PORT,
@@ -224,6 +230,7 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
     assert "could not be created" in model_input[-1].content
 
     # A new password for the existing account, refused by the server.
+    await open_for_repair(sc, account_id)
     await store("password")
     await call("replace_account_password", tools.ReplacePasswordArgs(account_id=account_id))
     await call("check_account", tools.AccountRef(account_id=account_id))
