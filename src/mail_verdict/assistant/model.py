@@ -139,6 +139,35 @@ def replayable(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return kept + content[boundary:]
 
 
+def placed(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    The conversation with every mid-conversation `system` message where the
+    Messages API accepts one: last, or followed by an assistant turn. One
+    that is followed by another user message instead -- its call failed or
+    was stopped before an answer came -- joins the user message before it
+    as a text block marked as the app's. The stored conversation is left as
+    it is; the same input always gives the same request.
+    """
+    out: list[dict[str, Any]] = []
+    for index, message in enumerate(messages):
+        following = messages[index + 1]["role"] if index + 1 < len(messages) else None
+        if message["role"] != "system" or following in (None, "assistant") or not out:
+            out.append(message)
+            continue
+        text = message["content"] if isinstance(message["content"], str) else "\n".join(
+            str(b.get("text", "")) for b in message["content"]
+        )
+        note = {"type": "text", "text": f"{APP_NOTE_PREFIX} {text}"}
+        before = out[-1]
+        if before["role"] != "user":
+            out.append({"role": "user", "content": [note]})
+            continue
+        content = before["content"]
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+        out[-1] = {**before, "content": [*blocks, note]}
+    return out
+
+
 class AnthropicChatModel:
     """The Messages API."""
 
@@ -173,7 +202,7 @@ class AnthropicChatModel:
             "model": self.model,
             "max_tokens": self._max_tokens,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            "messages": messages,
+            "messages": placed(messages),
             "thinking": {
                 "type": "adaptive",
                 "block_binding": {"prefix_mismatch_behavior": "drop_block"},
@@ -220,7 +249,8 @@ class FakeChatModel:
     A model that answers from a script, in order, and records every request.
 
     Each step is a ModelReply, or a function of the messages that returns
-    one. With the script used up, every further turn is `fallback_text`.
+    one. Requests are recorded as the provider would receive them
+    (placed()). With the script used up, every further turn is `fallback_text`.
     Text is reported to `on_text` once, whole.
 
     Attributes:
@@ -244,6 +274,7 @@ class FakeChatModel:
         on_text: TextSink | None = None, allow_tools: bool = True,
     ) -> ModelReply:
         """See ChatModel.reply."""
+        messages = placed(messages)
         self.requests.append(copy.deepcopy({
             "system": system, "tools": tools, "messages": messages, "allow_tools": allow_tools,
         }))

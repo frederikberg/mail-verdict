@@ -116,6 +116,8 @@ DECLINED_BY_MESSAGE = (
     "was done."
 )
 STOPPED = "The person stopped the work before this ran. Nothing was done."
+NOT_RUN = "Your answer ended before this call could run. Nothing was done."
+CUT_OFF = "The answer was cut off before this call was complete. Nothing was done."
 UNKNOWN_OUTCOME = (
     "The work was interrupted while this change was being made. Whether it was made is "
     "not known: look before trying it again."
@@ -530,18 +532,21 @@ class RunWorker:
                 continue
             if reply.stop_reason == "pause_turn":
                 continue
+            # A turn that ends here may still carry tool calls (cut off, refused):
+            # each gets a result, or the next request would be refused.
             if reply.stop_reason == "refusal":
+                await self.close_turn(NOT_RUN)
                 await self.finish("done", notice=(
                     "warning", "failed", "The assistant could not help with this request.",
                 ))
                 return
             if reply.stop_reason == "max_tokens":
-                await self.close_turn("The answer was cut off before this call was complete. "
-                                      "Nothing was done.")
+                await self.close_turn(CUT_OFF)
                 await self.finish("done", notice=(
                     "warning", "failed", "The answer was cut off because it grew too long.",
                 ))
                 return
+            await self.close_turn(NOT_RUN)
             await self.finish("done")
             return
 
@@ -674,7 +679,7 @@ class RunWorker:
             run.steps += 1
             write.chat.context_tokens = reply.tokens.input
             pending = dict(run.pending)
-            if reply.stop_reason == "tool_use" and tool_calls(reply.content):
+            if tool_calls(reply.content):
                 pending["turn"] = {"epoch": write.chat.context_epoch, "seq": seq}
                 pending.update({"results": {}, "begun": {}, "waiting": {}})
                 pending.pop("activity_item", None)
