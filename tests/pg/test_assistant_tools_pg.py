@@ -170,6 +170,20 @@ async def test_a_mail_of_another_account_is_refused_by_every_way_in(world: World
 
 
 @pytest.mark.asyncio
+async def test_a_new_folder_goes_only_inside_a_folder_of_the_same_account(world: World) -> None:
+    def args(parent: uuid.UUID) -> mail.CreateFolderArgs:
+        return mail.CreateFolderArgs(
+            account_id=str(world.account), name="Receipts", parent_folder_id=str(parent),
+        )
+
+    plan = await mail._plan_create_folder(world.ctx(), args(world.projects))
+    assert "inside Projects" in plan.changes[0].sentence
+    with pytest.raises(ToolRefusal) as refused:
+        await mail._plan_create_folder(world.ctx(), args(world.other_inbox))
+    assert "INBOX" not in str(refused.value)
+
+
+@pytest.mark.asyncio
 async def test_flags_and_tags_are_set_and_taken_back_only_while_they_still_hold(
     world: World,
 ) -> None:
