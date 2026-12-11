@@ -57,6 +57,10 @@ class World:
                     ),
                     {"id": account, "name": f"{name}-{account}"},
                 )
+            await session.execute(
+                text("INSERT INTO account_owners (account_id, user_id) VALUES (:a, :u)"),
+                {"a": self.account, "u": OWNER_USER_ID},
+            )
             for folder, account, name, role in (
                 (self.inbox, self.account, "INBOX", None),
                 (self.projects, self.account, "Projects", None),
@@ -284,3 +288,83 @@ async def test_remembering_writes_the_notes_page_and_undo_takes_only_that_line(
     assert await notes._undo_remember(world_ctx, undo) is True
     assert "Prefers short mails" not in await notes._read(world_ctx)
     assert await notes._undo_remember(world_ctx, undo) is False
+
+
+@pytest.mark.asyncio
+async def test_every_reading_tool_runs_against_a_real_database(world: World) -> None:
+    from mail_verdict.assistant.tools import calendar, contacts, orders
+    from mail_verdict.assistant.tools.base import ToolResult
+
+    ctx = world.ctx()
+    invoice = await world.message("Invoice 4411")
+    by_name = {
+        spec.name: spec for module in (mail, calendar, contacts, orders, notes)
+        for spec in module.TOOLS
+    }
+    own = {"account_id": str(world.account)}
+    cases: list[tuple[str, dict[str, Any], bool]] = [
+        # (tool, arguments, whether it must succeed: the DAV ones may be unsupported here)
+        ("list_accounts", {}, True),
+        ("list_folders", own, True),
+        ("list_mail", own, True),
+        ("search_mail", {"query": "Invoice"}, True),
+        ("read_mail", {"mail_id": str(invoice)}, True),
+        ("read_thread", {"mail_id": str(invoice)}, True),
+        ("read_mail_headers", {"mail_id": str(invoice)}, True),
+        ("get_spam_verdict", {"mail_id": str(invoice)}, True),
+        ("list_unified_views", {}, True),
+        ("list_orders", {}, True),
+        ("read_notes", {}, True),
+        ("list_calendars", {}, False),
+        ("list_events", {"month": "2026-12"}, False),
+        ("list_address_books", {}, False),
+        ("search_contacts", {"query": "anna"}, False),
+        ("list_contacts", {}, False),
+        ("list_contact_groups", {}, False),
+        ("find_contact_by_address", {"email": "anna@example.org"}, False),
+    ]
+    for name, arguments, must_succeed in cases:
+        spec = by_name[name]
+        result = await spec.run(ctx, spec.input_model(**arguments), None)
+        assert isinstance(result, ToolResult), name
+        assert result.sentence or spec.starting is not None, name
+        if must_succeed:
+            assert result.is_error is False, (name, result.content)
+    read = await by_name["read_mail"].run(
+        ctx, mail.MailIdArgs(mail_id=str(invoice)), None,
+    )
+    assert json.loads(read.content)["subject"] == "Invoice 4411"
+    assert [c.id for c in read.chips] == [str(invoice)]
+
+    foreign = await world.message("Not mine", account=world.other_account)
+    refused = await by_name["read_mail"].run(ctx, mail.MailIdArgs(mail_id=str(foreign)), None)
+    assert refused.is_error is True
+    assert refused.content == NOT_FOUND
+    assert "Not mine" not in refused.content
+
+
+@pytest.mark.asyncio
+async def test_a_unified_view_is_created_filled_renamed_and_deleted(world: World) -> None:
+    ctx = world.ctx()
+
+    async def change(**values: Any) -> Any:
+        args = mail.ChangeViewArgs(**values)
+        plan = await mail._plan_view(ctx, args)
+        assert plan.kind == "view.change"
+        result = await mail._run_view(ctx, args, None)
+        assert result.is_error is False, result.content
+        return plan, result
+
+    await change(action="create", name="Everything", emoji="\U0001f4e5")
+    listing = json.loads((await mail._list_views(ctx, mail.NoArgs())).content)
+    (view,) = [v for v in listing if v["name"] == "Everything"]
+
+    await change(action="add_folder", view_id=view["id"], folder_id=str(world.inbox))
+    listing = json.loads((await mail._list_views(ctx, mail.NoArgs())).content)
+    assert [v["folder_ids"] for v in listing if v["id"] == view["id"]] == [[str(world.inbox)]]
+
+    await change(action="rename", view_id=view["id"], name="All mail")
+    plan, _ = await change(action="delete", view_id=view["id"])
+    assert plan.changes[0].sentence.endswith("(its folders and mail stay)")
+    listing = json.loads((await mail._list_views(ctx, mail.NoArgs())).content)
+    assert [v for v in listing if v["id"] == view["id"]] == []
