@@ -49,6 +49,9 @@ function AllowanceField({ user }: { user: AdminAssistantUser }) {
 
   return (
     <div className="flex flex-col gap-0.5">
+      <span aria-hidden className="text-xs text-muted-foreground sm:hidden">
+        Tokens a month
+      </span>
       <Input
         inputMode="numeric"
         aria-label={`Monthly allowance of ${user.display_name}, in tokens`}
@@ -78,17 +81,25 @@ function UserLine({ user }: { user: AdminAssistantUser }) {
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 border-b px-3 py-3 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_auto_auto_12rem]">
       <span className="min-w-0 truncate text-sm font-medium">{user.display_name}</span>
-      <Switch
-        aria-label={`Assistant for ${user.display_name}`}
-        checked={user.enabled}
-        disabled={update.isPending}
-        onCheckedChange={(enabled: boolean) =>
-          update.mutate(
-            { userId: user.user_id, data: { enabled } },
-            { onError: (err) => push(`Could not change it for ${user.display_name}: ${err.message}`, "error") },
-          )
-        }
-      />
+      {/* On a phone the table's heading row is hidden, so the switch and
+          the field carry their own small heading there. Not a <label>: the
+          switch would take its name from it and lose the person's. */}
+      <div className="flex items-center gap-2">
+        <span aria-hidden className="text-xs text-muted-foreground sm:hidden">
+          Assistant
+        </span>
+        <Switch
+          aria-label={`Assistant for ${user.display_name}`}
+          checked={user.enabled}
+          disabled={update.isPending}
+          onCheckedChange={(enabled: boolean) =>
+            update.mutate(
+              { userId: user.user_id, data: { enabled } },
+              { onError: (err) => push(`Could not change it for ${user.display_name}: ${err.message}`, "error") },
+            )
+          }
+        />
+      </div>
       <AllowanceField user={user} />
       <div className="flex flex-col gap-1">
         {user.enabled ? (
