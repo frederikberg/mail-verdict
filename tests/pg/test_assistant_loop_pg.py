@@ -771,6 +771,32 @@ async def test_a_draft_that_was_sent_no_longer_offers_undo(harness: Harness) -> 
     }
 
 
+@pytest.mark.asyncio
+async def test_the_first_answer_names_the_chat_and_the_name_is_not_shown_in_it(
+    harness: Harness,
+) -> None:
+    harness.model.script += [
+        fake_text("The bike service is at 18:00.\n\n[[title:Bike service time]]"),
+        fake_text("Yes. [[title:Something else]]"),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "when is the bike service again, i forgot, thanks a lot")
+    await harness.runner.drain()
+
+    async with harness.db.session() as session:
+        chat = await session.get(AssistantChat, chat_id)
+    assert chat is not None and chat.title == "Bike service time"
+    (answer,) = await harness.items(chat_id, "assistant_text")
+    assert answer["text"] == "The bike service is at 18:00."
+
+    async with harness.client() as client:
+        await client.patch(f"/assistant/chats/{chat_id}", json={"title": "Mine"})
+    await harness.say(chat_id, "sure?")
+    await harness.runner.drain()
+    async with harness.db.session() as session:
+        assert (await session.get(AssistantChat, chat_id)).title == "Mine"  # type: ignore[union-attr]
+
+
 def _results(messages: list[dict[str, Any]]) -> dict[str, str]:
     """The tool results of a conversation, by call id."""
     return {

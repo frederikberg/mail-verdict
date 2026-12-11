@@ -46,6 +46,18 @@ MARKER = re.compile(r"\[\[(mail|thread|event|contact|order|folder|account):([0-9
 _OWN_CHIP_MARKER = re.compile(r"\[\[chip:\d+\]\]")
 # A marker still being written, at the end of a growing text.
 _PARTIAL_MARKER = re.compile(r"\[\[[a-z]*(:[0-9a-fA-F-]*)?\]?$")
+# The name the model gives a new chat at the end of its first answer.
+TITLE_MARKER = re.compile(r"\s*\[\[title:([^\[\]\n]{1,80})\]\]")
+_PARTIAL_TITLE = re.compile(r"\s*\[\[title:[^\[\]\n]*\]?$")
+
+
+def take_title(text: str) -> tuple[str, str | None]:
+    """The model's text without its title marker, and the title it named
+    (the last one), if any."""
+    titles = [m.group(1).strip() for m in TITLE_MARKER.finditer(text)]
+    return TITLE_MARKER.sub("", text).strip(), next(
+        (t for t in reversed(titles) if t), None,
+    )
 
 
 # What a mail chip is built from, named alike in messages and glacier_messages.
@@ -212,4 +224,5 @@ async def rewrite_markers(
 def hide_markers(text: str) -> str:
     """A growing text with its markers left out, a half-written one at the
     end included, for showing before the markers are resolved."""
+    text = _PARTIAL_TITLE.sub("", TITLE_MARKER.sub("", text))
     return _PARTIAL_MARKER.sub("", _OWN_CHIP_MARKER.sub("", MARKER.sub("", text)))

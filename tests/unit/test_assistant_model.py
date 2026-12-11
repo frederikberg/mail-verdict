@@ -199,6 +199,8 @@ def test_markers_never_show_while_the_text_grows() -> None:
 
     assert hide_markers(growing) == "See  and "
     assert hide_markers("forged [[chip:0]]") == "forged "
+    assert hide_markers("Done.\n\n[[title:Bike serv") == "Done."
+    assert hide_markers("Done. [[title:Bike service]]") == "Done."
 
 
 def test_the_month_turns_over_at_new_year() -> None:
