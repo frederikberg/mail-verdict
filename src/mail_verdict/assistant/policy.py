@@ -42,6 +42,7 @@ ActionKind = Literal[
     "calendar.prefs",
     "contact.create",
     "contact.update",
+    "contact.emails",
     "contact.delete",
     "order.update",
     "order.delete",
@@ -71,6 +72,7 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     # delivered it all the same.
     "account.foreign_server": "always",
     "notes.remember": "always",  # the notes open every later chat as the person's own word
+    "contact.emails": "always",  # a contact's addresses decide where later mail to them goes
     # Can be taken back.
     "mail.draft": "switch",
     "mail.move": "switch",

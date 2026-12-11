@@ -17,6 +17,7 @@ from mail_verdict.api.schemas import (
     ContactPhoneIO,
     ContactResponse,
 )
+from mail_verdict.assistant.policy import must_confirm
 from mail_verdict.assistant.tools import contacts, notes, orders
 from mail_verdict.assistant.tools.common import ToolRefusal
 from tests.helpers.assistant_tools import context
@@ -112,6 +113,26 @@ async def test_a_list_given_replaces_the_list_and_the_card_shows_old_and_new(
     assert changes["Phones"][0] == "+49 151 2345678 cell"
     assert changes["Phones"][1] == "+49 151 2345678 cell; +49 241 555"
     assert changes["Organization"] == (None, "Rossi GmbH")
+
+
+@pytest.mark.asyncio
+async def test_a_change_of_a_contacts_addresses_waits_for_a_yes_with_the_switch_off(
+    book: dict[str, Any],
+) -> None:
+    async def waits(**change: Any) -> bool:
+        args = contacts.UpdateContactArgs(contact_id=str(book["contact"].id), **change)
+        plan = await contacts._plan_update(context(), args)
+        return must_confirm(
+            plan.kind, ask_before_changes=False, target_count=1, bulk_threshold=20,
+        )
+
+    own = contacts.EmailArg(email="chiara@example.org", type="home")
+    other = contacts.EmailArg(email="chiara@example.net", type="home")
+    assert await waits(emails=[other])
+    assert await waits(emails=[own, other])
+    assert await waits(emails=[])
+    assert not await waits(emails=[contacts.EmailArg(email="Chiara@example.org", type="work")])
+    assert not await waits(title="Dr.")
 
 
 @pytest.mark.asyncio
