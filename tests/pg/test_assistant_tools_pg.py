@@ -1,0 +1,286 @@
+"""
+The assistant's mail and notes tools against a real database: the guards
+that only a database can prove (a mail moved meanwhile, a draft already
+being sent, a mail of someone else's) and the undo of what they did.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import text
+
+import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
+from mail_verdict.assistant.tools import mail, notes
+from mail_verdict.assistant.tools.base import ToolContext
+from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal
+from mail_verdict.assistant.tools.mail_store import load_mails
+from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.auth.scope import Scope
+from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.settings.service import init_settings_service, reset_settings_service
+
+
+class World:
+    """One account of the person's with an inbox, a Projects folder and a
+    Drafts folder, and one account that is not theirs."""
+
+    def __init__(self, db: DatabaseConnection) -> None:
+        self.db = db
+        self.account = uuid.uuid4()
+        self.other_account = uuid.uuid4()
+        self.inbox, self.projects, self.drafts = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        self.other_inbox = uuid.uuid4()
+
+    def ctx(self) -> ToolContext:
+        scope = Scope(
+            user_id=OWNER_USER_ID, is_admin=False, account_ids=frozenset({self.account}),
+        )
+        return ToolContext(
+            db=self.db, scope=scope, owner_is_admin=False, chat_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+        )
+
+    async def seed(self) -> None:
+        async with self.db.session() as session:
+            for account, name in ((self.account, "mine"), (self.other_account, "theirs")):
+                await session.execute(
+                    text(
+                        "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, "
+                        "imap_password, is_active) VALUES (:id, :name, 'imap.example.com', 993, "
+                        "'me@example.org', '\\x00' || convert_to('pw', 'UTF8'), false)"
+                    ),
+                    {"id": account, "name": f"{name}-{account}"},
+                )
+            for folder, account, name, role in (
+                (self.inbox, self.account, "INBOX", None),
+                (self.projects, self.account, "Projects", None),
+                (self.drafts, self.account, "Drafts", "drafts"),
+                (self.other_inbox, self.other_account, "INBOX", None),
+            ):
+                await session.execute(
+                    text(
+                        "INSERT INTO folders (id, account_id, imap_name, special_use) "
+                        "VALUES (:id, :account, :name, :role)"
+                    ),
+                    {"id": folder, "account": account, "name": name, "role": role},
+                )
+
+    async def message(
+        self, subject: str, *, account: uuid.UUID | None = None, folder: uuid.UUID | None = None,
+        draft_header: str | None = None,
+    ) -> uuid.UUID:
+        message_id = uuid.uuid4()
+        in_account = account or self.account
+        header = draft_header or f"<{message_id}@example.com>"
+        async with self.db.session() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
+                    "message_id, subject, from_addr, is_draft) VALUES (:id, :account, :folder, "
+                    "(SELECT coalesce(max(imap_uid), 0) + 1 FROM messages), :id, :header, "
+                    ":subject, 'anna@example.org', :draft)"
+                ),
+                {
+                    "id": message_id, "account": in_account,
+                    "folder": folder or (self.inbox if in_account == self.account
+                                         else self.other_inbox),
+                    "header": header, "subject": subject, "draft": draft_header is not None,
+                },
+            )
+        return message_id
+
+    async def folder_of(self, message_id: uuid.UUID) -> uuid.UUID:
+        async with self.db.session() as session:
+            found = await session.scalar(
+                text("SELECT folder_id FROM messages WHERE id = :id"), {"id": message_id},
+            )
+        assert found is not None
+        return found  # type: ignore[no-any-return]
+
+
+@pytest_asyncio.fixture()
+async def world(migrated_db: DatabaseConnection) -> AsyncIterator[World]:
+    await init_settings_service(migrated_db)
+    w = World(migrated_db)
+    await w.seed()
+    try:
+        yield w
+    finally:
+        reset_settings_service()
+
+
+@pytest.mark.asyncio
+async def test_a_move_files_what_is_still_in_place_leaves_what_moved_meanwhile_and_undoes(
+    world: World,
+) -> None:
+    kept, moved = await world.message("Still in the inbox"), await world.message("Filed by hand")
+    args = mail.MoveMailArgs(mail_ids=[str(kept), str(moved)], target_folder_id=str(world.projects))
+    plan = await mail._plan_move(world.ctx(), args)
+    assert plan.kind == "mail.move"
+    assert plan.guard["folders"] == {str(kept): str(world.inbox), str(moved): str(world.inbox)}
+
+    other_folder = world.drafts  # anywhere but the inbox
+    async with world.db.session() as session:
+        await session.execute(
+            text("UPDATE messages SET folder_id = :f WHERE id = :id"),
+            {"f": other_folder, "id": moved},
+        )
+
+    result = await mail._run_move(world.ctx(), args, plan.guard)
+
+    assert await world.folder_of(kept) == world.projects
+    assert await world.folder_of(moved) == other_folder
+    by_status = {r.status: r for r in result.receipts}
+    assert by_status["ok"].sentence == "Moved “Still in the inbox” to Projects"
+    assert by_status["failed"].error == mail.MOVED_MEANWHILE
+
+    undo = by_status["ok"].undo
+    assert undo is not None
+    assert await mail._undo_move(world.ctx(), undo) is True
+    assert await world.folder_of(kept) == world.inbox
+    assert await mail._undo_move(world.ctx(), undo) is False
+
+
+@pytest.mark.asyncio
+async def test_a_mail_of_another_account_is_refused_by_every_way_in(world: World) -> None:
+    foreign = await world.message("Not mine", account=world.other_account)
+    with pytest.raises(ToolRefusal) as refused:
+        await load_mails(world.ctx(), [foreign])
+    assert str(refused.value) == NOT_FOUND
+    with pytest.raises(ToolRefusal):
+        await mail._plan_move(
+            world.ctx(),
+            mail.MoveMailArgs(mail_ids=[str(foreign)], target_folder_id=str(world.projects)),
+        )
+    with pytest.raises(ToolRefusal):
+        await mail._plan_flag(
+            world.ctx(), mail.FlagMailArgs(mail_ids=[str(foreign)], action="flag"),
+        )
+    assert await world.folder_of(foreign) == world.other_inbox
+
+
+@pytest.mark.asyncio
+async def test_flags_and_tags_are_set_and_taken_back_only_while_they_still_hold(
+    world: World,
+) -> None:
+    ctx = world.ctx()
+    one = await world.message("Invoice")
+    flag = mail.FlagMailArgs(mail_ids=[str(one)], action="flag")
+    flagged = await mail._run_flag(ctx, flag, (await mail._plan_flag(ctx, flag)).guard)
+    undo = flagged.receipts[0].undo
+    assert undo is not None
+    assert (await load_mails(ctx, [one]))[0].is_flagged is True
+    assert await mail._undo_flag(ctx, undo) is True
+    assert (await load_mails(ctx, [one]))[0].is_flagged is False
+    assert await mail._undo_flag(ctx, undo) is False
+
+    tag = mail.TagMailArgs(mail_ids=[str(one)], tag="invoice")
+    tagged = await mail._run_tag(ctx, tag, None)
+    tag_undo = tagged.receipts[0].undo
+    assert tag_undo is not None
+    with pytest.raises(ToolRefusal, match="already like that"):
+        await mail._plan_tag(ctx, tag)
+    assert await mail._undo_tag(ctx, tag_undo) is True
+    assert await mail._undo_tag(ctx, tag_undo) is False
+
+
+async def stored_draft(world: World, to: list[str]) -> tuple[uuid.UUID, uuid.UUID]:
+    """A draft as PostIMAP leaves one: an outbox row marked processed, and
+    its copy in the Drafts folder under the Message-ID the row names."""
+    outbox_id, header = uuid.uuid4(), f"<draft-{uuid.uuid4()}@example.com>"
+    async with world.db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO outbox (id, account_id, kind, from_addr, to_addrs, subject, "
+                "body_text) VALUES (:id, :account, 'draft', 'me@example.org', "
+                "CAST(:to AS jsonb), 'Re: Invoice', 'Thanks, paid.')"
+            ),
+            {"id": outbox_id, "account": world.account, "to": json.dumps(to)},
+        )
+        await session.execute(
+            text("UPDATE outbox SET status = 'sent', sent_message_id = :h WHERE id = :id"),
+            {"h": header, "id": outbox_id},
+        )
+    draft_message = await world.message(
+        "Re: Invoice", folder=world.drafts, draft_header=header,
+    )
+    return outbox_id, draft_message
+
+
+@pytest.mark.asyncio
+async def test_a_send_shows_the_stored_draft_flags_strangers_and_goes_out_once(
+    world: World,
+) -> None:
+    async with world.db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO correspondents (account_id, address, sent_count, received_count) "
+                "VALUES (:account, 'anna@example.org', 3, 0)"
+            ),
+            {"account": world.account},
+        )
+    outbox_id, draft_message = await stored_draft(
+        world, ["anna@example.org", "stranger@example.net"],
+    )
+    ctx = world.ctx()
+    args = mail.SendMailArgs(draft_id=str(outbox_id))
+
+    plan = await mail._plan_send(ctx, args)
+
+    assert plan.kind == "mail.send"
+    assert plan.card["draft_message_id"] == str(draft_message)
+    assert plan.card["body_text"] == "Thanks, paid."
+    assert {r["address"]: r["known"] for r in plan.card["to"]} == {
+        "anna@example.org": True, "stranger@example.net": False,
+    }
+    assert [w.code for w in plan.warnings] == ["unknown_recipient"]
+
+    result = await mail._run_send(ctx, args, plan.guard)
+    assert result.is_error is False, result.content
+    async with world.db.session() as session:
+        staged = (
+            await session.execute(
+                text(
+                    "SELECT replaces_message_id, to_addrs FROM pending_sends "
+                    "WHERE account_id = :account AND cancelled_at IS NULL"
+                ),
+                {"account": world.account},
+            )
+        ).all()
+    assert [(row.replaces_message_id, row.to_addrs) for row in staged] == [
+        (draft_message, ["anna@example.org", "stranger@example.net"]),
+    ]
+
+    again = await mail._run_send(ctx, args, plan.guard)
+    assert again.is_error is True
+    assert "already being sent" in (again.receipts[0].error or "")
+
+    undo = result.receipts[0].undo
+    assert undo is not None
+    assert await mail._undo_send(ctx, undo) is True
+    assert await mail._undo_send(ctx, undo) is False
+
+
+@pytest.mark.asyncio
+async def test_remembering_writes_the_notes_page_and_undo_takes_only_that_line(
+    migrated_db: DatabaseConnection,
+) -> None:
+    world_ctx: Any = ToolContext(
+        db=migrated_db, scope=Scope(user_id=OWNER_USER_ID, is_admin=True),
+        owner_is_admin=True, chat_id=uuid.uuid4(), run_id=uuid.uuid4(),
+    )
+    args = notes.RememberArgs(note="Prefers short mails")
+    result = await notes._run_remember(world_ctx, args, None)
+    assert result.is_error is False
+    assert (await notes._read(world_ctx)).endswith("- Prefers short mails\n")
+    undo = result.receipts[0].undo
+    assert undo is not None
+    assert await notes._undo_remember(world_ctx, undo) is True
+    assert "Prefers short mails" not in await notes._read(world_ctx)
+    assert await notes._undo_remember(world_ctx, undo) is False

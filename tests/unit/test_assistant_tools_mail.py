@@ -166,6 +166,12 @@ async def test_undoing_a_move_only_moves_the_mail_back_from_where_it_was_put(
     tools["outcome"][a.id] = SimpleNamespace(success=True, applied=False, message_id=a.id)
     assert await mail._undo_move(context({ACCOUNT}), data) is False
 
+    # Filed somewhere else since: the mail is not where the move put it.
+    tools["acted"].clear()
+    tools["mails"] = [mail_ref("Invoice", id=a.id, folder=uuid.uuid4())]
+    assert await mail._undo_move(context({ACCOUNT}), data) is False
+    assert tools["acted"] == []
+
 
 @pytest.mark.asyncio
 async def test_flag_plan_skips_mails_already_so_and_undo_checks_the_state_first(
