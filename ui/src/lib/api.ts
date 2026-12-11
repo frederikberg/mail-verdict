@@ -81,8 +81,6 @@ import type {
   PipelineRunResponse,
   PipelineTestRequest,
   PipelineTestResponse,
-  RuleAssistantRequest,
-  RuleAssistantResponse,
   PipelineWriteRequest,
   QueuePatchRequest,
   QueueResponse,
@@ -108,6 +106,24 @@ import type {
   UnifiedViewResponse,
   VerdictResponse,
 } from "@/types/api";
+import type {
+  AdminAssistantUser,
+  AdminAssistantUserUpdate,
+  AssistantNotes,
+  AssistantState,
+  AttachmentInfo,
+  ChatCreateRequest,
+  ChatDetail,
+  ChatItem,
+  ChatList,
+  ChatSecret,
+  ChatSummary,
+  ItemAnswerRequest,
+  ItemDetails,
+  ItemsPage,
+  MessageAccepted,
+  MessageCreateRequest,
+} from "@/types/assistant";
 import { isSignInFailure } from "@/lib/sign-in-failure";
 
 const BASE_URL = "/api";
@@ -931,20 +947,6 @@ export const api = {
         body: JSON.stringify(data),
       });
     },
-    /** One sentence about an open mail -> one proposed rule change. Nothing is
-     * stored; accepting is `createStage`/`updateStage` with the proposal's
-     * `base_revision`. Aborting the signal stops the server's next model call. */
-    assistant(
-      data: RuleAssistantRequest,
-      signal?: AbortSignal,
-    ): Promise<RuleAssistantResponse> {
-      return request("/pipeline/assistant", {
-        method: "POST",
-        body: JSON.stringify(data),
-        signal,
-        timeoutMs: 160_000,
-      });
-    },
   },
 
   queues: {
@@ -1239,6 +1241,94 @@ export const api = {
         method: "POST",
         body: JSON.stringify(params),
       });
+    },
+  },
+
+  assistant: {
+    state(): Promise<AssistantState> {
+      return request("/assistant");
+    },
+    chats(params: { q?: string; cursor?: string; limit?: number } = {}): Promise<ChatList> {
+      return request(`/assistant/chats${qs(params)}`);
+    },
+    /** The only request besides `setSecret` that may carry a secret's value
+     * (`secrets`). The caller builds the body from the key fields at the
+     * moment of sending and keeps no copy. */
+    createChat(data: ChatCreateRequest): Promise<ChatDetail> {
+      return request("/assistant/chats", { method: "POST", body: JSON.stringify(data) });
+    },
+    chat(chatId: string): Promise<ChatDetail> {
+      return request(`/assistant/chats/${chatId}`);
+    },
+    rename(chatId: string, title: string): Promise<ChatSummary> {
+      return request(`/assistant/chats/${chatId}`, { method: "PATCH", body: JSON.stringify({ title }) });
+    },
+    deleteChat(chatId: string): Promise<void> {
+      return request(`/assistant/chats/${chatId}`, { method: "DELETE" });
+    },
+    items(
+      chatId: string,
+      params: { since_version?: number; before_seq?: number; limit?: number } = {},
+      signal?: AbortSignal,
+    ): Promise<ItemsPage> {
+      return request(`/assistant/chats/${chatId}/items${qs(params)}`, { signal });
+    },
+    send(chatId: string, data: MessageCreateRequest): Promise<MessageAccepted> {
+      return request(`/assistant/chats/${chatId}/messages`, { method: "POST", body: JSON.stringify(data) });
+    },
+    stop(chatId: string): Promise<ChatSummary> {
+      return request(`/assistant/chats/${chatId}/stop`, { method: "POST" });
+    },
+    compact(chatId: string): Promise<ChatSummary> {
+      return request(`/assistant/chats/${chatId}/compact`, { method: "POST" });
+    },
+    answer(chatId: string, itemId: string, data: ItemAnswerRequest): Promise<ChatItem> {
+      return request(`/assistant/chats/${chatId}/items/${itemId}/answer`, {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+    undo(chatId: string, itemId: string, rowIds: string[] | null): Promise<ChatItem> {
+      return request(`/assistant/chats/${chatId}/items/${itemId}/undo`, {
+        method: "POST",
+        body: JSON.stringify({ row_ids: rowIds }),
+      });
+    },
+    details(chatId: string, itemId: string): Promise<ItemDetails> {
+      return request(`/assistant/chats/${chatId}/items/${itemId}/details`);
+    },
+    upload(chatId: string, file: File): Promise<AttachmentInfo> {
+      const form = new FormData();
+      form.append("file", file, file.name);
+      return request(`/assistant/chats/${chatId}/attachments`, { method: "POST", body: form, timeoutMs: 120_000 });
+    },
+    attachmentUrl(chatId: string, attachmentId: string): string {
+      return `${BASE_URL}/assistant/chats/${chatId}/attachments/${attachmentId}`;
+    },
+    secrets(chatId: string): Promise<ChatSecret[]> {
+      return request(`/assistant/chats/${chatId}/secrets`);
+    },
+    /** The second request that carries a secret's value. */
+    setSecret(chatId: string, name: string, value: string): Promise<ChatSecret> {
+      return request(`/assistant/chats/${chatId}/secrets/${encodeURIComponent(name)}`, {
+        method: "PUT",
+        body: JSON.stringify({ value }),
+      });
+    },
+    removeSecret(chatId: string, name: string): Promise<void> {
+      return request(`/assistant/chats/${chatId}/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
+    },
+    notes(): Promise<AssistantNotes> {
+      return request("/assistant/notes");
+    },
+    saveNotes(body: string): Promise<AssistantNotes> {
+      return request("/assistant/notes", { method: "PUT", body: JSON.stringify({ body }) });
+    },
+    adminUsers(): Promise<AdminAssistantUser[]> {
+      return request("/admin/assistant/users");
+    },
+    updateAdminUser(userId: string, data: AdminAssistantUserUpdate): Promise<AdminAssistantUser> {
+      return request(`/admin/assistant/users/${userId}`, { method: "PATCH", body: JSON.stringify(data) });
     },
   },
 };

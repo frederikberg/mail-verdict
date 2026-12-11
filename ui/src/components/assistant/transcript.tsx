@@ -1,0 +1,80 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import { ArrowDown, Loader2 } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { ItemView } from "@/components/assistant/items";
+import { useTranscriptScroll } from "@/hooks/use-transcript-scroll";
+import type { TranscriptWindow } from "@/lib/assistant/items";
+import { cn } from "@/lib/utils";
+
+/**
+ * The chat's items, oldest at the top. Every loaded item is rendered --
+ * a window starts at the newest hundred and grows only as the person pages
+ * back -- so no row ever gets a height nobody measured. Mounted per chat:
+ * a different chat is a new list and starts at its end.
+ */
+export function Transcript({
+  window,
+  loadOlder,
+  empty,
+  className,
+}: {
+  window: TranscriptWindow | undefined;
+  loadOlder: () => void;
+  /** Shown while the chat has no items yet. */
+  empty?: React.ReactNode;
+  className?: string;
+}) {
+  const { setScroller, setContent, atEnd, jumpToEnd } = useTranscriptScroll(loadOlder);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const items = window?.items ?? [];
+
+  // A first page shorter than a couple of screens gives no scrolling to
+  // page back with: load more while it is short.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (el && window?.hasOlder && el.scrollHeight < el.clientHeight * 2.5) loadOlder();
+  }, [window, loadOlder]);
+
+  return (
+    <div className={cn("relative min-h-0 flex-1", className)}>
+      <div
+        ref={(el) => {
+          scrollerRef.current = el;
+          setScroller(el);
+        }}
+        data-testid="assistant-transcript"
+        tabIndex={-1}
+        className="relative h-full overflow-y-auto overscroll-contain px-4 py-3 outline-none [overflow-anchor:none]"
+      >
+        {window?.hasOlder && (
+          <div className="flex justify-center py-2 text-xs text-muted-foreground">
+            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+            Loading earlier messages
+          </div>
+        )}
+        {items.length === 0 && empty}
+        <div ref={setContent} className="relative mx-auto flex max-w-3xl flex-col gap-3">
+          {items.map((item) => (
+            <div key={item.id} data-item-id={item.id} data-kind={item.kind}>
+              <ItemView item={item} />
+            </div>
+          ))}
+        </div>
+      </div>
+      {!atEnd && items.length > 0 && (
+        <Button
+          size="sm"
+          variant="secondary"
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-md"
+          onClick={jumpToEnd}
+        >
+          <ArrowDown className="mr-1 h-3.5 w-3.5" />
+          Newest
+        </Button>
+      )}
+    </div>
+  );
+}
