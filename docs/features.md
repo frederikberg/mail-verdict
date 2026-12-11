@@ -224,11 +224,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   details" adds the calls, the model and the tokens.
 - **Ask before changes.** A switch at the top of every chat, one value per person, off by default.
   Off, what can be taken back happens at once. Sending a mail, inviting guests or answering an
-  invitation, deleting an event, a contact or an order, changing a contact's email addresses,
-  changing the rules and adding to the assistant's notes always wait for a yes, as do the calls of
-  one answer that together change more than 20 things of a kind, however many steps it takes. A send is shown whole first, as the draft it
-  is, with a warning for each recipient the person has never written to and who is in none of their
-  contacts; a contact the assistant added or changed within the last day does not count. A new
+  invitation, deleting an event, a contact or an order, giving a contact an email address,
+  changing the rules and adding to the assistant's notes always wait for a yes, each on a card of
+  its own, as do the calls of one answer that together change more than 20 things of a kind,
+  however many steps it takes. A send is shown whole first, as the draft it is, with a warning for
+  each recipient the person has never written to and who is in none of their contacts; mail the
+  person sent counts, a contact the assistant added or changed never does, and the assistant does
+  not move mail into Sent or Drafts. A new
   event's card shows the location, description and repeat its guests would receive. A waiting card
   can be answered on any device, the first answer wins, and it expires after a day.
 - **Setting up an account.** Adding an account asks for the address and the password, then a
