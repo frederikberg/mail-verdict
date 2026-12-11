@@ -98,6 +98,7 @@ _ASSISTANT_MINIMUMS: dict[str, int] = {
     "max_steps_per_run": 1,
     "compact_at_tokens": 10000,
     "bulk_confirm_threshold": 0,
+    "max_attachments_per_chat": 1,
     "confirmation_expiry_hours": 1,
     "secret_lifetime_hours": 1,
     "default_monthly_allowance_tokens": 0,

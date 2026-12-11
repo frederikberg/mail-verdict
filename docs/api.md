@@ -504,7 +504,9 @@ All five go to the chat's owner only. Their schemas are in
   the caller's `allowance` (`used_fraction`, `exhausted`, `resets_at`) and how many chats wait.
 - `GET`/`PUT /assistant/notes` is what the assistant keeps in mind about the caller, as plain
   text they can edit.
-- `POST .../attachments` uploads an image or PDF for a later message's `attachment_ids`.
+- `POST .../attachments` uploads an image or PDF for a later message's `attachment_ids`. `403
+  assistant_disabled` when the assistant is off for the caller; `413` past `max_attachment_bytes` or
+  once the chat holds `assistant.max_attachments_per_chat` files.
 - `GET /admin/assistant/users` and `PATCH /admin/assistant/users/{user_id}` (admin) show each
   user's allowance and use in tokens and set `enabled` and `monthly_allowance_tokens`. No admin
   route returns a chat.

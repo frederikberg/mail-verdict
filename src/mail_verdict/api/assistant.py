@@ -159,11 +159,17 @@ def _settings(user_id: uuid.UUID) -> dict[str, Any]:
     return get_settings_service().get_for_user("assistant", user_id)
 
 
+async def _enabled_for(user_id: uuid.UUID) -> bool:
+    """Whether the assistant is switched on for this user."""
+    async with get_db_connection().session() as session:
+        return bool(
+            await session.scalar(select(User.assistant_enabled).where(User.id == user_id))
+        )
+
+
 async def _unavailable_reason(user_id: uuid.UUID) -> str | None:
     """Why the assistant cannot answer this user, or None."""
-    async with get_db_connection().session() as session:
-        enabled = await session.scalar(select(User.assistant_enabled).where(User.id == user_id))
-    if not enabled:
+    if not await _enabled_for(user_id):
         return "disabled_for_user"
     try:
         await build_model(_settings(user_id))
@@ -702,15 +708,22 @@ async def get_item_details(chat_id: uuid.UUID, item_id: uuid.UUID) -> ItemDetail
     "/chats/{chat_id}/attachments", response_model=AttachmentInfo, status_code=201,
     dependencies=[Depends(owned_chat)],
     responses={
-        413: {"description": "larger than `max_attachment_bytes`"},
+        403: {"description": "`assistant_disabled`: switched off for this user"},
+        413: {"description": "larger than `max_attachment_bytes`, or the chat already holds "
+                             "`assistant.max_attachments_per_chat` files"},
         415: {"description": "not one of `attachment_content_types`"},
     },
 )
-async def upload_attachment(chat_id: uuid.UUID, file: UploadFile = File(...)) -> AttachmentInfo:
+async def upload_attachment(
+    chat_id: uuid.UUID, file: UploadFile = File(...), scope: Scope = Depends(current_scope),
+) -> AttachmentInfo:
     """Upload an image or a PDF to name in a later message's
     `attachment_ids`."""
     from mail_verdict.api.outbox import _read_capped_attachment
 
+    user_id = scope.require_user()
+    if not await _enabled_for(user_id):
+        raise HTTPException(status_code=403, detail="assistant_disabled")
     config = get_config().assistant
     content_type = (file.content_type or "").split(";")[0].strip().lower()
     if content_type not in config.attachment_content_types:
@@ -721,6 +734,17 @@ async def upload_attachment(chat_id: uuid.UUID, file: UploadFile = File(...)) ->
         content_type=content_type, size_bytes=len(data), data=data,
     )
     async with get_db_connection().session() as session:
+        # The chat's lock makes the count and the insert one step, so two
+        # uploads at the limit cannot both pass.
+        await session.execute(
+            select(AssistantChat.id).where(AssistantChat.id == chat_id).with_for_update()
+        )
+        held = await session.scalar(
+            select(func.count()).select_from(AssistantAttachment)
+            .where(AssistantAttachment.chat_id == chat_id)
+        )
+        if int(held or 0) >= int(_settings(user_id)["max_attachments_per_chat"]):
+            raise HTTPException(status_code=413, detail="too_many_attachments")
         session.add(row)
     return AttachmentInfo(
         id=row.id, filename=row.filename, content_type=row.content_type,

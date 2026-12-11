@@ -105,6 +105,9 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # One call changing more things than this waits for a yes even
         # with "Ask before changes" off (assistant/policy.py). 0: never.
         "bulk_confirm_threshold": 20,
+        # Files one chat may hold; an upload past it is refused. The size
+        # of one file is config (assistant.max_attachment_bytes).
+        "max_attachments_per_chat": 20,
         # How long an unanswered confirmation, send preview or rule
         # proposal stays open.
         "confirmation_expiry_hours": 24,
