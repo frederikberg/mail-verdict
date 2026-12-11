@@ -415,9 +415,9 @@ read-only sheet on a client that has no calendar or contacts screen.
   device's IANA zone.
 - `POST .../stop` ends the run. What was changed stays, as receipts, and a `stopped` notice says
   how far it got.
-- `POST .../compact` summarises earlier messages for the assistant now. It also happens by itself
-  between two runs once the model's view of the chat passes `assistant.compact_at_tokens`. The
-  transcript is never shortened.
+- `POST .../compact` summarises earlier messages for the assistant now, refused like a message
+  (`429`, `503`, `403`). It also happens by itself between two runs once the model's view of the
+  chat passes `assistant.compact_at_tokens`. The transcript is never shortened.
 
 A chat's `status` is `idle`, `running`, `waiting` (an item waits for the person:
 `waiting_item_id`) or `failed`. A run that has made `assistant.max_steps_per_run` model calls
@@ -438,15 +438,18 @@ with `decision` set to the action's `id`. `approve_selected` names the ticked ro
 The first answer wins, from whichever device: a later one gets `409` with
 `{"detail": "already_answered", "item": {...}}`, the item as it now is, and every client sees the item
 change through `assistant.item`, with `answer` saying which decision, when and from which
-sign-in. Each thing an approval covers is checked against how it is at that moment; one that
+sign-in. An approved change is carried out at once, while other items of the same turn may
+still wait. Each thing an approval covers is checked against how it is at that moment; one that
 changed meanwhile is left alone and its row says so (`outcome: skipped`). An item nobody answers
-turns `expired` after `assistant.confirmation_expiry_hours`, and nothing is changed. Sending a
+turns `expired` after `assistant.confirmation_expiry_hours`, and nothing is changed; an answer
+after that time gets the `409` with the item `expired`. Sending a
 chat message while an item waits declines it.
 
 Which changes wait is decided by the server from the kind of change (`assistant/policy.py`):
 what reaches another person (a mail, an invitation, an answer to one), what is destroyed for good,
-any change to the rules and settings that go on acting by themselves always wait; one call
-changing more than `assistant.bulk_confirm_threshold` things waits; everything else waits only
+any change to the rules and settings that go on acting by themselves always wait; a call that
+brings what the model's calls of one kind in the same step change past
+`assistant.bulk_confirm_threshold` things waits; everything else waits only
 while the caller's `assistant.ask_before_changes` setting is on. That switch, and
 `assistant.show_technical_details`, are ordinary user settings: `PUT /settings/assistant`, synced
 by `settings.changed`.

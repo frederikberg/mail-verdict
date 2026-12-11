@@ -1203,8 +1203,11 @@ the server process (`assistant/runner.py`) claims under a lease and works throug
 repeat until the model is done. Nothing about it lives in a request, so it finishes with no client
 connected and resumes on another device. A run stops being worked on when it waits for the person
 (`waiting`, with the open turn's finished tool results in `pending`), when it is stopped, or when
-it reaches its `step_budget` and asks whether to go on. A lease that runs out -- the process was
-restarted -- puts the run back in the queue (a timer behind its own advisory lock); a tool call
+it reaches its `step_budget` and asks whether to go on. Answering a card queues the run again at
+once: a yes is carried out then, and the run goes back to waiting for any card of the turn still
+open. A lease that runs out -- the process was restarted -- puts the run back in the queue (a
+timer behind its own advisory lock). Each claim carries an id of its own, so the task that lost
+the lease can write nothing more even when its own process claims the run again; a tool call
 recorded as begun and not finished is then reported to the model as of unknown outcome and shown
 as such, never made a second time. A second timer expires cards nobody answered. How many runs
 one server works on and how long a lease lasts are the `assistant` config section.
@@ -1265,7 +1268,11 @@ carries it. Never while a turn is open.
 **Usage belongs to a user.** Every model call of a run is recorded in `llm_usage` with the chat
 owner's `user_id` and a purpose of `assistant.chat` or `assistant.setup`. A month's
 `assistant.chat` tokens against the user's allowance (`users.assistant_monthly_allowance_tokens`,
-else `assistant.default_monthly_allowance_tokens`) decide whether a new message is taken.
+else `assistant.default_monthly_allowance_tokens`) decide whether a new message, a summary on
+request or another round after the step limit is taken. A setup chat's runs are
+`assistant.setup` until its sign-in test has passed, and for a bounded number of runs
+(`setup_exempt` in `assistant/loop.py`). The provider's web search is limited per request (`max_uses`), since its searches are billed and
+counted nowhere.
 
 ## Configuration and settings
 
