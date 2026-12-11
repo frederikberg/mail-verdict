@@ -367,7 +367,8 @@ async def list_chats(
         403: {"description": "`assistant_disabled`: switched off for this user; or the "
                              "starter names a mail or account that is not the caller's"},
         429: {"description": "`allowance_exhausted`: this month's allowance is used up "
-                             "(never for a setup chat)"},
+                             "(for a setup chat only once the caller's free setup runs "
+                             "of the day are used)"},
         503: {"description": "`assistant_unavailable`: no usable model provider"},
     },
 )

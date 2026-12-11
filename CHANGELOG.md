@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   right now.
 - Token usage of the assistant is recorded per user (`llm_usage.user_id`, purposes
   `assistant.chat` and `assistant.setup`); a setup chat does not count against the allowance
-  until its account is added.
+  until its account is added, for at most `assistant.setup_exempt_runs_per_day` runs per user a
+  day.
 - `assistant` settings: `ask_before_changes`, `show_technical_details` and
   `provider_notice_acknowledged` per user, and for admins the step limit, the summarising
   threshold, the bulk threshold, how long a confirmation and a secret are kept, the default

@@ -424,7 +424,7 @@ async def answer_item(
                 if item.kind == "notice" and decision == "stop":
                     await abandon_turn(write, run, decision="stop", reason=STOPPED)
                     await finish_run(write, run, "stopped", stopped_notice=True)
-                elif item.kind == "notice" and not run.exempt and (
+                elif item.kind == "notice" and (
                         await allowance_for(db, write.chat.user_id)).exhausted:
                     await finish_run(write, run, "done", notice=(
                         "warning", "allowance_exhausted",
@@ -436,6 +436,9 @@ async def answer_item(
                             "assistant", write.chat.user_id,
                         )
                         run.step_budget += int(settings["max_steps_per_run"])
+                        # Going on counts against the allowance, in a setup
+                        # chat too.
+                        run.exempt = False
                     # The run acts on this answer now and waits again for any
                     # card of the turn still open (loop.py, process_turn).
                     run.status = "queued"

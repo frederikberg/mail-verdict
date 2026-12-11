@@ -33,7 +33,7 @@ from mail_verdict.api import assistant as assistant_api
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.events import init_event_ring
 from mail_verdict.assistant import runner as runs
-from mail_verdict.assistant.loop import CUT_OFF, SETUP_EXEMPT_RUNS, UNKNOWN_OUTCOME, RunWorker
+from mail_verdict.assistant.loop import CUT_OFF, UNKNOWN_OUTCOME, RunWorker
 from mail_verdict.assistant.model import (
     FakeChatModel,
     ModelReply,
@@ -1043,17 +1043,57 @@ async def test_a_setup_chat_is_free_only_until_its_account_is_added(harness: Har
 
 
 @pytest.mark.asyncio
-async def test_a_setup_chat_is_free_for_a_bounded_number_of_runs(harness: Harness) -> None:
+async def test_setup_chats_are_free_for_a_bounded_number_of_runs_per_person(
+    harness: Harness,
+) -> None:
+    await harness.settings(setup_exempt_runs_per_day=3)
     await _exhaust(harness)
-    setup = await harness.chat("setup_mail")
+    used = await harness.chat("setup_mail")
     async with harness.db.session() as session:
         session.add_all([
-            AssistantRun(id=uuid.uuid4(), chat_id=setup, kind="message", status="done",
-                         step_budget=1)
-            for _ in range(SETUP_EXEMPT_RUNS)
+            AssistantRun(id=uuid.uuid4(), chat_id=used, kind="message", status="done",
+                         step_budget=1, exempt=True)
+            for _ in range(3)
         ])
 
-    assert (await harness.say(setup, "one more")).status_code == 429
+    fresh = await harness.chat("setup_dav")
+
+    assert (await harness.say(fresh, "one more")).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_going_on_past_the_step_limit_of_a_setup_chat_counts_against_the_allowance(
+    harness: Harness,
+) -> None:
+    await harness.settings(max_steps_per_run=1)
+    harness.model.script += [
+        fake_tool_calls(("look-1", "look", {"query": "imap"})),
+        fake_tool_calls(("look-2", "look", {"query": "smtp"})),
+        fake_text("Found them."),
+    ]
+    setup = await harness.chat("setup_mail")
+    await harness.say(setup)
+    await harness.runner.drain()
+    assert (await harness.run_row(setup)).exempt
+
+    notice = (await harness.items(setup, "notice"))[-1]
+    await harness.answer(setup, uuid.UUID(notice["id"]), "continue")
+    await harness.runner.drain()
+    async with harness.db.session() as session:
+        purposes = (await session.scalars(
+            select(LlmUsage.purpose).where(LlmUsage.user_id == harness.user_id)
+            .order_by(LlmUsage.created_at)
+        )).all()
+    assert purposes == ["assistant.setup", "assistant.chat"]
+
+    await _exhaust(harness)
+    notice = (await harness.items(setup, "notice"))[-1]
+    assert notice["code"] == "step_limit"
+    await harness.answer(setup, uuid.UUID(notice["id"]), "continue")
+    await harness.runner.drain()
+
+    assert len(harness.model.requests) == 2
+    assert (await harness.items(setup, "notice"))[-1]["code"] == "allowance_exhausted"
 
 
 @pytest.mark.asyncio

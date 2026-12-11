@@ -1284,8 +1284,9 @@ owner's `user_id` and a purpose of `assistant.chat` or `assistant.setup`. A mont
 `assistant.chat` tokens against the user's allowance (`users.assistant_monthly_allowance_tokens`,
 else `assistant.default_monthly_allowance_tokens`) decide whether a new message, a summary on
 request or another round after the step limit is taken. A setup chat's runs are
-`assistant.setup` until its sign-in test has passed, and for a bounded number of runs
-(`setup_exempt` in `assistant/loop.py`). The provider's web search is limited per request (`max_uses`), since its searches are billed and
+`assistant.setup` until its sign-in test has passed, and only while the user has had fewer than
+`assistant.setup_exempt_runs_per_day` such runs in the last 24 hours, over all their chats
+(`setup_exempt` in `assistant/loop.py`); going on past the step limit always counts. The provider's web search is limited per request (`max_uses`), since its searches are billed and
 counted nowhere.
 
 ## Configuration and settings
