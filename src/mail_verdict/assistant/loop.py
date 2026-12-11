@@ -79,7 +79,13 @@ from mail_verdict.assistant.model import (
     ModelUnavailable,
 )
 from mail_verdict.assistant.policy import EXCLUSIVE_KINDS, card_kind, must_confirm
-from mail_verdict.assistant.store import ChatGone, ChatWrite, chat_write, epoch_messages
+from mail_verdict.assistant.store import (
+    ChatGone,
+    ChatWrite,
+    chat_write,
+    epoch_messages,
+    fallback_text,
+)
 from mail_verdict.assistant.tools.base import (
     Plan,
     ReceiptDraft,
@@ -810,7 +816,7 @@ class RunWorker:
             elif text:
                 write.add_item("assistant_text", payload, run_id=self.run_id, internal=details)
             if text:
-                write.touch(preview=text)
+                write.touch(preview=fallback_text("assistant_text", payload))
             if searches:
                 steps = [
                     ActivityStep(
