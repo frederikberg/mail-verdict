@@ -65,7 +65,7 @@ import { useItemAnswer, useReceiptUndo } from "@/hooks/use-assistant-actions";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 import { safeWebUrl } from "@/lib/assistant/chips";
-import { isKnownItem } from "@/lib/assistant/items";
+import { isKnownItem, sendAnswer, sendStateWords, senderKey } from "@/lib/assistant/items";
 import { inlineChipIndices, renderMarkdown } from "@/lib/assistant/markdown-render";
 import { diffWords, type WordPart } from "@/lib/assistant/word-diff";
 import { cn } from "@/lib/utils";
@@ -476,23 +476,6 @@ function Recipients({ label, people }: { label: string; people: readonly SendRec
   );
 }
 
-function sendStateWords(item: SendPreviewItem): string {
-  switch (item.state) {
-    case "sent":
-      return "Sent";
-    case "kept_as_draft":
-      return "Kept as a draft";
-    case "editing":
-      return "Opened in the composer";
-    case "declined":
-      return "Not sent";
-    case "expired":
-      return "Not answered in time. Nothing was sent.";
-    default:
-      return "";
-  }
-}
-
 function SendPreview({ item }: { item: SendPreviewItem }) {
   const { chatId } = useChatContext();
   const router = useRouter();
@@ -500,16 +483,12 @@ function SendPreview({ item }: { item: SendPreviewItem }) {
   const { answer, pending } = useItemAnswer(chatId, item.id);
   const open = item.state === "open";
   const options = item.from_options ?? [];
-  const [fromId, setFromId] = useState(item.from_identity.identity_id);
+  const [fromKey, setFromKey] = useState(senderKey(item.from_identity));
   const [cancelling, setCancelling] = useState(false);
-  const from = options.find((o) => o.identity_id === fromId) ?? item.from_identity;
+  const from = options.find((o) => senderKey(o) === fromKey) ?? item.from_identity;
 
   const press = async (decision: string) => {
-    if (decision === "send") {
-      await answer(fromId !== item.from_identity.identity_id ? { decision, from_identity_id: fromId } : { decision });
-      return;
-    }
-    const done = await answer({ decision });
+    const done = await answer(sendAnswer(decision, fromKey, item.from_identity));
     if (done && decision === "edit" && item.draft_message_id) {
       router.push(`/?message=${encodeURIComponent(item.draft_message_id)}`);
     }
@@ -523,7 +502,7 @@ function SendPreview({ item }: { item: SendPreviewItem }) {
       open={open}
       danger={hasDanger(item.warnings)}
       icon={<Mail className="h-3.5 w-3.5" />}
-      kicker={open ? "Waiting for you · send" : sendStateWords(item)}
+      kicker={open ? "Waiting for you · send" : sendStateWords(item.state)}
       testId="assistant-send-preview"
     >
       <div className="flex flex-col gap-1">
@@ -533,11 +512,11 @@ function SendPreview({ item }: { item: SendPreviewItem }) {
             <select
               aria-label="Send from"
               className="min-w-0 flex-1 rounded-md border bg-background px-1.5 py-0.5"
-              value={fromId}
-              onChange={(e) => setFromId(e.target.value)}
+              value={fromKey}
+              onChange={(e) => setFromKey(e.target.value)}
             >
               {options.map((o) => (
-                <option key={o.identity_id} value={o.identity_id}>
+                <option key={senderKey(o)} value={senderKey(o)}>
                   {o.name ? `${o.name} <${o.address}>` : o.address}
                 </option>
               ))}

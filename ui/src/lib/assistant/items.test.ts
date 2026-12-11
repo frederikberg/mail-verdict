@@ -10,6 +10,8 @@ import {
   mergeItems,
   messageDeclinesWaiting,
   prependOlder,
+  sendAnswer,
+  sendStateWords,
   windowFromNewest,
 } from "./items.ts";
 import {
@@ -110,4 +112,20 @@ test("an answer reads with its device and time", () => {
   const at = (iso: string) => iso.slice(11, 16);
   assert.equal(answerLine({ decision: "approve", at: "2026-12-11T14:02:00Z", device: "iPhone" }, at), "Approved on iPhone, 14:02");
   assert.equal(answerLine({ decision: "something_new", at: "2026-12-11T14:02:00Z" }, at), "Answered, 14:02");
+});
+
+test("a send preview taken back reads as cancelled, and every state after the answer has words", () => {
+  assert.match(sendStateWords("cancelled"), /cancelled.*Nothing was sent/);
+  for (const state of ["sent", "kept_as_draft", "editing", "declined", "cancelled", "expired"]) {
+    assert.notEqual(sendStateWords(state), "", state);
+  }
+});
+
+test("a sender without an identity row is never named in the answer", () => {
+  const own = { identity_id: null, account_id: "a1", address: "me@example.org" };
+  const other = { identity_id: "i2", account_id: "a1", address: "alias@example.org" };
+  assert.deepEqual(sendAnswer("send", "", own), { decision: "send" });
+  assert.deepEqual(sendAnswer("send", "i2", own), { decision: "send", from_identity_id: "i2" });
+  assert.deepEqual(sendAnswer("send", "i2", other), { decision: "send" });
+  assert.deepEqual(sendAnswer("edit", "i2", own), { decision: "edit" });
 });
