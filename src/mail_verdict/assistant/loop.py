@@ -67,6 +67,7 @@ from mail_verdict.api.assistant_schemas import (
 )
 from mail_verdict.assistant import chips as chip_builder
 from mail_verdict.assistant.model import (
+    APP_NOTE_PREFIX,
     AssistantUnavailable,
     ChatModel,
     ModelReply,
@@ -99,6 +100,7 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.rules.proposals import RuleProposalRefused
 from mail_verdict.settings.service import get_settings_service
+from mail_verdict.usage.allowance import allowance_for
 from mail_verdict.usage.recorder import (
     ASSISTANT_CHAT_PURPOSE,
     ASSISTANT_SETUP_PURPOSE,
@@ -113,6 +115,9 @@ logger = logging.getLogger(__name__)
 SETUP_STARTERS = frozenset({"setup_mail", "setup_dav", "fix_account"})
 # How many runs of a setup chat at most are not counted.
 SETUP_EXEMPT_RUNS = 30
+# Where a run keeps the app's notes that arrived while it was working
+# (runner.continue_chat); they are delivered once it ends.
+HELD_NOTES = "held_notes"
 # How often a growing answer is written out while it streams.
 STREAM_UPDATE_SECONDS = 1.0
 # How much of a call's result the technical details keep.
@@ -185,6 +190,30 @@ async def setup_exempt(session: AsyncSession, chat: AssistantChat) -> bool:
         select(func.count()).select_from(AssistantRun).where(AssistantRun.chat_id == chat.id)
     ) or 0)
     return runs < SETUP_EXEMPT_RUNS
+
+
+async def queue_note_run(db: DatabaseConnection, write: ChatWrite, note: str) -> bool:
+    """
+    Queue a run on a note from the app, which the model reads and the person
+    does not see. The chat must have no active run.
+
+    Returns:
+        False when the run would count against an allowance that is used
+        up; nothing is queued then
+    """
+    exempt = await setup_exempt(write.session, write.chat)
+    if not exempt and (await allowance_for(db, write.chat.user_id)).exhausted:
+        return False
+    settings = get_settings_service().get_for_user("assistant", write.chat.user_id)
+    write.session.add(AssistantRun(
+        id=uuid.uuid4(), chat_id=write.chat.id, kind="message", status="queued",
+        step_budget=int(settings["max_steps_per_run"]), exempt=exempt,
+        pending={"user_message": {"content": [
+            {"type": "text", "text": f"{APP_NOTE_PREFIX} {note}"},
+        ]}},
+    ))
+    write.touch(status="running")
+    return True
 
 
 def tool_definitions(tools: dict[str, ToolSpec]) -> list[dict[str, Any]]:
@@ -1261,9 +1290,18 @@ class RunWorker:
     async def finish(
         self, status: str, *, notice: tuple[str, str, str] | None = None,
     ) -> None:
-        """End the run."""
+        """End the run, and start one on the app's notes it held."""
         async with self.write() as (write, run):
+            held = run.pending.get(HELD_NOTES, [])
             await finish_run(write, run, status, notice=notice)
+            queued = bool(held) and await queue_note_run(self.db, write, " ".join(held))
+            if held and not queued:
+                logger.warning("Notes for the assistant were not delivered: the allowance is "
+                               "used up", extra={"chat_id": str(self.chat_id)})
+        if queued:
+            from mail_verdict.assistant.runner import wake
+
+            wake()
 
 
 async def add_receipts(

@@ -1251,7 +1251,11 @@ re-checks each thing against its current state with the guards mail actions alre
 `assistant_secrets` (the scheme of provider keys) and decrypted in one module, which hands it to
 the code that inserts or updates an account and to nothing else. The model, the items, the events
 and the logs hold its name. A request carrying a value that fails validation is answered without
-the values it sent (`api/quiet_validation.py`), unlike FastAPI's default 422.
+the values it sent (`api/quiet_validation.py`), unlike FastAPI's default 422. Saving one fills
+the key field and tells the model in a note from the app, which starts a run; while a run is in
+progress the note waits in it and starts its run once that one ends (not after a stop), or goes
+with the message the person writes instead of answering a waiting card. A note never starts a
+run the allowance would refuse.
 
 **A sign-in is tested before anything exists.** A new account, and a new password for an
 existing one, go to PostIMAP's sign-in probe first (`sign_in_probes`, PostIMAP 1.13.0 or later):

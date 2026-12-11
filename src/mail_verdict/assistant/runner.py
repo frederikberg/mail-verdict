@@ -45,11 +45,13 @@ from sqlalchemy import select, text
 from mail_verdict.api.assistant_schemas import ChatItem, ChatSummary, ItemAnswer
 from mail_verdict.assistant.loop import (
     DECLINED_BY_MESSAGE,
+    HELD_NOTES,
     STOPPED,
     ModelFactory,
     RunWorker,
     close_open_turn,
     finish_run,
+    queue_note_run,
     record_unknown_outcome,
     sent_line,
     setup_exempt,
@@ -268,7 +270,9 @@ async def queue_message(
         run = await _active_run(write)
         if run is not None and run.status != "waiting":
             raise RunActive(str(run.id))
+        held: list[str] = []
         if run is not None:
+            held = run.pending.get(HELD_NOTES, [])
             await abandon_turn(write, run, decision="message", reason=DECLINED_BY_MESSAGE)
             await finish_run(write, run, "done")
         payload = {
@@ -285,10 +289,13 @@ async def queue_message(
             id=uuid.uuid4(), chat_id=chat_id, kind="message", status="queued",
             step_budget=int(settings["max_steps_per_run"]), timezone=timezone,
             exempt=await setup_exempt(write.session, write.chat),
-            pending={"user_message": {"content": message_content(
-                text_, [a.id for a in attachments],
-                {a.id: a.content_type for a in attachments}, timezone,
-            )}},
+            pending={"user_message": {"content": [
+                *({"type": "text", "text": f"{APP_NOTE_PREFIX} {note}"} for note in held),
+                *message_content(
+                    text_, [a.id for a in attachments],
+                    {a.id: a.content_type for a in attachments}, timezone,
+                ),
+            ]}},
         )
         write.session.add(new_run)
         if write.chat.title_source == "auto" and not write.chat.title:
@@ -305,31 +312,25 @@ async def continue_chat(db: DatabaseConnection, chat_id: uuid.UUID, note: str) -
     """
     Let the assistant carry on by itself after something happened outside
     the conversation (a secret was saved, a secret request was cancelled):
-    `note` is added for the model only, and a run is queued on it.
+    `note` is added for the model only, and a run is queued on it. While a
+    run is in progress the note is held by that run and delivered once it
+    ends (RunWorker.finish).
 
     Returns:
-        False when the chat already has a run in progress, or its run would
-        count against an allowance that is used up; the note is then not
-        added
+        False when the run would count against an allowance that is used
+        up; the note is then not added
     """
     async with chat_write(db, chat_id) as write:
-        if await _active_run(write) is not None:
-            return False
-        exempt = await setup_exempt(write.session, write.chat)
-        if not exempt and (await allowance_for(db, write.chat.user_id)).exhausted:
-            return False
-        settings = get_settings_service().get_for_user("assistant", write.chat.user_id)
-        write.session.add(AssistantRun(
-            id=uuid.uuid4(), chat_id=chat_id, kind="message", status="queued",
-            step_budget=int(settings["max_steps_per_run"]),
-            exempt=exempt,
-            pending={"user_message": {"content": [
-                {"type": "text", "text": f"{APP_NOTE_PREFIX} {note}"},
-            ]}},
-        ))
-        write.touch(status="running")
-    wake()
-    return True
+        active = await _active_run(write)
+        if active is not None:
+            active.pending = {
+                **active.pending, HELD_NOTES: [*active.pending.get(HELD_NOTES, []), note],
+            }
+            return True
+        queued = await queue_note_run(db, write, note)
+    if queued:
+        wake()
+    return queued
 
 
 async def queue_compaction(db: DatabaseConnection, chat_id: uuid.UUID) -> ChatSummary:
@@ -720,8 +721,8 @@ class StoreChatWriter:
     async def carry_on(self, chat_id: uuid.UUID, note: str) -> None:
         """Let the assistant go on by itself (continue_chat)."""
         if not await continue_chat(self.db, chat_id, note):
-            logger.warning("A note for the assistant was not added: it was working, or the "
-                           "allowance is used up", extra={"chat_id": str(chat_id)})
+            logger.warning("A note for the assistant was not added: the allowance is used up",
+                           extra={"chat_id": str(chat_id)})
 
 
 _runner: AssistantRunner | None = None
