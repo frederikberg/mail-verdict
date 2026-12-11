@@ -35,8 +35,9 @@ SUMMARY_REQUEST = (
     "summary that replaces everything above. Keep what the rest of the conversation needs: "
     "what the person asked for and decided, what was done and what was not, which mails, "
     "events, contacts, orders and rules it was about, with their ids, and anything still "
-    "open. Leave out what no longer matters. Write it for yourself, not for the person; "
-    "answer with the summary only."
+    "open. A request the person stopped is abandoned, not open: say it was stopped, never "
+    "list it as something to do. Leave out what no longer matters. Write it for yourself, not "
+    "for the person; answer with the summary only."
 )
 DIVIDER_TEXT = "Earlier messages were summarised to keep this chat quick."
 DIVIDER_NOTE = "The assistant may ask again about details from before this point."

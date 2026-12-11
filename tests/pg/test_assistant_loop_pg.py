@@ -403,6 +403,42 @@ async def test_stop_ends_a_model_call_in_progress(harness: Harness) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_request_reaches_the_summary_as_abandoned(harness: Harness) -> None:
+    started = asyncio.Event()
+
+    async def hanging(**kwargs: Any) -> ModelReply:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    harness.model.reply = hanging  # type: ignore[method-assign]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "Summarise every mail from Alice")
+    work = asyncio.create_task(harness.runner.drain())
+    await asyncio.wait_for(started.wait(), 10)
+    async with harness.client() as client:
+        await client.post(f"/assistant/chats/{chat_id}/stop")
+    await asyncio.wait_for(work, 10)
+    del harness.model.reply
+
+    harness.model.script += [fake_text("Summary.")]
+    async with harness.client() as client:
+        assert (await client.post(f"/assistant/chats/{chat_id}/compact")).status_code == 202
+    await harness.runner.drain()
+
+    def texts(message: dict[str, Any]) -> str:
+        content = message["content"]
+        return content if isinstance(content, str) else " ".join(
+            str(b.get("text", "")) for b in content
+        )
+
+    said = [texts(m) for m in harness.model.requests[-1]["messages"]]
+    asked = next(i for i, t in enumerate(said) if "Summarise every mail from Alice" in t)
+    assert any("Stop" in t and "abandoned" in t for t in said[asked + 1:-1])
+    assert "stopped" in said[-1]
+
+
+@pytest.mark.asyncio
 async def test_the_step_limit_pauses_and_continue_raises_it(harness: Harness) -> None:
     await harness.settings(max_steps_per_run=2)
     harness.model.script += [
@@ -1258,12 +1294,12 @@ async def test_stopping_a_reclaimed_run_reports_a_begun_change_as_unknown(
         assert (await client.post(f"/assistant/chats/{chat_id}/stop")).status_code == 202
 
     async with harness.db.session() as session:
-        content = await session.scalar(
+        contents = (await session.scalars(
             select(AssistantModelMessage.content).where(
                 AssistantModelMessage.chat_id == chat_id, AssistantModelMessage.role == "user",
-            ).order_by(AssistantModelMessage.seq.desc()).limit(1)
-        )
-    assert _results([{"content": content}]) == {"call-1": UNKNOWN_OUTCOME}
+            )
+        )).all()
+    assert _results([{"content": c} for c in contents]) == {"call-1": UNKNOWN_OUTCOME}
     receipt = (await harness.items(chat_id, "receipt"))[0]
     assert receipt["rows"][0]["sentence"].startswith("Might not be done")
     notice = (await harness.items(chat_id, "notice"))[-1]
