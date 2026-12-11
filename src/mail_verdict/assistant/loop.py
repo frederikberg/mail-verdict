@@ -260,22 +260,24 @@ class RunWorker:
     """Works on one claimed run until it is done, waits, or is lost."""
 
     def __init__(
-        self, db: DatabaseConnection, *, run_id: uuid.UUID, worker_id: str,
+        self, db: DatabaseConnection, *, run_id: uuid.UUID, claim_id: str,
         model_factory: ModelFactory, tools: dict[str, ToolSpec],
         stop_event: asyncio.Event,
     ) -> None:
         """
         Args:
             db: Database connection
-            run_id: The run, already claimed by `worker_id`
-            worker_id: Who holds its lease
+            run_id: The run, already claimed under `claim_id`
+            claim_id: The claim this worker holds; one per claim, so a
+                worker that lost the run never writes to it again, even
+                when its own process claims the run anew
             model_factory: Builds the model from the assistant settings
             tools: Every tool, by name
             stop_event: Set when the run is asked to stop
         """
         self.db = db
         self.run_id = run_id
-        self.worker_id = worker_id
+        self.claim_id = claim_id
         self.model_factory = model_factory
         self.tools = tools
         self.stop_event = stop_event
@@ -290,7 +292,7 @@ class RunWorker:
                 run = await write.session.scalar(
                     select(AssistantRun).where(AssistantRun.id == self.run_id).with_for_update()
                 )
-                if run is None or run.status != "running" or run.claimed_by != self.worker_id:
+                if run is None or run.status != "running" or run.claimed_by != self.claim_id:
                     raise LostRun(str(self.run_id))
                 yield write, run
         except ChatGone as exc:
