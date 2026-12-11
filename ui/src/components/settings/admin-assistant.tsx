@@ -16,7 +16,7 @@ import { AllowanceBar } from "@/components/assistant/allowance-bar";
 import { useAdminAssistantUsers, useUpdateAdminAssistantUser } from "@/hooks/use-assistant";
 import { useSettings, useUpdateSettings } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
-import { tokenAmount } from "@/lib/assistant/words";
+import { SETUP_IS_FREE, tokenAmount } from "@/lib/assistant/words";
 import type { AdminAssistantUser } from "@/types/assistant";
 
 function AllowanceField({ user }: { user: AdminAssistantUser }) {
@@ -120,7 +120,7 @@ export function AdminAssistantUsage() {
     <SectionCard
       icon={Sparkles}
       title="Assistant"
-      description="Who can use the assistant and how many tokens a month their chats may use, paid by this instance's key. Setting up an account never counts. You see amounts, never chats."
+      description={`Who can use the assistant and how many tokens a month their chats may use, paid by this instance's key. ${SETUP_IS_FREE} You see amounts, never chats.`}
     >
       <FieldRow
         inline

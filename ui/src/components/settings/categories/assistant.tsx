@@ -18,7 +18,7 @@ import { useAssistantNotes, useAssistantState, useSaveAssistantNotes } from "@/h
 import { useAssistantUserSettings } from "@/hooks/use-assistant-settings";
 import { formatRelativeAgo } from "@/lib/format";
 import { userLocalStorage } from "@/lib/user-storage";
-import { allowanceUsedWords, resetDay, unavailableWords } from "@/lib/assistant/words";
+import { ALWAYS_WAITS, SETUP_IS_FREE, allowanceUsedWords, resetDay, unavailableWords } from "@/lib/assistant/words";
 
 function Allowance() {
   const { data: state, isLoading } = useAssistantState();
@@ -33,7 +33,7 @@ function Allowance() {
         {allowanceUsedWords(exhausted ? 1 : used_fraction)} It starts again on {resetDay(resets_at)}.
         {exhausted && " Your administrator can raise it."}
       </p>
-      <p className="text-xs text-muted-foreground">Setting up an account never counts against it.</p>
+      <p className="text-xs text-muted-foreground">{SETUP_IS_FREE}</p>
     </div>
   );
 }
@@ -46,7 +46,7 @@ function Behaviour() {
         inline
         label="Ask before changes"
         htmlFor="assistant-ask"
-        help="On: every change waits for your yes. Off: changes that can be taken back happen at once and are listed in the chat. Sending, invitations, deleting, rule changes and steps that change many things always wait. The same switch sits at the top of every chat."
+        help={`On: every change waits for your yes. Off: changes that can be taken back happen at once and are listed in the chat. ${ALWAYS_WAITS} The same switch sits at the top of every chat.`}
       >
         <Switch
           id="assistant-ask"
