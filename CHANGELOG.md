@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.1.0] - 2026-12-11
+
 ### Added
 
 - The assistant keeps notes of its own, beside the person's: when asked to remember something, or
