@@ -462,7 +462,8 @@ share of the newest mails it would have caught), `shadowed` (an earlier rule sto
 first), `misses_origin`. Only what a hand-written rule would also fail is refused outright.
 
 `POST .../items/{item_id}/undo` takes back rows of a receipt where `can_undo`: a move, a flag, a
-tag, something the assistant created, a change to the rules. An edit is not undoable.
+tag, something the assistant created, a change to the rules, a send inside its undo window (`undo_until` on
+the row). An edit is not undoable, and a draft's row stops being undoable once the draft is sent.
 `GET .../items/{item_id}/details` returns the calls, model and token counts behind an item.
 
 ### Secrets

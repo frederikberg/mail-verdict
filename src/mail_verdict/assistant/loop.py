@@ -1229,7 +1229,35 @@ class RunWorker:
             sent = result.card or _sent_fields(result.content)
             if sent:
                 await self.set_card_fields(item_id, sent)
+            if ok and guard.get("draft_id"):
+                await self.retire_draft_undo(str(guard["draft_id"]))
         return "approved"
+
+    async def retire_draft_undo(self, draft_id: str) -> None:
+        """A draft that went out can no longer be taken back: the receipt
+        rows that saved it stop offering Undo."""
+        async with self.write() as (write, _run):
+            receipts = (await write.session.scalars(
+                select(AssistantItem).where(
+                    AssistantItem.chat_id == self.chat_id, AssistantItem.kind == "receipt",
+                )
+            )).all()
+            for receipt in receipts:
+                undo = receipt.internal.get("undo", {})
+                spent = {
+                    row_id for row_id, entry in undo.items()
+                    if entry.get("tool") == "draft_mail"
+                    and (entry.get("data") or {}).get("draft_id") == draft_id
+                }
+                if not spent:
+                    continue
+                write.update_item(
+                    receipt,
+                    {"rows": [{**r, "can_undo": False} if r["id"] in spent else r
+                              for r in receipt.payload["rows"]]},
+                    internal={**receipt.internal,
+                              "undo": {k: v for k, v in undo.items() if k not in spent}},
+                )
 
     async def set_row_outcomes(
         self, item_id: uuid.UUID, row_ids: list[str], outcome: str, *, text: str | None = None,
@@ -1371,6 +1399,7 @@ async def add_receipts(
         rows.append(ReceiptRow(
             id=row_id, icon=draft.icon, sentence=draft.sentence, chips=draft.chips,
             status=draft.status, at=_now(), error=draft.error, can_undo=can_undo,
+            undo_until=draft.undo_until if can_undo else None,
         ).model_dump(mode="json"))
         if can_undo:
             undo[str(row_id)] = {"tool": call.name, "data": draft.undo}

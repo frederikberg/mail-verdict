@@ -1537,7 +1537,7 @@
       "type": "object"
     },
     "ReceiptRow": {
-      "description": "One change that was made, or could not be. `sentence` says what\nhappened (\"Moved Invoice 4411 to Receipts\"); for `failed` it says what\ndid not, and `error` why. `can_undo` is whether `POST\n.../items/{item_id}/undo` would take this row back right now.",
+      "description": "One change that was made, or could not be. `sentence` says what\nhappened (\"Moved Invoice 4411 to Receipts\"); for `failed` it says what\ndid not, and `error` why. `can_undo` is whether `POST\n.../items/{item_id}/undo` would take this row back right now; where\nthat ends at a known time (a send's undo window), `undo_until` is when,\nand Undo is no longer offered past it.",
       "properties": {
         "at": {
           "format": "date-time",
@@ -1610,6 +1610,19 @@
           ],
           "title": "Status",
           "type": "string"
+        },
+        "undo_until": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Undo Until"
         }
       },
       "required": [

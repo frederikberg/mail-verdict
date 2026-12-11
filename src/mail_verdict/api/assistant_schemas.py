@@ -239,7 +239,9 @@ class ReceiptRow(BaseModel):
     """One change that was made, or could not be. `sentence` says what
     happened ("Moved Invoice 4411 to Receipts"); for `failed` it says what
     did not, and `error` why. `can_undo` is whether `POST
-    .../items/{item_id}/undo` would take this row back right now."""
+    .../items/{item_id}/undo` would take this row back right now; where
+    that ends at a known time (a send's undo window), `undo_until` is when,
+    and Undo is no longer offered past it."""
 
     id: uuid.UUID
     icon: ReceiptIcon = "other"
@@ -249,6 +251,7 @@ class ReceiptRow(BaseModel):
     at: datetime
     error: str | None = None
     can_undo: bool = False
+    undo_until: datetime | None = None
 
 
 class ReceiptItem(_ItemBase):

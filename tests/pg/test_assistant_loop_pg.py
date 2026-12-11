@@ -745,6 +745,32 @@ async def test_declining_a_send_preview_discards_its_draft_and_sends_nothing(
     assert discarded == [uuid.UUID(DRAFT_ID)]
 
 
+@pytest.mark.asyncio
+async def test_a_draft_that_was_sent_no_longer_offers_undo(harness: Harness) -> None:
+    chat_id = await harness.chat()
+    sent_row, other_row = str(uuid.uuid4()), str(uuid.uuid4())
+    async with chat_write(harness.db, chat_id) as write:
+        saved = write.add_item("receipt", {"rows": [
+            {"id": row_id, "icon": "draft", "sentence": "Saved a draft reply", "chips": [],
+             "status": "ok", "at": datetime.now(UTC).isoformat(), "can_undo": True}
+            for row_id in (sent_row, other_row)
+        ]}, internal={"undo": {
+            sent_row: {"tool": "draft_mail", "data": {"draft_id": DRAFT_ID}},
+            other_row: {"tool": "draft_mail", "data": {"draft_id": str(uuid.uuid4())}},
+        }})
+    harness.model.script += [_call(kind="mail.send"), fake_text("Sent.")]
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    card = (await harness.items(chat_id, "send_preview"))[0]
+    await harness.answer(chat_id, uuid.UUID(card["id"]), "send")
+    await harness.runner.drain()
+
+    receipt = next(i for i in await harness.items(chat_id, "receipt") if i["id"] == str(saved.id))
+    assert {r["id"]: r["can_undo"] for r in receipt["rows"]} == {
+        sent_row: False, other_row: True,
+    }
+
+
 def _results(messages: list[dict[str, Any]]) -> dict[str, str]:
     """The tool results of a conversation, by call id."""
     return {
