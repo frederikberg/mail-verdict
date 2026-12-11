@@ -9,19 +9,26 @@ The assistant through the real loop, the real tools and a scripted model:
   waits for a yes even with the switch off; the person's next message
   starts afresh.
 - A reading step that fails says why.
+- The first message of a new chat is accepted at once, while the run it
+  starts streams its answer.
 - A mail account is set up from its address alone: the chat starts without
   a message, the assistant asks for the password, a password typed into the
   message field is kept as the secret instead of reaching the model, a
   refused one is marked refused, and the next one signs in through
   PostIMAP's probe and adds the account.
 - A deleted thing's chips turn missing in the chats that name it.
-- A server without an encryption key alerts the admins once; a key
-  dismisses the alert.
+- A server without an encryption key alerts the admins once each time the
+  key goes missing; a key dismisses the alert.
+- Saving one part of the notes keeps the other.
+- A typed value is kept as the password only while the key field is what
+  the chat waits on, and can be taken back.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -52,6 +59,8 @@ from mail_verdict.database.models import (
     AssistantItem,
     AssistantNotes,
     AssistantRun,
+    LlmUsage,
+    User,
 )
 from mail_verdict.settings.service import (
     get_settings_service,
@@ -500,3 +509,53 @@ async def test_a_typed_value_is_kept_only_while_the_key_field_is_what_the_chat_w
         assert retried.json()["item"]["id"] == kept.json()["item"]["id"]
     assert not env.model.script
     assert "what the person typed" in json.dumps(env.model.requests[-1]["messages"]).lower()
+
+
+@pytest.mark.asyncio
+async def test_the_first_message_returns_before_the_answer_while_the_run_writes(
+    migrated_db: DatabaseConnection,
+) -> None:
+    env = await _env(migrated_db)
+    answering = asyncio.Event()
+
+    class Slow(FakeChatModel):
+        """Streams a first line, then keeps the answer coming for seconds."""
+
+        async def reply(self, **kwargs: Any) -> Any:
+            on_text = kwargs.get("on_text")
+            if on_text is not None:
+                await on_text("Let me look")
+            answering.set()
+            await asyncio.sleep(3)
+            return await super().reply(**kwargs)
+
+    slow = Slow()
+
+    async def factory(_settings: dict[str, Any]) -> FakeChatModel:
+        return slow
+
+    runner = runs.AssistantRunner(migrated_db, _config(), model_factory=factory)
+    runs.init_runner(runner)
+    # Four fifths of a limited allowance used: the route writes its quiet line too.
+    async with migrated_db.session() as session:
+        await session.execute(update(User).where(User.id == env.user_id)
+                              .values(assistant_monthly_allowance_tokens=1000))
+        session.add(LlmUsage(
+            purpose="assistant.chat", provider="fake", model="fake", input_tokens=850,
+            cache_read_tokens=0, cache_write_tokens=0, output_tokens=0, user_id=env.user_id,
+        ))
+    await runner.start()
+    try:
+        async with env.client() as client:
+            opened = await client.post("/assistant/chats", json={})
+            chat_id = opened.json()["id"]
+            started = time.monotonic()
+            sent = await client.post(f"/assistant/chats/{chat_id}/messages",
+                                     json={"text": "What is new today?"})
+            took = time.monotonic() - started
+            assert sent.status_code == 202, sent.text
+            await asyncio.wait_for(answering.wait(), timeout=10)
+    finally:
+        await runner.stop()
+        await _close(env)
+    assert took < 1.5, f"the message took {took:.1f} s to be accepted"
