@@ -358,8 +358,8 @@ async def answer_item(
                 state = "approved"
         if decision == "send" and from_identity_id is not None:
             options = {
-                str(o["identity_id"]) for o in item.payload.get("from_options", [])
-            } | {str(item.payload["from_identity"]["identity_id"])}
+                str(o.get("identity_id")) for o in item.payload.get("from_options", [])
+            } | {str(item.payload["from_identity"].get("identity_id"))}
             if str(from_identity_id) not in options:
                 raise InvalidDecision("from_identity_id")
             internal["from_identity_id"] = str(from_identity_id)
