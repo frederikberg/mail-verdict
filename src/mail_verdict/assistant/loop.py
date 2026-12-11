@@ -136,6 +136,13 @@ DECLINED_BY_MESSAGE = (
     "was done."
 )
 STOPPED = "The person stopped the work before this ran. Nothing was done."
+# What the model is asked with the first message of a chat; chips.take_title
+# reads the answer.
+NAME_THE_CHAT = (
+    "End your first answer in this chat with a name for it, two to five words in the person's "
+    "language, as [[title:<name>]]. The app shows it in the chat list and removes it from your "
+    "answer."
+)
 # What the model reads after a run the person stopped, so neither the next
 # answer nor a summary takes the stopped request up again.
 STOPPED_REQUEST = (
@@ -474,6 +481,8 @@ class RunWorker:
             content: list[dict[str, Any]] = []
             if context is not None:
                 content.append({"type": "text", "text": context})
+                if write.chat.context_epoch == 0 and write.chat.title_source == "auto":
+                    content.append({"type": "text", "text": f"{APP_NOTE_PREFIX} {NAME_THE_CHAT}"})
             content += message["content"]
             await write.append_model_message("user", content)
             notes_note = await self.notes_changed_note(write)
@@ -764,7 +773,7 @@ class RunWorker:
     async def store_reply(self, reply: ModelReply, text_item_id: uuid.UUID | None) -> None:
         """Store a model turn: the blocks for the model, its text and its web
         searches for the person, the open turn when it calls tools."""
-        text = turn_text(reply.content)
+        text, title = chip_builder.take_title(turn_text(reply.content))
         chips: list[Any] = []
         if text:
             text, chips = await chip_builder.rewrite_markers(self.db, self.scope, text)
@@ -778,6 +787,9 @@ class RunWorker:
         }
         async with self.write() as (write, run):
             seq = await write.append_model_message("assistant", reply.content)
+            if title and write.chat.title_source == "auto":
+                write.chat.title = title
+                write.touch()
             run.steps += 1
             write.chat.context_tokens = reply.tokens.input
             pending = dict(run.pending)
