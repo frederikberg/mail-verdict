@@ -163,10 +163,8 @@ function NotesField({ part, notes }: { part: NotesPart; notes: AssistantNotes | 
           disabled={!dirty || save.isPending || !notes}
           onClick={() => {
             if (draft === null || !notes) return;
-            // The other part is sent as the server last had it; the
-            // assistant's part is left alone when only the person's changes.
-            const update = part.field === "body" ? { body: draft } : { body: notes.body, assistant_body: draft };
-            save.mutate(update, { onSuccess: () => setDraft(null) });
+            // Only this part goes out; the server keeps the other as it is.
+            save.mutate({ [part.field]: draft }, { onSuccess: () => setDraft(null) });
           }}
         >
           {save.isPending && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
