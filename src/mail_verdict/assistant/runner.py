@@ -45,16 +45,17 @@ from sqlalchemy import select, text
 from mail_verdict.api.assistant_schemas import ChatItem, ChatSummary, ItemAnswer
 from mail_verdict.assistant.loop import (
     DECLINED_BY_MESSAGE,
-    SETUP_STARTERS,
     STOPPED,
     ModelFactory,
     RunWorker,
     close_open_turn,
     finish_run,
+    record_unknown_outcome,
     sent_line,
+    setup_exempt,
     tool_calls,
 )
-from mail_verdict.assistant.model import build_model
+from mail_verdict.assistant.model import APP_NOTE_PREFIX, build_model
 from mail_verdict.assistant.store import (
     WAITING_KINDS,
     ChatWrite,
@@ -73,6 +74,7 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.queue.notify import ReconciliationTimer, wait_for_work
 from mail_verdict.settings.service import get_settings_service
+from mail_verdict.usage.allowance import allowance_for
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +93,11 @@ _DECISION_STATES: dict[str, dict[str, str]] = {
     "rule_proposal": {"accept": "accepted", "decline": "declined"},
     "secret_request": {"cancel": "cancelled"},
     "notice": {"continue": "answered", "stop": "answered"},
+}
+# A yes whose change the work ended before making: what the person is told.
+_NOT_MADE: dict[tuple[str, str], str] = {
+    ("send_preview", "sent"): "“{title}” was not sent: the work ended before it went out.",
+    ("rule_proposal", "accepted"): "“{title}” was not saved: the work ended before it was.",
 }
 
 
@@ -170,28 +177,44 @@ async def abandon_turn(
     Close a run's waiting cards without carrying anything out: each open
     one is declined (answer `decision`), and every call of the open turn
     without a result is given `reason`. A card answered with a yes whose
-    change had not been made yet says so in its rows.
+    change had not been made yet says so: a confirmation in its rows, a
+    send preview or rule proposal turns `declined` with a notice. A change
+    that had begun is reported as of unknown outcome, not as not done.
     """
     answer = ItemAnswer(decision=decision, at=_now())
     for item in await _open_items(write, run.id):
         state = "answered" if item.kind == "notice" else "declined"
         write.update_item(item, _closing_changes(item, state, answer), state=state)
+    calls = await _turn_calls(write, run)
+    begun = dict(run.pending.get("begun", {}))
+    for call in calls:
+        if call.id in begun:
+            await record_unknown_outcome(write, run, call, begun[call.id])
+    done = set(run.pending.get("results", {}))
     for item_id in set(run.pending.get("waiting", {}).values()):
         card = await write.item(uuid.UUID(item_id))
-        if card is None or card.kind != "confirmation":
+        if card is None:
             continue
-        done = set(run.pending.get("results", {}))
-        unmade = {
-            row_id for record in card.internal.get("calls", []) if record["id"] not in done
-            for row_id in record["row_ids"]
-        }
-        if unmade and card.payload.get("state") in ("approved", "partly_approved"):
+        unmade_calls = [r for r in card.internal.get("calls", []) if r["id"] not in done]
+        if not unmade_calls:
+            continue
+        answered = str(card.payload.get("state"))
+        if card.kind == "confirmation" and answered in ("approved", "partly_approved"):
+            unmade = {row_id for record in unmade_calls for row_id in record["row_ids"]}
             write.update_item(card, {"rows": [
                 {**r, "outcome": "skipped", "outcome_text": "Not done: the work ended first."}
                 if r["id"] in unmade and r.get("outcome") is None else r
                 for r in card.payload["rows"]
             ]})
-    await close_open_turn(write, run, await _turn_calls(write, run), reason)
+        elif (card.kind, answered) in _NOT_MADE:
+            write.update_item(card, {"state": "declined"}, state="declined")
+            write.add_item("notice", {
+                "level": "warning", "code": "other",
+                "text": _NOT_MADE[(card.kind, answered)].format(
+                    title=card.payload.get("subject") or card.payload.get("title") or "",
+                ),
+            }, run_id=run.id)
+    await close_open_turn(write, run, calls, reason)
 
 
 def message_content(
@@ -261,7 +284,7 @@ async def queue_message(
         new_run = AssistantRun(
             id=uuid.uuid4(), chat_id=chat_id, kind="message", status="queued",
             step_budget=int(settings["max_steps_per_run"]), timezone=timezone,
-            exempt=write.chat.starter_kind in SETUP_STARTERS,
+            exempt=await setup_exempt(write.session, write.chat),
             pending={"user_message": {"content": message_content(
                 text_, [a.id for a in attachments],
                 {a.id: a.content_type for a in attachments}, timezone,
@@ -285,19 +308,23 @@ async def continue_chat(db: DatabaseConnection, chat_id: uuid.UUID, note: str) -
     `note` is added for the model only, and a run is queued on it.
 
     Returns:
-        False when the chat already has a run in progress; the note is then
-        not added
+        False when the chat already has a run in progress, or its run would
+        count against an allowance that is used up; the note is then not
+        added
     """
     async with chat_write(db, chat_id) as write:
         if await _active_run(write) is not None:
+            return False
+        exempt = await setup_exempt(write.session, write.chat)
+        if not exempt and (await allowance_for(db, write.chat.user_id)).exhausted:
             return False
         settings = get_settings_service().get_for_user("assistant", write.chat.user_id)
         write.session.add(AssistantRun(
             id=uuid.uuid4(), chat_id=chat_id, kind="message", status="queued",
             step_budget=int(settings["max_steps_per_run"]),
-            exempt=write.chat.starter_kind in SETUP_STARTERS,
+            exempt=exempt,
             pending={"user_message": {"content": [
-                {"type": "text", "text": f"[From the app, not the person] {note}"},
+                {"type": "text", "text": f"{APP_NOTE_PREFIX} {note}"},
             ]}},
         ))
         write.touch(status="running")
@@ -317,7 +344,7 @@ async def queue_compaction(db: DatabaseConnection, chat_id: uuid.UUID) -> ChatSu
             raise RunActive(str(chat_id))
         write.session.add(AssistantRun(
             id=uuid.uuid4(), chat_id=chat_id, kind="compact", status="queued", step_budget=1,
-            exempt=write.chat.starter_kind in SETUP_STARTERS,
+            exempt=await setup_exempt(write.session, write.chat),
         ))
         write.touch(status="running")
         await write.session.flush()
@@ -331,7 +358,10 @@ async def answer_item(
     row_ids: list[uuid.UUID] | None, from_identity_id: uuid.UUID | None, device: str | None,
 ) -> ChatItem:
     """
-    Press a button of a waiting item. The first answer wins.
+    Press a button of a waiting item. The first answer wins. An item past
+    its expiry is expired first, as the sweep would, and refused. An
+    answered card's run is queued at once, so a yes is carried out
+    without waiting for the turn's other cards.
 
     Raises:
         ItemNotFound: No such item in the chat
@@ -340,11 +370,13 @@ async def answer_item(
             named are not its own
     """
     secret_note: str | None = None
+    await expire_item(db, chat_id, item_id)
     async with chat_write(db, chat_id) as write:
         item = await write.item(item_id)
         if item is None:
             raise ItemNotFound(str(item_id))
-        if item.kind not in _ANSWERABLE or item.state != "open":
+        if item.kind not in _ANSWERABLE or item.state != "open" or (
+                item.expires_at is not None and item.expires_at < _now()):
             raise AlreadyAnswered(item_out(item))
         if decision not in {a["id"] for a in item.payload.get("actions", [])}:
             raise InvalidDecision(decision)
@@ -380,15 +412,22 @@ async def answer_item(
             if item.kind == "notice" and decision == "stop":
                 await abandon_turn(write, run, decision="stop", reason=STOPPED)
                 await finish_run(write, run, "stopped", stopped_notice=True)
+            elif item.kind == "notice" and not run.exempt and (
+                    await allowance_for(db, write.chat.user_id)).exhausted:
+                await finish_run(write, run, "done", notice=(
+                    "warning", "allowance_exhausted",
+                    "This month's allowance for the assistant is used up.",
+                ))
             else:
                 if item.kind == "notice":
                     settings = get_settings_service().get_for_user(
                         "assistant", write.chat.user_id,
                     )
                     run.step_budget += int(settings["max_steps_per_run"])
-                if not await _open_items(write, run.id):
-                    run.status = "queued"
-                    write.touch(status="running")
+                # The run acts on this answer now and waits again for any
+                # card of the turn still open (loop.py, process_turn).
+                run.status = "queued"
+                write.touch(status="running")
         result = item_out(item)
     if secret_note is not None:
         await continue_chat(db, chat_id, secret_note)
@@ -681,8 +720,8 @@ class StoreChatWriter:
     async def carry_on(self, chat_id: uuid.UUID, note: str) -> None:
         """Let the assistant go on by itself (continue_chat)."""
         if not await continue_chat(self.db, chat_id, note):
-            logger.warning("A note for the assistant came while it was working; not added",
-                           extra={"chat_id": str(chat_id)})
+            logger.warning("A note for the assistant was not added: it was working, or the "
+                           "allowance is used up", extra={"chat_id": str(chat_id)})
 
 
 _runner: AssistantRunner | None = None
