@@ -76,7 +76,7 @@ export function Transcript({
         }}
         data-testid="assistant-transcript"
         tabIndex={-1}
-        className="relative h-full overflow-y-auto overscroll-contain px-4 py-3 outline-none [overflow-anchor:none]"
+        className="relative h-full overflow-y-auto overscroll-contain px-4 py-3 outline-none [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]"
       >
         {window?.hasOlder && (
           <div className="flex justify-center py-2 text-xs text-muted-foreground">
