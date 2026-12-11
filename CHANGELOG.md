@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   says yes to that server, and only setup and repair chats can ask for one. A server address that
   is not a plain name is refused, and a repair chat gives a new password only to its own account. Needs PostIMAP 1.13.0; against an older one the assistant says a sign-in cannot be
   tested and adds nothing.
+  It needs the server's encryption key: without one the assistant's state says so
+  (`setup_unavailable`, naming the setting to an admin) and adding an account opens on the form.
 - Settings → Assistant: this month's allowance, Ask before changes, technical details, and the
   notes the assistant keeps about you. Admin → Users: per person the assistant on or off, a
   monthly allowance and this month's use; the web lookup switch.

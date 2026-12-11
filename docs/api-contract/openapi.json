@@ -1800,8 +1800,28 @@
         "title": "AssistantNotesUpdate",
         "type": "object"
       },
+      "AssistantSetupUnavailable": {
+        "description": "Why accounts cannot be added through the assistant on this server\nalthough it answers otherwise. `text` is the notice to show, written\nfor the caller: an admin is told which setting is missing.",
+        "properties": {
+          "reason": {
+            "const": "no_encryption_key",
+            "title": "Reason",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "text"
+        ],
+        "title": "AssistantSetupUnavailable",
+        "type": "object"
+      },
       "AssistantState": {
-        "description": "What a client needs before it shows the assistant at all.\n\n`available` false means it cannot answer; `unavailable_reason` says\nwhy, and adding an account falls back to the form. `provider` is the\nname of the company the person's words and mail are sent to, for the\nnotice shown before the first chat. `waiting_chats` counts chats with\nan item waiting for the person.",
+        "description": "What a client needs before it shows the assistant at all.\n\n`available` false means it cannot answer; `unavailable_reason` says\nwhy, and adding an account falls back to the form. `setup_unavailable`\nset means it answers but cannot add or fix accounts, so adding an\naccount falls back to the form as well. `provider` is the\nname of the company the person's words and mail are sent to, for the\nnotice shown before the first chat. `waiting_chats` counts chats with\nan item waiting for the person.",
         "properties": {
           "allowance": {
             "$ref": "#/components/schemas/AssistantAllowance"
@@ -1831,6 +1851,16 @@
               }
             ],
             "title": "Provider"
+          },
+          "setup_unavailable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantSetupUnavailable"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "unavailable_reason": {
             "anyOf": [
@@ -16351,7 +16381,7 @@
         ]
       },
       "post": {
-        "description": "Open a chat from a starter. With `text`, the message is stored and\nthe assistant starts on it; the refusals above apply only then.",
+        "description": "Open a chat from a starter. With `text`, the message is stored and\nthe assistant starts on it; the refusals above apply only then, except\na setup chat's `no_encryption_key`.",
         "operationId": "create_chat_assistant_chats_post",
         "requestBody": {
           "content": {
@@ -16391,7 +16421,7 @@
             "description": "`allowance_exhausted`: this month's allowance is used up (for a setup chat only once the caller's free setup runs of the day are used)"
           },
           "503": {
-            "description": "`assistant_unavailable`: no usable model provider"
+            "description": "`assistant_unavailable`: no usable model provider; `no_encryption_key`: a setup chat on a server without an encryption key (`setup_unavailable` in the state)"
           }
         },
         "summary": "Create Chat",

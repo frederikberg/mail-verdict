@@ -500,7 +500,9 @@ All five go to the chat's owner only. Their schemas are in
 
 - `GET /assistant` says whether the assistant can answer the caller (`available`,
   `unavailable_reason`: `no_provider_key`, `provider_unsupported` -- the assistant speaks
-  Anthropic's API only -- or `disabled_for_user`), which `provider` their words and mail go to, whether web lookup is on,
+  Anthropic's API only -- or `disabled_for_user`), which `provider` their words and mail go to, whether accounts can be added
+  through it (`setup_unavailable` with a `reason` and the notice to show; `no_encryption_key`: the
+  server has no `ENCRYPTION_KEY` to keep the passwords with, and a setup chat is refused `503`), whether web lookup is on,
   the caller's `allowance` (`used_fraction`, `exhausted`, `resets_at`) and how many chats wait.
 - `GET`/`PUT /assistant/notes` is what the assistant keeps in mind about the caller, as plain
   text they can edit.
