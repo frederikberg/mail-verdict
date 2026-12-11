@@ -250,7 +250,10 @@ function Activity({ item }: { item: ActivityItem }) {
         ) : (
           <Sparkles className="h-3.5 w-3.5 shrink-0" />
         )}
-        <span className={cn("min-w-0", item.state === "failed" && "text-destructive")}>{item.summary}</span>
+        <span className={cn("min-w-0", item.state === "failed" && "text-destructive")}>
+          {item.summary}
+          {item.state === "failed" && <FailedMark />}
+        </span>
         {external && (
           <Globe aria-label="Something was sent outside this server" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
         )}
@@ -268,7 +271,10 @@ function Activity({ item }: { item: ActivityItem }) {
                   <span className="sr-only">Sent outside this server:</span>
                 </span>
               )}
-              <span className={cn(step.state === "failed" && "text-destructive")}>{step.sentence}</span>
+              <span className={cn(step.state === "failed" && "text-destructive")}>
+                {step.sentence}
+                {step.state === "failed" && <FailedMark />}
+              </span>
               {(step.chips?.length ?? 0) > 0 && <ChipRow chips={step.chips!} />}
             </li>
           ))}
@@ -277,6 +283,12 @@ function Activity({ item }: { item: ActivityItem }) {
       <TechnicalDetails itemId={item.id} />
     </div>
   );
+}
+
+/** Said after a step's sentence when the step did not work: the sentence
+ * names what it was doing, and red alone does not say that it failed. */
+function FailedMark() {
+  return <span className="font-medium"> · did not work</span>;
 }
 
 const RECEIPT_ICONS: Record<string, LucideIcon> = {
@@ -426,6 +438,8 @@ function Confirmation({ item }: { item: ConfirmationItem }) {
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
   const selectable = !!item.selectable && open;
   const ticked = item.rows.filter((r) => !unticked.has(r.id)).map((r) => r.id);
+  // A single change's title is its row's sentence: said once.
+  const single = item.rows.length === 1 && item.rows[0].sentence === item.title;
 
   const press = (decision: string) =>
     void answer(decision === "approve_selected" ? { decision, row_ids: ticked } : { decision });
@@ -438,7 +452,7 @@ function Confirmation({ item }: { item: ConfirmationItem }) {
       kicker={open ? `Waiting for you${item.rows.length > 1 ? ` · ${item.rows.length} changes` : ""}` : waitingStateWords(item.state, "change")}
       testId="assistant-confirmation"
     >
-      <p className="font-medium">{item.title}</p>
+      {!single && <p className="font-medium">{item.title}</p>}
       <ul className="flex flex-col gap-2">
         {item.rows.map((row) => (
           <li key={row.id} className="flex items-start gap-2">
@@ -459,7 +473,7 @@ function Confirmation({ item }: { item: ConfirmationItem }) {
             )}
             {!open && row.outcome && <OutcomeMark outcome={row.outcome} />}
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className={cn("break-words", selectable && unticked.has(row.id) && "text-muted-foreground line-through")}>
+              <span className={cn("break-words", single && "font-medium", selectable && unticked.has(row.id) && "text-muted-foreground line-through")}>
                 {row.sentence}
               </span>
               {((row.chips?.length ?? 0) > 0 || (row.total_count ?? 1) > (row.chips?.length ?? 0)) && (
@@ -763,8 +777,10 @@ function RuleProposal({ item }: { item: RuleProposalItem }) {
                 Would have caught{" "}
                 <span className="font-medium">
                   {test.matched_after} of your last {test.sample_size} mails
-                </span>{" "}
-                <span className="text-muted-foreground">(today: {test.matched_before})</span>
+                </span>
+                <span className="text-muted-foreground">
+                  ; before this change, {test.matched_before === 0 ? "none" : test.matched_before}
+                </span>
               </p>
               {(test.examples?.length ?? 0) > 0 && <ChipRow chips={test.examples!} />}
               {test.catches_origin === true && (

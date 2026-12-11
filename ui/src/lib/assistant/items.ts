@@ -121,6 +121,7 @@ const DECISION_WORDS: Record<string, string> = {
   cancel: "Cancelled",
   continue: "Continued",
   stop: "Stopped",
+  message: "Declined by your message",
 };
 
 /** How a waiting item's answer reads once given: "Approved on iPhone,
