@@ -20,7 +20,7 @@ import { useToast } from "@/hooks/use-toast";
 import { api, ApiError } from "@/lib/api";
 import { assistantKeys } from "@/lib/assistant/cache";
 import { chipAction, type PreviewTarget } from "@/lib/assistant/chips";
-import { messageDeclinesWaiting } from "@/lib/assistant/items";
+import { messageDeclinesWaiting, workingLine } from "@/lib/assistant/items";
 import { showAssistantView } from "@/lib/assistant/navigation";
 import { deviceTimezone, draftChatRequest, newClientId, type DraftStarter } from "@/lib/assistant/starters";
 import { sendRefusalWords, unavailableWords } from "@/lib/assistant/words";
@@ -190,6 +190,7 @@ export function ChatView({
           key={chatId ?? "draft"}
           window={window}
           loadOlder={() => void loadOlder()}
+          working={workingLine(items, running)}
           empty={
             draft?.kind === "blank" ? (
               <div className="mx-auto flex max-w-md flex-col items-center gap-2 py-10">

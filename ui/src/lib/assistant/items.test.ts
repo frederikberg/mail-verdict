@@ -13,8 +13,10 @@ import {
   sendAnswer,
   sendStateWords,
   windowFromNewest,
+  workingLine,
 } from "./items.ts";
 import {
+  activity,
   assistantText,
   confirmation,
   everyKnownKind,
@@ -128,4 +130,12 @@ test("a sender without an identity row is never named in the answer", () => {
   assert.deepEqual(sendAnswer("send", "i2", own), { decision: "send", from_identity_id: "i2" });
   assert.deepEqual(sendAnswer("send", "i2", other), { decision: "send" });
   assert.deepEqual(sendAnswer("edit", "i2", own), { decision: "edit" });
+});
+
+test("the end of the transcript says the run is working unless the newest item already shows it", () => {
+  const done = [userMessage(1), { ...activity(2), state: "done" }];
+  assert.equal(workingLine(done, true), "Working…", "between steps nothing else moves");
+  assert.equal(workingLine(done, false), null);
+  assert.equal(workingLine([userMessage(1), { ...activity(2), state: "running" }], true), null);
+  assert.equal(workingLine([userMessage(1), { ...assistantText(2), streaming: true }], true), null);
 });

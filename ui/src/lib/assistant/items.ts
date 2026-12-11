@@ -85,6 +85,21 @@ export function prependOlder(window: TranscriptWindow, page: ItemsPage): Transcr
   };
 }
 
+/**
+ * What the end of the transcript says while a run works: null where the
+ * newest item already shows the work going on (an activity line on a step
+ * still running, an answer being written), and when nothing runs.
+ */
+export function workingLine(items: readonly ChatItem[], running: boolean): string | null {
+  if (!running) return null;
+  const last = items.at(-1);
+  if (last && isKnownItem(last)) {
+    if (last.kind === "activity" && last.state === "running") return null;
+    if (last.kind === "assistant_text" && last.streaming) return null;
+  }
+  return "Working…";
+}
+
 /** Kinds a chat message declines while they wait (the server declines
  * them when the message arrives). */
 const DECLINED_BY_MESSAGE: ReadonlySet<string> = new Set(["confirmation", "send_preview", "rule_proposal"]);
