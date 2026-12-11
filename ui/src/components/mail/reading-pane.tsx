@@ -16,7 +16,7 @@ import {
   Mail as MailIcon,
   FileDown,
   Link2,
-  Wand2,
+  Filter,
   Sparkles,
   FolderInput,
   Search,
@@ -411,7 +411,7 @@ export function ReadingPane() {
               title="Add rule: opens a chat with the assistant about mail like this"
               aria-label="Add rule"
             >
-              <Wand2 className="h-4 w-4" />
+              <Filter className="h-4 w-4" />
             </Button>
           )}
           <Button
