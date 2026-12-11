@@ -51,7 +51,9 @@ connected; what the run produces arrives as items, over the event stream
 
 The only two requests that ever carry a secret's value are `POST
 /assistant/chats` (`secrets`) and `PUT .../secrets/{name}`
-(api/assistant_secrets.py). No response, item or event carries one.
+(api/assistant_secrets.py). No response, item or event carries one, and
+a request failing validation is answered without the values it sent
+(api/quiet_validation.py).
 """
 
 from __future__ import annotations
@@ -83,11 +85,12 @@ from mail_verdict.api.assistant_schemas import (
     MessageCreateRequest,
 )
 from mail_verdict.api.deps import current_scope, require_admin
+from mail_verdict.api.quiet_validation import QuietValidationRoute
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import AssistantChat
 
-router = APIRouter(prefix="/assistant", tags=["assistant"])
+router = APIRouter(prefix="/assistant", tags=["assistant"], route_class=QuietValidationRoute)
 admin_router = APIRouter(
     prefix="/admin/assistant", tags=["assistant"], dependencies=[Depends(require_admin)],
 )
