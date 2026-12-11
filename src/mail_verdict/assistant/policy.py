@@ -10,8 +10,8 @@ ActionKind). The table below says, per kind, whether a call of it waits:
 - "switch": it waits only while the switch is on.
 - "never": it never waits.
 
-Two things sit on top of the table: the calls of one model turn that
-together change more things of one kind than
+Two things sit on top of the table: the calls of one run that together
+change more things of one kind than
 `assistant.bulk_confirm_threshold` wait regardless of their kind, and an
 "always" kind never shares a confirmation with another change
 (EXCLUSIVE_KINDS).
@@ -121,7 +121,7 @@ def must_confirm(
     Args:
         kind: The kind of change the call makes
         ask_before_changes: The person's switch (assistant.ask_before_changes)
-        target_count: How many things the turn's calls of this kind change
+        target_count: How many things the run's calls of this kind change
             together, this call included
         bulk_threshold: assistant.bulk_confirm_threshold; 0 switches the
             bulk rule off

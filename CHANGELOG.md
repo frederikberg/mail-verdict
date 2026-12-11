@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   is a receipt row written from the call itself, with Undo for moves, flags, tags, what it created
   and rule changes. Sending, inviting, answering an invitation, deleting an event, a contact or an
   order, changing a contact's email addresses, changing the rules, adding to the assistant's notes
-  and the calls of one step changing more than 20 things together always wait for a yes; with "Ask
+  and the calls of one answer changing more than 20 things of a kind together always wait for a yes; with "Ask
   before changes" on, every change does. A send preview warns about a recipient the person never
   wrote to and has in no contact, and a contact the assistant added or changed within the last day
   does not count. A new event's card shows its location, description and repeat. A yes is carried
