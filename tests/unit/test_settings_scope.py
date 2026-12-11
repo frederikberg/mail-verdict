@@ -337,6 +337,24 @@ class TestSettingsRoutesForANonAdmin:
 
         assert response.status_code == 400
 
+    def test_a_stored_instance_value_does_not_block_a_users_own_assistant_switch(
+        self, world: tuple[FastAPI, SettingsService, _MemoryRepo],
+    ) -> None:
+        import asyncio
+
+        app, service, repo = world
+        repo.instance["assistant"] = {"provider": "openai", "reasoning_effort": "minimal"}
+        asyncio.run(service.load())
+        alice = uuid.uuid4()
+
+        response = _client_as(app, user_scope(alice)).put(
+            "/settings/assistant", json={"data": {"ask_before_changes": True}},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["ask_before_changes"] is True
+        assert service.get_for_user("assistant", alice)["ask_before_changes"] is True
+
     @pytest.mark.parametrize(
         ("method", "path", "body"),
         [
