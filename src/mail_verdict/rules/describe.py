@@ -22,6 +22,8 @@ from typing import Any
 
 import httpx
 
+from mail_verdict.core.folder_names import ROLE_LABELS
+
 # The rule's folder lookup: a folder id to its display name, None when unknown.
 FolderNameLookup = Callable[[str], str | None]
 
@@ -34,10 +36,6 @@ ORDERS_SENTENCE = (
 )
 
 _MAX_WHEN_CHARS = 90
-_SPECIAL_USE_LABEL = {
-    "inbox": "Inbox", "junk": "Junk", "trash": "Trash", "archive": "Archive", "sent": "Sent",
-    "drafts": "Drafts",
-}
 
 
 @dataclass(frozen=True)
@@ -276,7 +274,7 @@ def _describe_move(value: Mapping[str, Any], folder_name: FolderNameLookup) -> s
     if name is None and isinstance(given, str) and given:
         name = given
     if name is None and isinstance(use, str):
-        name = _SPECIAL_USE_LABEL.get(use, use)
+        name = ROLE_LABELS.get(use, use)
     return f"move to {name}" if name else "move to a folder"
 
 

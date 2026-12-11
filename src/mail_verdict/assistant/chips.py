@@ -24,11 +24,13 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select
 
 from mail_verdict.api.assistant_schemas import Chip
+from mail_verdict.core.folder_names import folder_display_name, name_columns
 from mail_verdict.database.models import (
     Account,
     DavCollection,
     DavObject,
     Folder,
+    FolderPrefs,
     GlacierMessage,
     Message,
     Order,
@@ -123,13 +125,16 @@ async def order_chip(session: AsyncSession, scope: Scope, order_id: uuid.UUID) -
 async def folder_chip(session: AsyncSession, scope: Scope, folder_id: uuid.UUID) -> Chip | None:
     """A mail folder, if the scope covers it."""
     row = (await session.execute(
-        select(Folder.id, Folder.account_id, Folder.display_name, Folder.imap_name,
-               Folder.deleted_at).where(Folder.id == folder_id)
+        select(Folder.id, Folder.account_id, Folder.imap_name, Folder.deleted_at,
+               *name_columns())
+        .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
+        .where(Folder.id == folder_id)
     )).first()
     if row is None or not scope.owns_account(row.account_id):
         return None
     return Chip(
-        kind="folder", id=str(row.id), label=row.display_name or row.imap_name,
+        kind="folder", id=str(row.id),
+        label=folder_display_name(row.shown_name, row.role, row.imap_name),
         missing=row.deleted_at is not None, account_id=row.account_id,
     )
 

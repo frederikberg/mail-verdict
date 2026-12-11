@@ -16,6 +16,7 @@ from sqlalchemy import func, or_, select
 from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing
 from mail_verdict.auth.ownership import account_display_name
+from mail_verdict.core.folder_names import folder_display_name, name_columns
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
@@ -102,12 +103,12 @@ async def folder_names(ctx: ToolContext, folder_ids: set[uuid.UUID]) -> dict[uui
         return names
     async with ctx.db.session() as session:
         rows = await session.execute(
-            select(Folder.id, Folder.display_name, Folder.imap_name).where(
-                Folder.id.in_(folder_ids)
-            )
+            select(Folder.id, Folder.imap_name, *name_columns())
+            .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
+            .where(Folder.id.in_(folder_ids))
         )
-        for folder_id, display, imap in rows:
-            names[folder_id] = display or imap
+        for row in rows:
+            names[row.id] = folder_display_name(row.shown_name, row.role, row.imap_name)
         glaciers = await session.execute(
             select(AccountPrefs.glacier_folder_id).where(
                 AccountPrefs.glacier_folder_id.in_(folder_ids),
@@ -139,11 +140,7 @@ async def target_folder(
     async with ctx.db.session() as session:
         live = (
             await session.execute(
-                select(
-                    Folder.display_name, Folder.imap_name,
-                    func.coalesce(FolderPrefs.special_use_override, Folder.special_use).label(
-                        "role"),
-                )
+                select(Folder.imap_name, *name_columns())
                 .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
                 .where(
                     Folder.id == folder_id, Folder.account_id == account_id,
@@ -152,7 +149,7 @@ async def target_folder(
             )
         ).one_or_none()
         if live is not None:
-            name = live.display_name or live.imap_name
+            name = folder_display_name(live.shown_name, live.role, live.imap_name)
             if placing_mail and (live.role or "").lower() in OWN_WRITING_ROLES:
                 raise ToolRefusal(
                     f"Mail is not moved into {name}: what lies there counts as written by the "
