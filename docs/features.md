@@ -235,8 +235,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   can be answered on any device, the first answer wins, and it expires after a day.
 - **Setting up an account.** Adding a mail account starts from the address alone: a chat opens
   in which the assistant says what the provider needs (an app password for Gmail, mail program
-  access for GMX), asks for the password in a key field, finds the servers and tests the sign-in
-  to incoming and outgoing mail before anything is added. Calendars and contacts start from the
+  access for GMX) and walks a newcomer through the steps on the provider's side, asks for the
+  password in a key field, finds the servers and tests the sign-in to incoming and outgoing mail
+  before anything is added. A pasted value loses a line break or space at its ends, and a Google
+  app password goes to Google without the spaces Google shows in it. Calendars and contacts start from the
   person's own words ("add my Nextcloud calendar"); the server and sign-in name are settled in the
   chat, and only the password gets a key field. A password typed into the message field instead
   is caught and kept in the key field, never sent to the model; one the server refused is shown as

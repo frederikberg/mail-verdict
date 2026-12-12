@@ -100,3 +100,22 @@ def test_a_message_counts_as_a_typed_password_only_when_it_looks_like_one(
     from mail_verdict.assistant.setup.requests import looks_like_secret
 
     assert looks_like_secret(typed) is is_secret
+
+
+@pytest.mark.parametrize(("host", "typed", "sent"), [
+    ("imap.gmail.com", "abcd efgh ijkl mnop", "abcdefghijklmnop"),
+    ("smtp.gmail.com", "abcd efgh ijkl mnop", "abcdefghijklmnop"),
+    ("IMAP.GMAIL.COM.", "abcd efgh ijkl mnop", "abcdefghijklmnop"),
+    ("imap.gmail.com", "abcdefghijklmnop", "abcdefghijklmnop"),
+    # Not Google's shape: sent exactly as typed, spaces and all.
+    ("imap.gmail.com", "my pass word here", "my pass word here"),
+    ("imap.gmail.com", "Abcd efgh ijkl mnop", "Abcd efgh ijkl mnop"),
+    # Not Google's server: a spaced password elsewhere is that person's password.
+    ("imap.example.org", "abcd efgh ijkl mnop", "abcd efgh ijkl mnop"),
+])
+def test_a_google_app_password_goes_to_google_without_its_spaces(
+    host: str, typed: str, sent: str,
+) -> None:
+    from mail_verdict.assistant.setup.providers import password_for_server
+
+    assert password_for_server(host, typed) == sent

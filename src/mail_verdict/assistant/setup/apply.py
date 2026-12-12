@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from mail_verdict.assistant.secrets import SecretMissing, reveal
+from mail_verdict.assistant.setup.providers import password_for_server
 from mail_verdict.auth.ownership import (
     owned_account_name,
     set_account_owner,
@@ -77,12 +78,18 @@ async def _value(db: DatabaseConnection, chat_id: uuid.UUID, name: str) -> str:
         raise ApplyFailed("secret_missing", name) from None
 
 
+async def _server_value(db: DatabaseConnection, chat_id: uuid.UUID, server: MailServer) -> str:
+    """A mail server's password as that server wants it
+    (providers.password_for_server)."""
+    return password_for_server(server.host, await _value(db, chat_id, server.secret))
+
+
 async def _half(
     db: DatabaseConnection, chat_id: uuid.UUID, server: MailServer | None,
 ) -> tuple[str, int, str, str] | None:
     if server is None:
         return None
-    return server.host, server.port, server.user, await _value(db, chat_id, server.secret)
+    return server.host, server.port, server.user, await _server_value(db, chat_id, server)
 
 
 async def _probe(
@@ -153,8 +160,8 @@ async def add_mail_account(
     Raises:
         ApplyFailed: A secret is missing, or the write failed
     """
-    imap_password = await _value(db, chat_id, imap.secret)
-    smtp_password = await _value(db, chat_id, smtp.secret) if smtp else None
+    imap_password = await _server_value(db, chat_id, imap)
+    smtp_password = await _server_value(db, chat_id, smtp) if smtp else None
     try:
         async with db.session() as session:
             account = await create_account(
@@ -203,7 +210,7 @@ async def add_dav_account(
 
 async def replace_mail_passwords(
     db: DatabaseConnection, *, chat_id: uuid.UUID, account_id: uuid.UUID,
-    imap_secret: str | None, smtp_secret: str | None,
+    imap: MailServer | None, smtp: MailServer | None,
 ) -> None:
     """
     Write new passwords into an existing mail account and restart its sync,
@@ -213,10 +220,10 @@ async def replace_mail_passwords(
         ApplyFailed: A secret is missing, or the write failed
     """
     values: dict[str, str] = {}
-    if imap_secret:
-        values["imap_password"] = await _value(db, chat_id, imap_secret)
-    if smtp_secret:
-        values["smtp_password"] = await _value(db, chat_id, smtp_secret)
+    if imap:
+        values["imap_password"] = await _server_value(db, chat_id, imap)
+    if smtp:
+        values["smtp_password"] = await _server_value(db, chat_id, smtp)
     try:
         async with db.session() as session:
             await update_account(session, account_id, **values)

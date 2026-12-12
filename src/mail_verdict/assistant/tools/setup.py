@@ -764,8 +764,7 @@ async def _replace_password(
     try:
         if args.account_id is not None:
             await apply.replace_mail_passwords(
-                ctx.db, chat_id=ctx.chat_id, account_id=args.account_id,
-                imap_secret=args.password_secret, smtp_secret=smtp.secret if smtp else None,
+                ctx.db, chat_id=ctx.chat_id, account_id=args.account_id, imap=imap, smtp=smtp,
             )
         else:
             assert args.dav_account_id is not None

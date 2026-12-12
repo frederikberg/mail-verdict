@@ -70,11 +70,12 @@ HELP_LINKS: dict[HelpTopic, HelpLink] = {
 }
 
 
+_GOOGLE_SERVERS = frozenset({"imap.gmail.com", "smtp.gmail.com"})
+
 # The mail servers of the providers the setup prompt names, by the domains
 # of their addresses.
 _PROVIDER_SERVERS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
-    (frozenset({"gmail.com", "googlemail.com"}),
-     frozenset({"imap.gmail.com", "smtp.gmail.com"})),
+    (frozenset({"gmail.com", "googlemail.com"}), _GOOGLE_SERVERS),
     (frozenset({"icloud.com", "me.com", "mac.com"}),
      frozenset({"imap.mail.me.com", "smtp.mail.me.com"})),
     (frozenset({"gmx.de", "gmx.net", "gmx.at", "gmx.ch"}),
@@ -169,6 +170,23 @@ def parse_dav_url(raw: str) -> DavUrl:
     netloc = host if port is None else f"{host}:{port}"
     query = f"?{parts.query}" if parts.query else ""
     return DavUrl(f"{parts.scheme}://{netloc}{parts.path}{query}", parts.scheme, host, port)
+
+
+# A Google app password as Google shows it: four groups of four letters with
+# a space between them.
+_SPACED_APP_PASSWORD = re.compile(r"[a-z]{4}( [a-z]{4}){3}")
+
+
+def password_for_server(host: str, password: str) -> str:
+    """
+    A password as the server it goes to wants it. Google shows an app
+    password in four spaced groups and a copy carries the spaces, which
+    not every Google sign-in accepts; the letters alone always work. Any
+    other password is sent exactly as typed.
+    """
+    if _bare(host) in _GOOGLE_SERVERS and _SPACED_APP_PASSWORD.fullmatch(password):
+        return password.replace(" ", "")
+    return password
 
 
 def _bare(name: str) -> str:

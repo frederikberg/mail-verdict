@@ -185,3 +185,14 @@ def test_a_rule_proposal_carries_its_warnings_as_fields() -> None:
     })
     assert item.warnings[0].level == "danger"
     assert item.warnings[0].stage_id == "r1"
+
+
+def test_a_pasted_secret_loses_the_line_break_and_spaces_at_its_ends() -> None:
+    from pydantic import ValidationError
+
+    from mail_verdict.api.assistant_schemas import SecretInput, SecretSetRequest
+
+    assert SecretSetRequest(value=" pa ss\n").value.get_secret_value() == "pa ss"
+    assert SecretInput(name="password", value="\tpass ").value.get_secret_value() == "pass"
+    with pytest.raises(ValidationError):
+        SecretSetRequest(value=" \n ")
