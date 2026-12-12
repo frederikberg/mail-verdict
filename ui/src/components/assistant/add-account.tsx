@@ -8,6 +8,10 @@
  * hand stays one click away, and is what an instance whose assistant
  * cannot answer shows.
  *
+ * `first` is the same step as the first thing a person with no mail account
+ * sees on the mail screen: a single field, no title and no way out to
+ * Settings.
+ *
  * No secret is typed here: a password goes into the chat's key field.
  */
 
@@ -40,7 +44,7 @@ function refusal(err: unknown): string {
   return `Could not start: ${err instanceof Error && err.message ? err.message : "unknown error"}`;
 }
 
-export function AddAccount({ kind }: { kind: "mail" | "dav" }) {
+export function AddAccount({ kind, first = false }: { kind: "mail" | "dav"; first?: boolean }) {
   const router = useRouter();
   const qc = useQueryClient();
   const { data: state, isLoading } = useAssistantState();
@@ -63,7 +67,7 @@ export function AddAccount({ kind }: { kind: "mail" | "dav" }) {
     const notice = !state?.available ? unavailableWords(state?.unavailable_reason) : state.setup_unavailable?.text;
     return (
       <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
-        <h2 className="text-xl font-semibold">{title}</h2>
+        {!first && <h2 className="text-xl font-semibold">{title}</h2>}
         {!setupWorks && (
           <p className="flex items-start gap-2 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
@@ -71,7 +75,7 @@ export function AddAccount({ kind }: { kind: "mail" | "dav" }) {
           </p>
         )}
         {kind === "mail" ? (
-          <AccountForm onClose={() => router.push(ACCOUNTS)} />
+          <AccountForm onClose={() => (first ? setByHand(false) : router.push(ACCOUNTS))} />
         ) : (
           <DavAccountForm onClose={() => router.push(ACCOUNTS)} />
         )}
@@ -118,10 +122,10 @@ export function AddAccount({ kind }: { kind: "mail" | "dav" }) {
         void start();
       }}
     >
-      <h2 className="text-xl font-semibold">{title}</h2>
+      {!first && <h2 className="text-xl font-semibold">{title}</h2>}
       {kind === "mail" ? (
         <div className="grid gap-1.5">
-          <Label htmlFor="setup-email">Email address</Label>
+          <Label htmlFor="setup-email">{first ? "Your email address" : "Email address"}</Label>
           <Input
             id="setup-email"
             type="email"
@@ -170,15 +174,17 @@ export function AddAccount({ kind }: { kind: "mail" | "dav" }) {
       )}
       <Button type="submit" disabled={!ready || connecting}>
         {connecting && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
-        Add account
+        {first ? "Continue" : "Add account"}
       </Button>
       <div className="flex justify-center gap-4 text-sm text-muted-foreground">
         <button type="button" className="hover:underline" onClick={() => setByHand(true)}>
           Set up by hand instead
         </button>
-        <Link href={ACCOUNTS} prefetch={false} className="hover:underline">
-          Cancel
-        </Link>
+        {!first && (
+          <Link href={ACCOUNTS} prefetch={false} className="hover:underline">
+            Cancel
+          </Link>
+        )}
       </div>
     </form>
   );
