@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.2.0] - 2026-12-12
+
 ### Added
 
 - The assistant sets a new mail account up in the same turn as its sign-in, without asking: an
