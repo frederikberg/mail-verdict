@@ -12,7 +12,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The mail screen of a person with no mail account asks for their email address and starts the
   assistant's setup chat from it, in place of a button to Settings. Where the assistant cannot set
   up accounts, the same screen shows the by-hand form.
-
 - A mail setup chat opens with the steps on the provider's side as a short numbered list (for
   Gmail: open the link, switch on 2-Step Verification if Google asks, name and create the app
   password, copy it, paste it here and Save) and what happens after, before the key field.
