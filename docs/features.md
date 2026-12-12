@@ -33,6 +33,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   line comma-separated.
 - Folders can be created and deleted. Renaming and re-nesting are an IMAP limitation and not
   implemented ([Known limitations](../README.md#known-limitations-deliberately)).
+- **A first open is one field.** The mail screen of a person with no mail account asks for their
+  email address and starts the assistant's setup chat, which asks for the password. Where the
+  assistant cannot do it, the same screen shows the by-hand form.
 - **Gmail and iCloud** have presets in the add-account form (servers filled in, a link to the
   provider's app-password instructions, the address and app password as the only fields); setup
   and limits are in the [README](../README.md#gmail-and-icloud). Google Workspace accounts are

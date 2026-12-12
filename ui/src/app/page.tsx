@@ -16,9 +16,9 @@ import { useMailUrlSync } from "@/hooks/use-mail-url-sync";
 import { useRecordLastMailbox, useRecordUnifiedView } from "@/hooks/use-open-message";
 import { useAtomValue, useSetAtom } from "jotai";
 import { composeIntentAtom, requestSelectMailAtom, selectedMailIdAtom } from "@/lib/atoms";
-import Link from "next/link";
 import { ArrowLeft, Mail, Pencil } from "lucide-react";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { AddAccount } from "@/components/assistant/add-account";
 import { useAccounts } from "@/hooks/use-accounts";
 import { cn } from "@/lib/utils";
 
@@ -48,17 +48,15 @@ function MailView() {
   const { count: selectionCount } = useSelection();
   const { data: accounts } = useAccounts();
 
-  // Someone with no mail account yet has one thing to do here.
+  // Someone with no mail account yet has one thing to do here: say which
+  // address, and the assistant sets it up from there.
   if (accounts && accounts.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
-        <Mail className="h-12 w-12 text-muted-foreground opacity-60" />
-        <p className="max-w-sm text-sm text-muted-foreground">
-          No mail account is connected yet.
-        </p>
-        <Link href="/settings/accounts/add" prefetch={false} className={buttonVariants({ size: "lg" })}>
-          Add your mail
-        </Link>
+      <div className="h-full overflow-y-auto">
+        <div className="flex min-h-full flex-col items-center justify-center gap-6 p-6">
+          <Mail className="h-12 w-12 text-muted-foreground opacity-60" />
+          <AddAccount kind="mail" first />
+        </div>
       </div>
     );
   }

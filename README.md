@@ -95,8 +95,9 @@ podman compose --env-file .prod.env up -d
 ```
 
 The UI is then on <http://localhost:8080>, behind the authenticating proxy that signs a browser in
-and forwards its token ([Access](#access)). Add an account under *Settings → Accounts*; PostIMAP starts
-syncing it right away and mail appears as it arrives. An administrator then sets a provider key
+and forwards its token ([Access](#access)). A person with no mail account is asked for their email address on the
+mail screen, and the assistant sets the account up from there (*Settings → Accounts* adds more);
+PostIMAP starts syncing it right away and mail appears as it arrives. An administrator then sets a provider key
 and picks the models under *Admin → Providers & keys* and *Admin → Models*.
 
 ### Gmail and iCloud
