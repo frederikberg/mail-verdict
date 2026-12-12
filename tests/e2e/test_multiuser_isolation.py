@@ -239,13 +239,16 @@ async def _seed_owned_rows(postgres_url: str, rows: dict[str, Any]) -> None:
                     "endpoint": f"https://push.example/{rows['tag']}", "b": b,
                 },
             )
-            await conn.execute(
+            # The account was created with its own address as its default
+            # identity; the world names that row.
+            adopted = await conn.execute(
                 text(
-                    "INSERT INTO identities (id, account_id, email, is_default) "
-                    "VALUES (:id, :account, :email, true)"
+                    "UPDATE identities SET id = :id "
+                    "WHERE account_id = :account AND email = :email AND is_default"
                 ),
                 {"id": rows["identity_id"], "account": rows["account_id"], "email": rows["email"]},
             )
+            assert adopted.rowcount == 1
             await conn.execute(
                 text(
                     "INSERT INTO verdicts (id, mail_id, account_id, msg_key, from_addr, "

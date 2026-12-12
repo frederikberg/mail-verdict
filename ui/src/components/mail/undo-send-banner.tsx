@@ -11,6 +11,7 @@ import { useIdentities } from "@/hooks/use-identities";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 import { composeIntentAtom, selectedAccountIdAtom, isUnifiedViewAtom } from "@/lib/atoms";
+import { extractEmail } from "@/lib/format";
 import type { Identity, PendingSendResponse } from "@/types/api";
 
 function secondsRemaining(sendAfter: string): number {
@@ -93,7 +94,9 @@ function PendingSendRow({
                 unrestoredAttachments: restored.missing,
                 accountId: row.account_id,
                 identityId: (identities ?? []).find(
-                  (i) => i.account_id === row.account_id && i.address === row.from_addr,
+                  (i) =>
+                    i.account_id === row.account_id &&
+                    i.address.toLowerCase() === extractEmail(row.from_addr).toLowerCase(),
                 )?.id,
                 to: row.to,
                 cc: row.cc ?? undefined,

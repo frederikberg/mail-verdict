@@ -24,20 +24,15 @@ branch_labels: str | None = None
 depends_on: str | None = None
 
 
-_PREVIOUS_ROLES = "'inbox', 'sent', 'drafts', 'trash', 'junk', 'archive', 'all', 'flagged'"
-_ROLES = f"{_PREVIOUS_ROLES}, 'none'"
-
-
-def _allow(roles: str) -> None:
-    op.drop_constraint("ck_folder_prefs_special_use_override", "folder_prefs", type_="check")
-    op.create_check_constraint(
-        "ck_folder_prefs_special_use_override", "folder_prefs",
-        f"special_use_override IN ({roles})",
-    )
+_ROLES = "'inbox', 'sent', 'drafts', 'trash', 'junk', 'archive', 'all', 'flagged', 'none'"
 
 
 def upgrade() -> None:
-    _allow(_ROLES)
+    op.drop_constraint("ck_folder_prefs_special_use_override", "folder_prefs", type_="check")
+    op.create_check_constraint(
+        "ck_folder_prefs_special_use_override", "folder_prefs",
+        f"special_use_override IN ({_ROLES})",
+    )
     op.execute(
         """
         UPDATE folder_prefs fp
@@ -55,9 +50,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("UPDATE folder_prefs SET special_use_override = NULL "
-               "WHERE special_use_override = 'none'")
-    _allow(_PREVIOUS_ROLES)
+    # `none` stays allowed and kept: cleared, a Trash or Junk the person took
+    # the role from would be the server's again, and emptied on schedule.
+    # The previous release reads `none` as a role nothing matches.
     op.execute(
         """
         UPDATE folder_prefs fp

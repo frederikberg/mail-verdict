@@ -19,11 +19,11 @@ from mail_verdict.api.folder_management import update_folder_prefs
 from mail_verdict.api.mails import _resolve_special_folder
 from mail_verdict.api.schemas import FolderPrefsUpdate
 from mail_verdict.core.folder_roles import (
+    EFFECTIVE_ROLE_SQL,
     NO_ROLE,
     RoleRefused,
     account_roles,
     restore_roles,
-    role_folder,
     set_folder_role,
 )
 from mail_verdict.database.connection import DatabaseConnection
@@ -99,12 +99,56 @@ async def test_giving_a_role_takes_it_from_the_folder_that_had_it_and_undo_resto
     async with migrated_db.session() as session:
         await set_folder_role(session, chosen, "archive")
         await restore_roles(session, changes)
-    roles = await _roles(migrated_db, account_id)
-    assert roles["archive"] == named
+    assert (await _roles(migrated_db, account_id))["archive"] == named
+    assert await _holders(migrated_db, account_id, "archive") == {named}, (
+        "an undo never brings back a second archive"
+    )
     async with migrated_db.session() as session:
-        assert await role_folder(session, account_id, "archive") == named
-        await set_folder_role(session, named, None)
-    assert (await _roles(migrated_db, account_id))["archive"] == flagged
+        await set_folder_role(session, flagged, None)
+    assert await _holders(migrated_db, account_id, "archive") == {flagged}
+
+
+async def _holders(db: DatabaseConnection, account_id: uuid.UUID, role: str) -> set[uuid.UUID]:
+    """Every folder the sweeps and the read-state pass treat as `role`."""
+    async with db.session() as session:
+        rows = await session.execute(
+            text(
+                "SELECT f.id FROM folders f LEFT JOIN folder_prefs fp ON fp.folder_id = f.id "
+                f"WHERE f.account_id = :a AND f.deleted_at IS NULL AND {EFFECTIVE_ROLE_SQL} = :r"
+            ),
+            {"a": account_id, "r": role},
+        )
+        return {row.id for row in rows}
+
+
+@pytest.mark.asyncio
+async def test_a_folder_losing_a_role_never_falls_back_onto_a_role_another_folder_holds(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """Retention empties every folder that reads as Trash: a folder whose
+    server calls it Trash, made the Junk by hand, must not turn back into a
+    second Trash when the Junk role moves on."""
+    async with migrated_db.session() as session:
+        account_id = await _account(session)
+        await _folder(session, account_id, "INBOX", "inbox")
+        trash = await _folder(session, account_id, "Trash", "trash")
+        old_trash = await _folder(session, account_id, "Deleted Items", "trash")
+        spam = await _folder(session, account_id, "Spam")
+        await session.commit()
+    async with migrated_db.session() as session:
+        await set_folder_role(session, trash, "trash")
+        await set_folder_role(session, old_trash, "junk")
+    assert await _holders(migrated_db, account_id, "trash") == {trash}
+
+    async with migrated_db.session() as session:
+        changes = await set_folder_role(session, spam, "junk")
+    assert await _holders(migrated_db, account_id, "trash") == {trash}
+    assert await _holders(migrated_db, account_id, "junk") == {spam}
+
+    async with migrated_db.session() as session:
+        await restore_roles(session, changes)
+    assert await _holders(migrated_db, account_id, "trash") == {trash}
+    assert await _holders(migrated_db, account_id, "junk") == {old_trash}
 
 
 @pytest.mark.asyncio

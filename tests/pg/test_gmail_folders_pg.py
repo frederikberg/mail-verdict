@@ -20,7 +20,7 @@ from mail_verdict.api.folder_management import update_folder_prefs
 from mail_verdict.api.schemas import FolderPrefsUpdate
 from mail_verdict.auth.ownership import set_account_owner
 from mail_verdict.auth.principal import OWNER_USER_ID
-from mail_verdict.core.folder_roles import account_roles
+from mail_verdict.core.folder_roles import account_roles, archive_target
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import EMBEDDING_DIMENSIONS, MessageEmbedding
 from mail_verdict.embeddings.repository import EmbeddingRepository
@@ -400,6 +400,40 @@ async def test_new_mail_in_the_folder_holding_everything_stays_unread(
     await reconcile_read_state_once(migrated_db, None, settings_service)
 
     assert not await _is_seen(migrated_db, message_id)
+
+
+@pytest.mark.asyncio
+async def test_a_label_named_archive_inside_another_is_never_the_archive(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """With no Archive folder, a nested label called Archive must not be
+    found by its name: its unread mail would be marked read, inbox copies
+    with it, and the Archive button would file there."""
+    settings_service = await _settings(migrated_db)
+    await settings_service.update_for_user(
+        "mail", OWNER_USER_ID, {"mark_read_on_file_to_archive_or_junk": True}, is_admin=True,
+    )
+    async with migrated_db.session() as session:
+        account_id = await _seed_account(session, "imap.example.com", is_active=True)
+        folders = await _defaults_applied(session, account_id, {
+            "INBOX": "inbox", "All Mail": "all", "Projekte/Archive": None,
+        })
+        message_id = await _seed_message(
+            session, account_id=account_id, folder_id=folders["Projekte/Archive"],
+        )
+        await session.commit()
+    landed = PostimapEvent(
+        v=1, type="message", op="insert", id=str(message_id), account_id=str(account_id),
+        folder_id=str(folders["Projekte/Archive"]), origin="sync",
+    )
+
+    assert await mark_read_on_landing(migrated_db, settings_service, landed) == 0
+    await reconcile_read_state_once(migrated_db, None, settings_service)
+
+    assert not await _is_seen(migrated_db, message_id)
+    assert (await _roles(migrated_db, account_id))["archive"] is None
+    async with migrated_db.session() as session:
+        assert await archive_target(session, account_id) == folders["All Mail"]
 
 
 @pytest.mark.asyncio

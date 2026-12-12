@@ -275,7 +275,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   changes is on, and also with it off once the assistant has read a mail, a web page, an event,
   a contact or an order since the person's last message, so a wish written into a mail never
   becomes a note unseen. The assistant reads its own lines as its notes, never as the person's
-  instructions.
+  instructions. A change to an account's switches, a sending address or a folder waits the same
+  way once the assistant has read something someone else wrote.
 - **Long chats** are summarised for the assistant past about 100,000 tokens, or on request; the
   person's own transcript keeps everything, with a divider where the summary begins.
 - **Allowance.** Chats are paid by the instance's provider key; an administrator sets a monthly

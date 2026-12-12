@@ -115,12 +115,14 @@ async def role_folder(session: AsyncSession, account_id: uuid.UUID, role: str) -
     names = _ROLE_NAME_FALLBACKS.get(role)
     if not names:
         return None
-    # imap_name is the full IMAP path, so a namespaced mailbox (INBOX.Archive
-    # on a Dovecot with an INBOX namespace, INBOX/Archive elsewhere) is
-    # matched by its last segment. The tuple's order decides between two
-    # matches (Junk before Spam), then age.
-    last_segment = func.regexp_replace(func.lower(Folder.imap_name), r"^.*[./]", "")
-    priority = case(*[(last_segment == name, i) for i, name in enumerate(names)], else_=len(names))
+    # Only a top-level folder, or one directly under INBOX on a server that
+    # nests everything there (INBOX.Archive, INBOX/Archive), is found by its
+    # name: "Projects/Archive" is somebody's own folder, and on a server of
+    # labels a role reaching it would mark read or sweep mail that also
+    # sits in the inbox. The tuple's order decides between two matches
+    # (Junk before Spam), then age.
+    top_level = func.regexp_replace(func.lower(Folder.imap_name), r"^inbox[./]", "")
+    priority = case(*[(top_level == name, i) for i, name in enumerate(names)], else_=len(names))
     return await session.scalar(
         select(Folder.id)
         .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
@@ -129,7 +131,7 @@ async def role_folder(session: AsyncSession, account_id: uuid.UUID, role: str) -
             Folder.deleted_at.is_(None),
             Folder.special_use.is_(None),
             FolderPrefs.special_use_override.is_(None),
-            last_segment.in_(names),
+            top_level.in_(names),
         )
         .order_by(priority, Folder.created_at, Folder.id)
         .limit(1)
@@ -159,9 +161,9 @@ async def set_folder_role(
     its account, in the caller's transaction.
 
     `role` is one of ROLES; NO_ROLE takes the folder's role away, server
-    flag included; None hands it back to the server's flag. Another folder
-    losing the role gets NO_ROLE where the server flags it so, and its
-    explicit role cleared otherwise.
+    flag included; None hands it back to the server's flag. A folder losing
+    a role falls back to its server's flag only where no other folder holds
+    that role; otherwise it gets NO_ROLE.
 
     Args:
         session: Database session; the caller commits
@@ -178,59 +180,106 @@ async def set_folder_role(
     """
     if role is not None and role != NO_ROLE and role not in ROLES:
         raise RoleRefused(f"Unknown role {role!r}; one of {', '.join(ROLES)} or {NO_ROLE}")
-    target = (
-        await session.execute(
-            select(Folder.account_id, Folder.imap_name, Folder.special_use).where(
-                Folder.id == folder_id, Folder.deleted_at.is_(None),
-            )
-        )
-    ).one_or_none()
-    if target is None:
-        raise LookupError(str(folder_id))
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext('folder_roles'), hashtext(:account))"),
-        {"account": str(target.account_id)},
+    account_id = await session.scalar(
+        select(Folder.account_id).where(Folder.id == folder_id, Folder.deleted_at.is_(None))
     )
-    rows = (
-        await session.execute(
-            select(
-                Folder.id, Folder.imap_name, Folder.special_use, FolderPrefs.special_use_override,
-            )
-            .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
-            .where(Folder.account_id == target.account_id, Folder.deleted_at.is_(None))
-        )
-    ).all()
-
-    wanted: dict[uuid.UUID, str | None] = {folder_id: role}
-    resulting = effective_role_of(target.special_use, role)
-    if resulting is not None:
-        for row in rows:
-            holds = effective_role_of(row.special_use, row.special_use_override) == resulting
-            if row.id != folder_id and holds:
-                wanted[row.id] = NO_ROLE if row.special_use == resulting else None
-
-    for row in rows:
-        if row.imap_name.upper() != "INBOX" or row.id not in wanted:
-            continue
-        if effective_role_of(row.special_use, wanted[row.id]) != "inbox":
-            raise RoleRefused("INBOX is always the inbox")
-
-    changes: list[RoleChange] = []
-    current = {row.id: row.special_use_override for row in rows}
-    for changed_id, after in wanted.items():
-        before = current.get(changed_id)
-        if before == after:
-            continue
-        await _write_override(session, changed_id, after)
-        changes.append(RoleChange(changed_id, before, after))
-    return changes
+    if account_id is None:
+        raise LookupError(str(folder_id))
+    return await _settle(session, account_id, {folder_id: role}, keep=folder_id)
 
 
 async def restore_roles(session: AsyncSession, changes: list[RoleChange]) -> None:
-    """Put back the explicit roles a `set_folder_role` call replaced, in the
-    caller's transaction."""
-    for change in changes:
-        await _write_override(session, change.folder_id, change.before)
+    """
+    Put back the explicit roles a `set_folder_role` call replaced, in the
+    caller's transaction, under the same one-folder-per-role rule: the
+    folder the call was about gets its role back first.
+
+    Raises:
+        RoleRefused: Putting them back would take the inbox role from INBOX
+    """
+    if not changes:
+        return
+    account_id = await session.scalar(
+        select(Folder.account_id).where(Folder.id == changes[0].folder_id)
+    )
+    if account_id is not None:
+        await _settle(
+            session, account_id, {c.folder_id: c.before for c in changes},
+            keep=changes[0].folder_id,
+        )
+
+
+@dataclass(frozen=True)
+class _Row:
+    id: uuid.UUID
+    imap_name: str
+    server: str | None
+    override: str | None
+    created_at: Any
+
+
+async def _settle(
+    session: AsyncSession, account_id: uuid.UUID, wanted: dict[uuid.UUID, str | None], *,
+    keep: uuid.UUID,
+) -> list[RoleChange]:
+    """Write `wanted` explicit roles, then make every role one folder's:
+    `keep` wins a role it holds, else an explicit role, else the oldest."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('folder_roles'), hashtext(:account))"),
+        {"account": str(account_id)},
+    )
+    rows = [
+        _Row(*row) for row in (
+            await session.execute(
+                select(
+                    Folder.id, Folder.imap_name, Folder.special_use,
+                    FolderPrefs.special_use_override, Folder.created_at,
+                )
+                .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
+                .where(Folder.account_id == account_id, Folder.deleted_at.is_(None))
+            )
+        ).all()
+    ]
+    current = {row.id: row.override for row in rows}
+    overrides = {row.id: wanted.get(row.id, row.override) for row in rows}
+
+    def role_of(row: _Row) -> str | None:
+        return effective_role_of(row.server, overrides[row.id])
+
+    for _round in range(len(rows) + 1):
+        holders: dict[str, list[_Row]] = {}
+        for row in rows:
+            if (held := role_of(row)) is not None:
+                holders.setdefault(held, []).append(row)
+        clash = next(((r, h) for r, h in holders.items() if len(h) > 1), None)
+        if clash is None:
+            break
+        held, rivals = clash
+        winner = min(rivals, key=lambda r: (
+            r.id != keep, overrides[r.id] != held, r.created_at, r.id,
+        ))
+        for loser in rivals:
+            if loser is winner:
+                continue
+            fallback = loser.server
+            taken = fallback is not None and any(
+                r is not loser and role_of(r) == fallback for r in rows
+            )
+            overrides[loser.id] = NO_ROLE if fallback == held or taken else None
+
+    for row in rows:
+        was_inbox = effective_role_of(row.server, current[row.id]) == "inbox"
+        if row.imap_name.upper() == "INBOX" and was_inbox and role_of(row) != "inbox":
+            raise RoleRefused("INBOX is always the inbox")
+
+    changes: list[RoleChange] = []
+    for row in rows:
+        before, after = current[row.id], overrides[row.id]
+        if before != after:
+            await _write_override(session, row.id, after)
+            changes.append(RoleChange(row.id, before, after))
+    changes.sort(key=lambda c: c.folder_id != keep)
+    return changes
 
 
 async def _write_override(session: AsyncSession, folder_id: uuid.UUID, value: str | None) -> None:
