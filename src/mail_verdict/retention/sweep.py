@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 
+from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.postimap.actions import expunge_bulk
 from mail_verdict.queue.notify import ReconciliationTimer
 
@@ -109,7 +110,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                 LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
                 LEFT JOIN retention_entries re ON re.message_id = m.id
                 WHERE ap.{retention_column} IS NOT NULL
-                  AND coalesce(fp.special_use_override, f.special_use, '') = :role
+                  AND coalesce({EFFECTIVE_ROLE_SQL}, '') = :role
                   AND m.expunged_at IS NULL
                   AND re.message_id IS NULL
                 LIMIT :batch
@@ -141,7 +142,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
         # left off.
         dropped = await session.execute(
             text(
-                """
+                f"""
                 DELETE FROM retention_entries re
                 WHERE re.role = :role
                   AND re.message_id IN (
@@ -153,7 +154,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                     WHERE re2.role = :role
                       AND (
                         m.id IS NULL
-                        OR coalesce(fp.special_use_override, f.special_use, '') != :role
+                        OR coalesce({EFFECTIVE_ROLE_SQL}, '') != :role
                       )
                     LIMIT :batch
                 )
@@ -186,7 +187,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                     LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
                     WHERE re.role = :role
                       AND ap.{retention_column} IS NOT NULL
-                      AND coalesce(fp.special_use_override, f.special_use, '') = :role
+                      AND coalesce({EFFECTIVE_ROLE_SQL}, '') = :role
                       AND re.entered_at
                           < now() - make_interval(days => ap.{retention_column})
                     ORDER BY re.entered_at

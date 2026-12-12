@@ -340,8 +340,9 @@ Layered gates prevent it:
   index also constrains the sender: a message forging the `Message-ID` of one already verdicted
   does not inherit that verdict, it gets its own. `classify` checks this before ever calling a
   model.
-- **Folder, draft and account scope.** A message in Sent/Drafts/Trash/Junk/Archive, or a draft,
-  never enters the queue; `classify` additionally skips an account with spam detection disabled.
+- **Folder, draft and account scope.** A message in Sent/Drafts/Trash/Junk/Archive/All Mail, or
+  a draft, never enters the queue; `classify` additionally skips an account with spam detection
+  disabled.
 
 Backfill suppression only applies to a folder's *first* sync, so events from a later resync are
 indistinguishable from new mail — the verdict record is what tells them apart there. A `classify`
@@ -698,6 +699,12 @@ structured fields; PostIMAP composes the message once, transmits it, and appends
 to the Sent folder, so the stored copy can never differ from what was actually sent. A draft uses
 the same mechanism with the send step skipped.
 
+The From line is the identity's address with its display name (`api/identities.py`'s
+`from_line`), the name quoted where it needs to be and never encoded here: PostIMAP's composer
+encodes the header itself. Every mail account is created with a default identity
+(`accounts/provision.py`) -- its address, under the name the owner's other addresses use -- so no
+path leaves an account sending as a bare sign-in name unless it has no address to send as.
+
 The appended copy returns through the normal inbound sync, which means a sent message appears in
 Sent on the next sync of that folder rather than instantly. The interface therefore reflects the
 outbox row's status — which *is* evented — instead of waiting for the message to come back.
@@ -767,7 +774,7 @@ One row is both the dispatch queue a periodic pass claims from and, once deliver
 record a bell reads back — `delivered_at` distinguishes the two states, and `idx_alerts_due` is
 what that pass's claim query scans. A message no `pipeline_runs` row will ever exist for --
 arriving directly into a folder the pipeline never runs against (Sent, Drafts, Trash, Junk,
-Archive, or one switched off by `folder_prefs.pipeline_enabled`; `pipeline/scope.py`), a folder
+Archive, All Mail, or one switched off by `folder_prefs.pipeline_enabled`; `pipeline/scope.py`), a folder
 with no watermark yet, or mail older than `pipeline.live_max_age_days` --
 is delivered at insert: `pipeline/enqueue.py`'s `is_live_pipeline_possible` re-derives the whole
 eligibility predicate the pipeline's own live-arrival enqueue checks, not merely the folder's
@@ -897,6 +904,26 @@ outright for INBOX rather than accepted and dead-lettered later. Both require a 
 new enough to grant them, checked the same way account deletion is: a service-version comparison
 at the call site, not the contract version, since granting a permission breaks nothing a consumer
 already does.
+
+**A folder's role is one answer** (`core/folder_roles.py`). The server flags roles
+(`folders.special_use`, read-only); MailVerdict keeps an explicit one per folder in
+`folder_prefs.special_use_override`, where `none` takes the server's role away. Every query reads
+the effective role through that module (`effective_role()`, `EFFECTIVE_ROLE_SQL`), and every
+write goes through `set_folder_role`, which gives the role to one folder and takes it from the
+account's others in the same transaction, never from INBOX. Which folder an account's role
+resolves to (`role_folder`) prefers an explicit role, then a server flag, then a well-known name
+among folders without any role, the oldest on a tie — so the buttons, the read-state pass, rules
+and the pipeline all file into the same folder. The folder holding every mail (`all`, Gmail's All
+Mail) is never the archive: keeping archived mail read or sweeping it to the glacier would reach
+the inbox's own copies there. The Archive action alone falls back to it while an account has no
+archive folder (`archive_target`), which is what archiving in Gmail's own apps does.
+
+**Provider defaults** (`providers.py`) are set once per folder, on its insert and when its first
+sync completes, and fill only what the user has not set: the `all` folder is named by the last
+segment of its server name; on Gmail every folder holding copies (labels, Starred, Important)
+stops running the pipeline and the semantic index, and Gmail's container and its own copies are
+hidden. Gmail's own folders are recognised by sitting under `[Gmail]` or `[Google Mail]`, never by
+their names, which follow the account's language.
 
 ## Glacier storage
 

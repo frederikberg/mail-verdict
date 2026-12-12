@@ -60,10 +60,6 @@ _UNANNOUNCED: dict[str, str] = {
         "An uploaded file is part of nothing until a message names it; the message that "
         "does is announced as an assistant.item carrying the attachment."
     ),
-    "POST /accounts": (
-        "The account row is PostIMAP's own and its notification is what a second browser "
-        "reacts to; the preferences row is written in the same request and read with it."
-    ),
     "POST /accounts/{account_id}/image-exceptions": (
         "A second open browser keeps its own answer for who may load remote images until it "
         "refetches the allowlist, which it does per sender as a message is opened."

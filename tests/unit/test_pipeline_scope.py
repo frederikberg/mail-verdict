@@ -13,7 +13,7 @@ def test_the_roles_the_pipeline_never_runs_on_stay_out_whatever_the_switch_says(
     assert not folder_in_pipeline_scope(role, True)
 
 
-@pytest.mark.parametrize("role", [None, "", "inbox", "flagged", "all"])
+@pytest.mark.parametrize("role", [None, "", "inbox", "flagged"])
 def test_other_folders_run_unless_switched_off(role: str | None) -> None:
     assert folder_in_pipeline_scope(role, None)
     assert folder_in_pipeline_scope(role, True)

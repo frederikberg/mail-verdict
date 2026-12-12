@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from mail_verdict.core.folder_roles import NO_ROLE, ROLES
 from mail_verdict.push.channels import PushChannel
 from mail_verdict.push.envelope import CONTENT_KEY_BYTES
 
@@ -675,11 +676,22 @@ class FolderPrefsUpdate(BaseModel):
     # The complete set of unified views this folder belongs to -- replaces
     # whatever it belonged to before; an empty list removes it from all.
     unified_view_ids: list[uuid.UUID] | None = None
+    # The folder's role (core/folder_roles.py ROLES), "none" for no role
+    # even where the server flags one, null for the server's own; given to
+    # this folder, it is taken from the account's other folders.
     special_use_override: str | None = None
     # false takes the folder out of the pipeline and the semantic index;
     # true or null returns the decision to the folder's role.
     pipeline_enabled: bool | None = None
     real_time: bool | None = None
+
+    @field_validator("special_use_override")
+    @classmethod
+    def _known_role(cls, role: str | None) -> str | None:
+        """A role of ROLES, "none" or null."""
+        if role is not None and role != NO_ROLE and role not in ROLES:
+            raise ValueError(f"must be one of {', '.join(ROLES)}, {NO_ROLE} or null")
+        return role
 
 
 class FolderCreateRequest(BaseModel):

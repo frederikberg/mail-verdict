@@ -12,6 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The mail screen of a person with no mail account asks for their email address and starts the
   assistant's setup chat from it, in place of a button to Settings. Where the assistant cannot set
   up accounts, the same screen shows the by-hand form.
+- All Mail is no longer an account's Archive. A folder the server flags as holding every mail
+  (Gmail's All Mail) keeps that role and its own name, never runs the AI, and is neither kept read
+  nor swept to the glacier; the upgrade takes the Archive role off every such folder. The Archive
+  button files into the account's Archive folder, and into All Mail only while there is none.
+  Before this, new Gmail mail could be marked read the moment its All Mail copy synced.
+- A folder role belongs to one folder per account: giving it to a folder (`special_use_override`
+  on `PATCH /folders/{id}/prefs`) takes it from the folder that had it, `none` takes a role away
+  even where the server flags it, and an unknown role is a `422` rather than a server error. Every
+  button, rule, sweep and the pipeline resolve a role to the same folder, explicit before
+  server-flagged before a well-known name, the oldest on a tie.
+- A new Gmail account hides Starred, Important and the `[Gmail]` folder, and shows them under
+  their own names when made visible again.
+- Every mail account is created with a sending address: its sign-in address, under the name the
+  owner's other addresses use (else the owner's name, where it is a person's). Mail goes out with
+  the address's name on the From line, for every account.
 - A mail setup chat opens with the steps on the provider's side as a short numbered list (for
   Gmail: open the link, switch on 2-Step Verification if Google asks, name and create the app
   password, copy it, paste it here and Save) and what happens after, before the key field.

@@ -69,20 +69,6 @@ from mail_verdict.push.channels import channel_for_kind
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
 
-# Candidate imap_name values for a role, tried by case-insensitive exact
-# match when no folder advertises the role's special_use flag (and no
-# folder_prefs.special_use_override names it either). Archive is the role
-# this matters for in practice -- RFC 6154's \Archive is optional and many
-# real servers never send it, unlike \Trash and \Junk which are close to
-# universal.
-_ROLE_NAME_FALLBACKS: dict[str, tuple[str, ...]] = {
-    "archive": ("archive", "archives"),
-    "trash": ("trash", "deleted items", "deleted messages"),
-    "junk": ("junk", "spam", "junk e-mail", "bulk mail"),
-    "inbox": ("inbox",),
-}
-
-
 class AccountRepository:
     """Repository for Account queries."""
 
@@ -1394,21 +1380,19 @@ class FolderRepository:
 
     async def get_effective_special_use(self, folder_id: uuid.UUID) -> str | None:
         """
-        Get a folder's effective special_use: folder_prefs override, or the raw value.
-
-        folder_prefs.special_use_override exists for servers that don't
-        advertise SPECIAL-USE -- reading Folder.special_use raw here would
-        make a folder that only has an override invisible to this check.
+        Get a folder's effective role (core/folder_roles.py).
 
         Args:
             folder_id: Folder UUID
 
         Returns:
-            Effective special_use role, or None if unset either way
+            Effective role, or None if it has none
         """
+        from mail_verdict.core.folder_roles import effective_role
+
         async with self._db.session() as session:
             result = await session.execute(
-                select(func.coalesce(FolderPrefs.special_use_override, Folder.special_use))
+                select(effective_role())
                 .select_from(Folder)
                 .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
                 .where(Folder.id == folder_id)
@@ -1419,66 +1403,19 @@ class FolderRepository:
         self, account_id: uuid.UUID, role: str,
     ) -> uuid.UUID | None:
         """
-        Resolve a folder by its effective special_use (override or raw),
-        falling back to matching a well-known name for the role when no
-        folder carries the flag at all.
-
-        The name fallback only runs when the flag match finds nothing --
-        a folder correctly flagged always wins, so this can only add a
-        result, never redirect one away from a server-declared folder.
+        The account's folder for a role (core/folder_roles.py's role_folder).
 
         Args:
             account_id: Account to look up
             role: Folder role key (e.g., "archive", "junk", "trash", "inbox")
 
         Returns:
-            Folder UUID or None if no folder has that effective role and
-            none matches a name fallback for it
+            Folder UUID or None
         """
-        async with self._db.session() as session:
-            result = await session.execute(
-                select(Folder.id)
-                .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
-                .where(
-                    Folder.account_id == account_id,
-                    func.coalesce(FolderPrefs.special_use_override, Folder.special_use) == role,
-                )
-                .limit(1)
-            )
-            folder_id = result.scalar_one_or_none()
-            if folder_id is not None:
-                return folder_id
+        from mail_verdict.core.folder_roles import role_folder
 
-            names = _ROLE_NAME_FALLBACKS.get(role)
-            if not names:
-                return None
-            # imap_name is the full IMAP path (contract: "insert-only"),
-            # so a namespaced mailbox -- INBOX.Archive on a Dovecot with
-            # an INBOX namespace, INBOX/Archive elsewhere -- never matched
-            # the bare candidate names above; match the last path segment
-            # instead, whichever of the two common delimiters produced
-            # it. Ordered by the tuple's own preference (first name
-            # wins), then by id, so two matching folders (Junk and Spam
-            # both present) resolve the same way on every call rather
-            # than whatever the planner returns.
-            last_segment = func.regexp_replace(
-                func.lower(Folder.imap_name), r"^.*[./]", "",
-            )
-            priority = case(
-                *[(last_segment == name, i) for i, name in enumerate(names)],
-                else_=len(names),
-            )
-            result = await session.execute(
-                select(Folder.id)
-                .where(
-                    Folder.account_id == account_id,
-                    Folder.deleted_at.is_(None),
-                    last_segment.in_(names),
-                )
-                .order_by(priority, Folder.id)
-                .limit(1)
-            )
-            return result.scalar_one_or_none()
+        async with self._db.session() as session:
+            return await role_folder(session, account_id, role)
 
 
 class RowMarks(NamedTuple):
@@ -2256,8 +2193,10 @@ def _is_arrival_folder(folder_id: Any) -> Any:
     unset or "inbox" (a folder no longer mirrored counts, since nothing
     says otherwise). The default scope of a device that never narrowed
     its own, the same as isArrivalFolder in the web's alert-prefs.ts."""
+    from mail_verdict.core.folder_roles import effective_role
+
     effective_special_use = (
-        select(func.coalesce(FolderPrefs.special_use_override, Folder.special_use))
+        select(effective_role())
         .select_from(Folder)
         .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
         .where(Folder.id == folder_id)

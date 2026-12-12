@@ -2,13 +2,15 @@
 Mail that a server files under several folders -- Gmail's labels and All
 Mail -- is classified and embedded once: a folder can be switched out of
 the pipeline and the semantic index (folder_prefs.pipeline_enabled), the
-folder holding everything is the Archive, and a new Gmail account's label
-folders start switched off.
+folder holding everything never runs the pipeline and is never the
+Archive, and a new Gmail account's label folders start switched off and
+Gmail's own copies hidden.
 """
 
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -16,9 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.folder_management import update_folder_prefs
 from mail_verdict.api.schemas import FolderPrefsUpdate
+from mail_verdict.auth.ownership import set_account_owner
+from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.core.folder_roles import account_roles
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import EMBEDDING_DIMENSIONS, MessageEmbedding
 from mail_verdict.embeddings.repository import EmbeddingRepository
+from mail_verdict.filing.read_state import mark_read_on_landing, reconcile_read_state_once
+from mail_verdict.glacier.sweep import _claim_archive_candidates
 from mail_verdict.pipeline.enqueue import enqueue_live_arrival
 from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.providers import apply_folder_defaults, apply_folder_defaults_for_event
@@ -126,7 +133,7 @@ async def test_a_switched_off_folder_is_never_embedded(migrated_db: DatabaseConn
 
 
 @pytest.mark.asyncio
-async def test_mail_in_the_inbox_is_classified_when_its_embedding_sits_on_the_archive_copy(
+async def test_mail_in_the_inbox_is_classified_when_its_embedding_sits_on_the_all_mail_copy(
     migrated_db: DatabaseConnection,
 ) -> None:
     """The embedding belongs to whichever copy was embedded first. When
@@ -138,7 +145,6 @@ async def test_mail_in_the_inbox_is_classified_when_its_embedding_sits_on_the_ar
     async with migrated_db.session() as session:
         account_id, inbox_id = await _seed_synced_account_and_inbox(session)
         all_mail_id = await _add_folder(session, account_id, "[Gmail]/All Mail", special_use="all")
-        await _set_prefs(session, all_mail_id, special_use_override="archive")
         inbox_mail = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
         archive_mail = await _copy_of(session, inbox_mail, all_mail_id)
         await session.commit()
@@ -211,72 +217,112 @@ async def test_a_switched_off_folder_never_gets_a_pipeline_run(
     assert count == 0
 
 
-async def _prefs_of(db: DatabaseConnection, folder_id: uuid.UUID) -> tuple[str | None, bool | None]:
+async def _prefs_of(db: DatabaseConnection, folder_id: uuid.UUID) -> dict[str, Any]:
     async with db.session() as session:
         row = (
             await session.execute(
                 text(
-                    "SELECT special_use_override, pipeline_enabled FROM folder_prefs "
-                    "WHERE folder_id = :id"
+                    "SELECT special_use_override, pipeline_enabled, is_visible, display_name "
+                    "FROM folder_prefs WHERE folder_id = :id"
                 ),
                 {"id": folder_id},
             )
         ).one_or_none()
-    return (row.special_use_override, row.pipeline_enabled) if row else (None, None)
+    return dict(row._mapping) if row else {}
 
 
-async def _seed_account(session: AsyncSession, host: str) -> uuid.UUID:
+async def _seed_account(
+    session: AsyncSession, host: str, *, is_active: bool = False,
+) -> uuid.UUID:
+    """An account on `host`; inactive unless asked, so the test PostIMAP
+    never tries to reach a real provider."""
     account_id = uuid.uuid4()
     await session.execute(
         text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
+            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
+            "is_active) "
             "VALUES (:id, :name, :host, 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
+            "'\\x00' || convert_to('pw', 'UTF8'), :active)"
         ),
-        {"id": account_id, "name": f"acct-{account_id}", "host": host},
+        {"id": account_id, "name": f"acct-{account_id}", "host": host, "active": is_active},
     )
+    await set_account_owner(session, account_id, OWNER_USER_ID)
     return account_id
+
+
+async def _defaults_applied(
+    session: AsyncSession, account_id: uuid.UUID, folders: dict[str, str | None],
+) -> dict[str, uuid.UUID]:
+    """Folders as PostIMAP lists them, each given the provider defaults the
+    folder event applies."""
+    ids = {
+        name: await _add_folder(session, account_id, name, special_use=role)
+        for name, role in folders.items()
+    }
+    for folder_id in ids.values():
+        await apply_folder_defaults(session, account_id=account_id, folder_id=folder_id)
+    return ids
 
 
 @pytest.mark.asyncio
 async def test_a_gmail_account_defaults_its_folders(migrated_db: DatabaseConnection) -> None:
     async with migrated_db.session() as session:
         account_id = await _seed_account(session, "imap.gmail.com")
-        folders = {
-            name: await _add_folder(session, account_id, name, special_use=role)
-            for name, role in {
-                "INBOX": "inbox", "[Gmail]/Sent Mail": "sent", "[Gmail]/All Mail": "all",
-                "[Gmail]/Starred": "flagged", "[Gmail]/Important": None, "Receipts": None,
-            }.items()
-        }
-        for folder_id in folders.values():
-            await apply_folder_defaults(session, account_id=account_id, folder_id=folder_id)
+        folders = await _defaults_applied(session, account_id, {
+            "INBOX": "inbox", "[Gmail]": None, "[Gmail]/Sent Mail": "sent",
+            "[Gmail]/All Mail": "all", "[Gmail]/Starred": "flagged", "[Gmail]/Important": None,
+            "Receipts": None,
+        })
         await session.commit()
 
     prefs = {name: await _prefs_of(migrated_db, fid) for name, fid in folders.items()}
+    roles = await _roles(migrated_db, account_id)
 
-    assert prefs == {
-        "INBOX": (None, None), "[Gmail]/Sent Mail": (None, None),
-        "[Gmail]/All Mail": ("archive", None),
-        "[Gmail]/Starred": (None, False), "[Gmail]/Important": (None, False),
-        "Receipts": (None, False),
-    }
+    assert prefs["INBOX"] == {} and prefs["[Gmail]/Sent Mail"] == {}
+    assert roles["all"] == folders["[Gmail]/All Mail"] and roles["archive"] is None
+    assert prefs["[Gmail]/All Mail"]["display_name"] == "All Mail"
+    assert prefs["[Gmail]/All Mail"]["is_visible"] is True
+    assert prefs["[Gmail]"]["is_visible"] is False
+    for own_copy, name in (("[Gmail]/Starred", "Starred"), ("[Gmail]/Important", "Important")):
+        assert prefs[own_copy]["is_visible"] is False
+        assert prefs[own_copy]["display_name"] == name
+        assert prefs[own_copy]["pipeline_enabled"] is False
+    assert prefs["Receipts"]["is_visible"] is True
+    assert prefs["Receipts"]["pipeline_enabled"] is False
 
 
 @pytest.mark.asyncio
-async def test_another_server_keeps_its_folders_except_the_one_holding_everything(
+async def test_a_gmail_account_in_another_language_gets_the_same_defaults(
+    migrated_db: DatabaseConnection,
+) -> None:
+    async with migrated_db.session() as session:
+        account_id = await _seed_account(session, "imap.gmail.com")
+        folders = await _defaults_applied(session, account_id, {
+            "[Google Mail]/Alle Nachrichten": "all", "[Google Mail]/Wichtig": None,
+        })
+        await session.commit()
+
+    everything = await _prefs_of(migrated_db, folders["[Google Mail]/Alle Nachrichten"])
+    important = await _prefs_of(migrated_db, folders["[Google Mail]/Wichtig"])
+    assert everything["display_name"] == "Alle Nachrichten"
+    assert important["is_visible"] is False and important["display_name"] == "Wichtig"
+
+
+@pytest.mark.asyncio
+async def test_another_server_keeps_its_folders_and_names_the_one_holding_everything(
     migrated_db: DatabaseConnection,
 ) -> None:
     async with migrated_db.session() as session:
         account_id = await _seed_account(session, "imap.example.com")
-        everything = await _add_folder(session, account_id, "Everything", special_use="all")
-        plain = await _add_folder(session, account_id, "Projects")
-        for folder_id in (everything, plain):
-            await apply_folder_defaults(session, account_id=account_id, folder_id=folder_id)
+        folders = await _defaults_applied(
+            session, account_id, {"Everything": "all", "Projects": None, "Starred": "flagged"},
+        )
         await session.commit()
 
-    assert await _prefs_of(migrated_db, everything) == ("archive", None)
-    assert await _prefs_of(migrated_db, plain) == (None, None)
+    assert (await _prefs_of(migrated_db, folders["Everything"]))["display_name"] == "Everything"
+    assert await _prefs_of(migrated_db, folders["Projects"]) == {}
+    assert await _prefs_of(migrated_db, folders["Starred"]) == {}
+    assert (await _roles(migrated_db, account_id))["archive"] is None
 
 
 @pytest.mark.asyncio
@@ -284,15 +330,98 @@ async def test_a_choice_made_since_survives_the_defaults(migrated_db: DatabaseCo
     async with migrated_db.session() as session:
         account_id = await _seed_account(session, "imap.gmail.com")
         label = await _add_folder(session, account_id, "Receipts")
-        everything = await _add_folder(session, account_id, "All Mail", special_use="all")
+        starred = await _add_folder(session, account_id, "[Gmail]/Starred", special_use="flagged")
         await _set_prefs(session, label, pipeline_enabled=True)
-        await _set_prefs(session, everything, special_use_override="trash")
-        for folder_id in (label, everything):
+        await session.execute(
+            text(
+                "INSERT INTO folder_prefs (folder_id, is_visible, display_name) "
+                "VALUES (:id, true, 'Stars')"
+            ),
+            {"id": starred},
+        )
+        for folder_id in (label, starred):
             await apply_folder_defaults(session, account_id=account_id, folder_id=folder_id)
         await session.commit()
 
-    assert await _prefs_of(migrated_db, label) == (None, True)
-    assert await _prefs_of(migrated_db, everything) == ("trash", None)
+    assert (await _prefs_of(migrated_db, label))["pipeline_enabled"] is True
+    shown = await _prefs_of(migrated_db, starred)
+    assert (shown["is_visible"], shown["display_name"]) == (True, "Stars")
+
+
+async def _roles(db: DatabaseConnection, account_id: uuid.UUID) -> dict[str, uuid.UUID | None]:
+    async with db.session() as session:
+        return await account_roles(session, account_id)
+
+
+async def _unread_in_all_mail(
+    db: DatabaseConnection,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """An active account whose folder holding everything got the defaults,
+    with a new unread mail there -- the copy of an inbox mail Gmail files in
+    All Mail. Returns (account_id, all_mail_id, message_id)."""
+    async with db.session() as session:
+        account_id = await _seed_account(session, "imap.example.com", is_active=True)
+        folders = await _defaults_applied(
+            session, account_id, {"INBOX": "inbox", "All Mail": "all"},
+        )
+        message_id = await _seed_message(
+            session, account_id=account_id, folder_id=folders["All Mail"],
+        )
+        await session.commit()
+    return account_id, folders["All Mail"], message_id
+
+
+async def _is_seen(db: DatabaseConnection, message_id: uuid.UUID) -> bool:
+    async with db.session() as session:
+        seen = await session.scalar(
+            text("SELECT is_seen FROM messages WHERE id = :id"), {"id": message_id},
+        )
+    return bool(seen)
+
+
+@pytest.mark.asyncio
+async def test_new_mail_in_the_folder_holding_everything_stays_unread(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """Mail kept read in the Archive must never reach the copy of new inbox
+    mail in All Mail: on Gmail the read flag is the message's, so the
+    inbox copy would read as read too."""
+    settings_service = await _settings(migrated_db)
+    await settings_service.update_for_user(
+        "mail", OWNER_USER_ID, {"mark_read_on_file_to_archive_or_junk": True}, is_admin=True,
+    )
+    account_id, all_mail_id, message_id = await _unread_in_all_mail(migrated_db)
+    landed = PostimapEvent(
+        v=1, type="message", op="insert", id=str(message_id), account_id=str(account_id),
+        folder_id=str(all_mail_id), origin="sync",
+    )
+
+    assert await mark_read_on_landing(migrated_db, settings_service, landed) == 0
+    await reconcile_read_state_once(migrated_db, None, settings_service)
+
+    assert not await _is_seen(migrated_db, message_id)
+
+
+@pytest.mark.asyncio
+async def test_the_glacier_sweep_takes_nothing_from_the_folder_holding_everything(
+    migrated_db: DatabaseConnection,
+) -> None:
+    account_id, _all_mail_id, message_id = await _unread_in_all_mail(migrated_db)
+    async with migrated_db.session() as session:
+        await session.execute(
+            text(
+                "UPDATE messages SET raw_source = 'x', received_at = now() - interval '400 days' "
+                "WHERE id = :id"
+            ),
+            {"id": message_id},
+        )
+        await session.commit()
+
+    claimed = await _claim_archive_candidates(
+        migrated_db, account_id, auto_days=30, batch_size=10,
+    )
+
+    assert claimed == []
 
 
 @pytest.mark.asyncio
@@ -313,7 +442,7 @@ async def test_the_folder_prefs_route_switches_a_folder_and_reports_the_effectiv
     assert switched_off.pipeline_enabled is False
     assert switched_on.pipeline_enabled is True
     assert reset.pipeline_enabled is True
-    assert await _prefs_of(migrated_db, label) == (None, None)
+    assert (await _prefs_of(migrated_db, label))["pipeline_enabled"] is None
     assert forced_trash.pipeline_enabled is False
 
 
@@ -334,4 +463,4 @@ async def test_a_folder_event_sets_the_defaults_of_the_folder_it_names(
         ),
     )
 
-    assert await _prefs_of(migrated_db, label) == (None, False)
+    assert (await _prefs_of(migrated_db, label))["pipeline_enabled"] is False

@@ -33,6 +33,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import text
 
+from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.database.connection import DatabaseConnection
 
 # How many candidates to pull by raw similarity before label-based
@@ -87,7 +88,7 @@ class NeighborService:
         async with self._db.session() as session:
             rows = await session.execute(
                 text(
-                    """
+                    f"""
                     WITH query_vec AS (
                         SELECT embedding FROM message_embeddings
                         WHERE account_id = :account_id AND msg_key = :msg_key
@@ -104,8 +105,7 @@ class NeighborService:
                         LIMIT :pool_size
                     )
                     SELECT c.similarity, m.from_addr, m.subject,
-                           coalesce(fp.special_use_override, f.special_use)
-                               AS effective_special_use,
+                           {EFFECTIVE_ROLE_SQL} AS effective_special_use,
                            uf.is_spam AS user_feedback_is_spam
                     FROM candidates c
                     JOIN messages m ON m.id = c.message_id AND m.account_id = :account_id
@@ -119,7 +119,7 @@ class NeighborService:
                     ) uf ON true
                     WHERE m.expunged_at IS NULL AND f.deleted_at IS NULL
                       AND c.similarity >= :min_similarity
-                      AND coalesce(fp.special_use_override, f.special_use, '')
+                      AND coalesce({EFFECTIVE_ROLE_SQL}, '')
                           NOT IN ('sent', 'drafts')
                     ORDER BY c.similarity DESC
                     """

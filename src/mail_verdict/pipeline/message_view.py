@@ -28,10 +28,11 @@ from datetime import datetime
 from email.utils import parseaddr
 
 import nh3
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.core.envelope_sender import RETURN_PATH_HEADER, envelope_sender
+from mail_verdict.core.folder_roles import effective_role
 from mail_verdict.database.models import Attachment, Folder, FolderPrefs, MailTag, Message
 
 # How much of the body a stage ever sees. Long enough for a model to judge
@@ -315,18 +316,14 @@ async def load_message_view(session: AsyncSession, message_id: uuid.UUID) -> Mes
     if row is None or row.expunged_at is not None:
         return None
 
-    # folder_prefs.special_use_override exists for servers that don't
-    # advertise SPECIAL-USE. Reading Folder.special_use raw here would
-    # disagree with the enqueue-time gate (pipeline/enqueue.py), which
-    # coalesces the override in -- a message the gate let through as
-    # in-scope would then look out-of-scope to the runner's own re-check.
+    # The effective role, as the enqueue-time gate (pipeline/enqueue.py)
+    # reads it -- the raw server flag would make a message the gate let
+    # through look out of scope to the runner's own re-check.
     folder_result = await session.execute(
         select(
             Folder.id,
             Folder.imap_name,
-            func.coalesce(FolderPrefs.special_use_override, Folder.special_use).label(
-                "special_use"
-            ),
+            effective_role().label("special_use"),
             FolderPrefs.pipeline_enabled,
             Folder.deleted_at,
         )

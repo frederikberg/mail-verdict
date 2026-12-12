@@ -55,6 +55,7 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.ownership import account_display_name, owner_of_account
 from mail_verdict.auth.scope import Scope
+from mail_verdict.core.folder_roles import effective_role_of
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     Account,
@@ -376,7 +377,7 @@ async def list_unified_folders(
                 account_emoji=account_emoji,
                 folder_id=folder.id,
                 imap_name=folder.imap_name,
-                special_use=override or folder.special_use,
+                special_use=effective_role_of(folder.special_use, override),
             ),
             total,
             unread,

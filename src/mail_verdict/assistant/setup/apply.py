@@ -18,16 +18,14 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from mail_verdict.accounts.provision import NewAccount, create_mail_account
 from mail_verdict.assistant.secrets import SecretMissing, reveal
 from mail_verdict.assistant.setup.providers import password_for_server
 from mail_verdict.auth.ownership import (
     owned_account_name,
-    set_account_owner,
     set_dav_account_owner,
 )
-from mail_verdict.database.models import AccountPrefs
 from mail_verdict.postimap.actions import (
-    create_account,
     create_dav_account,
     create_sign_in_probe,
     delete_sign_in_probe,
@@ -149,13 +147,15 @@ async def probe_dav(
 async def add_mail_account(
     db: DatabaseConnection, *, owner: uuid.UUID, chat_id: uuid.UUID, display_name: str,
     imap: MailServer, smtp: MailServer | None, spam_enabled: bool, orders_enabled: bool,
-) -> uuid.UUID:
+    emoji: str | None = None, address: str | None = None, sender_name: str | None = None,
+) -> NewAccount:
     """
-    Create a mail account owned by `owner`, with its preferences, in one
-    transaction. PostIMAP starts syncing it at once.
+    Create a mail account owned by `owner`, with its preferences and the
+    address it sends as, in one transaction (accounts/provision.py).
+    PostIMAP starts syncing it at once.
 
     Returns:
-        The new account's id
+        What was created
 
     Raises:
         ApplyFailed: A secret is missing, or the write failed
@@ -164,21 +164,18 @@ async def add_mail_account(
     smtp_password = await _server_value(db, chat_id, smtp) if smtp else None
     try:
         async with db.session() as session:
-            account = await create_account(
-                session, name=owned_account_name(owner, display_name),
+            made = await create_mail_account(
+                session, owner=owner, name=display_name,
                 imap_host=imap.host, imap_port=imap.port, imap_user=imap.user,
                 imap_password=imap_password,
                 smtp_host=smtp.host if smtp else None, smtp_port=smtp.port if smtp else None,
                 smtp_user=smtp.user if smtp else None, smtp_password=smtp_password,
+                emoji=emoji, spam_enabled=spam_enabled, orders_enabled=orders_enabled,
+                address=address, sender_name=sender_name,
             )
-            account_id = account.id
-            await set_account_owner(session, account_id, owner)
-            session.add(AccountPrefs(
-                account_id=account_id, spam_enabled=spam_enabled, orders_enabled=orders_enabled,
-            ))
     except Exception:
         raise ApplyFailed("write_failed") from None
-    return account_id
+    return made
 
 
 async def add_dav_account(

@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import text
 
 from mail_verdict.alerts.dispatch import deliver_alert
+from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.database.repository import AlertRepository
 from mail_verdict.glacier.operations import (
     _ELIGIBILITY_SQL,
@@ -165,12 +166,12 @@ async def _sweep_guard_reason(
         archive_ok = (
             await session.execute(
                 text(
-                    """
+                    f"""
                     SELECT bool_or(f.initial_sync_done AND f.deleted_at IS NULL) AS ok
                     FROM folders f
                     LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
                     WHERE f.account_id = :account_id
-                      AND coalesce(fp.special_use_override, f.special_use, '') = 'archive'
+                      AND coalesce({EFFECTIVE_ROLE_SQL}, '') = 'archive'
                     """
                 ),
                 {"account_id": account_id},
@@ -204,7 +205,7 @@ async def _claim_archive_candidates(
                     JOIN accounts a ON a.id = m.account_id
                     LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
                     WHERE m.account_id = :account_id
-                      AND coalesce(fp.special_use_override, f.special_use, '') = 'archive'
+                      AND coalesce({EFFECTIVE_ROLE_SQL}, '') = 'archive'
                       AND {_ELIGIBILITY_SQL}
                       AND m.received_at IS NOT NULL
                       AND m.received_at < now() - make_interval(days => :auto_days)
