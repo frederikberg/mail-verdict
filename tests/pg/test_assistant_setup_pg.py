@@ -40,6 +40,7 @@ from mail_verdict.database.models import (
     AssistantItem,
     DavAccount,
     DavAccountOwner,
+    Identity,
     PostimapInfo,
     SyncState,
 )
@@ -122,7 +123,7 @@ async def test_a_sign_in_that_works_on_both_halves_leaves_an_owned_account_and_a
 ) -> None:
     sc = setup_chat
     await _store(sc, "password", DOVECOT_PASSWORD)
-    args = _mail_args(_email())
+    args = _mail_args(_email(), emoji="📮", sender_name="Setup Person")
 
     result = await tools._test_mail_account(await sc.ctx(), args, None)
 
@@ -136,7 +137,13 @@ async def test_a_sign_in_that_works_on_both_halves_leaves_an_owned_account_and_a
             select(AccountOwner.user_id).where(AccountOwner.account_id == account_id)
         )
         prefs = await session.get(AccountPrefs, account_id)
-    assert owner == sc.user_id and prefs is not None
+    assert owner == sc.user_id and prefs is not None and prefs.emoji == "📮"
+    async with sc.db.session() as session:
+        identities = (await session.execute(
+            select(Identity.email, Identity.display_name, Identity.is_default)
+            .where(Identity.account_id == account_id)
+        )).all()
+    assert [tuple(i) for i in identities] == [(args.email, "Setup Person", True)]
     assert account_id in (await Scope.for_user(sc.db, sc.user_id)).account_ids
     assert [r.sentence for r in result.receipts] == [f"Added the mail account {args.display_name}"]
     (used,) = await secrets.list_for_chat(sc.db, sc.chat_id)

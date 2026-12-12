@@ -469,9 +469,11 @@ async def test_a_unified_view_is_created_filled_renamed_and_deleted(world: World
     listing = json.loads((await mail._list_views(ctx, mail.NoArgs())).content)
     (view,) = [v for v in listing if v["name"] == "Everything"]
 
-    await change(action="add_folder", view_id=view["id"], folder_id=str(world.inbox))
+    await change(action="add_folder", view_id=view["id"], folder_ids=[str(world.inbox)])
     listing = json.loads((await mail._list_views(ctx, mail.NoArgs())).content)
-    assert [v["folder_ids"] for v in listing if v["id"] == view["id"]] == [[str(world.inbox)]]
+    assert [[f["id"] for f in v["folders"]] for v in listing if v["id"] == view["id"]] == [
+        [str(world.inbox)],
+    ]
 
     await change(action="rename", view_id=view["id"], name="All mail")
     plan, _ = await change(action="delete", view_id=view["id"])

@@ -21,6 +21,7 @@ from sqlalchemy import or_, select
 
 from mail_verdict.api.accounts import unset_orders_models
 from mail_verdict.api.assistant_schemas import ChatSecret, ItemWarning
+from mail_verdict.api.identities import announce_identity_changed
 from mail_verdict.assistant import secrets
 from mail_verdict.assistant.setup import apply, card, chat, progress, repair, requests
 from mail_verdict.assistant.setup.providers import (
@@ -63,7 +64,18 @@ from mail_verdict.postimap.probes import HalfResult, ProbeResult
 _SECRET_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
 
-def _one_line(name: str) -> str:
+def account_icon(value: str | None) -> str | None:
+    """An account icon: one short run of visible characters (an emoji,
+    joiners included), never a line break or a space."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value or any(unicodedata.category(ch) in ("Cc", "Zl", "Zp", "Zs") for ch in value):
+        raise ValueError("must be one emoji")
+    return value
+
+
+def one_line_name(name: str) -> str:
     """An account name as the person will see it: one line of printable
     characters, trimmed. It opens every later chat, so it can never carry
     a line break or a hidden character into it."""
@@ -295,8 +307,20 @@ class MailAccountArgs(BaseModel):
     )
     spam_detection: bool = True
     order_bundling: bool = True
+    emoji: str | None = Field(
+        default=None, max_length=16,
+        description="The account's icon: one emoji that fits the provider or what the account is "
+        "for, unlike the icons of their other accounts",
+    )
+    sender_name: str | None = Field(
+        default=None, max_length=120,
+        description="The name recipients see on mail from it; left out, the name their other "
+        "addresses use, else their own name",
+    )
 
-    _name = field_validator("display_name")(_one_line)
+    _name = field_validator("display_name")(one_line_name)
+    _sender = field_validator("sender_name")(lambda v: None if v is None else one_line_name(v))
+    _icon = field_validator("emoji")(account_icon)
 
     @field_validator("imap_host", "smtp_host")
     @classmethod
@@ -416,10 +440,13 @@ async def _test_mail_account(
             ctx.db, owner=owner, chat_id=ctx.chat_id, display_name=args.display_name,
             imap=imap, smtp=smtp, spam_enabled=args.spam_detection,
             orders_enabled=args.order_bundling and not unset_orders_models(),
+            emoji=args.emoji, address=args.email, sender_name=args.sender_name,
         )
     except apply.ApplyFailed as exc:
         return await failed_here("The account could not be created.", exc)
     account_id = made.account.id
+    if made.identity is not None:
+        await announce_identity_changed(account_id)
 
     await _mark_used(ctx, used, args.display_name)
     found, synced, total = await progress.folders_found(ctx.db, account_id)
@@ -433,11 +460,30 @@ async def _test_mail_account(
     signed_in = "Signed in to incoming and outgoing mail" if smtp else (
         "Signed in to incoming mail (no outgoing server was given, so it cannot send)"
     )
+    if made.identity is None:
+        sending = "It has no sending address, as no sign-in name is an address."
+    else:
+        sending = (
+            f"It sends as {made.identity.email} under the name "
+            + (f"“{made.identity.display_name}”." if made.identity.display_name else
+               "of no one yet: find the name they write under, or ask.")
+        )
+    if found:
+        next_step = (
+            "Set the account up now as Setting a new account up says; list_folders shows what "
+            "it holds."
+        )
+    else:
+        next_step = (
+            "Its folders are not listed yet. Say so and end your turn: setting it up waits until "
+            "they are there."
+        )
     return ToolResult(
         content=(
             f"{signed_in}. The account “{args.display_name}” now exists (id {account_id}) and "
             f"its first sync has begun: {found} folders found so far. Spam detection is "
-            f"{'on' if spam else 'off'}, order bundling {'on' if orders else 'off'}."
+            f"{'on' if spam else 'off'}, order bundling {'on' if orders else 'off'}. "
+            f"{sending} {next_step}"
         ),
         receipts=[ReceiptDraft(
             sentence=f"Added the mail account {args.display_name}", icon="account", chips=[chip],
@@ -455,7 +501,7 @@ class DavAccountArgs(BaseModel):
     )
     password_secret: str = Field(default="password", pattern=_SECRET_NAME)
 
-    _name = field_validator("display_name")(_one_line)
+    _name = field_validator("display_name")(one_line_name)
 
     @field_validator("url")
     @classmethod
