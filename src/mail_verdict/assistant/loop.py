@@ -404,9 +404,9 @@ def starter_instruction(starter: dict[str, Any]) -> str | None:
     if kind == "setup_mail":
         return (
             f"The person wants to add the mail account {starter.get('email')}. Find its "
-            "servers. When this chat holds no secret for it yet, first tell them in a sentence "
-            "or two what their provider needs (an app password, mail program access switched "
-            "on), then ask for the password with request_secret. Then test the sign-in."
+            "servers. When this chat holds no secret for it yet, open as Adding a mail account "
+            "says: what their provider needs and the steps on its side, then request_secret. "
+            "Then test the sign-in."
         )
     if kind == "setup_dav":
         if starter.get("url"):

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- A mail setup chat opens with the steps on the provider's side as a short numbered list (for
+  Gmail: open the link, switch on 2-Step Verification if Google asks, name and create the app
+  password, copy it, paste it here and Save) and what happens after, before the key field.
+
+### Fixed
+
+- A secret's value loses a line break or space at either end before it is stored (`PUT
+  .../secrets/{name}`, `secrets` of `POST /assistant/chats`); a value of only whitespace is
+  refused. A Google app password pasted with Google's spaces goes to Google's servers without
+  them.
+
 ## [10.1.0] - 2026-12-11
 
 ### Added

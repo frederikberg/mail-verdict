@@ -24,7 +24,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, BeforeValidator, Field, SecretStr
 
 from mail_verdict.api.schemas import DiffRow
 
@@ -650,11 +650,23 @@ class ChatList(BaseModel):
     next_cursor: str | None = None
 
 
+def _trimmed(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
+# A value typed or pasted into a key field. A paste often carries a line
+# break or a space at either end, which no password is meant to have, so the
+# ends are trimmed before the length is checked; what is inside is kept.
+SecretValue = Annotated[
+    SecretStr, BeforeValidator(_trimmed), Field(min_length=1, max_length=4096),
+]
+
+
 class SecretInput(BaseModel):
     """A secret typed into a key field: its name and its value."""
 
     name: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9_-]*$")
-    value: SecretStr = Field(min_length=1, max_length=4096)
+    value: SecretValue
 
 
 class ChatCreateRequest(BaseModel):
@@ -727,7 +739,7 @@ class ItemUndoRequest(BaseModel):
 class SecretSetRequest(BaseModel):
     """The value for a named secret of a chat."""
 
-    value: SecretStr = Field(min_length=1, max_length=4096)
+    value: SecretValue
 
 
 class ToolCallDetail(BaseModel):
