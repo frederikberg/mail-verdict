@@ -22,8 +22,9 @@ if TYPE_CHECKING:
 
 _POLL_SECONDS = 0.5
 # After the account is created, how long to wait for what it holds to be
-# written.
-_FOUND_WAIT_SECONDS = 5.0
+# written: the assistant sets the account up from its folder list in the
+# same turn.
+_FOUND_WAIT_SECONDS = 20.0
 
 
 async def folders_found(

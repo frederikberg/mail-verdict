@@ -37,6 +37,8 @@ ActionKind = Literal[
     "mail.tag",
     "mail.spam_ruling",
     "folder.create",
+    "folder.prefs",
+    "folder.role",
     "view.change",
     "view.delete",
     "event.create",
@@ -56,6 +58,8 @@ ActionKind = Literal[
     "settings.retention",
     "notes.remember",
     "account.create",
+    "account.prefs",
+    "identity.change",
     "account.foreign_server",
     "account.credentials",
 ]
@@ -75,6 +79,10 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     # Goes on acting by itself.
     "rules.change": "always",
     "settings.retention": "always",
+    # Makes a folder the one Trash or Junk files into, where mail is kept
+    # read and, with retention set, deleted for good; or the Archive the
+    # glacier sweeps from.
+    "folder.role": "always",
     "contact.emails": "always",  # a contact's addresses decide where later mail to them goes
     # Sends a typed password to a server the model named that is not known
     # for the address (assistant/setup/providers.py); a failed sign-in has
@@ -87,6 +95,7 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     "mail.tag": "switch",
     "mail.spam_ruling": "switch",
     "folder.create": "switch",
+    "folder.prefs": "switch",
     "view.change": "switch",
     "event.create": "switch",
     "event.update": "switch",
@@ -97,6 +106,8 @@ CONFIRM_POLICY: dict[ActionKind, ConfirmMode] = {
     # The assistant's own notes open every later chat, kept apart from the
     # person's and read as its own (tools/notes.py); each line has Undo.
     "notes.remember": "switch",
+    "account.prefs": "switch",
+    "identity.change": "switch",
     # What a setup chat was opened for, with the secrets typed for it.
     "account.create": "never",
     "account.credentials": "never",

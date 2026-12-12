@@ -10,10 +10,10 @@ import pytest
 
 import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.assistant.policy import ACTION_KINDS
-from mail_verdict.assistant.tools import calendar, contacts, mail, notes, orders
+from mail_verdict.assistant.tools import accounts, calendar, contacts, mail, notes, orders
 from mail_verdict.assistant.tools.base import ToolSpec
 
-_MODULES = (mail, calendar, contacts, orders, notes)
+_MODULES = (mail, accounts, calendar, contacts, orders, notes)
 _PROMPTS = Path(__file__).parents[2] / "src" / "mail_verdict" / "assistant" / "prompts"
 _OWN_PROMPTS = ("mail.md", "calendar.md", "contacts.md", "tickets.md")
 # The system prompt names the notes tools: keeping notes is its instruction.
@@ -49,19 +49,27 @@ def test_the_tools_stay_clear_of_the_rule_and_setup_tools() -> None:
 
 
 def test_every_tool_the_prompts_name_exists_and_every_tool_is_named_somewhere() -> None:
+    """A prompt naming a tool that is gone (or renamed) is how the assistant ends
+    up telling the person it cannot do something it can."""
+    from mail_verdict.assistant.tools.registry import all_tools
+
     tools = _tools()
+    every_tool = all_tools()
     verbs = (
         "list_", "get_", "search_", "read_", "create_", "update_", "delete_", "move_", "flag_",
         "tag_", "send_", "draft_", "rule_", "rewrite_", "respond_", "find_", "change_",
     )
     mentioned: set[str] = set()
-    for name in _NAMING_PROMPTS:
-        for token in re.findall(r"`([a-z_]+)`", (_PROMPTS / name).read_text()):
-            if token in tools:
-                mentioned.add(token)
+    for path in sorted(_PROMPTS.glob("*.md")):
+        for token in re.findall(r"`([a-z_]+)`", path.read_text()):
+            if token in every_tool:
+                if path.name in _NAMING_PROMPTS:
+                    mentioned.add(token)
             else:
                 if not token.endswith(("_id", "_ids")):
-                    assert not token.startswith(verbs), f"{name} names a missing tool: {token}"
+                    assert not token.startswith(verbs), (
+                        f"{path.name} names a missing tool: {token}"
+                    )
     assert set(tools) <= mentioned, set(tools) - mentioned
 
 

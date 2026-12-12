@@ -34,8 +34,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from mail_verdict.api.access import ensure_folder_access
+from mail_verdict.api.accounts import list_folders as _account_folders
 from mail_verdict.api.assistant_schemas import (
     AttachmentInfo,
+    Chip,
     FieldChange,
     ItemWarning,
     SendIdentity,
@@ -56,6 +58,7 @@ from mail_verdict.api.mcp_reply import (
 )
 from mail_verdict.api.schemas import (
     FolderCreateRequest,
+    FolderResponse,
     MessageActionRequest,
     UnifiedViewCreate,
     UnifiedViewUpdate,
@@ -105,24 +108,32 @@ from mail_verdict.assistant.tools.mail_store import (
     where_suffix,
 )
 from mail_verdict.core.folder_names import folder_display_name
+from mail_verdict.core.folder_roles import (
+    account_roles,
+    archive_target,
+    effective_role,
+    set_folder_role,
+)
 from mail_verdict.core.image_sanitizer import restore_remote_images
 from mail_verdict.core.outbound_sanitizer import sanitize_outbound_html
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
     Attachment,
+    Folder,
+    FolderPrefs,
     GlacierAttachment,
     GlacierMessage,
     MailTag,
     Message,
     Outbox,
     PendingSend,
+    SyncState,
     TagSource,
     UnifiedView,
     UnifiedViewFolder,
 )
 from mail_verdict.database.repository import (
-    FolderRepository,
     MessageRepository,
     TagRepository,
     VerdictRepository,
@@ -132,6 +143,7 @@ from mail_verdict.outbox.pending import cancel_pending_send, stage_send
 from mail_verdict.outbox.submissions import draft_send_in_flight
 from mail_verdict.postimap.actions import expunge, insert_outbox
 from mail_verdict.postimap.commands import request_sync_now
+from mail_verdict.providers import GMAIL_IMAP_HOSTS
 from mail_verdict.settings.service import get_settings_service
 
 # How long `draft_mail` waits for PostIMAP to append a draft and sync it back,
@@ -365,26 +377,70 @@ class AccountOnlyArgs(BaseModel):
     account_id: str
 
 
+def _first_sync(folder: FolderResponse) -> str:
+    if folder.initial_sync_done:
+        return "done"
+    return "running" if folder.backfill_total is not None else "waiting"
+
+
 async def _list_folders(ctx: ToolContext, args: AccountOnlyArgs) -> ToolResult:
     account = parse_id(args.account_id, "account_id")
     ctx.scope.require_account(account)
-    folders = await FolderRepository(ctx.db).get_by_account(account)
-    out = [
-        {"id": str(f.id), "name": folder_display_name(f.display_name, f.special_use, f.imap_name),
-         "imap_name": f.imap_name,
-         "role": f.special_use}
-        for f in folders
-    ]
+    folders = await _account_folders(account)
     async with ctx.db.session() as session:
-        prefs = (
-            await session.execute(select(AccountPrefs).where(AccountPrefs.account_id == account))
-        ).scalar_one_or_none()
-    if prefs is not None and prefs.glacier_enabled and prefs.glacier_folder_id is not None:
-        out.append({
-            "id": str(prefs.glacier_folder_id), "name": "Glacier", "imap_name": "Glacier",
-            "role": "glacier",
+        host = await session.scalar(select(Account.imap_host).where(Account.id == account))
+        progress = (
+            await session.execute(
+                select(SyncState.folders_synced, SyncState.folders_total)
+                .where(SyncState.account_id == account)
+            )
+        ).one_or_none()
+        roles = await account_roles(session, account)
+        archive = await archive_target(session, account)
+        server_roles = dict(
+            (await session.execute(
+                select(Folder.id, Folder.special_use).where(Folder.account_id == account)
+            )).tuples().all()
+        )
+        view_ids = {v for f in folders for v in f.unified_view_ids}
+        view_names = dict(
+            (await session.execute(
+                select(UnifiedView.id, UnifiedView.name).where(UnifiedView.id.in_(view_ids))
+            )).tuples().all()
+        ) if view_ids else {}
+    buttons: dict[str, Any] = {
+        role: str(roles[role]) if roles[role] else None
+        for role in ("inbox", "sent", "drafts", "junk", "trash")
+    }
+    buttons["archive"] = str(archive) if archive else None
+    buttons["archive_is_all_mail"] = archive is not None and archive != roles["archive"]
+    out: list[dict[str, Any]] = []
+    for f in folders:
+        entry: dict[str, Any] = {
+            "id": str(f.id),
+            "name": folder_display_name(f.display_name, f.special_use, f.imap_name),
+            "imap_name": f.imap_name, "role": "glacier" if f.kind == "glacier" else f.special_use,
+        }
+        server_role = server_roles.get(f.id)
+        if f.kind != "glacier" and server_role != f.special_use:
+            entry["server_role"] = server_role
+        entry.update({
+            "visible": f.is_visible, "in_ai": f.pipeline_enabled,
+            "real_time": f.idle_requested, "mail_count": f.total_count,
+            "unread_count": f.unread_count, "first_sync": _first_sync(f),
+            "views": [view_names[v] for v in f.unified_view_ids if v in view_names],
         })
-    return ToolResult(content=as_json(out), sentence="Looked at the folders of an account")
+        out.append(entry)
+    content = {
+        "provider": "gmail" if host in GMAIL_IMAP_HOSTS else None,
+        "first_sync": {
+            "folders_done": progress.folders_synced if progress else None,
+            "folders_total": progress.folders_total if progress else None,
+        },
+        "buttons": buttons,
+        "folders": out,
+    }
+    return ToolResult(content=as_json(content), sentence="Looked at the folders of an account")
 
 
 class NoArgs(BaseModel):
@@ -397,9 +453,22 @@ async def _list_accounts(ctx: ToolContext, args: NoArgs) -> ToolResult:
     for account_id in sorted(ctx.scope.account_ids, key=lambda a: labels.get(a, "")):
         identities = await own_identities(ctx, account_id)
         async with ctx.db.session() as session:
-            state = await session.scalar(select(Account.state).where(Account.id == account_id))
+            row = (
+                await session.execute(
+                    select(Account.state, Account.imap_user, Account.smtp_host, AccountPrefs)
+                    .outerjoin(AccountPrefs, AccountPrefs.account_id == Account.id)
+                    .where(Account.id == account_id)
+                )
+            ).one_or_none()
+        if row is None:
+            continue
+        prefs = row.AccountPrefs
         accounts.append({
-            "id": str(account_id), "name": labels.get(account_id), "state": state,
+            "id": str(account_id), "name": labels.get(account_id), "state": row.state,
+            "emoji": prefs.emoji if prefs else None, "address": row.imap_user,
+            "can_send": row.smtp_host is not None,
+            "spam_detection": bool(prefs and prefs.spam_enabled),
+            "order_bundling": bool(prefs and prefs.orders_enabled),
             "sending_addresses": [
                 {"identity_id": str(i.id), "address": i.email, "name": i.display_name,
                  "is_default": i.is_default}
@@ -442,11 +511,34 @@ async def _list_views(ctx: ToolContext, args: NoArgs) -> ToolResult:
                 )
             )
         ).all()
-    by_view: dict[uuid.UUID, list[str]] = {}
+        folder_ids = {folder_id for _view, folder_id in members}
+        facts = {
+            row.id: (row.account_id, row.role)
+            for row in await session.execute(
+                select(Folder.id, Folder.account_id, effective_role().label("role"))
+                .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
+                .where(Folder.id.in_(folder_ids))
+            )
+        }
+        for glacier, account_id in await session.execute(
+            select(AccountPrefs.glacier_folder_id, AccountPrefs.account_id).where(
+                AccountPrefs.glacier_folder_id.in_(folder_ids),
+            )
+        ):
+            facts[glacier] = (account_id, "glacier")
+    names = await folder_names(ctx, folder_ids)
+    labels = await account_labels(ctx, {account for account, _role in facts.values()})
+    by_view: dict[uuid.UUID, list[dict[str, Any]]] = {}
     for view_id, folder_id in members:
-        by_view.setdefault(view_id, []).append(str(folder_id))
+        account_id, role = facts.get(folder_id, (None, None))
+        if account_id not in ctx.scope.account_ids:
+            continue
+        by_view.setdefault(view_id, []).append({
+            "id": str(folder_id), "name": names.get(folder_id),
+            "account": labels.get(account_id), "role": role,
+        })
     out = [
-        {"id": str(v.id), "name": v.name, "emoji": v.emoji, "folder_ids": by_view.get(v.id, [])}
+        {"id": str(v.id), "name": v.name, "emoji": v.emoji, "folders": by_view.get(v.id, [])}
         for v in views
     ]
     return ToolResult(content=as_json(out), sentence="Looked at your unified views")
@@ -808,6 +900,14 @@ class CreateFolderArgs(BaseModel):
     account_id: str
     name: str = Field(min_length=1, max_length=200)
     parent_folder_id: str | None = Field(default=None, description="Create it inside this folder")
+    role: Literal["archive"] | None = Field(
+        default=None,
+        description="archive: the Archive button files into it from now on, and it takes that "
+        "role from any other folder",
+    )
+
+
+_ROLE_PURPOSE = {"archive": "for the Archive button"}
 
 
 async def _plan_create_folder(ctx: ToolContext, args: CreateFolderArgs) -> Plan:
@@ -827,10 +927,11 @@ async def _plan_create_folder(ctx: ToolContext, args: CreateFolderArgs) -> Plan:
         if is_glacier:
             raise ToolRefusal("A folder cannot be created inside the Glacier.")
         inside = f" inside {parent_name}"
+    purpose = f" {_ROLE_PURPOSE[args.role]}" if args.role else ""
     return Plan(
         kind="folder.create",
         changes=[PlannedChange(
-            sentence=f"Create the folder “{args.name.strip()}”{inside}"
+            sentence=f"Create the folder “{args.name.strip()}”{inside}{purpose}"
             f"{where_suffix(ctx, account, labels)}",
         )],
     )
@@ -846,10 +947,16 @@ async def _run_create_folder(
             ctx.scope.require_account(account)
             parent = parse_id(args.parent_folder_id) if args.parent_folder_id else None
             folder = await _create_folder(account, FolderCreateRequest(name=name, parent_id=parent))
+            if args.role:
+                async with ctx.db.session() as session:
+                    await set_folder_role(session, folder.id, args.role)
     except ToolRefusal as exc:
         return refused_change(f"Could not create the folder “{name}”", "folder", exc)
+    labels = await account_labels(ctx, {account})
+    purpose = f" {_ROLE_PURPOSE[args.role]}" if args.role else ""
     return _report([ReceiptDraft(
-        f"Created the folder “{name}”", "folder", [folder_chip(folder.id, account, name)],
+        f"Created the folder “{name}”{purpose}{where_suffix(ctx, account, labels)}", "folder",
+        [folder_chip(folder.id, account, name)],
     )])
 
 
@@ -858,7 +965,10 @@ class ChangeViewArgs(BaseModel):
     view_id: str | None = Field(default=None, description="Not for create")
     name: str | None = Field(default=None, description="For create and rename")
     emoji: str | None = None
-    folder_id: str | None = Field(default=None, description="For add_folder and remove_folder")
+    folder_ids: list[str] = Field(
+        default_factory=list, max_length=MAX_BATCH,
+        description="For add_folder and remove_folder; for create, the folders it starts with",
+    )
 
 
 async def _owned_view(ctx: ToolContext, view_id: str | None) -> UnifiedView:
@@ -871,40 +981,112 @@ async def _owned_view(ctx: ToolContext, view_id: str | None) -> UnifiedView:
     return view
 
 
+@dataclass(frozen=True)
+class _ViewFolder:
+    """A folder of the caller's as a view row names it: "Inbox in Gmail"."""
+
+    id: uuid.UUID
+    account_id: uuid.UUID
+    name: str
+    shown: str
+
+    def chip(self) -> Chip:
+        return folder_chip(self.id, self.account_id, self.name)
+
+
+async def _view_folders(ctx: ToolContext, values: list[str]) -> list[_ViewFolder]:
+    """The folders named, each checked to be the caller's.
+
+    Raises:
+        ToolRefusal: An id names nothing, or a folder of someone else's
+    """
+    ids = list(dict.fromkeys(parse_id(v, "folder_ids") for v in values))
+    accounts: dict[uuid.UUID, uuid.UUID] = {}
+    with refusing():
+        async with ctx.db.session() as session:
+            for folder_id in ids:
+                account_id = await ensure_folder_access(session, ctx.scope, folder_id)
+                if account_id is None:
+                    raise ToolRefusal(NOT_FOUND)
+                accounts[folder_id] = account_id
+    names = await folder_names(ctx, set(ids))
+    labels = await account_labels(ctx, set(accounts.values()))
+    return [
+        _ViewFolder(
+            f, accounts[f], names.get(f, "?"),
+            f"{names.get(f, '?')}{where_suffix(ctx, accounts[f], labels)}",
+        )
+        for f in ids
+    ]
+
+
+async def _view_members(ctx: ToolContext, view_id: uuid.UUID) -> set[uuid.UUID]:
+    async with ctx.db.session() as session:
+        return set(
+            (await session.scalars(
+                select(UnifiedViewFolder.folder_id).where(UnifiedViewFolder.view_id == view_id)
+            )).all()
+        )
+
+
 async def _plan_view(ctx: ToolContext, args: ChangeViewArgs) -> Plan:
+    changes: list[PlannedChange] = []
     if args.action == "create":
         if not (args.name or "").strip():
             raise ToolRefusal("A view needs a name.")
-        sentence = f"Create the unified view “{(args.name or '').strip()}”"
-        changes: list[FieldChange] = []
+        folders = await _view_folders(ctx, args.folder_ids)
+        holding = f" with {', '.join(f.shown for f in folders)}" if folders else ""
+        changes.append(PlannedChange(
+            sentence=f"Create the unified view “{(args.name or '').strip()}”{holding}",
+            chips=[f.chip() for f in folders],
+        ))
     else:
         view = await _owned_view(ctx, args.view_id)
-        changes = []
         if args.action == "rename":
             if not (args.name or "").strip():
                 raise ToolRefusal("A view needs a name.")
-            sentence = f"Rename the unified view “{view.name}”"
-            changes = [FieldChange(label="Name", before=view.name, after=(args.name or "").strip())]
+            changes.append(PlannedChange(
+                sentence=f"Rename the unified view “{view.name}”",
+                changes=[FieldChange(
+                    label="Name", before=view.name, after=(args.name or "").strip(),
+                )],
+            ))
         elif args.action == "delete":
-            sentence = f"Delete the unified view “{view.name}” (its folders and mail stay)"
+            changes.append(PlannedChange(
+                sentence=f"Delete the unified view “{view.name}” (its folders and mail stay)",
+            ))
         else:
-            folder = parse_id(args.folder_id or "", "folder_id")
-            with refusing():
-                async with ctx.db.session() as session:
-                    await ensure_folder_access(session, ctx.scope, folder)
-            name = (await folder_names(ctx, {folder})).get(folder)
-            if name is None:
-                raise ToolRefusal(NOT_FOUND)
-            sentence = (
-                f"Add the folder {name} to the unified view “{view.name}”"
-                if args.action == "add_folder"
-                else f"Take the folder {name} out of the unified view “{view.name}”"
-            )
+            if not args.folder_ids:
+                raise ToolRefusal("This needs folder_ids (see list_folders).")
+            members = await _view_members(ctx, view.id)
+            adding = args.action == "add_folder"
+            todo = [f for f in await _view_folders(ctx, args.folder_ids)
+                    if (f.id in members) != adding]
+            if not todo:
+                raise ToolRefusal("The view is already like that.")
+            changes += [
+                PlannedChange(
+                    sentence=f"Add {f.shown} to the unified view “{view.name}”" if adding
+                    else f"Take {f.shown} out of the unified view “{view.name}”",
+                    chips=[f.chip()],
+                )
+                for f in todo
+            ]
     return Plan(
         # A deleted view takes its folder list and place in the sidebar with it.
         kind="view.delete" if args.action == "delete" else "view.change",
-        changes=[PlannedChange(sentence=sentence, changes=changes)],
+        changes=changes,
     )
+
+
+async def _set_membership(
+    ctx: ToolContext, view_id: uuid.UUID, folder_id: uuid.UUID, member: bool,
+) -> None:
+    async with ctx.db.session() as session:
+        await ensure_folder_access(session, ctx.scope, folder_id)
+        current = (await view_ids_by_folder(session, [folder_id])).get(folder_id, [])
+        wanted = [v for v in current if v != view_id] + ([view_id] if member else [])
+        await set_folder_views(session, folder_id, wanted)
 
 
 async def _run_view(ctx: ToolContext, args: ChangeViewArgs, guard: Guard) -> ToolResult:
@@ -914,13 +1096,23 @@ async def _run_view(ctx: ToolContext, args: ChangeViewArgs, guard: Guard) -> Too
         update_unified_view,
     )
 
+    receipts: list[ReceiptDraft] = []
     try:
         with refusing():
             if args.action == "create":
+                folders = await _view_folders(ctx, args.folder_ids)
                 made = await create_unified_view(
                     UnifiedViewCreate(name=(args.name or "").strip(), emoji=args.emoji), ctx.scope,
                 )
-                text = f"Created the unified view “{made.name}”"
+                for folder in folders:
+                    await _set_membership(ctx, made.id, folder.id, True)
+                holding = f" with {', '.join(f.shown for f in folders)}" if folders else ""
+                receipts.append(ReceiptDraft(
+                    f"Created the unified view “{made.name}”{holding}", "folder",
+                    [f.chip() for f in folders],
+                    undo={"delete_view": str(made.id), "name": made.name,
+                          "folders": sorted(str(f.id) for f in folders)},
+                ))
             else:
                 view = await _owned_view(ctx, args.view_id)
                 if args.action == "rename":
@@ -928,28 +1120,60 @@ async def _run_view(ctx: ToolContext, args: ChangeViewArgs, guard: Guard) -> Too
                     if args.emoji is not None:
                         values["emoji"] = args.emoji
                     await update_unified_view(view.id, UnifiedViewUpdate(**values), ctx.scope)
-                    text = f"Renamed the unified view “{view.name}” to “{values['name']}”"
+                    receipts.append(ReceiptDraft(
+                        f"Renamed the unified view “{view.name}” to “{values['name']}”", "folder",
+                    ))
                 elif args.action == "delete":
                     await delete_unified_view(view.id, ctx.scope)
-                    text = f"Deleted the unified view “{view.name}”"
-                else:
-                    folder = parse_id(args.folder_id or "", "folder_id")
-                    async with ctx.db.session() as session:
-                        await ensure_folder_access(session, ctx.scope, folder)
-                        current = (await view_ids_by_folder(session, [folder])).get(folder, [])
-                        wanted = [v for v in current if v != view.id]
-                        if args.action == "add_folder":
-                            wanted.append(view.id)
-                        await set_folder_views(session, folder, wanted)
-                    await announce_views_changed(ctx.scope.require_user())
-                    text = (
-                        f"Added a folder to the unified view “{view.name}”"
-                        if args.action == "add_folder"
-                        else f"Took a folder out of the unified view “{view.name}”"
+                    receipts.append(
+                        ReceiptDraft(f"Deleted the unified view “{view.name}”", "folder"),
                     )
+                else:
+                    adding = args.action == "add_folder"
+                    members = await _view_members(ctx, view.id)
+                    for folder in await _view_folders(ctx, args.folder_ids):
+                        if (folder.id in members) == adding:
+                            continue
+                        await _set_membership(ctx, view.id, folder.id, adding)
+                        receipts.append(ReceiptDraft(
+                            f"Added {folder.shown} to the unified view “{view.name}”" if adding
+                            else f"Took {folder.shown} out of the unified view “{view.name}”",
+                            "folder", [folder.chip()],
+                            undo={"view_id": str(view.id), "folder_id": str(folder.id),
+                                  "member": not adding},
+                        ))
+            await announce_views_changed(ctx.scope.require_user())
     except ToolRefusal as exc:
+        if receipts:
+            return _report(receipts + [ReceiptDraft(
+                "Could not change the rest of the unified view", "folder", status="failed",
+                error=str(exc),
+            )])
         return refused_change("Could not change the unified view", "folder", exc)
-    return _report([ReceiptDraft(text, "folder")])
+    return _report(receipts)
+
+
+async def _undo_view(ctx: ToolContext, data: dict[str, Any]) -> bool:
+    from mail_verdict.api.unified import delete_unified_view
+
+    try:
+        with refusing():
+            if "delete_view" in data:
+                view = await _owned_view(ctx, data["delete_view"])
+                members = sorted(str(f) for f in await _view_members(ctx, view.id))
+                if view.name != data["name"] or members != data["folders"]:
+                    return False
+                await delete_unified_view(view.id, ctx.scope)
+            else:
+                view = await _owned_view(ctx, data["view_id"])
+                folder_id = parse_id(data["folder_id"])
+                if (folder_id in await _view_members(ctx, view.id)) == data["member"]:
+                    return False
+                await _set_membership(ctx, view.id, folder_id, data["member"])
+            await announce_views_changed(ctx.scope.require_user())
+    except ToolRefusal:
+        return False
+    return True
 
 
 # --- Drafts -----------------------------------------------------------------
@@ -1462,13 +1686,16 @@ TOOLS: list[ToolSpec] = [
         plan=_plan_spam,
     ),
     _spec(
-        "create_folder", "Create a folder in an account, optionally inside another folder.",
+        "create_folder",
+        "Create a folder in an account, optionally inside another folder, optionally as the "
+        "account's Archive.",
         CreateFolderArgs, _run_create_folder, plan=_plan_create_folder,
     ),
     _spec(
         "change_unified_view",
-        "Create, rename or delete a unified view, or put a folder in a view or take it out.",
-        ChangeViewArgs, _run_view, plan=_plan_view,
+        "Create (with its folders), rename or delete a unified view, or put folders in a view "
+        "or take them out.",
+        ChangeViewArgs, _run_view, plan=_plan_view, undo=_undo_view,
     ),
     _spec(
         "draft_mail",

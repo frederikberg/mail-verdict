@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The assistant sets a new mail account up in the same turn as its sign-in, without asking: an
+  icon, the name mail goes out under, a folder for each of the Archive, Junk and Trash buttons
+  (an Archive label on Gmail) and the account's folders in the person's unified views (Inbox, Sent
+  and Archive views for a first account, and All Mail on Gmail). It asks only when the views do
+  not map or two folders could be the same thing.
+- Assistant tools to change an account's name, icon and switches, its sending addresses and the
+  name on them, and a folder's role, visibility, name, AI switch and real-time updates; a folder
+  can be created as the Archive, and a unified view created with its folders or given several at
+  once. Each change has Undo. Making a folder the Trash or Junk always waits for a yes.
+
 ### Changed
 
 - The mail screen of a person with no mail account asks for their email address and starts the
@@ -30,9 +42,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A mail setup chat opens with the steps on the provider's side as a short numbered list (for
   Gmail: open the link, switch on 2-Step Verification if Google asks, name and create the app
   password, copy it, paste it here and Save) and what happens after, before the key field.
+- The assistant's folder list names the role the app shows (Gmail's All Mail was listed as having
+  no Archive while every client showed it as one), which folder each button files into, and
+  whether a folder is hidden or out of the AI; its account list carries each account's icon,
+  address and switches, its view list each folder's name, account and role. Receipts of view
+  changes name the folder and view.
+- The assistant never writes down what its tools cannot do as a note about the person, and does
+  not guess where in the app something might be done.
 
 ### Fixed
 
+- An account the assistant adds is within its reach for the rest of the chat's turn: setting it
+  up right after the sign-in, and pointing at it, no longer fails.
 - A secret's value loses a line break or space at either end before it is stored (`PUT
   .../secrets/{name}`, `secrets` of `POST /assistant/chats`); a value of only whitespace is
   refused. A Google app password pasted with Google's spaces goes to Google's servers without

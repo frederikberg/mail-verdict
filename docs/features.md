@@ -223,9 +223,11 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   unlocked again.
 - **What it can do** is what the person can do with their own mail, calendar, contacts, orders and
   rules: search and read, draft and send, file, flag and tag, add and change events and contacts,
-  answer invitations, read and change tickets, propose rules, and look something up on the web
-  where the administrator allows it. No admin work, no provider keys, no deleting a folder or an
-  account.
+  answer invitations, read and change tickets, propose rules, set up their accounts (name, icon,
+  the spam and order switches, sending addresses and the name on them, what each folder is for,
+  which folders are shown and run the AI, unified views), and look something up on the web where
+  the administrator allows it. No admin work, no provider keys, no deleting a folder, an account
+  or a sending address.
 - **What it did is written by the app.** What it looked at is one quiet line; each change is a
   receipt row written from the call itself, with Undo for a move, a flag, a tag, something it
   created, a change to a contact, a note it wrote and a rule change. A step that failed says why. The same change to many mails is one line ("Moved 25 mails to
@@ -234,9 +236,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - **Ask before changes.** A switch at the top of every chat, one value per person, off by default.
   Off, what can be taken back happens at once. Sending a mail, inviting guests or answering an
   invitation, deleting an event, a contact, an order or a unified view, giving a contact an email
-  address, having an order's text written anew and changing the rules always wait for a yes, each
-  on a card of its own, as do the calls of one answer that together change more than 20 things of a kind,
-  however many steps it takes. A send is shown whole first, as the draft it is, with a warning for
+  address, having an order's text written anew, making a folder the Trash or Junk (or the Archive
+  of an account that moves old archived mail to the glacier) and changing the rules always wait
+  for a yes, each on a card of its own, as do the calls of one answer that together change more
+  than 20 things of a kind, however many steps it takes. A send is shown whole first, as the draft it is, with a warning for
   each recipient the person has never written to and who is in none of their contacts; mail the
   person sent counts, a contact the assistant added or changed never does, and the assistant does
   not move mail into Sent or Drafts. A new
@@ -253,7 +256,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   is caught and kept in the key field, never sent to the model; one the server refused is shown as
   refused and asked for again. The card shows each half as signed in or not, and
   why, in the server's own words where it gave any; the assistant explains what to do -- an app
-  password, mail program access to switch on, a server name to correct. A password the person
+  password, mail program access to switch on, a server name to correct. Once it signs in, the
+  assistant sets the account up in the same turn without asking: an icon unlike the person's
+  other accounts, the name mail goes out under, a folder for each of the Archive, Junk and Trash
+  buttons (creating an Archive label on Gmail), and the account's Inbox, Sent and Archive in the
+  person's unified views -- for a first account it creates Inbox, Sent and Archive views, and on
+  Gmail an All Mail view. It asks only when the views do not map or two folders could be the same
+  thing. A password the person
   types goes only to the provider's own servers or ones under the address's domain, on their
   usual encrypted ports (https for calendars), unless the person says yes to the server shown; a
   server address that is not a plain name is refused. "Fix with the assistant" on an account in

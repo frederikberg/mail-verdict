@@ -406,7 +406,8 @@ def starter_instruction(starter: dict[str, Any]) -> str | None:
             f"The person wants to add the mail account {starter.get('email')}. Find its "
             "servers. When this chat holds no secret for it yet, open as Adding a mail account "
             "says: what their provider needs and the steps on its side, then request_secret. "
-            "Then test the sign-in."
+            "Then test the sign-in, and once it works set the account up as Setting a new "
+            "account up says."
         )
     if kind == "setup_dav":
         if starter.get("url"):
@@ -487,9 +488,7 @@ class RunWorker:
         self.timezone = run.timezone
         self.exempt = run.exempt
         self.settings = get_settings_service().get_for_user("assistant", chat.user_id)
-        owner = await Scope.for_user(self.db, chat.user_id)
-        self.owner_is_admin = owner.is_admin
-        self.scope = dataclasses.replace(owner, is_admin=False)
+        await self.refresh_scope()
         try:
             try:
                 self.model = await self.model_factory(self.settings)
@@ -696,9 +695,17 @@ class RunWorker:
             + notes_for_model(notes.body, notes.assistant_body)
         )
 
+    async def refresh_scope(self) -> None:
+        """Build the owner's scope anew, admin dropped: an account a tool
+        created in this run is the owner's from the next step on."""
+        owner = await Scope.for_user(self.db, self.user_id)
+        self.owner_is_admin = owner.is_admin
+        self.scope = dataclasses.replace(owner, is_admin=False)
+
     async def work(self) -> None:
         """Model calls and tool calls until the run is done or waits."""
         while True:
+            await self.refresh_scope()
             if await self.stop_requested():
                 await self.abandon(STOPPED)
                 await self.finish_stopped()

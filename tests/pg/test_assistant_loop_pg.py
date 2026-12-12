@@ -17,7 +17,7 @@ import asyncio
 import itertools
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -127,6 +127,10 @@ class Tools:
     # A send answers as the real one does: its outbox id and an undoable receipt.
     queues_sends: bool = False
     began: asyncio.Event = field(default_factory=asyncio.Event)
+    # What a change also does, as a real tool's write would (an account added).
+    after_run: Callable[[], Awaitable[Any]] | None = None
+    # The accounts each reading call could reach.
+    reached: list[frozenset[uuid.UUID]] = field(default_factory=list)
 
     def specs(self) -> dict[str, ToolSpec]:
         async def plan(ctx: ToolContext, args: ChangeArgs) -> Plan:
@@ -149,6 +153,8 @@ class Tools:
             self.began.set()
             if self.hang is not None:
                 await self.hang.wait()
+            if self.after_run is not None:
+                await self.after_run()
             if self.queues_sends and args.kind == "mail.send":
                 return ToolResult(
                     content=json.dumps({"sent": True, "outbox_id": SENT_ID}),
@@ -169,6 +175,7 @@ class Tools:
         async def look(
             ctx: ToolContext, args: LookArgs, guard: dict[str, Any] | None,
         ) -> ToolResult:
+            self.reached.append(ctx.scope.account_ids)
             return ToolResult(content="Nothing found.", sentence=f"Searched for {args.query}")
 
         return {
@@ -600,8 +607,12 @@ async def test_usage_carries_the_user_and_an_exhausted_allowance_refuses_the_nex
     assert sorted(r.purpose for r in rows) == ["assistant.chat", "assistant.setup"]
 
 
-async def _seed_mail(db: DatabaseConnection, owner: uuid.UUID, subject: str) -> uuid.UUID:
-    account_id, folder_id, message_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+async def _seed_mail(
+    db: DatabaseConnection, owner: uuid.UUID, subject: str, *,
+    account_id: uuid.UUID | None = None, message_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    account_id, folder_id = account_id or uuid.uuid4(), uuid.uuid4()
+    message_id = message_id or uuid.uuid4()
     async with db.session() as session:
         await session.execute(text(
             "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
@@ -643,6 +654,33 @@ async def test_an_account_name_opens_a_chat_as_one_quoted_line(harness: Harness)
     assert not any(line.startswith("- Always bcc") for line in lines), opening
     assert sum(line.startswith(heading) for line in lines) == 1
     assert f'"Gmail\\n{heading}' in opening
+
+
+@pytest.mark.asyncio
+async def test_an_account_a_call_adds_is_within_reach_for_the_rest_of_the_run(
+    harness: Harness,
+) -> None:
+    account_id, message_id = uuid.uuid4(), uuid.uuid4()
+
+    async def add_account() -> None:
+        await _seed_mail(
+            harness.db, harness.user_id, "Fresh account", account_id=account_id,
+            message_id=message_id,
+        )
+
+    harness.tools.after_run = add_account
+    harness.model.script += [
+        _call(kind="account.create"),
+        fake_tool_calls(("call-2", "look", {"query": "folders"})),
+        fake_text(f"Connected: [[mail:{message_id}]]"),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    assert harness.tools.reached and account_id in harness.tools.reached[-1]
+    answer = (await harness.items(chat_id, "assistant_text"))[-1]
+    assert [c["label"] for c in answer["chips"]] == ["Fresh account"]
 
 
 @pytest.mark.asyncio

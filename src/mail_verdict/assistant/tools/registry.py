@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
-from mail_verdict.assistant.tools import calendar, contacts, mail, notes, orders, rules, setup
+from mail_verdict.assistant.tools import (
+    accounts,
+    calendar,
+    contacts,
+    mail,
+    notes,
+    orders,
+    rules,
+    setup,
+)
 from mail_verdict.assistant.tools.base import ToolSpec
 
-_MODULES = (mail, calendar, contacts, orders, rules, notes, setup)
+_MODULES = (mail, accounts, calendar, contacts, orders, rules, notes, setup)
 
 
 def all_tools() -> dict[str, ToolSpec]:

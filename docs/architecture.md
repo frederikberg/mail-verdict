@@ -1258,7 +1258,9 @@ failing the call, which is what keeps old chats working across upgrades. Another
 the assistant report itself unavailable; `fake` answers with a stand-in sentence.
 
 **Tools act as the chat's owner.** A run builds the owner's `Scope` (`Scope.for_user`, with admin
-dropped) and every tool goes through the same functions the REST routes and the MCP tools use,
+dropped) anew before every step, so an account a tool added is within reach of the next call and
+of the chips in the answer, and every tool goes through the same functions the REST routes and
+the MCP tools use,
 so the access check is the one in [Access](#access). The set is curated (`assistant/tools/`): no
 admin route, no provider keys, no webhooks, no deleting a folder or an account. A tool that
 turns a call down raises a refusal whose text goes back to the model, and no card is shown. A
