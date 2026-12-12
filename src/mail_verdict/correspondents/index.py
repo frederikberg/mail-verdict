@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 
+from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.correspondents.harvest import HEADERS_READ, Sighting, sightings
 from mail_verdict.database.models import Account, Correspondent, CorrespondentCursor, Identity
 from mail_verdict.queue.notify import ReconciliationTimer
@@ -58,14 +59,14 @@ _HEADERS_SQL = ", ".join(f"'{name}', m.raw_headers -> '{name}'" for name in HEAD
 # Sent folders first: they hold the strongest suggestions, and on a first
 # harvest they are what a person typing a recipient benefits from soonest.
 _FOLDERS_SQL = text(
-    "SELECT f.id, f.account_id, coalesce(fp.special_use_override, f.special_use, '') AS role, "
+    f"SELECT f.id, f.account_id, coalesce({EFFECTIVE_ROLE_SQL}, '') AS role, "
     "f.uidvalidity, f.uidnext, c.uidvalidity AS cursor_uidvalidity, c.last_uid "
     "FROM folders f "
     "LEFT JOIN folder_prefs fp ON fp.folder_id = f.id "
     "LEFT JOIN correspondent_cursors c ON c.folder_id = f.id "
     "WHERE f.deleted_at IS NULL "
-    "AND coalesce(fp.special_use_override, f.special_use, '') NOT IN ('drafts', 'trash', 'junk') "
-    "ORDER BY (coalesce(fp.special_use_override, f.special_use, '') = 'sent') DESC, f.id"
+    f"AND coalesce({EFFECTIVE_ROLE_SQL}, '') NOT IN ('drafts', 'trash', 'junk') "
+    f"ORDER BY (coalesce({EFFECTIVE_ROLE_SQL}, '') = 'sent') DESC, f.id"
 )
 
 _WINDOW_SQL = text(

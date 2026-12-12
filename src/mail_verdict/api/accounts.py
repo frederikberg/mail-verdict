@@ -26,9 +26,11 @@ from sqlalchemy import case, select, text
 from sqlalchemy import func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.accounts.provision import create_mail_account
 from mail_verdict.api.access import owned_account
 from mail_verdict.api.deps import current_scope, get_account_prefs_repo
 from mail_verdict.api.events import get_event_ring
+from mail_verdict.api.identities import announce_identity_changed
 from mail_verdict.api.schemas import (
     AccountCreateRequest,
     AccountResponse,
@@ -42,9 +44,9 @@ from mail_verdict.auth.ownership import (
     forget_account_owner,
     owned_account_name,
     owner_of_account,
-    set_account_owner,
 )
 from mail_verdict.auth.scope import Scope
+from mail_verdict.core.folder_roles import effective_role_of
 from mail_verdict.correspondents.index import forget_account as forget_correspondents
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
@@ -58,7 +60,6 @@ from mail_verdict.database.models import (
 from mail_verdict.orders.announce import announce as announce_order
 from mail_verdict.orders.repository import delete_for_account as orders_delete_for_account
 from mail_verdict.pipeline.scope import folder_in_pipeline_scope
-from mail_verdict.postimap.actions import create_account as postimap_create_account
 from mail_verdict.postimap.actions import delete_account as postimap_delete_account
 from mail_verdict.postimap.actions import force_reconnect
 from mail_verdict.postimap.actions import update_account as postimap_update_account
@@ -156,9 +157,10 @@ async def create_account(
     owner = scope.require_user()
     db = get_db_connection()
     async with db.session() as session:
-        account = await postimap_create_account(
+        made = await create_mail_account(
             session,
-            name=owned_account_name(owner, request.name),
+            owner=owner,
+            name=request.name,
             imap_host=request.imap_host,
             imap_port=request.imap_port,
             imap_user=request.imap_user,
@@ -168,22 +170,16 @@ async def create_account(
             smtp_user=request.smtp_user,
             smtp_password=request.smtp_password,
             is_active=request.is_active,
-        )
-        await set_account_owner(session, account.id, owner)
-
-        prefs = AccountPrefs(
-            account_id=account.id,
             emoji=request.emoji,
             spam_enabled=request.spam_enabled,
             orders_enabled=request.orders_enabled,
             trash_retention_days=request.trash_retention_days,
             junk_retention_days=request.junk_retention_days,
         )
-        session.add(prefs)
-        await session.flush()
-        await session.refresh(prefs)
-
-        return _build_account_response(account, prefs)
+        response = _build_account_response(made.account, made.prefs)
+    if made.identity is not None:
+        await announce_identity_changed(made.account.id)
+    return response
 
 
 @router.get(
@@ -503,7 +499,7 @@ async def list_folders(account_id: uuid.UUID) -> list[FolderResponse]:
             account_id=f.account_id,
             imap_name=f.imap_name,
             display_name=f.display_name or (fp.display_name if fp else None),
-            special_use=(fp.special_use_override if fp else None) or f.special_use,
+            special_use=effective_role_of(f.special_use, fp.special_use_override if fp else None),
             mailbox_id=f.mailbox_id,
             initial_sync_done=f.initial_sync_done,
             backfill_total=f.backfill_total,
@@ -515,7 +511,7 @@ async def list_folders(account_id: uuid.UUID) -> list[FolderResponse]:
             unified_view_ids=views.get(f.id, []),
             is_visible=fp.is_visible if fp else True,
             pipeline_enabled=folder_in_pipeline_scope(
-                (fp.special_use_override if fp else None) or f.special_use,
+                effective_role_of(f.special_use, fp.special_use_override if fp else None),
                 fp.pipeline_enabled if fp else None,
             ),
             total_count=total,

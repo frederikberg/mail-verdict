@@ -120,11 +120,16 @@ filled in.
 
 Gmail shows one message in every label that carries it, in Starred and in All Mail, each as a
 folder. So that mail is not classified and embedded once per copy, a Gmail account's folders are set
-up on first sync: All Mail becomes the Archive, and label folders, Starred and Important have the
-AI switched off. The switch is the sparkle beside each folder under *Settings → Accounts → Folder
-Order & Visibility*; turn it on for a label whose mail should be classified. The inbox, Sent, Drafts,
-Trash and Spam work as on any other server. A message that sits in the inbox and in All Mail is
-processed through its inbox copy.
+up on first sync: label folders have the AI switched off, Starred and Important are hidden as well,
+and All Mail keeps its own name and never runs the AI. The switch is the sparkle beside each folder
+under *Settings → Accounts → Folder Order & Visibility*; turn it on for a label whose mail should
+be classified. The inbox, Sent, Drafts, Trash and Spam work as on any other server. A message that
+sits in the inbox and in All Mail is processed through its inbox copy.
+
+All Mail is not the Archive: it holds the inbox and Sent as well, so keeping it read or moving it
+to the glacier would reach new mail too. The Archive button files into the account's Archive
+folder; an account without one (Gmail has none of its own) files into All Mail, which is what
+archiving in Gmail's own apps does. The assistant's account setup creates an Archive label.
 
 On Kubernetes, a Helm chart is published with every release:
 

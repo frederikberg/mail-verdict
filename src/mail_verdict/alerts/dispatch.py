@@ -49,6 +49,7 @@ from sqlalchemy import delete, select, text, update
 
 from mail_verdict.alerts.audience import alert_audience
 from mail_verdict.alerts.resolve import resolve_alert, resolve_staged
+from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.database.models import Alert, Message
 from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.database.repository import AlertRepository
@@ -314,10 +315,10 @@ async def _finalize_pending_mail_alerts_once(
         candidates = (
             await session.execute(
                 text(
-                    """
+                    f"""
                     SELECT a.id AS alert_id, a.user_id, m.id AS current_message_id,
                            m.folder_id AS current_folder_id, m.expunged_at, m.is_draft,
-                           coalesce(fp.special_use_override, f.special_use, '')
+                           coalesce({EFFECTIVE_ROLE_SQL}, '')
                                AS effective_special_use,
                            fp.pipeline_enabled,
                            pr.status AS pipeline_status,

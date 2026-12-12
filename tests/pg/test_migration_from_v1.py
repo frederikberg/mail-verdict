@@ -39,7 +39,7 @@ CREATE TABLE messages (
     received_at timestamptz, size_bytes integer
 );
 CREATE TABLE folders (
-    id uuid PRIMARY KEY, account_id uuid, special_use text,
+    id uuid PRIMARY KEY, account_id uuid, imap_name text, separator text, special_use text,
     initial_sync_done boolean NOT NULL DEFAULT false, deleted_at timestamptz
 );
 """

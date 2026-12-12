@@ -60,6 +60,7 @@ from mail_verdict.config import get_config
 from mail_verdict.core.content_disposition import content_disposition
 from mail_verdict.core.cursor import after_cursor, before_cursor
 from mail_verdict.core.envelope_sender import envelope_sender, return_path_option
+from mail_verdict.core.folder_roles import archive_target
 from mail_verdict.core.image_sanitizer import restore_remote_images, strip_remote_images
 from mail_verdict.core.outbound_sanitizer import (
     data_images_to_cid,
@@ -2028,12 +2029,9 @@ def _should_mark_read_on_file(target_role: str | None, user_id: uuid.UUID) -> bo
 
 async def _resolve_special_folder(account_id: uuid.UUID, role: str) -> uuid.UUID | None:
     """
-    Resolve a special folder UUID by its effective special_use.
-
-    folder_prefs.special_use_override exists for servers that don't
-    advertise SPECIAL-USE -- matching only the raw Folder.special_use (as
-    list_folders does not) means every trash/archive/spam action fails with
-    "no trash folder found" on exactly the servers the override is for.
+    The folder an action files into for a role: the account's folder for
+    it (core/folder_roles.py), and for "archive" the archive folder, else
+    the folder holding every mail (Gmail's All Mail).
 
     Args:
         account_id: Account to look up
@@ -2042,6 +2040,9 @@ async def _resolve_special_folder(account_id: uuid.UUID, role: str) -> uuid.UUID
     Returns:
         Folder UUID or None if not found
     """
+    if role == "archive":
+        async with get_db_connection().session() as session:
+            return await archive_target(session, account_id)
     return await FolderRepository(get_db_connection()).resolve_special_folder(account_id, role)
 
 

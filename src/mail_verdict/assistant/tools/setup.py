@@ -412,13 +412,14 @@ async def _test_mail_account(
         )
 
     try:
-        account_id = await apply.add_mail_account(
+        made = await apply.add_mail_account(
             ctx.db, owner=owner, chat_id=ctx.chat_id, display_name=args.display_name,
             imap=imap, smtp=smtp, spam_enabled=args.spam_detection,
             orders_enabled=args.order_bundling and not unset_orders_models(),
         )
     except apply.ApplyFailed as exc:
         return await failed_here("The account could not be created.", exc)
+    account_id = made.account.id
 
     await _mark_used(ctx, used, args.display_name)
     found, synced, total = await progress.folders_found(ctx.db, account_id)

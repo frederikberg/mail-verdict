@@ -37,6 +37,7 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.api.unified import set_folder_views, view_ids_by_folder
 from mail_verdict.auth.scope import Scope
+from mail_verdict.core.folder_roles import RoleRefused, effective_role_of, set_folder_role
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     Account,
@@ -196,7 +197,7 @@ async def get_folder_order(account_id: uuid.UUID) -> FolderOrderResponse:
     items = []
     for fid in ordered_ids:
         f, fp, total, unread = folder_map[fid]
-        effective_role = (fp.special_use_override if fp else None) or f.special_use
+        effective_role = effective_role_of(f.special_use, fp.special_use_override if fp else None)
         items.append(
             FolderOrderItem(
                 folder_id=f.id,
@@ -311,7 +312,7 @@ async def _fetch_folder_response(
 
     f, fp, total, unread = row
     views = await view_ids_by_folder(session, [f.id])
-    effective_role = (fp.special_use_override if fp else None) or f.special_use
+    effective_role = effective_role_of(f.special_use, fp.special_use_override if fp else None)
     return FolderResponse(
         id=f.id,
         account_id=f.account_id,
@@ -578,7 +579,9 @@ async def delete_folder(
         # to be set. The override is checked too: a user who has told
         # MailVerdict "this folder is my inbox" on a server that never
         # advertised it gets the same protection as one where the server did.
-        effective_special_use = (special_use_override or folder.special_use or "").lower()
+        effective_special_use = (
+            effective_role_of(folder.special_use, special_use_override) or ""
+        ).lower()
         if effective_special_use == "inbox" or folder.imap_name.upper() == "INBOX":
             raise HTTPException(status_code=400, detail="INBOX cannot be deleted")
 
@@ -655,12 +658,11 @@ async def update_folder_prefs(
     db = get_db_connection()
     real_time = values.pop("real_time", None)
     unified_view_ids = values.pop("unified_view_ids", None)
-    special_use_override = values.get("special_use_override")
 
     async with db.session() as session:
         is_glacier = await _glacier_account_id(session, folder_id) is not None
     if is_glacier and (
-        real_time is not None or special_use_override is not None
+        real_time is not None or "special_use_override" in values
         or values.get("pipeline_enabled") is not None
     ):
         raise HTTPException(
@@ -691,6 +693,19 @@ async def update_folder_prefs(
                 )
             await set_folder_idle(session, folder_id, requested=real_time)
 
+    if "special_use_override" in values:
+        role = values.pop("special_use_override")
+        try:
+            async with db.session() as session:
+                await set_folder_role(session, folder_id, role)
+        except RoleRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except LookupError:
+            raise HTTPException(status_code=404, detail="Folder not found") from None
+        role_changed = True
+    else:
+        role_changed = False
+
     if values:
         prefs_repo = get_folder_prefs_repo()
         await prefs_repo.update(folder_id, **values)
@@ -707,7 +722,7 @@ async def update_folder_prefs(
     # nothing PostIMAP would fire a "folder" event for -- real_time is
     # already covered, since set_folder_idle above writes a PostIMAP-owned
     # column on the folders table itself.
-    if values or unified_view_ids is not None:
+    if values or role_changed or unified_view_ids is not None:
         event_ring = get_event_ring()
         if event_ring is not None:
             await event_ring.add(

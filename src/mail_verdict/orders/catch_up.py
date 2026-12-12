@@ -20,10 +20,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.core.folder_roles import effective_role
 from mail_verdict.database.models import Folder, FolderPrefs, Message, OrderJob
 from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.orders.content import prepare_body
@@ -71,7 +72,7 @@ async def run_catch_up(
     """
     patterns = settings_service.get_for_user("orders", user_id).get("filter", {})
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    effective_special_use = func.coalesce(FolderPrefs.special_use_override, Folder.special_use)
+    effective_special_use = effective_role()
 
     considered = 0
     passed = 0

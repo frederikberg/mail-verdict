@@ -25,34 +25,47 @@ logger = logging.getLogger(__name__)
 
 GMAIL_IMAP_HOSTS: tuple[str, ...] = ("imap.gmail.com", "imap.googlemail.com")
 
+# The folder Gmail keeps its own folders under, by the account's language
+# setting; older servers list it as a folder of its own.
+GMAIL_CONTAINERS: tuple[str, ...] = ("[Gmail]", "[Google Mail]")
+
 # Roles whose folders hold mail of their own on Gmail; every other folder
 # (labels, Starred, Important) holds copies.
 _OWN_MAIL_ROLES = ("inbox", "sent", "drafts", "trash", "junk", "archive", "all")
 
-# Fills only what the user has not set: an override or a switch already
-# present is kept, so a later choice survives the next run. `all` becomes
-# the Archive on every server -- a folder holding everything is never a
-# place new mail lands. On a Gmail account every folder that is not one of
-# its own-mail roles stops running the pipeline and the semantic index.
+_GMAIL = "a.imap_host = ANY(:gmail_hosts)"
+_OWN_MAIL_ROLES_SQL = ", ".join(f"'{role}'" for role in _OWN_MAIL_ROLES)
+_COPIES = f"coalesce(f.special_use, '') NOT IN ({_OWN_MAIL_ROLES_SQL})"
+_CONTAINER = "f.imap_name = ANY(:gmail_containers)"
+_IN_CONTAINER = (
+    "split_part(f.imap_name, '/', 1) = ANY(:gmail_containers) AND f.imap_name LIKE '%/%'"
+)
+# Gmail's own copies (Starred, Important), decided by where they sit rather
+# than by name, since the names follow the account's language.
+_GMAIL_OWN_COPIES = f"{_GMAIL} AND {_IN_CONTAINER} AND {_COPIES}"
+_LAST_SEGMENT = "reverse(split_part(reverse(f.imap_name), coalesce(f.separator, '/'), 1))"
+
+# Fills only what the user has not set: a display name or a switch already
+# present is kept, and visibility is decided only when the folder gets its
+# preferences row, so a later choice survives the next run.
+# - The folder holding everything (`all`, on any server) is named by its
+#   last path segment, which the server writes in the account's language.
+# - On a Gmail account, every folder that holds copies stops running the
+#   pipeline and the semantic index; Gmail's container and its own copies
+#   (Starred, Important) are hidden and named by their last segment.
 _APPLY_DEFAULTS_SQL = f"""
-INSERT INTO folder_prefs (folder_id, special_use_override, pipeline_enabled)
+INSERT INTO folder_prefs (folder_id, is_visible, display_name, pipeline_enabled)
 SELECT f.id,
-       CASE WHEN f.special_use = 'all' THEN 'archive' END,
-       CASE WHEN a.imap_host = ANY(:gmail_hosts)
-                 AND coalesce(f.special_use, '') NOT IN
-                     ({", ".join(f"'{r}'" for r in _OWN_MAIL_ROLES)})
-            THEN false END
+       NOT ({_GMAIL} AND ({_CONTAINER} OR ({_IN_CONTAINER} AND {_COPIES}))),
+       CASE WHEN f.special_use = 'all' OR ({_GMAIL_OWN_COPIES}) THEN {_LAST_SEGMENT} END,
+       CASE WHEN {_GMAIL} AND {_COPIES} THEN false END
 FROM folders f
 JOIN accounts a ON a.id = f.account_id
 WHERE f.deleted_at IS NULL
   AND {{scope}}
-  AND (f.special_use = 'all'
-       OR (a.imap_host = ANY(:gmail_hosts)
-           AND coalesce(f.special_use, '') NOT IN
-               ({", ".join(f"'{r}'" for r in _OWN_MAIL_ROLES)})))
+  AND (f.special_use = 'all' OR ({_GMAIL} AND {_COPIES}))
 ON CONFLICT (folder_id) DO UPDATE SET
-    special_use_override = coalesce(
-        folder_prefs.special_use_override, EXCLUDED.special_use_override),
+    display_name = coalesce(folder_prefs.display_name, EXCLUDED.display_name),
     pipeline_enabled = coalesce(folder_prefs.pipeline_enabled, EXCLUDED.pipeline_enabled)
 """
 
@@ -63,7 +76,10 @@ async def apply_folder_defaults(
     """Set the provider defaults for one folder. Idempotent."""
     await session.execute(
         text(_APPLY_DEFAULTS_SQL.format(scope="f.id = :folder_id AND f.account_id = :account_id")),
-        {"folder_id": folder_id, "account_id": account_id, "gmail_hosts": list(GMAIL_IMAP_HOSTS)},
+        {
+            "folder_id": folder_id, "account_id": account_id,
+            "gmail_hosts": list(GMAIL_IMAP_HOSTS), "gmail_containers": list(GMAIL_CONTAINERS),
+        },
     )
 
 

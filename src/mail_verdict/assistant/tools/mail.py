@@ -26,6 +26,7 @@ import uuid
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import parseaddr
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -41,7 +42,7 @@ from mail_verdict.api.assistant_schemas import (
     SendRecipient,
 )
 from mail_verdict.api.folder_management import create_folder as _create_folder
-from mail_verdict.api.identities import resolve_send_from_addr
+from mail_verdict.api.identities import from_line, resolve_send_from_addr
 from mail_verdict.api.mails import _apply_message_action
 from mail_verdict.api.mails import get_message_quote as _get_message_quote
 from mail_verdict.api.mails import list_message_page as _list_message_page
@@ -1063,7 +1064,7 @@ async def compose(ctx: ToolContext, args: DraftMailArgs) -> Composition:
         matched = match_identity([*(row.to_addrs or []), *(row.cc_addrs or [])], identities)
         chosen = next((i for i in identities if i.id == matched), None)
     chosen = chosen or next((i for i in identities if i.is_default), None)
-    from_addr = chosen.email if chosen else None
+    from_addr = from_line(chosen.email, chosen.display_name) if chosen else None
 
     attachments: list[tuple[str, str | None, bytes]] = []
     if row is None:
@@ -1245,15 +1246,15 @@ async def _plan_send(ctx: ToolContext, args: SendMailArgs) -> Plan:
         )
         for i in identities
     ]
+    sent_as = parseaddr(draft.from_addr or "")[1].lower()
     current = next(
-        (o for o in options if o.address.lower() == (draft.from_addr or "").lower()),
-        options[0] if options else None,
+        (o for o in options if o.address.lower() == sent_as), options[0] if options else None,
     )
     if current is None:
         # An account with no sending address of its own signs in as itself:
         # a null identity id, which the person's choice sends without
         # `from_identity_id`.
-        address = draft.from_addr
+        address: str | None = parseaddr(draft.from_addr or "")[1]
         if not address:
             async with ctx.db.session() as session:
                 address = await session.scalar(

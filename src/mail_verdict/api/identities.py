@@ -31,6 +31,7 @@ table.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -82,7 +83,7 @@ async def _clear_default(
     await session.flush()
 
 
-async def _announce_identity_changed(account_id: uuid.UUID) -> None:
+async def announce_identity_changed(account_id: uuid.UUID) -> None:
     """Push identity.changed -- Identity is MailVerdict's own table, so
     nothing upstream announces a create/update/delete here, and the
     compose "from" selector, reply/forward and RSVP all read the same
@@ -151,7 +152,7 @@ async def create_identity(
             ) from exc
         await session.refresh(identity)
         response = _to_response(identity)
-    await _announce_identity_changed(request.account_id)
+    await announce_identity_changed(request.account_id)
     return response
 
 
@@ -206,7 +207,7 @@ async def update_identity(
         await session.refresh(identity)
         response = _to_response(identity)
         changed_account_id = identity.account_id
-    await _announce_identity_changed(changed_account_id)
+    await announce_identity_changed(changed_account_id)
     return response
 
 
@@ -244,7 +245,28 @@ async def delete_identity(
                 await session.execute(
                     update(Identity).where(Identity.id == successor_id).values(is_default=True)
                 )
-    await _announce_identity_changed(account_id)
+    await announce_identity_changed(account_id)
+
+
+# Characters that make a display name a quoted string in an address
+# (RFC 5322 specials).
+_SPECIALS = re.compile(r'[()<>\[\]:;@\\,."]')
+
+
+def from_line(email: str, display_name: str | None) -> str:
+    """
+    The From an identity sends as: `Name <address>`, the name quoted where
+    it holds a special character, or the bare address without a name.
+
+    Non-ASCII names stay as they are: PostIMAP's composer encodes the
+    header itself, and an encoded word here would arrive encoded twice.
+    """
+    name = " ".join((display_name or "").split())
+    if not name:
+        return email
+    if _SPECIALS.search(name):
+        name = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return f"{name} <{email}>"
 
 
 async def resolve_send_from_addr(
@@ -253,14 +275,13 @@ async def resolve_send_from_addr(
     identity_id: uuid.UUID | None,
 ) -> str | None:
     """
-    Resolve the from_addr an outbox insert should carry.
+    Resolve the from_addr an outbox insert should carry: the identity's
+    address with its display name (`from_line`).
 
     identity_id names one explicitly, validated to belong to account_id.
     None falls back to the account's default identity, if it has one; an
     account with no identities at all resolves to None, which
-    insert_outbox() already treats as "use accounts.imap_user" -- so a
-    caller naming no identity behaves exactly as it did before this table
-    existed.
+    insert_outbox() already treats as "use accounts.imap_user".
 
     Raises:
         HTTPException: 404 if identity_id names no identity, 400 if it
@@ -276,11 +297,13 @@ async def resolve_send_from_addr(
                 status_code=400,
                 detail=f"Identity {identity_id} belongs to a different account",
             )
-        return identity.email
+        return from_line(identity.email, identity.display_name)
 
-    default_email: str | None = await session.scalar(
-        select(Identity.email).where(
-            Identity.account_id == account_id, Identity.is_default.is_(True),
+    default = (
+        await session.execute(
+            select(Identity.email, Identity.display_name).where(
+                Identity.account_id == account_id, Identity.is_default.is_(True),
+            )
         )
-    )
-    return default_email
+    ).one_or_none()
+    return from_line(default.email, default.display_name) if default else None

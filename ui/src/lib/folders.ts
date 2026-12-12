@@ -26,7 +26,7 @@ const SPECIAL_USE_LABELS: Record<string, string> = {
 /** Roles whose folders never run the pipeline or the semantic index, so the
  * folder's own switch has nothing to decide there -- the server's
  * `SKIP_ROLES` (pipeline/scope.py). */
-const PIPELINE_SKIPPED_ROLES = new Set(["sent", "drafts", "trash", "junk", "archive"]);
+const PIPELINE_SKIPPED_ROLES = new Set(["sent", "drafts", "trash", "junk", "archive", "all"]);
 
 /** Whether a folder carries its own pipeline switch. */
 export function hasPipelineSwitch(folder: Pick<FolderOrderItem, "special_use" | "kind">): boolean {

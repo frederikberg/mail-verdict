@@ -29,9 +29,10 @@ def name_columns() -> tuple[Any, Any]:
     """The display name and effective role of a folder as select columns,
     labelled `shown_name` and `role`; the query joins `FolderPrefs` on the
     folder with an outer join."""
+    from mail_verdict.core.folder_roles import effective_role
     from mail_verdict.database.models import Folder, FolderPrefs
 
     return (
         func.coalesce(Folder.display_name, FolderPrefs.display_name).label("shown_name"),
-        func.coalesce(FolderPrefs.special_use_override, Folder.special_use).label("role"),
+        effective_role().label("role"),
     )

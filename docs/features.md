@@ -41,11 +41,15 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   and limits are in the [README](../README.md#gmail-and-icloud). Google Workspace accounts are
   not supported.
 - **A folder can be taken out of the AI.** Each folder without a role of its own (not Sent,
-  Drafts, Trash, Junk or Archive) has a switch for whether its new mail is classified and added to
-  the semantic index. Gmail's label folders, Starred and Important start switched off and its All
-  Mail becomes the Archive, so mail the server shows in several folders is processed once, through
+  Drafts, Trash, Junk, Archive or All Mail) has a switch for whether its new mail is classified and
+  added to the semantic index. Gmail's label folders, Starred and Important start switched off (the
+  last two hidden as well), so mail the server shows in several folders is processed once, through
   the copy in a folder that runs the AI. The switch only governs mail arriving afterwards; embeddings
   made earlier stay searchable.
+- **Each role is one folder.** An account has one Inbox, Sent, Drafts, Archive, Junk and Trash
+  folder, whichever the server flags or the assistant was told. The Archive button files into the
+  Archive folder, or into All Mail on an account without one (Gmail's own way of archiving); All
+  Mail itself is never treated as the archive, so new mail in it stays unread.
 - A quick filter narrows the open folder or view by subject, sender or recipient. Its rows carry
   the same actions an ordinary row does, and a toggle beside it shows only unread mail.
 - Opening a reply collapses the quoted original behind a "Show quoted text" control. Ctrl+F (or a
@@ -62,7 +66,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - A reply or forward embeds the original as a collapsible quote, and replies thread correctly.
 - Replying to a message you sent yourself (from any of the account's addresses) goes to the people
   you sent it to; reply-all adds its Cc, never you.
-- **Sending identity:** chosen for you — whichever address the original arrived at, or the
+- **Sending identity:** every account has one from the moment it is added (its address, under
+  the name your other addresses use), and mail goes out with that name on the From line. The one
+  used is chosen for you — whichever address the original arrived at, or the
   account's starred default for a fresh message. It is shown, and changeable, in one From control
   spanning every account, which always names the exact address (`Name <address>`), not just the
   account.

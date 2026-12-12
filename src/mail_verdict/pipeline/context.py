@@ -17,10 +17,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from mail_verdict.core.errors import ModelRefused, ProviderUnavailableError
-from mail_verdict.database.models import Folder, FolderPrefs, Verdict, VerdictSource
+from mail_verdict.core.folder_roles import role_folder
+from mail_verdict.database.models import Folder, Verdict, VerdictSource
 from mail_verdict.orders.lookup import OrderLookup
 from mail_verdict.pipeline.contracts import (
     JsonValue,
@@ -122,23 +123,8 @@ class FolderResolver:
                 )
                 return result.scalar_one_or_none()
             if special_use is not None:
-                # folder_prefs.special_use_override exists for servers that
-                # don't advertise SPECIAL-USE -- matching Folder.special_use
-                # alone leaves an overridden folder unresolvable here, so
-                # the default move-spam stage would raise StageMisconfigured
-                # on every run for that account (database/repository.py's
-                # get_effective_special_use is the same coalesce).
-                result = await session.execute(
-                    select(Folder.id)
-                    .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
-                    .where(
-                        Folder.account_id == self._account_id,
-                        func.coalesce(FolderPrefs.special_use_override, Folder.special_use)
-                        == special_use,
-                        Folder.deleted_at.is_(None),
-                    ).limit(1)
-                )
-                return result.scalar_one_or_none()
+                # The same folder the account's buttons file into.
+                return await role_folder(session, self._account_id, special_use)
         return None
 
 

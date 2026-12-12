@@ -1,0 +1,209 @@
+"""
+A role belongs to one folder per account (core/folder_roles.py): giving it
+to a folder takes it from the folder that had it, an undo puts both back,
+INBOX stays the inbox, and the folder every button files into is the same
+on every call. The Archive action falls back to the folder holding every
+mail only while the account has no archive folder.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mail_verdict.api.folder_management import update_folder_prefs
+from mail_verdict.api.mails import _resolve_special_folder
+from mail_verdict.api.schemas import FolderPrefsUpdate
+from mail_verdict.core.folder_roles import (
+    NO_ROLE,
+    RoleRefused,
+    account_roles,
+    restore_roles,
+    role_folder,
+    set_folder_role,
+)
+from mail_verdict.database.connection import DatabaseConnection
+
+
+async def _account(session: AsyncSession) -> uuid.UUID:
+    account_id = uuid.uuid4()
+    await session.execute(
+        text(
+            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
+            "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
+            "'\\x00' || convert_to('pw', 'UTF8'), false)"
+        ),
+        {"id": account_id, "name": f"acct-{account_id}"},
+    )
+    return account_id
+
+
+async def _folder(
+    session: AsyncSession, account_id: uuid.UUID, name: str, role: str | None = None,
+    *, created: str = "now()",
+) -> uuid.UUID:
+    folder_id = uuid.uuid4()
+    await session.execute(
+        text(
+            "INSERT INTO folders (id, account_id, imap_name, special_use, created_at) "
+            f"VALUES (:id, :account_id, :name, :role, {created})"
+        ),
+        {"id": folder_id, "account_id": account_id, "name": name, "role": role},
+    )
+    return folder_id
+
+
+async def _explicit(session: AsyncSession, folder_id: uuid.UUID, role: str | None) -> None:
+    await session.execute(
+        text(
+            "INSERT INTO folder_prefs (folder_id, special_use_override) VALUES (:id, :role) "
+            "ON CONFLICT (folder_id) DO UPDATE SET special_use_override = :role"
+        ),
+        {"id": folder_id, "role": role},
+    )
+
+
+async def _roles(db: DatabaseConnection, account_id: uuid.UUID) -> dict[str, uuid.UUID | None]:
+    async with db.session() as session:
+        return await account_roles(session, account_id)
+
+
+@pytest.mark.asyncio
+async def test_giving_a_role_takes_it_from_the_folder_that_had_it_and_undo_restores_both(
+    migrated_db: DatabaseConnection,
+) -> None:
+    async with migrated_db.session() as session:
+        account_id = await _account(session)
+        await _folder(session, account_id, "INBOX", "inbox")
+        flagged = await _folder(session, account_id, "Archive", "archive")
+        chosen = await _folder(session, account_id, "Old Mail")
+        named = await _folder(session, account_id, "Stuff")
+        await _explicit(session, named, "archive")
+        await session.commit()
+    assert (await _roles(migrated_db, account_id))["archive"] == named
+
+    async with migrated_db.session() as session:
+        changes = await set_folder_role(session, chosen, "archive")
+    assert (await _roles(migrated_db, account_id))["archive"] == chosen
+
+    async with migrated_db.session() as session:
+        await set_folder_role(session, chosen, NO_ROLE)
+    assert (await _roles(migrated_db, account_id))["archive"] is None, (
+        "the folders that lost the role must not get it back through their server flag"
+    )
+
+    async with migrated_db.session() as session:
+        await set_folder_role(session, chosen, "archive")
+        await restore_roles(session, changes)
+    roles = await _roles(migrated_db, account_id)
+    assert roles["archive"] == named
+    async with migrated_db.session() as session:
+        assert await role_folder(session, account_id, "archive") == named
+        await set_folder_role(session, named, None)
+    assert (await _roles(migrated_db, account_id))["archive"] == flagged
+
+
+@pytest.mark.asyncio
+async def test_inbox_never_leaves_inbox(migrated_db: DatabaseConnection) -> None:
+    async with migrated_db.session() as session:
+        account_id = await _account(session)
+        inbox = await _folder(session, account_id, "INBOX", "inbox")
+        other = await _folder(session, account_id, "Incoming")
+        await session.commit()
+
+    for folder_id, role in ((inbox, NO_ROLE), (inbox, "archive"), (other, "inbox")):
+        with pytest.raises(RoleRefused):
+            async with migrated_db.session() as session:
+                await set_folder_role(session, folder_id, role)
+    assert (await _roles(migrated_db, account_id))["inbox"] == inbox
+
+
+@pytest.mark.asyncio
+async def test_the_answer_prefers_explicit_then_server_then_name_and_ignores_deleted(
+    migrated_db: DatabaseConnection,
+) -> None:
+    async with migrated_db.session() as session:
+        account_id = await _account(session)
+        by_name = await _folder(session, account_id, "INBOX.Junk")
+        by_flag_new = await _folder(session, account_id, "Spam2", "junk")
+        by_flag_old = await _folder(
+            session, account_id, "Spam1", "junk", created="now() - interval '1 day'",
+        )
+        gone = await _folder(session, account_id, "Gone", "trash")
+        await session.execute(
+            text("UPDATE folders SET deleted_at = now() WHERE id = :id"), {"id": gone},
+        )
+        await session.commit()
+
+    roles = await _roles(migrated_db, account_id)
+    assert roles["junk"] == by_flag_old
+    assert roles["trash"] is None
+    async with migrated_db.session() as session:
+        await _explicit(session, by_name, "junk")
+    assert (await _roles(migrated_db, account_id))["junk"] == by_name
+    async with migrated_db.session() as session:
+        await _explicit(session, by_name, None)
+        await _explicit(session, by_flag_old, NO_ROLE)
+        await _explicit(session, by_flag_new, NO_ROLE)
+    assert (await _roles(migrated_db, account_id))["junk"] == by_name
+    async with migrated_db.session() as session:
+        await _explicit(session, by_name, NO_ROLE)
+    assert (await _roles(migrated_db, account_id))["junk"] is None, (
+        "a folder whose role was taken away is no name-fallback candidate either"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_archive_action_falls_back_to_the_folder_holding_everything(
+    migrated_db: DatabaseConnection,
+) -> None:
+    async with migrated_db.session() as session:
+        account_id = await _account(session)
+        all_mail = await _folder(session, account_id, "[Gmail]/All Mail", "all")
+        label = await _folder(session, account_id, "Receipts")
+        await session.commit()
+
+    assert await _resolve_special_folder(account_id, "archive") == all_mail
+    async with migrated_db.session() as session:
+        await set_folder_role(session, label, "archive")
+    assert await _resolve_special_folder(account_id, "archive") == label
+    roles = await _roles(migrated_db, account_id)
+    assert roles["all"] == all_mail
+
+
+@pytest.mark.asyncio
+async def test_the_folder_prefs_route_sets_a_role_through_the_same_rule(
+    migrated_db: DatabaseConnection,
+) -> None:
+    async with migrated_db.session() as session:
+        account_id = await _account(session)
+        inbox = await _folder(session, account_id, "INBOX", "inbox")
+        archive = await _folder(session, account_id, "Archive", "archive")
+        label = await _folder(session, account_id, "Done")
+        await session.commit()
+
+    given = await update_folder_prefs(label, FolderPrefsUpdate(special_use_override="archive"))
+    demoted = await update_folder_prefs(archive, FolderPrefsUpdate(is_visible=True))
+    with pytest.raises(HTTPException) as refused:
+        await update_folder_prefs(inbox, FolderPrefsUpdate(special_use_override=NO_ROLE))
+
+    assert given.special_use == "archive"
+    assert demoted.special_use is None
+    assert refused.value.status_code == 400
+    assert (await _roles(migrated_db, account_id))["inbox"] == inbox
+
+
+@pytest.mark.asyncio
+async def test_a_folder_the_server_gave_another_role_is_never_found_by_its_name(
+    migrated_db: DatabaseConnection,
+) -> None:
+    async with migrated_db.session() as session:
+        account_id = await _account(session)
+        await _folder(session, account_id, "Trash", "junk")
+        await session.commit()
+
+    assert (await _roles(migrated_db, account_id))["trash"] is None

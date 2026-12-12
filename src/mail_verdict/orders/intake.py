@@ -17,8 +17,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
+from mail_verdict.core.folder_roles import effective_role
 from mail_verdict.database.models import (
     AccountPrefs,
     Folder,
@@ -57,7 +58,7 @@ async def enqueue_thread_follow_up(db: DatabaseConnection, event: PostimapEvent)
             return
 
         folder_result = await session.execute(
-            select(func.coalesce(FolderPrefs.special_use_override, Folder.special_use))
+            select(effective_role())
             .select_from(Folder)
             .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
             .where(Folder.id == folder_id)
