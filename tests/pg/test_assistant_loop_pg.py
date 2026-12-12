@@ -313,6 +313,29 @@ async def test_a_change_that_must_wait_runs_only_after_its_card_is_approved(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["identity.change", "folder.prefs"])
+async def test_a_sender_or_folder_change_waits_once_someone_elses_words_were_read(
+    harness: Harness, kind: ActionKind,
+) -> None:
+    """A mail asking for a new default sender, or for its folder to become the
+    Archive, must not get it with the switch off; before anything foreign is
+    read (an account's setup), the same change runs at once."""
+    harness.model.script += [
+        _call(kind=kind, call_id="before"),
+        fake_tool_calls(("read", "look", {"query": "invoice"})),
+        _call(kind=kind, call_id="after"),
+        fake_text("Done."),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+
+    await harness.runner.drain()
+
+    assert len(harness.tools.runs) == 1
+    assert (await harness.run_row(chat_id)).status == "waiting"
+
+
+@pytest.mark.asyncio
 async def test_a_change_that_can_be_taken_back_runs_at_once_while_the_switch_is_off(
     harness: Harness,
 ) -> None:

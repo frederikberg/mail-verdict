@@ -68,6 +68,7 @@ from mail_verdict.api.unified import (
     set_folder_views,
     view_ids_by_folder,
 )
+from mail_verdict.assistant.tools.accounts import role_warnings
 from mail_verdict.assistant.tools.base import (
     Plan,
     PlannedChange,
@@ -112,6 +113,7 @@ from mail_verdict.core.folder_roles import (
     account_roles,
     archive_target,
     effective_role,
+    role_folder,
     set_folder_role,
 )
 from mail_verdict.core.image_sanitizer import restore_remote_images
@@ -463,12 +465,23 @@ async def _list_accounts(ctx: ToolContext, args: NoArgs) -> ToolResult:
         if row is None:
             continue
         prefs = row.AccountPrefs
+        async with ctx.db.session() as session:
+            sent = await role_folder(session, account_id, "sent")
+            newest_sent = await session.scalar(
+                select(Message.from_addr)
+                .where(Message.folder_id == sent, Message.expunged_at.is_(None))
+                .order_by(Message.received_at.desc().nulls_last())
+                .limit(1)
+            ) if sent else None
         accounts.append({
             "id": str(account_id), "name": labels.get(account_id), "state": row.state,
             "emoji": prefs.emoji if prefs else None, "address": row.imap_user,
             "can_send": row.smtp_host is not None,
             "spam_detection": bool(prefs and prefs.spam_enabled),
             "order_bundling": bool(prefs and prefs.orders_enabled),
+            # The name on the From line of the newest mail in Sent: the one
+            # the person writes under.
+            "name_on_sent": parseaddr(newest_sent or "")[0] or None,
             "sending_addresses": [
                 {"identity_id": str(i.id), "address": i.email, "name": i.display_name,
                  "is_default": i.is_default}
@@ -928,12 +941,16 @@ async def _plan_create_folder(ctx: ToolContext, args: CreateFolderArgs) -> Plan:
             raise ToolRefusal("A folder cannot be created inside the Glacier.")
         inside = f" inside {parent_name}"
     purpose = f" {_ROLE_PURPOSE[args.role]}" if args.role else ""
+    exclusive, warnings = (
+        await role_warnings(ctx, account, None, args.role) if args.role else (False, [])
+    )
     return Plan(
-        kind="folder.create",
+        kind="folder.role" if exclusive else "folder.create",
         changes=[PlannedChange(
             sentence=f"Create the folder “{args.name.strip()}”{inside}{purpose}"
             f"{where_suffix(ctx, account, labels)}",
         )],
+        warnings=warnings,
     )
 
 

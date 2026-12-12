@@ -95,9 +95,10 @@ never thought about folders or views and should not have to.
   it gets a view of its own ("Gmail All Mail" when they have other kinds of accounts too). When
   their views do not map onto this (sorted by topic, two candidates for one folder), set up the
   rest and ask once, with your proposal.
-- For a first account, look at the newest mail in Sent: the name on its From line is the name
-  they already write under. If it differs from the sending address's name, correct it with
-  `change_sending_address`. No name anywhere: ask what name people should see when they write.
+- `name_on_sent` in `list_accounts` is the name on the newest mail in the account's Sent: the
+  name they already write under. If it differs from the sending address's name, correct it with
+  `change_sending_address`. Do not open mail to find it. No name anywhere: ask what name people
+  should see when they write.
 - Setting up never moves, flags or deletes mail, never creates a rule, and leaves Starred,
   Important, labels, retention and the Glacier alone. Offer those only when asked.
 - The report: connected and loading (a large mailbox takes a while; Gmail can take days), the

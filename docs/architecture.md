@@ -910,9 +910,12 @@ already does.
 `folder_prefs.special_use_override`, where `none` takes the server's role away. Every query reads
 the effective role through that module (`effective_role()`, `EFFECTIVE_ROLE_SQL`), and every
 write goes through `set_folder_role`, which gives the role to one folder and takes it from the
-account's others in the same transaction, never from INBOX. Which folder an account's role
-resolves to (`role_folder`) prefers an explicit role, then a server flag, then a well-known name
-among folders without any role, the oldest on a tie — so the buttons, the read-state pass, rules
+account's others in the same transaction, never from INBOX; a folder losing a role falls back to
+its server's flag only where no other folder holds that one, and an undo (`restore_roles`) is
+held to the same rule. Which folder an account's role resolves to (`role_folder`) prefers an
+explicit role, then a server flag, then a well-known name among top-level folders without any
+role (or folders directly under INBOX on a server that nests everything there; "Projects/Archive"
+is never the archive), the oldest on a tie — so the buttons, the read-state pass, rules
 and the pipeline all file into the same folder. The folder holding every mail (`all`, Gmail's All
 Mail) is never the archive: keeping archived mail read or sweeping it to the glacier would reach
 the inbox's own copies there. The Archive action alone falls back to it while an account has no
@@ -1275,11 +1278,13 @@ the objects themselves, through the scope. The model's text sits beside them as 
 
 **Whether a change waits is data.** `CONFIRM_POLICY` maps each kind of change to `always`,
 `switch` or `never`; `assistant.bulk_confirm_threshold` adds the bulk rule and the caller's
-`assistant.ask_before_changes` setting is the switch. A note of the assistant's own
-(`ASK_AFTER_OTHERS_WORDS`) also waits whatever the switch once the model has called a reading
-tool that returns someone else's words (any reading tool not marked `own_data`) or searched the
-web since the person's last message: it opens every later chat, so an injected wish would
-otherwise outlive the chat that read it. The decision is taken from the calls the model made,
+`assistant.ask_before_changes` setting is the switch. A note of the assistant's own, and a change
+to an account's switches, its sending addresses or a folder (`ASK_AFTER_OTHERS_WORDS`), also
+waits whatever the switch once the model has called a reading tool that returns someone else's
+words (any reading tool not marked `own_data`) or searched the web since the person's last
+message: each goes on acting on later mail and chats, so an injected wish would otherwise
+outlive the chat that read it. Setting up a new account reads only the person's own data
+(folders, accounts, views, the name on their Sent mail), so it runs without a card. The decision is taken from the calls the model made,
 before it is carried out, and no text the model read takes part in it. An approval
 re-checks each thing against its current state with the guards mail actions already carry
 (`expected_folder_id`).

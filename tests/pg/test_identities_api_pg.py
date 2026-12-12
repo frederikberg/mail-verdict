@@ -139,20 +139,28 @@ class TestIdentityCreate:
             )
         assert second.json()["is_default"] is False
 
-    def test_duplicate_address_case_insensitive_is_rejected(
+    def test_an_address_the_account_has_is_answered_with_that_identity_and_its_new_name(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
+        """Accounts are created with their own address as an identity, so a
+        client adding that address again gets it, not a conflict."""
         account_id, _ = client.portal.call(_seed_two_accounts, migrated_db)
         with patch(_IDENTITIES_TARGET, return_value=migrated_db):
-            client.post(
+            first = client.post(
                 "/identities",
                 json={"account_id": str(account_id), "address": "Same@Example.com"},
             )
-            dup = client.post(
+            again = client.post(
                 "/identities",
-                json={"account_id": str(account_id), "address": "same@example.com"},
+                json={"account_id": str(account_id), "address": "same@example.com",
+                      "display_name": "Same Person"},
             )
-        assert dup.status_code == 409
+            listed = client.get("/identities", params={"account_id": str(account_id)})
+        assert again.status_code == 201, again.text
+        assert again.json()["id"] == first.json()["id"]
+        assert [(i["address"], i["display_name"]) for i in listed.json()] == [
+            ("Same@Example.com", "Same Person"),
+        ]
 
     def test_same_address_on_a_different_account_is_allowed(
         self, client: TestClient, migrated_db: DatabaseConnection,

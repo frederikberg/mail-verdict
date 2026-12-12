@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Assistant tools to change an account's name, icon and switches, its sending addresses and the
   name on them, and a folder's role, visibility, name, AI switch and real-time updates; a folder
   can be created as the Archive, and a unified view created with its folders or given several at
-  once. Each change has Undo. Making a folder the Trash or Junk always waits for a yes.
+  once. Each change has Undo. Making a folder the Trash or Junk always waits for a yes, and once
+  the assistant has read something someone else wrote, so does any of these changes.
 
 ### Changed
 
@@ -52,6 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A folder is found by a well-known name (Archive, Junk, Trash) only at the top level or directly
+  under INBOX, so a label such as "Projects/Archive" never becomes the Archive whose mail is kept
+  read. A folder losing a role never falls back onto one another folder holds, so an account
+  never has two Trash or Junk folders for retention to empty.
+- `POST /identities` for an address the account already has answers with that identity instead
+  of a conflict.
+- Undo send reopens the composer on the address the mail was going out from.
 - An account the assistant adds is within its reach for the rest of the chat's turn: setting it
   up right after the sign-in, and pointing at it, no longer fails.
 - A secret's value loses a line break or space at either end before it is stored (`PUT

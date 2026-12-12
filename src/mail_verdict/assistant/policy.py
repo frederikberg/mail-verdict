@@ -123,7 +123,12 @@ EXCLUSIVE_KINDS: frozenset[ActionKind] = frozenset(
 # words since the person's last message (a mail, a web page, an event or
 # contact): a note of the assistant's own opens every later chat, so a wish
 # planted by a mail would go on steering changes made without asking.
-ASK_AFTER_OTHERS_WORDS: frozenset[ActionKind] = frozenset({"notes.remember"})
+# The same holds for what an account sends as and what its folders are for: a
+# sender name, a default address, an Archive that keeps mail read or a folder
+# left out of the AI go on acting on every later mail.
+ASK_AFTER_OTHERS_WORDS: frozenset[ActionKind] = frozenset({
+    "notes.remember", "identity.change", "account.prefs", "folder.prefs", "folder.create",
+})
 
 # The card a waiting change is shown as, where it is not a plain confirmation.
 CARD_KINDS: dict[ActionKind, CardKind] = {

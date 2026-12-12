@@ -19420,7 +19420,7 @@
         ]
       },
       "post": {
-        "description": "Create an identity on an account.",
+        "description": "Create an identity on an account.\n\nAn address the account already sends as is answered with that identity,\ngiven the request's display name and default flag where it sets them:\nevery account is created with its own address as an identity, and a\nclient adding that address afterwards asks for what already exists.",
         "operationId": "create_identity_identities_post",
         "requestBody": {
           "content": {

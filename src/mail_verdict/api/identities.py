@@ -35,7 +35,7 @@ import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -114,7 +114,14 @@ async def list_identities(
 async def create_identity(
     request: IdentityCreate, scope: Scope = Depends(current_scope),
 ) -> IdentityResponse:
-    """Create an identity on an account."""
+    """
+    Create an identity on an account.
+
+    An address the account already sends as is answered with that identity,
+    given the request's display name and default flag where it sets them:
+    every account is created with its own address as an identity, and a
+    client adding that address afterwards asks for what already exists.
+    """
     scope.require_account(request.account_id)
     db = get_db_connection()
     email = request.address.strip()
@@ -128,32 +135,55 @@ async def create_identity(
         if account.scalar_one_or_none() is None:
             raise HTTPException(status_code=404, detail="Account not found")
 
-        has_any = await session.scalar(
-            select(Identity.id).where(Identity.account_id == request.account_id).limit(1)
+        existing = await session.scalar(
+            select(Identity).where(
+                Identity.account_id == request.account_id,
+                func.lower(Identity.email) == email.lower(),
+            )
         )
-        make_default = request.is_default or has_any is None
-        if make_default:
-            await _clear_default(session, request.account_id, keep=None)
-
-        identity = Identity(
-            account_id=request.account_id,
-            email=email,
-            display_name=request.display_name,
-            is_default=make_default,
-        )
-        session.add(identity)
-        try:
+        if existing is not None:
+            if request.display_name is not None:
+                existing.display_name = request.display_name
+            if request.is_default and not existing.is_default:
+                await _clear_default(session, request.account_id, keep=existing.id)
+                existing.is_default = True
             await session.flush()
-        except IntegrityError as exc:
-            await session.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail=f"{email!r} is already an identity on this account",
-            ) from exc
-        await session.refresh(identity)
-        response = _to_response(identity)
+            response = _to_response(existing)
+        else:
+            response = await _insert_identity(session, request, email)
     await announce_identity_changed(request.account_id)
     return response
+
+
+async def _insert_identity(
+    session: AsyncSession, request: IdentityCreate, email: str,
+) -> IdentityResponse:
+    """A new identity row; the account's first is its default whatever
+    the request asks."""
+    has_any = await session.scalar(
+        select(Identity.id).where(Identity.account_id == request.account_id).limit(1)
+    )
+    make_default = request.is_default or has_any is None
+    if make_default:
+        await _clear_default(session, request.account_id, keep=None)
+
+    identity = Identity(
+        account_id=request.account_id,
+        email=email,
+        display_name=request.display_name,
+        is_default=make_default,
+    )
+    session.add(identity)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"{email!r} is already an identity on this account",
+        ) from exc
+    await session.refresh(identity)
+    return _to_response(identity)
 
 
 @router.patch("/{identity_id}", response_model=IdentityResponse)

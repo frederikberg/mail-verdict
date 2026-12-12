@@ -157,3 +157,24 @@ async def test_a_view_created_with_its_folders_and_a_folder_added_are_taken_back
     assert await mail._undo_view(world.ctx(), create_receipt.undo)
     async with world.db.session() as session:
         assert await session.get(UnifiedView, view_id) is None
+
+
+@pytest.mark.asyncio
+async def test_creating_the_archive_of_an_account_that_sweeps_to_the_glacier_waits(
+    world: World,
+) -> None:
+    async with world.db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO account_prefs (account_id, glacier_auto_days) VALUES (:a, 90) "
+                "ON CONFLICT (account_id) DO UPDATE SET glacier_auto_days = 90"
+            ),
+            {"a": world.account},
+        )
+
+    plan = await mail._plan_create_folder(world.ctx(), mail.CreateFolderArgs(
+        account_id=str(world.account), name="Archive", role="archive",
+    ))
+
+    assert plan.kind == "folder.role"
+    assert any("90 days" in w.text for w in plan.warnings)

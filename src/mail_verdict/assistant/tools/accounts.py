@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from mail_verdict.api.access import ensure_folder_access
 from mail_verdict.api.accounts import update_account
@@ -262,6 +262,18 @@ async def _address_plan(
         address = (args.address or "").strip()
         if "@" not in address:
             raise ToolRefusal("A sending address needs the address itself.")
+        async with ctx.db.session() as session:
+            known = await session.scalar(
+                select(Identity.id).where(
+                    Identity.account_id == state.account_id,
+                    func.lower(Identity.email) == address.lower(),
+                )
+            )
+        if known is not None:
+            raise ToolRefusal(
+                f"{address} is already a sending address of this account (identity_id {known}); "
+                "change it with action update.",
+            )
         return state, f"Add the sending address {_shown(address, args.name)}", [], None
     identity = await _identity(ctx, state.account_id, args.identity_id)
     if args.action == "make_default":
@@ -452,16 +464,17 @@ def _folder_changes(args: ChangeFolderArgs, state: _FolderState) -> list[FieldCh
     return changes
 
 
-async def _role_warnings(
-    ctx: ToolContext, state: _FolderState, role: str,
+async def role_warnings(
+    ctx: ToolContext, account_id: uuid.UUID, folder_id: uuid.UUID | None, role: str,
 ) -> tuple[bool, list[ItemWarning]]:
-    """Whether giving `role` to this folder waits on a card of its own, and
-    what the person must read first."""
+    """Whether giving `role` to a folder of the account (None: one about to
+    be created) waits on a card of its own, and what the person must read
+    first."""
     async with ctx.db.session() as session:
-        prefs = await session.get(AccountPrefs, state.account_id)
-        holder = await role_folder(session, state.account_id, role) if role != NO_ROLE else None
+        prefs = await session.get(AccountPrefs, account_id)
+        holder = await role_folder(session, account_id, role) if role != NO_ROLE else None
     warnings: list[ItemWarning] = []
-    if holder is not None and holder != state.folder_id:
+    if holder is not None and holder != folder_id:
         warnings.append(ItemWarning(text="Another folder has this role now and loses it."))
     if role in _KEPT_READ_ROLES:
         days = getattr(prefs, _KEPT_READ_ROLES[role], None) if prefs else None
@@ -484,7 +497,7 @@ async def _plan_folder(ctx: ToolContext, args: ChangeFolderArgs) -> Plan:
     if not changes:
         raise ToolRefusal("The folder is already like that.")
     exclusive, warnings = (
-        await _role_warnings(ctx, state, args.role)
+        await role_warnings(ctx, state.account_id, state.folder_id, args.role)
         if args.role is not None and any(c.label == "Role" for c in changes) else (False, [])
     )
     return Plan(
@@ -533,8 +546,11 @@ async def _run_folder(ctx: ToolContext, args: ChangeFolderArgs, guard: Guard) ->
                 await update_folder_prefs(state.folder_id, FolderPrefsUpdate(**prefs))
     except ToolRefusal as exc:
         if roles:
-            async with ctx.db.session() as session:
-                await restore_roles(session, roles)
+            try:
+                async with ctx.db.session() as session:
+                    await restore_roles(session, roles)
+            except RoleRefused:
+                pass
         return refused_change("Could not change the folder", "folder", exc)
     after = await _folder(ctx, state.folder_id)
     before_prefs = {
@@ -559,11 +575,14 @@ async def _undo_folder(ctx: ToolContext, data: dict[str, Any]) -> bool:
     try:
         state = await _folder(ctx, parse_id(data["folder_id"]))
         if data["roles"]:
-            async with ctx.db.session() as session:
-                await restore_roles(session, [
-                    RoleChange(uuid.UUID(folder_id), before, None)
-                    for folder_id, before in data["roles"]
-                ])
+            try:
+                async with ctx.db.session() as session:
+                    await restore_roles(session, [
+                        RoleChange(uuid.UUID(folder_id), before, None)
+                        for folder_id, before in data["roles"]
+                    ])
+            except RoleRefused:
+                return False
             await _announce_folder(state.account_id, state.folder_id)
         if data["prefs"]:
             with refusing():
