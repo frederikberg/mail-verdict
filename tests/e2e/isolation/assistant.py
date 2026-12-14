@@ -77,6 +77,12 @@ ROUTE_CASES: list[RouteCase] = [
     RouteCase(
         "DELETE /api/assistant/chats/{chat_id}/secrets/{name}", "resource_id", params=_secret,
     ),
+    # A's own key only ever reaches A's own user row. An empty key is refused
+    # before Anthropic is asked, so the case needs no network.
+    RouteCase(
+        "PUT /api/me/assistant-key", "own", body=lambda world: {"key": ""}, also=(422,),
+    ),
+    RouteCase("DELETE /api/me/assistant-key", "own"),
     RouteCase("GET /api/admin/assistant/users", "admin"),
     RouteCase(
         "PATCH /api/admin/assistant/users/{user_id}", "admin",

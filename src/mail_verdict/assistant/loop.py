@@ -114,9 +114,8 @@ from mail_verdict.rules.proposals import RuleProposalRefused
 from mail_verdict.settings.service import get_settings_service
 from mail_verdict.usage.allowance import allowance_for
 from mail_verdict.usage.recorder import (
-    ASSISTANT_CHAT_PURPOSE,
-    ASSISTANT_SETUP_PURPOSE,
     UsageRecorder,
+    assistant_purpose,
 )
 
 logger = logging.getLogger(__name__)
@@ -176,7 +175,7 @@ _SEND_OUTCOMES = {
     "declined": "The person declined. Nothing was sent.",
 }
 
-ModelFactory = Callable[[dict[str, Any]], Awaitable[ChatModel]]
+ModelFactory = Callable[[dict[str, Any], uuid.UUID], Awaitable[ChatModel]]
 # What a tool raises to turn a call down; its text goes to the model.
 _REFUSALS: tuple[type[Exception], ...] = (ToolRefused, ToolRefusal, RuleProposalRefused)
 
@@ -491,7 +490,7 @@ class RunWorker:
         await self.refresh_scope()
         try:
             try:
-                self.model = await self.model_factory(self.settings)
+                self.model = await self.model_factory(self.settings, self.user_id)
             except AssistantUnavailable:
                 await self.finish("failed", notice=(
                     "error", "unavailable",
@@ -511,9 +510,18 @@ class RunWorker:
         except ModelUnavailable as exc:
             logger.warning("Assistant model call failed", extra={"reason": exc.reason})
             text = "The assistant cannot answer right now. Your message is kept."
-            # A rejected model or a refused key is the admin's to fix: they
-            # are shown why.
-            if self.owner_is_admin and exc.reason in ("rejected", "auth") and exc.provider_said:
+            own_key = getattr(self, "model", None) is not None and self.model.own_key
+            if own_key and exc.reason in ("auth", "rate_limited"):
+                text = (
+                    "Anthropic refused your own key. Your message is kept; check the key "
+                    "under Settings, Assistant." if exc.reason == "auth" else
+                    "Your own Anthropic key is over its rate or spending limit right now. "
+                    "Your message is kept."
+                )
+            # A rejected model or a refused key is shown why to whoever can fix
+            # it: the admin for the instance's key, the person for their own.
+            if (self.owner_is_admin or own_key) and exc.reason in ("rejected", "auth") \
+                    and exc.provider_said:
                 text += f" The provider said: {exc.provider_said}"
             await self.finish_safely("failed", ("error", "unavailable", text))
         except Exception:
@@ -845,7 +853,7 @@ class RunWorker:
             return None
         reply = task.result()
         await UsageRecorder(
-            self.db, ASSISTANT_SETUP_PURPOSE if self.exempt else ASSISTANT_CHAT_PURPOSE,
+            self.db, assistant_purpose(own_key=self.model.own_key, setup=self.exempt),
         ).record(
             provider=self.model.provider, base_url=None, model=reply.model, tokens=reply.tokens,
             user_id=self.user_id,

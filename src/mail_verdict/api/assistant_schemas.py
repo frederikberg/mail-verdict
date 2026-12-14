@@ -767,18 +767,41 @@ class ItemDetails(BaseModel):
 
 # --- The assistant as a whole ------------------------------------------------
 
-UnavailableReason = Literal["no_provider_key", "provider_unsupported", "disabled_for_user"]
+UnavailableReason = Literal[
+    "no_provider_key", "provider_unsupported", "disabled_for_user", "own_key_unreadable",
+]
 
 
 class AssistantAllowance(BaseModel):
     """How much of this month's allowance the person has used.
-    `limited` false means there is none to run out of. `resets_at` is
-    when the month turns."""
+    `limited` false means there is none to run out of: no limit is set, or
+    the person's own key pays (AssistantState.own_key). `resets_at` is when
+    the month turns. `used_eur` is what the chats counted against the
+    allowance cost this month, in euros, priced from config for display
+    only; null when a model they used has no price."""
 
     limited: bool
     used_fraction: float
     exhausted: bool
     resets_at: datetime
+    used_eur: float | None
+
+
+class AssistantKeyStatus(BaseModel):
+    """The person's own Anthropic key, never the key itself: whether one is
+    stored and its last four characters (null when it is stored but no
+    longer readable, `own_key_unreadable`). `used_eur` is what chats billed
+    to it cost this month, priced as AssistantAllowance.used_eur."""
+
+    configured: bool
+    hint: str | None
+    used_eur: float | None
+
+
+class AssistantKeyUpdate(BaseModel):
+    """Store the person's own Anthropic key, replacing any earlier one."""
+
+    key: SecretValue
 
 
 class AssistantSetupUnavailable(BaseModel):
@@ -799,7 +822,7 @@ class AssistantState(BaseModel):
     account falls back to the form as well. `provider` is the
     name of the company the person's words and mail are sent to, for the
     notice shown before the first chat. `waiting_chats` counts chats with
-    an item waiting for the person.
+    an item waiting for the person. `own_key` is the person's own key.
     """
 
     available: bool
@@ -808,6 +831,7 @@ class AssistantState(BaseModel):
     provider: str | None = None
     web_lookup: bool
     allowance: AssistantAllowance
+    own_key: AssistantKeyStatus
     waiting_chats: int
     max_attachment_bytes: int
     attachment_content_types: list[str]
@@ -837,7 +861,10 @@ class AdminAssistantUser(BaseModel):
     """One user's use of the assistant, as an admin sees it: amounts,
     never content. `monthly_allowance_tokens` is null where the instance
     default applies; `effective_allowance_tokens` is what does apply, 0
-    meaning no limit."""
+    meaning no limit. `own_key` true means their chats are billed to their
+    own key and no allowance applies; the use columns count only what this
+    instance's key paid. `used_eur_*` prices that use in euros (display
+    only), null where a model used has no price."""
 
     user_id: uuid.UUID
     display_name: str
@@ -846,6 +873,9 @@ class AdminAssistantUser(BaseModel):
     effective_allowance_tokens: int
     used_tokens_this_month: int
     used_tokens_last_month: int
+    used_eur_this_month: float | None
+    used_eur_last_month: float | None
+    own_key: bool
 
 
 class AdminAssistantUserUpdate(BaseModel):

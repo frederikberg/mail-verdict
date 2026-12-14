@@ -1132,7 +1132,7 @@
         "type": "object"
       },
       "AdminAssistantUser": {
-        "description": "One user's use of the assistant, as an admin sees it: amounts,\nnever content. `monthly_allowance_tokens` is null where the instance\ndefault applies; `effective_allowance_tokens` is what does apply, 0\nmeaning no limit.",
+        "description": "One user's use of the assistant, as an admin sees it: amounts,\nnever content. `monthly_allowance_tokens` is null where the instance\ndefault applies; `effective_allowance_tokens` is what does apply, 0\nmeaning no limit. `own_key` true means their chats are billed to their\nown key and no allowance applies; the use columns count only what this\ninstance's key paid. `used_eur_*` prices that use in euros (display\nonly), null where a model used has no price.",
         "properties": {
           "display_name": {
             "title": "Display Name",
@@ -1157,6 +1157,32 @@
             ],
             "title": "Monthly Allowance Tokens"
           },
+          "own_key": {
+            "title": "Own Key",
+            "type": "boolean"
+          },
+          "used_eur_last_month": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Eur Last Month"
+          },
+          "used_eur_this_month": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Eur This Month"
+          },
           "used_tokens_last_month": {
             "title": "Used Tokens Last Month",
             "type": "integer"
@@ -1177,7 +1203,10 @@
           "enabled",
           "effective_allowance_tokens",
           "used_tokens_this_month",
-          "used_tokens_last_month"
+          "used_tokens_last_month",
+          "used_eur_this_month",
+          "used_eur_last_month",
+          "own_key"
         ],
         "title": "AdminAssistantUser",
         "type": "object"
@@ -1740,7 +1769,7 @@
         "type": "object"
       },
       "AssistantAllowance": {
-        "description": "How much of this month's allowance the person has used.\n`limited` false means there is none to run out of. `resets_at` is\nwhen the month turns.",
+        "description": "How much of this month's allowance the person has used.\n`limited` false means there is none to run out of: no limit is set, or\nthe person's own key pays (AssistantState.own_key). `resets_at` is when\nthe month turns. `used_eur` is what the chats counted against the\nallowance cost this month, in euros, priced from config for display\nonly; null when a model they used has no price.",
         "properties": {
           "exhausted": {
             "title": "Exhausted",
@@ -1755,6 +1784,17 @@
             "title": "Resets At",
             "type": "string"
           },
+          "used_eur": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Eur"
+          },
           "used_fraction": {
             "title": "Used Fraction",
             "type": "number"
@@ -1764,9 +1804,66 @@
           "limited",
           "used_fraction",
           "exhausted",
-          "resets_at"
+          "resets_at",
+          "used_eur"
         ],
         "title": "AssistantAllowance",
+        "type": "object"
+      },
+      "AssistantKeyStatus": {
+        "description": "The person's own Anthropic key, never the key itself: whether one is\nstored and its last four characters (null when it is stored but no\nlonger readable, `own_key_unreadable`). `used_eur` is what chats billed\nto it cost this month, priced as AssistantAllowance.used_eur.",
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "used_eur": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Eur"
+          }
+        },
+        "required": [
+          "configured",
+          "hint",
+          "used_eur"
+        ],
+        "title": "AssistantKeyStatus",
+        "type": "object"
+      },
+      "AssistantKeyUpdate": {
+        "description": "Store the person's own Anthropic key, replacing any earlier one.",
+        "properties": {
+          "key": {
+            "format": "password",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "AssistantKeyUpdate",
         "type": "object"
       },
       "AssistantNotes": {
@@ -1854,7 +1951,7 @@
         "type": "object"
       },
       "AssistantState": {
-        "description": "What a client needs before it shows the assistant at all.\n\n`available` false means it cannot answer; `unavailable_reason` says\nwhy, and adding an account falls back to the form. `setup_unavailable`\nset means it answers but cannot add or fix accounts, so adding an\naccount falls back to the form as well. `provider` is the\nname of the company the person's words and mail are sent to, for the\nnotice shown before the first chat. `waiting_chats` counts chats with\nan item waiting for the person.",
+        "description": "What a client needs before it shows the assistant at all.\n\n`available` false means it cannot answer; `unavailable_reason` says\nwhy, and adding an account falls back to the form. `setup_unavailable`\nset means it answers but cannot add or fix accounts, so adding an\naccount falls back to the form as well. `provider` is the\nname of the company the person's words and mail are sent to, for the\nnotice shown before the first chat. `waiting_chats` counts chats with\nan item waiting for the person. `own_key` is the person's own key.",
         "properties": {
           "allowance": {
             "$ref": "#/components/schemas/AssistantAllowance"
@@ -1873,6 +1970,9 @@
           "max_attachment_bytes": {
             "title": "Max Attachment Bytes",
             "type": "integer"
+          },
+          "own_key": {
+            "$ref": "#/components/schemas/AssistantKeyStatus"
           },
           "provider": {
             "anyOf": [
@@ -1901,7 +2001,8 @@
                 "enum": [
                   "no_provider_key",
                   "provider_unsupported",
-                  "disabled_for_user"
+                  "disabled_for_user",
+                  "own_key_unreadable"
                 ],
                 "type": "string"
               },
@@ -1924,6 +2025,7 @@
           "available",
           "web_lookup",
           "allowance",
+          "own_key",
           "waiting_chats",
           "max_attachment_bytes",
           "attachment_content_types"
@@ -19763,6 +19865,68 @@
         "summary": "List Own Access Keys",
         "tags": [
           "access-keys"
+        ]
+      }
+    },
+    "/me/assistant-key": {
+      "delete": {
+        "description": "Remove the caller's own key: their chats go back to this instance's\nkey and their monthly allowance.",
+        "operationId": "delete_assistant_key_me_assistant_key_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantKeyStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete Assistant Key",
+        "tags": [
+          "assistant"
+        ]
+      },
+      "put": {
+        "description": "Store the caller's own Anthropic key: their chats are billed to it\nand the monthly allowance no longer applies to them. Anthropic is asked\nfirst whether the key may use the assistant's model; a refused key is\nnot stored (422 `key_refused`, the provider's words in `provider_said`).\n503 `no_encryption_key` without the server's encryption key.",
+        "operationId": "put_assistant_key_me_assistant_key_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantKeyUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantKeyStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Assistant Key",
+        "tags": [
+          "assistant"
         ]
       }
     },

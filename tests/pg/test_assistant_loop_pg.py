@@ -3,9 +3,9 @@ The assistant's runs against a real database, with a scripted model and
 tools defined here: what waits for a yes and what does not, answering
 (first answer wins, through the route, concurrently), declining by a
 message, stopping, the step limit, a run reclaimed after its worker died,
-expiry, summarising a long chat, the monthly allowance, and that receipts
-and chips come from the calls and the scope rather than from the model's
-words.
+expiry, summarising a long chat, the monthly allowance and a person's own
+key, the alert of a chat that waits, and that receipts and chips come from
+the calls and the scope rather than from the model's words.
 
 The runs are worked on with `AssistantRunner.drain()`, in the test's own
 task, so every test decides when the worker runs.
@@ -32,12 +32,15 @@ from sqlalchemy import func, select, text, update
 from mail_verdict.api import assistant as assistant_api
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.events import init_event_ring
+from mail_verdict.assistant import own_key
 from mail_verdict.assistant import runner as runs
 from mail_verdict.assistant.loop import CUT_OFF, UNKNOWN_OUTCOME, RunWorker
 from mail_verdict.assistant.model import (
+    AssistantUnavailable,
     FakeChatModel,
     ModelReply,
     ModelUnavailable,
+    build_model,
     fake_text,
     fake_tool_calls,
 )
@@ -55,6 +58,7 @@ from mail_verdict.assistant.tools.base import (
 from mail_verdict.config.loader import AssistantConfig
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
+    Alert,
     AssistantChat,
     AssistantItem,
     AssistantModelMessage,
@@ -257,7 +261,7 @@ async def harness(migrated_db: DatabaseConnection) -> AsyncIterator[Harness]:
     model = FakeChatModel()
     tools = Tools()
 
-    async def factory(settings: dict[str, Any]) -> FakeChatModel:
+    async def factory(settings: dict[str, Any], user_id: uuid.UUID) -> FakeChatModel:
         return model
 
     runner = runs.AssistantRunner(migrated_db, _config(), model_factory=factory,
@@ -1480,3 +1484,160 @@ async def test_stopping_a_reclaimed_run_reports_a_begun_change_as_unknown(
     notice = (await harness.items(chat_id, "notice"))[-1]
     assert notice["code"] == "stopped"
     assert "Nothing was changed" not in notice["text"] and "might not" in notice["text"]
+
+
+async def _waiting_alerts(db: DatabaseConnection, chat_id: uuid.UUID) -> list[Alert]:
+    async with db.session() as session:
+        return list((await session.scalars(
+            select(Alert).where(Alert.kind == "assistant_waiting", Alert.object_id == chat_id)
+        )).all())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["answered", "stopped", "deleted"])
+async def test_a_waiting_card_alerts_its_owner_until_the_chat_stops_waiting(
+    harness: Harness, ending: str,
+) -> None:
+    harness.model.script += [_call(kind="mail.send"), fake_text("Sent.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    raised = await _waiting_alerts(harness.db, chat_id)
+    assert [(a.user_id, a.url, a.dismissed_at) for a in raised] == [
+        (harness.user_id, f"/assistant?chat={chat_id}", None),
+    ]
+    card = (await harness.items(chat_id, "send_preview"))[0]
+    async with harness.client() as client:
+        if ending == "answered":
+            await harness.answer(chat_id, uuid.UUID(card["id"]), "send")
+            await harness.runner.drain()
+        elif ending == "stopped":
+            await client.post(f"/assistant/chats/{chat_id}/stop")
+        else:
+            assert (await client.delete(f"/assistant/chats/{chat_id}")).status_code == 204
+
+    assert [a.dismissed_at is not None for a in await _waiting_alerts(harness.db, chat_id)] == [
+        True,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_waits_again_after_an_answer_alerts_again(harness: Harness) -> None:
+    harness.model.script += [
+        _call(kind="mail.send"), _call(kind="event.delete", call_id="call-2"), fake_text("Done."),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    card = (await harness.items(chat_id, "send_preview"))[0]
+    await harness.answer(chat_id, uuid.UUID(card["id"]), "send")
+    await harness.runner.drain()
+
+    alerts = await _waiting_alerts(harness.db, chat_id)
+    assert sorted(a.dismissed_at is None for a in alerts) == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_with_their_own_key_a_person_is_not_held_to_the_allowance(
+    harness: Harness, setup_env: None,
+) -> None:
+    async with harness.db.session() as session:
+        await session.execute(update(User).where(User.id == harness.user_id)
+                              .values(assistant_monthly_allowance_tokens=1000))
+    await own_key.store_key(harness.db, harness.user_id, "sk-ant-personal-key-abcd")
+    # build_model hands out a model billed to the person's key when one is
+    # stored (test_build_model_prefers_the_persons_own_key); here it is given.
+    harness.model.own_key = True
+    harness.model.script += [fake_text("Hello.", input_tokens=2000), fake_text("Again.")]
+    chat_id = await harness.chat()
+    await harness.say(chat_id, "hi")
+    await harness.runner.drain()
+
+    again = await harness.say(chat_id, "again")
+    async with harness.client() as client:
+        state = (await client.get("/assistant")).json()
+
+    assert again.status_code == 202, again.text
+    assert state["allowance"]["limited"] is False
+    assert state["own_key"]["configured"] is True and state["own_key"]["hint"] == "abcd"
+    assert "sk-ant-personal" not in json.dumps(state)
+    async with harness.db.session() as session:
+        purposes = set((await session.scalars(
+            select(LlmUsage.purpose).where(LlmUsage.user_id == harness.user_id)
+        )).all())
+    assert purposes == {"assistant.own_key"}
+
+
+@pytest.mark.asyncio
+async def test_build_model_prefers_the_persons_own_key_and_never_falls_back(
+    harness: Harness, setup_env: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = {**get_settings_service().get_for_user("assistant", harness.user_id),
+                "provider": "anthropic"}
+    await own_key.store_key(harness.db, harness.user_id, "sk-ant-personal-key-abcd")
+
+    model = await build_model(settings, harness.user_id)
+
+    assert model.own_key is True
+    assert model._client.api_key == "sk-ant-personal-key-abcd"  # type: ignore[attr-defined]
+    # The server's encryption key changed: the stored key no longer opens,
+    # and the chat does not quietly move to the instance's key.
+    from mail_verdict.config.loader import reset_config
+
+    monkeypatch.setenv("ENCRYPTION_KEY", "1e" * 32)
+    reset_config()
+    with pytest.raises(AssistantUnavailable) as raised:
+        await build_model(settings, harness.user_id)
+    assert raised.value.reason == "own_key_unreadable"
+
+
+@pytest.mark.asyncio
+async def test_a_key_anthropic_refuses_is_not_stored(
+    harness: Harness, setup_env: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await harness.settings(provider="anthropic")
+    harness.app.include_router(assistant_api.key_router)
+
+    async def refuse(key: str, model: str) -> None:
+        raise own_key.KeyRefused("invalid x-api-key")
+
+    monkeypatch.setattr(own_key, "check_key", refuse)
+    async with harness.client() as client:
+        refused = await client.put("/me/assistant-key", json={"key": "sk-ant-wrong-key-0000"})
+    monkeypatch.setattr(own_key, "check_key", _accept)
+    async with harness.client() as client:
+        stored = await client.put("/me/assistant-key", json={"key": "sk-ant-right-key-1234"})
+        removed = await client.delete("/me/assistant-key")
+
+    assert refused.status_code == 422 and refused.json()["detail"] == "key_refused"
+    assert "sk-ant-wrong" not in refused.text
+    assert stored.json() == {"configured": True, "hint": "1234", "used_eur": 0.0}
+    assert removed.json() == {"configured": False, "hint": None, "used_eur": 0.0}
+
+
+async def _accept(key: str, model: str) -> None:
+    return None
+
+
+@pytest.mark.asyncio
+async def test_the_months_use_in_euros_is_unknown_once_a_model_has_no_price(
+    harness: Harness,
+) -> None:
+    async with harness.db.session() as session:
+        session.add_all([
+            LlmUsage(purpose="assistant.chat", provider="anthropic", model="claude-opus-5-5",
+                     input_tokens=1_000_000, cache_read_tokens=0, cache_write_tokens=0,
+                     output_tokens=0, user_id=harness.user_id),
+        ])
+    async with harness.client() as client:
+        priced = (await client.get("/assistant")).json()["allowance"]["used_eur"]
+    async with harness.db.session() as session:
+        session.add(LlmUsage(purpose="assistant.chat", provider="anthropic",
+                             model="a-model-nobody-priced", input_tokens=10, cache_read_tokens=0,
+                             cache_write_tokens=0, output_tokens=0, user_id=harness.user_id))
+    async with harness.client() as client:
+        unknown = (await client.get("/assistant")).json()["allowance"]["used_eur"]
+
+    assert priced is not None and priced > 0
+    assert unknown is None

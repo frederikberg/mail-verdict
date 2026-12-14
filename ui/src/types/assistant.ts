@@ -419,13 +419,24 @@ export interface ItemDetails {
   calls?: ToolCallDetail[];
 }
 
-export type UnavailableReason = "no_provider_key" | "provider_unsupported" | "disabled_for_user";
+export type UnavailableReason = "no_provider_key" | "provider_unsupported" | "disabled_for_user" | "own_key_unreadable";
 
 export interface AssistantAllowance {
   limited: boolean;
   used_fraction: number;
   exhausted: boolean;
   resets_at: string;
+  /** This month's counted use in euros; null when a model used has no price. */
+  used_eur: number | null;
+}
+
+/** The person's own Anthropic key, never the key: whether one is stored,
+ * its last four characters (null when it no longer decrypts) and what
+ * chats billed to it cost this month. */
+export interface AssistantKeyStatus {
+  configured: boolean;
+  hint: string | null;
+  used_eur: number | null;
 }
 
 export type SetupUnavailableReason = "no_encryption_key";
@@ -442,6 +453,7 @@ export interface AssistantState {
   provider?: string | null;
   web_lookup: boolean;
   allowance: AssistantAllowance;
+  own_key: AssistantKeyStatus;
   waiting_chats: number;
   max_attachment_bytes: number;
   attachment_content_types: string[];
@@ -469,6 +481,10 @@ export interface AdminAssistantUser {
   effective_allowance_tokens: number;
   used_tokens_this_month: number;
   used_tokens_last_month: number;
+  used_eur_this_month: number | null;
+  used_eur_last_month: number | null;
+  /** Their own key pays; no allowance applies to them. */
+  own_key: boolean;
 }
 
 export interface AdminAssistantUserUpdate {

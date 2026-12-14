@@ -172,3 +172,13 @@ export function useUpdateAdminAssistantUser() {
     onSuccess: () => qc.invalidateQueries({ queryKey: assistantKeys.adminUsers }),
   });
 }
+
+/** Store or remove the person's own Anthropic key; the assistant's state
+ * (allowance, key status) is read again after either. */
+export function useOwnAssistantKey() {
+  const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: assistantKeys.state });
+  const save = useMutation({ mutationFn: (key: string) => api.assistant.saveOwnKey(key), onSuccess: refresh });
+  const clear = useMutation({ mutationFn: () => api.assistant.clearOwnKey(), onSuccess: refresh });
+  return { save, clear };
+}

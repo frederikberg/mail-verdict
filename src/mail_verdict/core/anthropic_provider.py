@@ -7,6 +7,10 @@ resolve the key fresh on every use (see settings/credentials.py) so a
 rotated key takes effect on the next call rather than the next restart;
 this module exists only to avoid rebuilding the underlying HTTP client on
 every single message when the key hasn't changed.
+
+A person's own key for their assistant chats (assistant/own_key.py) gets a
+client of its own, kept per key, so the instance's client is never rebuilt
+for it.
 """
 
 from __future__ import annotations
@@ -25,6 +29,10 @@ REQUEST_TIMEOUT_SECONDS = 60.0
 
 _client: AsyncAnthropic | None = None
 _client_key: str | None = None
+# Clients of people's own keys, oldest first; the oldest goes once there are
+# more than _MAX_PERSONAL_CLIENTS.
+_personal_clients: dict[str, AsyncAnthropic] = {}
+_MAX_PERSONAL_CLIENTS = 32
 
 
 def get_anthropic_client(api_key: str | None) -> AsyncAnthropic | None:
@@ -50,8 +58,20 @@ def get_anthropic_client(api_key: str | None) -> AsyncAnthropic | None:
     return _client
 
 
+def get_personal_anthropic_client(api_key: str) -> AsyncAnthropic:
+    """A client for one person's own key, built once per key."""
+    client = _personal_clients.pop(api_key, None)
+    if client is None:
+        client = AsyncAnthropic(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0)
+    _personal_clients[api_key] = client
+    while len(_personal_clients) > _MAX_PERSONAL_CLIENTS:
+        del _personal_clients[next(iter(_personal_clients))]
+    return client
+
+
 def reset_anthropic_provider() -> None:
-    """Reset the cached client. Useful for testing and shutdown."""
+    """Reset the cached clients. Useful for testing and shutdown."""
     global _client, _client_key
     _client = None
     _client_key = None
+    _personal_clients.clear()

@@ -62,6 +62,8 @@ export function unavailableWords(reason: string | null | undefined): string {
       return "The assistant does not work with the AI provider this server is set to use. Your administrator can choose another under Administration, Models.";
     case "disabled_for_user":
       return "The assistant is switched off for you. Your administrator can switch it on.";
+    case "own_key_unreadable":
+      return "Your own Anthropic key can no longer be read on this server. Enter it again, or remove it to use the shared one.";
     default:
       return "The assistant cannot answer right now.";
   }
@@ -94,6 +96,13 @@ export function tokensOfLimit(used: number, limit: number): string {
 }
 
 /** Tokens in a form a person can compare: 3 M, 250 k, 900. */
+/** What use cost, "€0.42"; "cost unknown" where a model used has no price on
+ * this server. A display figure: tokens are what limits use. */
+export function euroAmount(eur: number | null): string {
+  if (eur === null) return "cost unknown";
+  return new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(eur);
+}
+
 export function tokenAmount(n: number): string {
   if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(1))} M`;
   if (n >= 1000) return `${Math.round(n / 1000)} k`;

@@ -39,8 +39,25 @@ self.addEventListener("push", (event) => {
     data: { url: payload.url || "/" },
     icon: "/icon-192.png",
   };
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    (async () => {
+      // A window already showing what the notification would open (the
+      // chat a waiting card is in) needs no notification: the person is
+      // looking at it.
+      if (payload.url && (await isOnScreen(payload.url))) return;
+      await self.registration.showNotification(title, options);
+    })(),
+  );
 });
+
+async function isOnScreen(url) {
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  return windows.some((c) => {
+    if (!c.focused || c.visibilityState !== "visible") return false;
+    const shown = new URL(c.url);
+    return shown.pathname + shown.search === url;
+  });
+}
 
 // An open window is asked to open the URL itself -- the same in-app path a
 // click in the bell takes, so nothing reloads. A window that does not

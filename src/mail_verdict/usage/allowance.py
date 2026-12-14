@@ -9,7 +9,12 @@ it is billed at: `input - cache_read + cache_read / 10 + output`.
 
 The limit is the user's own `users.assistant_monthly_allowance_tokens`, or
 `assistant.default_monthly_allowance_tokens` where that is NULL; 0 is no
-limit. It is checked when a message is taken, never during a run.
+limit. A user who stored their own Anthropic key (assistant/own_key.py) has
+no limit while it is stored. It is checked when a message is taken, never
+during a run.
+
+Beside the tokens, the month's use is priced in euros (usage/cost.py) for
+display only.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from sqlalchemy import ColumnElement, func, select
 
 from mail_verdict.database.models import LlmUsage, User
 from mail_verdict.settings.service import get_settings_service
+from mail_verdict.usage.cost import cost_eur
 from mail_verdict.usage.recorder import ASSISTANT_CHAT_PURPOSE
 
 if TYPE_CHECKING:
@@ -89,11 +95,16 @@ class Allowance:
         limit: Tokens allowed, 0 for no limit
         used: Tokens used so far
         resets_at: When the month turns
+        used_eur: What the counted use cost, None where a model it used has
+            no price
+        own_key: The user's own key pays for their chats, so there is no limit
     """
 
     limit: int
     used: int
     resets_at: datetime
+    used_eur: float | None
+    own_key: bool
 
     @property
     def limited(self) -> bool:
@@ -124,8 +135,16 @@ async def allowance_for(
     """
     start, end = month_bounds(now or datetime.now(UTC))
     async with db.session() as session:
-        own = await session.scalar(
-            select(User.assistant_monthly_allowance_tokens).where(User.id == user_id)
-        )
+        row = (await session.execute(
+            select(
+                User.assistant_monthly_allowance_tokens,
+                User.assistant_api_key_encrypted.is_not(None),
+            ).where(User.id == user_id)
+        )).one_or_none()
+    own, own_key = (row[0], bool(row[1])) if row is not None else (None, False)
     used = (await used_tokens(db, [user_id], start, end)).get(user_id, 0)
-    return Allowance(limit=effective_allowance(own), used=used, resets_at=end)
+    cost = await cost_eur(db, [user_id], [ASSISTANT_CHAT_PURPOSE], start, end)
+    return Allowance(
+        limit=0 if own_key else effective_allowance(own), used=used, resets_at=end,
+        used_eur=cost.get(user_id, 0.0), own_key=own_key,
+    )

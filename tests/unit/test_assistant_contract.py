@@ -81,12 +81,12 @@ def _secret_fields(model: type[BaseModel]) -> set[str]:
     }
 
 
-def test_only_the_two_request_models_have_a_field_for_a_secret_value() -> None:
+def test_only_the_secret_request_models_have_a_field_for_a_secret_value() -> None:
     carrying = {
         name for name, value in vars(schemas).items()
         if isinstance(value, type) and issubclass(value, BaseModel) and _secret_fields(value)
     }
-    assert carrying == {"SecretInput", "SecretSetRequest"}
+    assert carrying == {"SecretInput", "SecretSetRequest", "AssistantKeyUpdate"}
     assert "value" not in schemas.ChatSecret.model_fields
 
 

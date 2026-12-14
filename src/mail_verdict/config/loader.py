@@ -436,6 +436,23 @@ class AssistantConfig(BaseModel):
     attachment_content_types: list[str]
 
 
+class ModelPrice(BaseModel):
+    """One model's prices, US dollars per million tokens."""
+
+    input: float
+    output: float
+    cache_read: float
+    cache_write: float
+
+
+class ModelPricesConfig(BaseModel):
+    """What model calls cost, for showing the assistant's use in euros
+    (usage/cost.py) -- see config.yaml."""
+
+    usd_to_eur: float
+    per_million_tokens_usd: dict[str, ModelPrice]
+
+
 class InfraConfig(BaseModel):
     """
     Infrastructure configuration (file-based, requires restart).
@@ -464,6 +481,7 @@ class InfraConfig(BaseModel):
     extraction: ExtractionConfig
     order_files: OrderFilesConfig
     assistant: AssistantConfig
+    model_prices: ModelPricesConfig
 
 
 _config_instance: InfraConfig | None = None
@@ -518,6 +536,7 @@ def get_config() -> InfraConfig:
                 extraction=ExtractionConfig(**(cfg.get("extraction") or {})),
                 order_files=OrderFilesConfig(**(cfg.get("order_files") or {})),
                 assistant=AssistantConfig(**(cfg.get("assistant") or {})),
+                model_prices=ModelPricesConfig(**(cfg.get("model_prices") or {})),
             )
         except ValidationError as exc:
             raise ConfigError(f"Invalid configuration: {exc}") from exc

@@ -791,6 +791,11 @@ class User(Base):
     assistant_monthly_allowance_tokens: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True,
     )
+    # The person's own Anthropic key, encrypted (assistant/own_key.py): with
+    # one, their chats are billed to it and the allowance does not apply.
+    assistant_api_key_encrypted: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True,
+    )
 
     __table_args__ = (CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),)
 
@@ -1954,10 +1959,11 @@ class Alert(Base):
     has to survive that.
 
     account_id/message_id and object_id/recurrence_id are the two source-
-    coordinate pairs a "mail" or a "reminder" row respectively carries;
-    neither is a foreign key, consistent with every other MailVerdict-
-    owned table. kind, title, body and url are filled in by whichever
-    code path creates the row -- this table makes no assumption about
+    coordinate pairs a "mail" or a "reminder" row respectively carries; an
+    "assistant_waiting" row carries its chat's id in object_id. None is a
+    foreign key, consistent with every other MailVerdict-owned table.
+    kind, title, body and url are filled in by whichever code path creates
+    the row -- this table makes no assumption about
     when that happens relative to insert.
 
     folder_id is what "which folders alert" actually scopes -- also no

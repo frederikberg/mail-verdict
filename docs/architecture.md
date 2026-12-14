@@ -768,7 +768,10 @@ Every alert is one user's. One about an account's mail, a send, a webhook or the
 its account's owner in `user_id`, stamped from `account_owners` by the statement that writes it,
 and moves with the account when an admin gives it to someone else; one about the instance itself
 (`provider_unavailable`, `account_unowned`) has neither account nor user and is the admins'; an
-`access_key_refused` alert is its key's user's, about no account. An
+`access_key_refused` alert is its key's user's, about no account, and so is an
+`assistant_waiting` alert (`alerts/assistant_waiting.py`), raised when a chat's status turns
+`waiting` and dismissed when it turns to anything else -- `assistant/store.py`'s `chat_write`
+sees every such change -- or when the chat is deleted; its chat id is its `object_id`. An
 alert of an account with no owner reaches nobody, so `alerts/ownerless.py` raises an
 `account_unowned` alert once for every mail or DAV account without an owner -- one created
 directly in PostIMAP, say -- naming it in its text, and dismisses it once the account has an
@@ -855,15 +858,17 @@ this server ──sealed envelope + ticket──► relay ──► APNs or FCM 
   under `ENCRYPTION_KEY`, never returned, and refreshed by the app at least daily.
 - **Sending.** `push/send.py` branches per row: a browser gets Web Push, a phone gets an envelope
   (`push/envelope.py`) sealed with its content key, posted to its relay by `push/relay.py`. The
-  envelope carries the alert, the badge of the device's user and the ids of their mail alerts
-  resolved in the last day, so the phone withdraws those banners. The relay forwards ciphertext; it never sees subject,
+  envelope carries the alert, the badge of the device's user and the ids of their mail and
+  `assistant_waiting` alerts resolved in the last day, so the phone withdraws those banners. The relay forwards ciphertext; it never sees subject,
   sender or account. `401`/`410` from the relay delete the row, anything else stamps `failed_at`.
 - **Channels.** `muted_channels` (`mail`, `system`, see `push/channels.py`) is a per-device
   opt-out, filtered in `list_for_alert` alongside the folder scope.
 - **Clearing.** A phone learns that mail was read elsewhere three ways: on opening the app
   (`POST /api/alerts/lookup` for the notifications it still shows), in the `resolved` list of the
   next push, and through a silent push that `announce_alerts_dismissed` schedules to every phone of
-  the alerts' owner, at most once per `push.read_sync_min_interval_seconds` for each owner. The same
+  the alerts' owner, at most once per `push.read_sync_min_interval_seconds` for each owner;
+  acknowledging a failed write (`api/notifications.py`) schedules the same push for the
+  account's owner, since it lowers their badge too. The same
   tick sends every Web Push device of the owner that registered with `read_sync` (the Android app
   on a UnifiedPush helper app; never a browser, which may show a notice for a push that raises
   nothing) the message `{"type": "read-sync", "resolved": [alert ids]}`; the ids are the tags of
@@ -1334,7 +1339,13 @@ the next epoch opens with the conversation's facts and that summary; a `summary_
 carries it. Never while a turn is open.
 
 **Usage belongs to a user.** Every model call of a run is recorded in `llm_usage` with the chat
-owner's `user_id` and a purpose of `assistant.chat` or `assistant.setup`. A month's
+owner's `user_id` and a purpose of `assistant.chat`, `assistant.setup`, or `assistant.own_key`
+for a person whose own Anthropic key pays (`assistant/own_key.py`: stored encrypted on their
+`users` row, never returned, gone with the user). With a key stored, `build_model` builds the
+model on it, the allowance does not apply, and a key that no longer decrypts makes the assistant
+unavailable to them rather than falling back to the instance's key. What a month's use cost in
+euros is priced from `model_prices` in config (`usage/cost.py`), for display only; a model with
+no price makes the sum unknown. A month's
 `assistant.chat` tokens against the user's allowance (`users.assistant_monthly_allowance_tokens`,
 else `assistant.default_monthly_allowance_tokens`) decide whether a new message, a summary on
 request or another round after the step limit is taken. A setup chat's runs are

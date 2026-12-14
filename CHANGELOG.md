@@ -12,6 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - On wide screens the assistant opens as a panel docked on the right beside the mail (or any
   page), with the open mail as context when it is started from the mail. The panel remembers
   whether it was open; the Assistant page and the phone layout are unchanged.
+- A notification when an assistant chat waits for an answer (a card, or going on after the step
+  limit), on the System channel, opening the chat; it clears once the chat no longer waits, and a
+  device already showing the chat leaves it out. Alert kind `assistant_waiting`.
+- A person can store their own Anthropic key for the assistant (`PUT`/`DELETE
+  /api/me/assistant-key`, Settings, Assistant): checked with Anthropic first, stored encrypted,
+  never returned. Their chats are billed to it and no allowance applies; a refusal of it is told
+  to them in the chat.
+- What the assistant cost this month in euros, beside the allowance in Settings and in the
+  admin's per-person view, priced from the new `model_prices` config section.
 
 ### Changed
 
@@ -31,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Every account that has addresses of its own but not the one it signs in with gets that address
   as a sending address (from the outgoing sign-in name where that is an address), so the From menu
   of the web and the apps offers it; the default address is unchanged.
+- Acknowledging a failed write sends the owner's phones the silent badge update, so their badge
+  drops without opening the app.
 
 ## [10.2.0] - 2026-12-12
 

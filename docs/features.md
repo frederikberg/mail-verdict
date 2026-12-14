@@ -286,7 +286,17 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - **Long chats** are summarised for the assistant past about 100,000 tokens, or on request; the
   person's own transcript keeps everything, with a divider where the summary begins.
 - **Allowance.** Chats are paid by the instance's provider key; an administrator sets a monthly
-  allowance per person and sees each person's use (amounts, never content). Setting up an
+  allowance per person and sees each person's use in tokens and euros (amounts, never content).
+  Each person sees what their chats cost this month in euros beside the allowance; the euros are
+  estimated from the tokens and the prices in the server's configuration.
+- **Your own key.** Anyone can enter their own Anthropic key under Settings, Assistant: it is
+  checked with Anthropic, stored encrypted and never shown again, their chats are billed to it,
+  and no allowance applies to them. If Anthropic refuses it later, their chat says so with the
+  provider's words.
+- **A waiting card notifies.** When a chat stops on a card (a send, a deletion, a rule change, or
+  going on after the step limit), the person gets a notification on the System channel that
+  opens the chat; it disappears once the chat no longer waits, and is left out on a device
+  already showing that chat. Setting up an
   account through the assistant does not count until the account is added. A server started
   without an encryption key cannot add accounts through the assistant; its administrators get an
   alert saying so, once each time the key goes missing. When the provider

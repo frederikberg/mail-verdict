@@ -22,9 +22,8 @@ from mail_verdict.api.assistant_schemas import ActivityStep
 from mail_verdict.assistant.loop import turn_text
 from mail_verdict.assistant.prompts import system_prompt
 from mail_verdict.usage.recorder import (
-    ASSISTANT_CHAT_PURPOSE,
-    ASSISTANT_SETUP_PURPOSE,
     UsageRecorder,
+    assistant_purpose,
 )
 
 if TYPE_CHECKING:
@@ -89,7 +88,7 @@ async def compact(worker: RunWorker) -> None:
                 })
         raise
     await UsageRecorder(
-        worker.db, ASSISTANT_SETUP_PURPOSE if worker.exempt else ASSISTANT_CHAT_PURPOSE,
+        worker.db, assistant_purpose(own_key=worker.model.own_key, setup=worker.exempt),
     ).record(
         provider=worker.model.provider, base_url=None, model=reply.model, tokens=reply.tokens,
         user_id=worker.user_id,

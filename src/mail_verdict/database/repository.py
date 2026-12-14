@@ -1918,12 +1918,15 @@ class AlertRepository:
 
     async def create_user_alert(
         self, *, user_id: uuid.UUID, kind: str, dedupe_key: str, title: str, body: str,
+        url: str | None = None, object_id: uuid.UUID | None = None,
     ) -> Alert | None:
         """
         Insert a delivered alert addressed to one user and about no account
-        -- an access key of theirs that was refused (alerts/access_key_refused.py).
+        -- an access key of theirs that was refused (alerts/access_key_refused.py),
+        a chat of theirs waiting for an answer (alerts/assistant_waiting.py).
 
-        dedupe_key names what it is about, so it fires once for it.
+        dedupe_key names what it is about, so it fires once for it. `url` is
+        where tapping it opens; `object_id` the thing it is about.
 
         Returns:
             The inserted Alert, or None if this was already alerted on
@@ -1934,7 +1937,7 @@ class AlertRepository:
                 pg_insert(Alert)
                 .values(
                     kind=kind, deliver_at=now, delivered_at=now, title=title, body=body,
-                    dedupe_key=dedupe_key, user_id=user_id,
+                    dedupe_key=dedupe_key, user_id=user_id, url=url, object_id=object_id,
                 )
                 .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
                 .returning(Alert)
@@ -2111,19 +2114,19 @@ class AlertRepository:
             stmt = select(Alert).where(Alert.id.in_(list(alert_ids)), alert_visible_to(scope))
             return list((await session.execute(stmt)).scalars().all())
 
-    async def recently_resolved_mail(
+    async def recently_resolved(
         self, scope: Scope, *, limit: int, within: timedelta,
     ) -> list[uuid.UUID]:
         """
-        The scope's mail alerts dismissed or resolved within the given
-        window, newest first -- what a native push carries so a phone
-        withdraws banners for mail already read elsewhere.
+        The scope's alerts dismissed or resolved within the given window
+        whose banner a device withdraws -- mail read elsewhere, a chat no
+        longer waiting -- newest first, as a push carries them.
         """
         async with self._db.session() as session:
             stmt = (
                 select(Alert.id)
                 .where(
-                    Alert.kind == "mail",
+                    Alert.kind.in_(("mail", "assistant_waiting")),
                     Alert.dismissed_at > func.now() - within,
                     alert_visible_to(scope),
                 )

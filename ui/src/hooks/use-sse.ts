@@ -54,7 +54,7 @@ import {
   streamIsStale,
 } from "@/lib/stream-watchdog";
 import { folderAlertsEnabled } from "@/lib/alert-prefs";
-import { closeResolvedNotifications, showAlertNotification } from "@/lib/live-notifications";
+import { alertIsOnScreen, closeResolvedNotifications, showAlertNotification } from "@/lib/live-notifications";
 import {
   type CalendarObjectPayload,
   resolveCalendarInvalidationTargets,
@@ -422,6 +422,7 @@ export function useSSE(accountId?: string) {
           const allowed = folderAlertsEnabled(enabledFolderIdsRef.current, data.folder_id);
           if (
             allowed &&
+            !alertIsOnScreen(data.url) &&
             typeof window !== "undefined" &&
             "Notification" in window &&
             Notification.permission === "granted"
