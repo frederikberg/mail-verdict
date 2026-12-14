@@ -7,7 +7,7 @@ turn, its stop reason and its token counts. The blocks come back exactly as
 they are to be sent again on the next call (assistant_model_messages stores
 them verbatim), thinking blocks included.
 
-Two implementations:
+Three implementations:
 
 - AnthropicChatModel: the Messages API, streamed. Thinking is adaptive with
   `effort` from the settings; a thinking block whose conversation changed
@@ -15,13 +15,18 @@ Two implementations:
   dropped by the API rather than failing the call; a refusal is retried
   server-side on the provider's fallback model; the system prompt and the
   conversation are cached.
+- ResponsesModel and ChatCompletionsModel (compatible.py): OpenAI's
+  Responses API for `openai`, Chat Completions for a `custom` server; each
+  translates the conversation into its API's shape and the answer back
+  into blocks.
 - FakeChatModel: answers from a script, records every request. For tests,
   and for the `fake` provider, where it answers every message with one
   sentence saying it is a stand-in.
 
 Tool definitions are in the Messages API's shape (name, description,
 input_schema), plus the provider's own web search tool when web lookup is
-on; that is the one dialect the assistant speaks.
+on; that is the one dialect the assistant speaks, and the shape the
+conversation is stored in whichever provider answered it.
 """
 
 from __future__ import annotations
@@ -49,18 +54,38 @@ WEB_SEARCH_TOOL: dict[str, Any] = {
     "type": "web_search_20260209", "name": "web_search", "max_uses": 5,
 }
 APP_NOTE_PREFIX = "[From the app, not the person]"
+# The providers reached through OpenAI's APIs (compatible.py); every other
+# provider name but `fake` is Anthropic's.
+OPENAI_COMPATIBLE = frozenset({"openai", "custom"})
+# The one key of a tool call's input when the model's arguments were not a
+# JSON object: it holds the arguments as the model wrote them, and the loop
+# answers the call with an error instead of running it.
+INVALID_ARGUMENTS = "_arguments_not_json"
 # An API key or a masked hint of one, as providers echo them in errors.
 _KEY_SHAPED = re.compile(r"\b(?:sk|key)-[\w*.-]{4,}", re.IGNORECASE)
 
 
 def provider_said(exc: anthropic.APIStatusError, key: str | None) -> str | None:
     """The provider's explanation of a refused call, without key material."""
-    said = exc.api_message
+    return scrubbed(exc.api_message, key)
+
+
+def scrubbed(said: str | None, key: str | None) -> str | None:
+    """A provider's error message with the key and anything key-shaped taken
+    out; None for an empty one."""
     if not said:
         return None
     if key:
         said = said.replace(key, "[key]")
     return _KEY_SHAPED.sub("[key]", said)
+
+
+def searches_web(settings: dict[str, Any]) -> bool:
+    """Whether the assistant offers the provider's web search: switched on,
+    and a provider that has one (not an OpenAI-compatible server)."""
+    return bool(settings["web_lookup_enabled"]) and (
+        str(settings["provider"]).lower() not in OPENAI_COMPATIBLE
+    )
 
 TextSink = Callable[[str], Awaitable[None]]
 
@@ -107,9 +132,11 @@ class ModelReply:
 
 class ChatModel(Protocol):
     """A model the assistant can hold a conversation with. `own_key` is
-    whether it is billed to the person's own key (assistant/own_key.py)."""
+    whether it is billed to the person's own key (assistant/own_key.py);
+    `base_url` is a `custom` provider's server address, None otherwise."""
 
     provider: str
+    base_url: str | None
     model: str
     own_key: bool
 
@@ -196,6 +223,7 @@ class AnthropicChatModel:
     """The Messages API."""
 
     provider = "anthropic"
+    base_url: str | None = None
 
     def __init__(
         self, client: anthropic.AsyncAnthropic, *, model: str, effort: str, max_tokens: int,
@@ -298,6 +326,7 @@ class FakeChatModel:
         "and nothing was changed."
     )
     provider: str = "fake"
+    base_url: str | None = None
     model: str = "fake"
     own_key: bool = False
 
@@ -346,17 +375,19 @@ def fake_tool_calls(
 
 async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel:
     """
-    The model the `assistant` settings name, billed to the person's own key
-    where they stored one (assistant/own_key.py), else to the instance's.
+    The model the `assistant` settings name. On Anthropic it is billed to
+    the person's own key where they stored one (assistant/own_key.py), else
+    to the instance's; an OpenAI-compatible provider always uses the
+    instance's key, and a person's own key is not read.
 
     Args:
         settings: The `assistant` settings category
         user_id: Whose chat it answers
 
     Raises:
-        AssistantUnavailable: The provider is one the chat does not speak,
-            no key is configured for it, or the person's own key does not
-            decrypt
+        AssistantUnavailable: The provider is one the chat does not speak
+            (or `custom` without a server address), no key is configured
+            for it, or the person's own key does not decrypt
     """
     from mail_verdict.assistant import own_key
     from mail_verdict.core.anthropic_provider import (
@@ -368,6 +399,8 @@ async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel
     provider = str(settings["provider"]).lower()
     if provider == "fake":
         return FakeChatModel()
+    if provider in OPENAI_COMPATIBLE:
+        return await _compatible_model(provider, settings)
     if provider != "anthropic":
         raise AssistantUnavailable("provider_unsupported")
     try:
@@ -386,6 +419,32 @@ async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel
         effort=str(settings["reasoning_effort"]),
         max_tokens=int(settings["max_tokens"]),
         timeout_seconds=float(settings["call_timeout_seconds"]),
-        web_lookup=bool(settings["web_lookup_enabled"]),
+        web_lookup=searches_web(settings),
         own_key=personal is not None,
+    )
+
+
+async def _compatible_model(provider: str, settings: dict[str, Any]) -> ChatModel:
+    """The model of an `openai` or `custom` provider, on the instance's key
+    for that provider."""
+    from mail_verdict.assistant.compatible import ChatCompletionsModel, ResponsesModel
+    from mail_verdict.core.openai_provider import get_assistant_openai_client
+
+    base_url = settings.get("base_url") if provider == "custom" else None
+    if provider == "custom" and not base_url:
+        # Without its address the key would go to api.openai.com.
+        raise AssistantUnavailable("provider_unsupported")
+    key = await get_provider_credential_repo().resolve_key(provider)
+    if not key:
+        raise AssistantUnavailable("no_provider_key")
+    effort = settings.get("reasoning_effort")
+    kind = ResponsesModel if provider == "openai" else ChatCompletionsModel
+    return kind(
+        get_assistant_openai_client(key, base_url),
+        provider=provider,
+        base_url=base_url,
+        model=str(settings["model"]),
+        effort=str(effort) if effort else None,
+        max_tokens=int(settings["max_tokens"]),
+        timeout_seconds=float(settings["call_timeout_seconds"]),
     )

@@ -53,7 +53,7 @@ function Allowance() {
   const { data: state, isLoading } = useAssistantState();
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
   if (!state) return <p className="text-sm text-muted-foreground">Could not load how much is used.</p>;
-  if (state.own_key.configured) {
+  if (state.own_key.configured && state.own_key.applies) {
     return (
       <div className="flex flex-col gap-1.5">
         <p className="text-sm text-muted-foreground">Your own Anthropic key pays for your chats, so there is no monthly limit.</p>
@@ -89,6 +89,9 @@ function keyRefusalWords(error: Error): string {
     const said = (error.body as { provider_said?: string | null } | undefined)?.provider_said;
     return `Anthropic refused this key${said ? `: ${said}` : ""}. Nothing was stored.`;
   }
+  if (error instanceof ApiError && error.message === "own_key_not_used") {
+    return "This server's assistant does not run on Anthropic, so a key of your own is not used. Nothing was stored.";
+  }
   if (error instanceof ApiError && error.message === "no_encryption_key") {
     return "This server cannot store keys: it has no encryption key. Your administrator can set one.";
   }
@@ -103,6 +106,9 @@ function OwnKey() {
   const [confirmClear, setConfirmClear] = useState(false);
   const status = state?.own_key;
   const configured = status?.configured === true;
+  // On another provider than Anthropic a key is not used: none can be added,
+  // and a stored one can only be removed.
+  const applies = status?.applies !== false;
 
   const cancel = () => {
     setEditing(false);
@@ -117,7 +123,7 @@ function OwnKey() {
           {!status ? "…" : !configured ? "No key of your own" : status.hint ? `Your key ending …${status.hint}` : "Your key, which can no longer be read"}
         </span>
         <div className="ml-auto flex gap-2">
-          {!editing && (
+          {!editing && applies && (
             <Button variant="outline" size="sm" disabled={!status} onClick={() => setEditing(true)}>
               {configured ? "Replace key" : "Add key"}
             </Button>
@@ -129,7 +135,13 @@ function OwnKey() {
           )}
         </div>
       </div>
-      {editing && (
+      {!applies && (
+        <p className="text-sm text-muted-foreground">
+          This server&apos;s assistant runs on {state?.provider ?? "another provider"}, not Anthropic, so a key of your own is not used
+          {configured ? " while it does: your chats count against the monthly allowance." : "."}
+        </p>
+      )}
+      {editing && applies && (
         <form
           className="flex flex-col gap-2 sm:flex-row"
           onSubmit={(e) => {

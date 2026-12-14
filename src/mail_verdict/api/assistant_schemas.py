@@ -791,11 +791,15 @@ class AssistantKeyStatus(BaseModel):
     """The person's own Anthropic key, never the key itself: whether one is
     stored and its last four characters (null when it is stored but no
     longer readable, `own_key_unreadable`). `used_eur` is what chats billed
-    to it cost this month, priced as AssistantAllowance.used_eur."""
+    to it cost this month, priced as AssistantAllowance.used_eur.
+    `applies` false means this server's assistant runs on another provider
+    than Anthropic: a stored key is kept but not used, the allowance
+    applies, and no key can be added."""
 
     configured: bool
     hint: str | None
     used_eur: float | None
+    applies: bool
 
 
 class AssistantKeyUpdate(BaseModel):

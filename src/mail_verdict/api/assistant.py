@@ -67,6 +67,7 @@ import dataclasses
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
@@ -113,7 +114,7 @@ from mail_verdict.assistant.loop import (
     setup_exempt,
     setup_runs_left,
 )
-from mail_verdict.assistant.model import AssistantUnavailable, build_model
+from mail_verdict.assistant.model import AssistantUnavailable, build_model, searches_web
 from mail_verdict.assistant.store import chat_summary, chat_write, item_out, waiting_item_id
 from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.notes import locked_notes
@@ -159,8 +160,18 @@ _DETAIL_KINDS = frozenset({"activity", "receipt"})
 SETUP_BEGINS = "The person opened this chat and waits for you to begin."
 # What a message reads as when it was a password typed into the message field.
 KEPT_AS_SECRET = "(a password, kept in the key field as “{name}”)"
-# The name of the company each provider sends the person's words to.
-_PROVIDER_NAMES = {"anthropic": "Anthropic"}
+# The name of the company each provider sends the person's words to; a
+# `custom` server is named by its host.
+_PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI"}
+
+
+def _provider_name(settings: dict[str, Any]) -> str | None:
+    """Who the person's words and mail are sent to, for the notice before
+    the first chat; None for the keyless stand-in."""
+    provider = str(settings["provider"]).lower()
+    if provider == "custom":
+        return urlsplit(str(settings.get("base_url") or "")).hostname or None
+    return _PROVIDER_NAMES.get(provider)
 
 
 async def owned_chat(chat_id: uuid.UUID, scope: Scope = Depends(current_scope)) -> uuid.UUID:
@@ -351,8 +362,8 @@ async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
         available=reason is None,
         unavailable_reason=reason,  # type: ignore[arg-type]
         setup_unavailable=_setup_unavailable(scope),
-        provider=_PROVIDER_NAMES.get(str(settings["provider"])),
-        web_lookup=bool(settings["web_lookup_enabled"]),
+        provider=_provider_name(settings),
+        web_lookup=searches_web(settings),
         allowance=AssistantAllowance(
             limited=allowance.limited, used_fraction=allowance.used_fraction,
             exhausted=allowance.exhausted, resets_at=allowance.resets_at,
@@ -1024,7 +1035,10 @@ async def _key_status(user_id: uuid.UUID) -> AssistantKeyStatus:
         used_eur = (await cost_eur(
             db, [user_id], [ASSISTANT_OWN_KEY_PURPOSE], start, end,
         )).get(user_id, 0.0)
-    return AssistantKeyStatus(configured=status.configured, hint=status.hint, used_eur=used_eur)
+    return AssistantKeyStatus(
+        configured=status.configured, hint=status.hint, used_eur=used_eur,
+        applies=own_key.applies(str(_settings(user_id)["provider"])),
+    )
 
 
 @key_router.put("/assistant-key", response_model=AssistantKeyStatus)
@@ -1035,10 +1049,14 @@ async def put_assistant_key(
     and the monthly allowance no longer applies to them. Anthropic is asked
     first whether the key may use the assistant's model; a refused key is
     not stored (422 `key_refused`, the provider's words in `provider_said`).
-    503 `no_encryption_key` without the server's encryption key."""
+    409 `own_key_not_used` while the assistant runs on a provider that does
+    not use one (AssistantKeyStatus.applies). 503 `no_encryption_key`
+    without the server's encryption key."""
     user_id = scope.require_user()
     key = body.key.get_secret_value()
     settings = _settings(user_id)
+    if not own_key.applies(str(settings["provider"])):
+        raise HTTPException(status_code=409, detail="own_key_not_used")
     if str(settings["provider"]).lower() == "anthropic":
         try:
             await own_key.check_key(key, str(settings["model"]))

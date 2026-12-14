@@ -82,10 +82,11 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # The assistant's model: it reads whatever mail, events, contacts and
         # orders its user asks it about.
         # Its own values, apart from the ai category's: changing one never
-        # moves the other. The chat assistant speaks Anthropic's Messages API
-        # only ("anthropic"), or "fake" for local use without a key; with any
-        # other provider it reports itself unavailable. `reasoning_effort` is
-        # the Messages API's effort level.
+        # moves the other. "anthropic" is the Messages API with its web
+        # search; "openai" and "custom" (at base_url, with the "custom" key)
+        # are Chat Completions with tool calls and no web search
+        # (assistant/compatible.py); "fake" answers without a key, for local
+        # use. `reasoning_effort` is the provider's own effort level.
         "provider": "anthropic",
         "model": "claude-opus-5-5",
         "reasoning_effort": "medium",

@@ -10,8 +10,8 @@ it is billed at: `input - cache_read + cache_read / 10 + output`.
 The limit is the user's own `users.assistant_monthly_allowance_tokens`, or
 `assistant.default_monthly_allowance_tokens` where that is NULL; 0 is no
 limit. A user who stored their own Anthropic key (assistant/own_key.py) has
-no limit while it is stored. It is checked when a message is taken, never
-during a run.
+no limit while it is stored and the assistant runs on Anthropic. It is
+checked when a message is taken, never during a run.
 
 Beside the tokens, the month's use is priced in euros (usage/cost.py) for
 display only.
@@ -97,7 +97,8 @@ class Allowance:
         resets_at: When the month turns
         used_eur: What the counted use cost, None where a model it used has
             no price
-        own_key: The user's own key pays for their chats, so there is no limit
+        own_key: The user's own key pays for their chats, so there is no
+            limit: one is stored and the assistant's provider uses it
     """
 
     limit: int
@@ -141,7 +142,11 @@ async def allowance_for(
                 User.assistant_api_key_encrypted.is_not(None),
             ).where(User.id == user_id)
         )).one_or_none()
-    own, own_key = (row[0], bool(row[1])) if row is not None else (None, False)
+    from mail_verdict.assistant.own_key import applies
+
+    provider = str(get_settings_service().get_for_user("assistant", user_id)["provider"])
+    own, own_key = (row[0], bool(row[1]) and applies(provider)) if row is not None else (
+        None, False)
     used = (await used_tokens(db, [user_id], start, end)).get(user_id, 0)
     cost = await cost_eur(db, [user_id], [ASSISTANT_CHAT_PURPOSE], start, end)
     return Allowance(

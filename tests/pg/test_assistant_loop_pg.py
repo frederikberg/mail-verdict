@@ -34,8 +34,10 @@ from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.events import init_event_ring
 from mail_verdict.assistant import own_key
 from mail_verdict.assistant import runner as runs
+from mail_verdict.assistant.compatible import ChatCompletionsModel, ResponsesModel
 from mail_verdict.assistant.loop import CUT_OFF, UNKNOWN_OUTCOME, RunWorker
 from mail_verdict.assistant.model import (
+    INVALID_ARGUMENTS,
     AssistantUnavailable,
     FakeChatModel,
     ModelReply,
@@ -66,6 +68,10 @@ from mail_verdict.database.models import (
     AssistantRun,
     LlmUsage,
     User,
+)
+from mail_verdict.settings.credentials import (
+    init_provider_credential_repo,
+    reset_provider_credential_repo,
 )
 from mail_verdict.settings.service import (
     get_settings_service,
@@ -1612,12 +1618,95 @@ async def test_a_key_anthropic_refuses_is_not_stored(
 
     assert refused.status_code == 422 and refused.json()["detail"] == "key_refused"
     assert "sk-ant-wrong" not in refused.text
-    assert stored.json() == {"configured": True, "hint": "1234", "used_eur": 0.0}
-    assert removed.json() == {"configured": False, "hint": None, "used_eur": 0.0}
+    assert stored.json() == {"configured": True, "hint": "1234", "used_eur": 0.0, "applies": True}
+    assert removed.json() == {"configured": False, "hint": None, "used_eur": 0.0,
+                              "applies": True}
 
 
 async def _accept(key: str, model: str) -> None:
     return None
+
+
+@pytest.mark.asyncio
+async def test_a_call_whose_arguments_are_not_json_is_answered_and_never_run(
+    harness: Harness,
+) -> None:
+    harness.model.script += [
+        fake_tool_calls(("bad", "change", {INVALID_ARGUMENTS: '{"count": 3'})),
+        fake_text("Sorry."),
+    ]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+
+    assert harness.tools.runs == []
+    results = [b for m in harness.model.requests[-1]["messages"]
+               if isinstance(m["content"], list) for b in m["content"]
+               if b.get("type") == "tool_result"]
+    assert [(r["tool_use_id"], r.get("is_error")) for r in results] == [("bad", True)]
+
+
+@pytest_asyncio.fixture()
+async def openai_instance(
+    harness: Harness, setup_env: None, monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[Harness]:
+    """The instance's assistant on OpenAI, with an instance key from the
+    environment, and the harness user holding an Anthropic key of their own."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-instance-key-0000")
+    monkeypatch.setenv("CUSTOM_AI_API_KEY", "custom-instance-key-0000")
+    init_provider_credential_repo(harness.db, "")
+    await own_key.store_key(harness.db, harness.user_id, "sk-ant-personal-key-abcd")
+    async with harness.db.session() as session:
+        await session.execute(update(User).where(User.id == harness.user_id)
+                              .values(assistant_monthly_allowance_tokens=1000))
+    await get_settings_service().update(
+        "assistant", {"provider": "openai", "model": "gpt-6.2-sol"},
+    )
+    try:
+        yield harness
+    finally:
+        await get_settings_service().update("assistant", {"provider": "fake"})
+        reset_provider_credential_repo()
+
+
+@pytest.mark.asyncio
+async def test_on_openai_the_instance_key_answers_and_a_persons_own_key_is_left_aside(
+    openai_instance: Harness,
+) -> None:
+    harness = openai_instance
+    settings = get_settings_service().get_for_user("assistant", harness.user_id)
+
+    model = await build_model(settings, harness.user_id)
+    async with harness.client() as client:
+        state = (await client.get("/assistant")).json()
+    harness.app.include_router(assistant_api.key_router)
+    async with harness.client() as client:
+        added = await client.put("/me/assistant-key", json={"key": "sk-ant-other-key-9999"})
+
+    assert isinstance(model, ResponsesModel) and model.own_key is False
+    assert model._client.api_key == "sk-proj-instance-key-0000"
+    assert state["available"] is True and state["provider"] == "OpenAI"
+    assert state["allowance"]["limited"] is True
+    assert state["own_key"]["configured"] is True and state["own_key"]["applies"] is False
+    assert added.status_code == 409 and added.json()["detail"] == "own_key_not_used"
+    assert (await own_key.stored_key(harness.db, harness.user_id)) == "sk-ant-personal-key-abcd"
+
+
+@pytest.mark.asyncio
+async def test_a_custom_server_is_reached_at_its_own_address_and_never_without_one(
+    openai_instance: Harness,
+) -> None:
+    harness = openai_instance
+    settings = get_settings_service().get_for_user("assistant", harness.user_id)
+    custom = {**settings, "provider": "custom", "base_url": "https://ai.example/v1"}
+
+    model = await build_model(custom, harness.user_id)
+    with pytest.raises(AssistantUnavailable):
+        await build_model({**custom, "base_url": None}, harness.user_id)
+
+    assert isinstance(model, ChatCompletionsModel)
+    assert str(model._client.base_url).startswith("https://ai.example/v1")
+    assert model._client.api_key == "custom-instance-key-0000"
 
 
 @pytest.mark.asyncio

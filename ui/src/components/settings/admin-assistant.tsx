@@ -135,13 +135,13 @@ export function AdminAssistantUsage() {
     <SectionCard
       icon={Sparkles}
       title="Assistant"
-      description={`Who can use the assistant and how many tokens a month their chats may use, paid by this instance's key; euros are estimated from the tokens and the prices in the server's configuration. Someone with their own Anthropic key pays for their chats themselves and has no limit. ${SETUP_IS_FREE} You see amounts, never chats.`}
+      description={`Who can use the assistant and how many tokens a month their chats may use, paid by this instance's key; euros are estimated from the tokens and the prices in the server's configuration. While the assistant runs on Anthropic, someone with their own Anthropic key pays for their chats themselves and has no limit. ${SETUP_IS_FREE} You see amounts, never chats.`}
     >
       <FieldRow
         inline
         label="Web lookup"
         htmlFor="assistant-web-lookup"
-        help="Lets the assistant search the web, through the AI provider's own search. Each query leaves this server and is shown in the chat."
+        help="Lets the assistant search the web, through the AI provider's own search; only Anthropic has one. Each query leaves this server and is shown in the chat."
       >
         <Switch
           id="assistant-web-lookup"

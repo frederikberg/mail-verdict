@@ -14,6 +14,10 @@ A stored key that no longer decrypts (the server's encryption key changed)
 leaves the assistant unavailable to that person, `own_key_unreadable`,
 until they enter it again or remove it: their chats never fall back to the
 instance's key on their own.
+
+A key is used only while the instance's assistant runs on Anthropic
+(applies()): on an OpenAI-compatible provider a stored key is kept but not
+read, the allowance applies, and no new key is taken.
 """
 
 from __future__ import annotations
@@ -57,6 +61,15 @@ class KeyStatus:
 
     configured: bool
     hint: str | None
+
+
+def applies(provider: str) -> bool:
+    """Whether a person's own key is used with the assistant's provider:
+    Anthropic (and the keyless stand-in, `fake`), never an OpenAI-compatible
+    one."""
+    from mail_verdict.assistant.model import OPENAI_COMPATIBLE
+
+    return provider.lower() not in OPENAI_COMPATIBLE
 
 
 def _hint(key: str) -> str:
