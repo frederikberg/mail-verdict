@@ -91,7 +91,7 @@ export function AssistantPage() {
             </Button>
           </div>
         ) : (
-          <ChatView key={key} view={view} isMobile={isMobile} openPreview={openPreview} />
+          <ChatView key={key} view={view} isMobile={isMobile} show={showAssistantView} openPreview={openPreview} />
         )}
         {!isMobile && preview && (
           <aside className="flex w-[min(440px,40%)] min-w-0 shrink-0 flex-col border-l" aria-label="Preview">

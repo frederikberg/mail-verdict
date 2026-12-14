@@ -17,6 +17,8 @@ import { GlobalShortcuts } from "@/components/layout/global-shortcuts";
 import { ServiceWorkerNavigation } from "@/components/layout/service-worker-navigation";
 import { KeyboardSafeViewport } from "@/components/layout/keyboard-safe-viewport";
 import { ShortcutsOverlay } from "@/components/layout/shortcuts-overlay";
+import { ClientOnly } from "@/components/client-only";
+import { AssistantDock } from "@/components/assistant/assistant-dock";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -97,6 +99,11 @@ export default function RootLayout({
                     </div>
                   </ErrorBoundary>
                 </main>
+                <ClientOnly>
+                  <ErrorBoundary section="assistant">
+                    <AssistantDock />
+                  </ErrorBoundary>
+                </ClientOnly>
               </MailDndProvider>
             </SidebarProvider>
           </ThemeProvider>
