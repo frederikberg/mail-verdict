@@ -1,6 +1,7 @@
 import * as React from "react"
 
 const MOBILE_BREAKPOINT = 768
+const DOCK_BREAKPOINT = 1024
 
 export function useIsMobile() {
   const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined)
@@ -24,11 +25,11 @@ export function useIsMobile() {
 export function useIsWideScreen(): boolean {
   return React.useSyncExternalStore(
     (onChange) => {
-      const mql = window.matchMedia(`(min-width: ${MOBILE_BREAKPOINT}px)`)
+      const mql = window.matchMedia(`(min-width: ${DOCK_BREAKPOINT}px)`)
       mql.addEventListener("change", onChange)
       return () => mql.removeEventListener("change", onChange)
     },
-    () => window.innerWidth >= MOBILE_BREAKPOINT,
+    () => window.innerWidth >= DOCK_BREAKPOINT,
     () => false,
   )
 }

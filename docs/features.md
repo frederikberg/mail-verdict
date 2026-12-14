@@ -221,12 +221,12 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   ("Ask the assistant about this mail"), from Add rule, or from adding an account. The work runs
   on the server, so a chat continues on any device, and an answer is there when the phone is
   unlocked again.
-- **Docked beside the mail.** On a wide screen (768 px and up) the Assistant button in the header
+- **Docked beside the mail.** On a wide screen (1024 px and up) the Assistant button in the header
   opens the assistant as a panel on the right of any page, and the page stays as it is. "Ask the
   assistant about this mail" and Add rule start their chat there; opening the panel with a mail
   open starts a question about it. The panel remembers whether it was open, lists the chats,
   and "Open as a page" continues the same view in the Assistant page, which the sidebar entry
-  still opens. A phone has no panel and keeps the page.
+  still opens. A phone or a narrower window has no panel and keeps the page.
 - **What it can do** is what the person can do with their own mail, calendar, contacts, orders and
   rules: search and read, draft and send, file, flag and tag, add and change events and contacts,
   answer invitations, read and change tickets, propose rules, set up their accounts (name, icon,
