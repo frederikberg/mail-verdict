@@ -286,6 +286,19 @@ assistant:
     - image/webp
     - application/pdf
 
+# What model calls cost, for showing the assistant's use in euros beside its
+# allowance (usage/cost.py). Display only: nothing is limited by these. US
+# dollars per million tokens, by the model name a response reports; input is
+# uncached input. A model missing here shows its cost as unknown. Searches
+# billed per search are not counted.
+model_prices:
+  usd_to_eur: 0.86
+  per_million_tokens_usd:
+    claude-opus-5-5: {input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00}
+    claude-opus-5: {input: 5.00, output: 25.00, cache_read: 0.50, cache_write: 6.25}
+    claude-sonnet-5-5: {input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50}
+    claude-fable-5-2: {input: 8.00, output: 40.00, cache_read: 0.20, cache_write: 10.00}
+
 database:
   url: "${MAIL_VERDICT_DATABASE_URL}"
   pool_size: 10

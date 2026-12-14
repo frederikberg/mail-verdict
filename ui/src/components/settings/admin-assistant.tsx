@@ -16,7 +16,7 @@ import { AllowanceBar } from "@/components/assistant/allowance-bar";
 import { useAdminAssistantUsers, useUpdateAdminAssistantUser } from "@/hooks/use-assistant";
 import { useSettings, useUpdateSettings } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
-import { SETUP_IS_FREE, tokenAmount } from "@/lib/assistant/words";
+import { SETUP_IS_FREE, euroAmount, tokenAmount } from "@/lib/assistant/words";
 import type { AdminAssistantUser } from "@/types/assistant";
 
 function AllowanceField({ user }: { user: AdminAssistantUser }) {
@@ -67,7 +67,7 @@ function AllowanceField({ user }: { user: AdminAssistantUser }) {
         }}
       />
       <span className="text-[11px] text-muted-foreground">
-        last month {tokenAmount(user.used_tokens_last_month)}
+        last month {tokenAmount(user.used_tokens_last_month)}, {euroAmount(user.used_eur_last_month)}
       </span>
     </div>
   );
@@ -102,14 +102,18 @@ function UserLine({ user }: { user: AdminAssistantUser }) {
       </div>
       <AllowanceField user={user} />
       <div className="flex flex-col gap-1">
-        {user.enabled ? (
+        {user.enabled && user.own_key ? (
+          <span className="text-xs text-muted-foreground">
+            Own key, no limit; {tokenAmount(user.used_tokens_this_month)} ({euroAmount(user.used_eur_this_month)}) on this server's key this month
+          </span>
+        ) : user.enabled ? (
           <>
             {limit > 0 ? (
               <AllowanceBar usedFraction={fraction} label={`${user.display_name}'s use this month`} />
             ) : null}
             <span className="text-xs text-muted-foreground">
               {tokenAmount(user.used_tokens_this_month)} this month
-              {limit > 0 ? ` of ${tokenAmount(limit)}` : ", no limit"}
+              {limit > 0 ? ` of ${tokenAmount(limit)}` : ", no limit"}, {euroAmount(user.used_eur_this_month)}
             </span>
           </>
         ) : (
@@ -131,7 +135,7 @@ export function AdminAssistantUsage() {
     <SectionCard
       icon={Sparkles}
       title="Assistant"
-      description={`Who can use the assistant and how many tokens a month their chats may use, paid by this instance's key. ${SETUP_IS_FREE} You see amounts, never chats.`}
+      description={`Who can use the assistant and how many tokens a month their chats may use, paid by this instance's key; euros are estimated from the tokens and the prices in the server's configuration. Someone with their own Anthropic key pays for their chats themselves and has no limit. ${SETUP_IS_FREE} You see amounts, never chats.`}
     >
       <FieldRow
         inline

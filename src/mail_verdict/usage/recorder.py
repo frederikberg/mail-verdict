@@ -34,11 +34,20 @@ logger = logging.getLogger(__name__)
 _RENAMED_CATEGORIES: dict[str, str] = {"ai": "verdict"}
 EMBEDDING_PURPOSE = "embedding"
 QUERY_EMBEDDING_PURPOSE = "embedding.query"
-# A model call of an assistant chat, and of a chat setting up an account;
-# only the first counts against a user's monthly allowance
-# (usage/allowance.py).
+# A model call of an assistant chat, of a chat setting up an account, and of
+# any chat billed to the person's own key (assistant/own_key.py); only the
+# first counts against a user's monthly allowance (usage/allowance.py).
 ASSISTANT_CHAT_PURPOSE = "assistant.chat"
 ASSISTANT_SETUP_PURPOSE = "assistant.setup"
+ASSISTANT_OWN_KEY_PURPOSE = "assistant.own_key"
+
+
+def assistant_purpose(*, own_key: bool, setup: bool) -> str:
+    """The purpose an assistant model call is recorded under: the person's
+    own key wins over a setup chat's exemption."""
+    if own_key:
+        return ASSISTANT_OWN_KEY_PURPOSE
+    return ASSISTANT_SETUP_PURPOSE if setup else ASSISTANT_CHAT_PURPOSE
 
 
 def gateway_purpose(category: str) -> str:

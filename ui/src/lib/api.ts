@@ -110,6 +110,7 @@ import type {
 import type {
   AdminAssistantUser,
   AdminAssistantUserUpdate,
+  AssistantKeyStatus,
   AssistantNotes,
   AssistantNotesUpdate,
   AssistantState,
@@ -134,6 +135,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** The parsed error body, for a route that says more than `detail`. */
+    public body?: unknown,
   ) {
     super(message);
     this.name = "ApiError";
@@ -216,13 +219,15 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
     // FastAPI error bodies are `{"detail": "..."}` -- surface that string
     // directly rather than the raw JSON envelope, wherever it's parseable.
     let message = text;
+    let body: unknown;
     try {
-      const parsed = JSON.parse(text);
-      if (typeof parsed?.detail === "string") message = parsed.detail;
+      body = JSON.parse(text);
+      const detail = (body as { detail?: unknown } | null)?.detail;
+      if (typeof detail === "string") message = detail;
     } catch {
       // Not JSON -- use the raw body as-is.
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, body);
   }
   if (res.status === 204) return undefined as T;
   return res.json();
@@ -1331,6 +1336,12 @@ export const api = {
     },
     updateAdminUser(userId: string, data: AdminAssistantUserUpdate): Promise<AdminAssistantUser> {
       return request(`/admin/assistant/users/${userId}`, { method: "PATCH", body: JSON.stringify(data) });
+    },
+    saveOwnKey(key: string): Promise<AssistantKeyStatus> {
+      return request("/me/assistant-key", { method: "PUT", body: JSON.stringify({ key }) });
+    },
+    clearOwnKey(): Promise<AssistantKeyStatus> {
+      return request("/me/assistant-key", { method: "DELETE" });
     },
   },
 };

@@ -68,7 +68,7 @@ async def run_env(
     init_event_ring(ring)
     model = FakeChatModel()
 
-    async def factory(settings: dict[str, Any]) -> FakeChatModel:
+    async def factory(settings: dict[str, Any], user_id: uuid.UUID) -> FakeChatModel:
         return model
 
     runner = runs.AssistantRunner(migrated_db, _config(), model_factory=factory)

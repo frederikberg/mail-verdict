@@ -35,6 +35,15 @@ export function trackPageNotification(tag: string, notification: Notification): 
  * here so an alert looks the same whichever route raised it. */
 const ALERT_ICON = "/icon-192.png";
 
+/** Whether this page, focused and visible, already shows what an alert's
+ * url opens -- the chat a waiting card is in -- so a notification for it
+ * would only interrupt. public/sw.js asks the same of its windows. */
+export function alertIsOnScreen(url: string | null | undefined): boolean {
+  if (!url || typeof document === "undefined") return false;
+  if (document.visibilityState !== "visible" || !document.hasFocus()) return false;
+  return window.location.pathname + window.location.search === url;
+}
+
 /** What an alert needs to become a system notification. The id is the
  * tag, and the only handle there is for closing it again later. */
 export interface AlertNotification {

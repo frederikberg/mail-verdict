@@ -23,10 +23,12 @@ from mail_verdict.api.access import owned_account
 from mail_verdict.api.deps import current_scope, get_sync_notification_repo
 from mail_verdict.api.events import get_event_ring
 from mail_verdict.api.schemas import NotificationCountResponse, NotificationResponse
+from mail_verdict.auth.ownership import owner_of_account
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.postimap.actions import acknowledge_all_notifications, acknowledge_notification
 from mail_verdict.postimap.contract import read_postimap_info, supports_sync_notifications
+from mail_verdict.push.relay import get_relay_client_if_ready
 
 router = APIRouter(
     prefix="/accounts/{account_id}/notifications", tags=["notifications"],
@@ -112,6 +114,16 @@ async def _announce_notifications_changed(account_id: uuid.UUID) -> None:
     event_ring = get_event_ring()
     if event_ring is not None:
         await event_ring.add(account_id, "notification.new", {"account_id": str(account_id)})
+    # An unacknowledged notification counts in the owner's badge
+    # (alerts/badge.py); their phones hear of the lower number through the
+    # same silent read-sync push a resolved alert sends.
+    relay = get_relay_client_if_ready()
+    if relay is not None:
+        db = get_db_connection()
+        async with db.session() as session:
+            owner = await owner_of_account(session, account_id)
+        if owner is not None:
+            relay.schedule_read_sync(db, str(owner))
 
 
 @router.post("/{notification_id}/ack", status_code=204)

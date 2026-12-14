@@ -100,7 +100,7 @@ async def _env(db: DatabaseConnection, **settings: Any) -> Env:
     init_event_ring(EventRing())
     model = FakeChatModel()
 
-    async def factory(_settings: dict[str, Any]) -> FakeChatModel:
+    async def factory(_settings: dict[str, Any], _user_id: uuid.UUID) -> FakeChatModel:
         return model
 
     runner = runs.AssistantRunner(db, _config(), model_factory=factory)
@@ -531,7 +531,7 @@ async def test_the_first_message_returns_before_the_answer_while_the_run_writes(
 
     slow = Slow()
 
-    async def factory(_settings: dict[str, Any]) -> FakeChatModel:
+    async def factory(_settings: dict[str, Any], _user_id: uuid.UUID) -> FakeChatModel:
         return slow
 
     runner = runs.AssistantRunner(migrated_db, _config(), model_factory=factory)

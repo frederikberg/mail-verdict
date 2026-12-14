@@ -35,6 +35,10 @@ GET /api/assistant/notes
     what the assistant keeps in mind about the caller
 PUT /api/assistant/notes
     replace it
+PUT /api/me/assistant-key
+    store the caller's own Anthropic key
+DELETE /api/me/assistant-key
+    remove it
 GET /api/admin/assistant/users
     every user's allowance and use (admin)
 PATCH /api/admin/assistant/users/{user_id}
@@ -49,10 +53,11 @@ queues a run (assistant/runner.py), which the server works on whether or
 not a client stays connected; what the run produces arrives as items, over
 the event stream (`assistant.item`) and from the items route.
 
-The only two requests that ever carry a secret's value are `POST
-/assistant/chats` (`secrets`) and `PUT .../secrets/{name}`
-(api/assistant_secrets.py). No response, item or event carries one, and
-a request failing validation is answered without the values it sent
+The only requests that ever carry a secret's value are `POST
+/assistant/chats` (`secrets`), `PUT .../secrets/{name}`
+(api/assistant_secrets.py) and `PUT /me/assistant-key` (the person's own
+Anthropic key). No response, item or event carries one, and a request
+failing validation is answered without the values it sent
 (api/quiet_validation.py).
 """
 
@@ -67,10 +72,13 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, delete, func, or_, select
 
+from mail_verdict.alerts.assistant_waiting import resolve_waiting
 from mail_verdict.api.assistant_schemas import (
     AdminAssistantUser,
     AdminAssistantUserUpdate,
     AssistantAllowance,
+    AssistantKeyStatus,
+    AssistantKeyUpdate,
     AssistantNotes,
     AssistantNotesUpdate,
     AssistantSetupUnavailable,
@@ -96,6 +104,7 @@ from mail_verdict.api.assistant_schemas import (
 from mail_verdict.api.deps import current_scope, require_admin
 from mail_verdict.api.quiet_validation import QuietValidationRoute
 from mail_verdict.assistant import chips as chip_builder
+from mail_verdict.assistant import own_key
 from mail_verdict.assistant import runner as runs
 from mail_verdict.assistant.announce import announce_chat_deleted, announce_notes
 from mail_verdict.assistant.loop import (
@@ -124,6 +133,7 @@ from mail_verdict.database.models import (
     User,
 )
 from mail_verdict.database.models import AssistantNotes as NotesRow
+from mail_verdict.settings.credentials import EncryptionUnavailableError
 from mail_verdict.settings.service import get_settings_service
 from mail_verdict.usage.allowance import (
     allowance_for,
@@ -131,11 +141,15 @@ from mail_verdict.usage.allowance import (
     month_bounds,
     used_tokens,
 )
+from mail_verdict.usage.cost import cost_eur
+from mail_verdict.usage.recorder import ASSISTANT_CHAT_PURPOSE, ASSISTANT_OWN_KEY_PURPOSE
 
 router = APIRouter(prefix="/assistant", tags=["assistant"], route_class=QuietValidationRoute)
 admin_router = APIRouter(
     prefix="/admin/assistant", tags=["assistant"], dependencies=[Depends(require_admin)],
 )
+# The person's own key lives with the person (/api/me), not with a chat.
+key_router = APIRouter(prefix="/me", tags=["assistant"], route_class=QuietValidationRoute)
 
 # The kinds of item whose stored calls are ToolCallDetail rows.
 _DETAIL_KINDS = frozenset({"activity", "receipt"})
@@ -185,7 +199,7 @@ async def _unavailable_reason(user_id: uuid.UUID) -> str | None:
     if not await _enabled_for(user_id):
         return "disabled_for_user"
     try:
-        await build_model(_settings(user_id))
+        await build_model(_settings(user_id), user_id)
     except AssistantUnavailable as exc:
         return exc.reason
     return None
@@ -342,7 +356,9 @@ async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
         allowance=AssistantAllowance(
             limited=allowance.limited, used_fraction=allowance.used_fraction,
             exhausted=allowance.exhausted, resets_at=allowance.resets_at,
+            used_eur=allowance.used_eur,
         ),
+        own_key=await _key_status(user_id),
         waiting_chats=waiting,
         max_attachment_bytes=config.max_attachment_bytes,
         attachment_content_types=list(config.attachment_content_types),
@@ -513,6 +529,7 @@ async def delete_chat(chat_id: uuid.UUID) -> None:
     for run_id in running:
         if runner is not None:
             runner.request_stop(run_id)
+    await resolve_waiting(get_db_connection(), chat_id)
     await announce_chat_deleted(user_id, chat_id)
 
 
@@ -953,6 +970,9 @@ async def _admin_rows(user_ids: list[uuid.UUID] | None = None) -> list[AdminAssi
     ids = [u.id for u in users]
     this_month = await used_tokens(db, ids, this_start, this_end)
     last_month = await used_tokens(db, ids, last_start, this_start)
+    counted = [ASSISTANT_CHAT_PURPOSE]
+    this_eur = await cost_eur(db, ids, counted, this_start, this_end)
+    last_eur = await cost_eur(db, ids, counted, last_start, this_start)
     return [
         AdminAssistantUser(
             user_id=u.id, display_name=u.display_name, enabled=u.assistant_enabled,
@@ -960,6 +980,9 @@ async def _admin_rows(user_ids: list[uuid.UUID] | None = None) -> list[AdminAssi
             effective_allowance_tokens=effective_allowance(u.assistant_monthly_allowance_tokens),
             used_tokens_this_month=this_month.get(u.id, 0),
             used_tokens_last_month=last_month.get(u.id, 0),
+            used_eur_this_month=this_eur.get(u.id, 0.0),
+            used_eur_last_month=last_eur.get(u.id, 0.0),
+            own_key=u.assistant_api_key_encrypted is not None,
         )
         for u in users
     ]
@@ -989,3 +1012,52 @@ async def update_assistant_user(
         elif body.monthly_allowance_tokens is not None:
             user.assistant_monthly_allowance_tokens = body.monthly_allowance_tokens
     return (await _admin_rows([user_id]))[0]
+
+
+async def _key_status(user_id: uuid.UUID) -> AssistantKeyStatus:
+    """The person's own key as a client may see it, with this month's use."""
+    db = get_db_connection()
+    status = await own_key.key_status(db, user_id)
+    used_eur: float | None = 0.0
+    if status.configured:
+        start, end = month_bounds(datetime.now(UTC))
+        used_eur = (await cost_eur(
+            db, [user_id], [ASSISTANT_OWN_KEY_PURPOSE], start, end,
+        )).get(user_id, 0.0)
+    return AssistantKeyStatus(configured=status.configured, hint=status.hint, used_eur=used_eur)
+
+
+@key_router.put("/assistant-key", response_model=AssistantKeyStatus)
+async def put_assistant_key(
+    body: AssistantKeyUpdate, scope: Scope = Depends(current_scope),
+) -> AssistantKeyStatus:
+    """Store the caller's own Anthropic key: their chats are billed to it
+    and the monthly allowance no longer applies to them. Anthropic is asked
+    first whether the key may use the assistant's model; a refused key is
+    not stored (422 `key_refused`, the provider's words in `provider_said`).
+    503 `no_encryption_key` without the server's encryption key."""
+    user_id = scope.require_user()
+    key = body.key.get_secret_value()
+    settings = _settings(user_id)
+    if str(settings["provider"]).lower() == "anthropic":
+        try:
+            await own_key.check_key(key, str(settings["model"]))
+        except own_key.KeyRefused as exc:
+            return JSONResponse(  # type: ignore[return-value]
+                status_code=422,
+                content={"detail": "key_refused", "provider_said": exc.provider_said},
+            )
+    try:
+        await own_key.store_key(get_db_connection(), user_id, key)
+    except EncryptionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="no_encryption_key") from exc
+    return await _key_status(user_id)
+
+
+@key_router.delete("/assistant-key", response_model=AssistantKeyStatus)
+async def delete_assistant_key(scope: Scope = Depends(current_scope)) -> AssistantKeyStatus:
+    """Remove the caller's own key: their chats go back to this instance's
+    key and their monthly allowance."""
+    user_id = scope.require_user()
+    await own_key.clear_key(get_db_connection(), user_id)
+    return await _key_status(user_id)

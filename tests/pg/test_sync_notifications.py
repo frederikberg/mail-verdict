@@ -23,6 +23,7 @@ from mail_verdict.api.notifications import (
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.repository import SyncNotificationRepository
 from mail_verdict.postimap.actions import acknowledge_all_notifications, acknowledge_notification
+from tests.helpers.pipeline_pg import insert_user, own_account
 
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
@@ -175,6 +176,40 @@ async def test_acknowledging_all_announces_itself(migrated_db: DatabaseConnectio
     new_events = await event_ring.replay_from(seq_before, {str(account_id)})
     matching = [e for e in new_events if e["event_type"] == "notification.new"]
     assert len(matching) == 1, f"expected one notification.new event, got {new_events!r}"
+
+
+class _Relay:
+    """Records the read-sync pushes it is asked to queue."""
+
+    def __init__(self) -> None:
+        self.read_syncs: list[str] = []
+
+    def schedule_read_sync(self, db: DatabaseConnection, audience: str) -> None:
+        self.read_syncs.append(audience)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("all_of_them", [False, True])
+async def test_acknowledging_wakes_the_owners_phones_to_lower_their_badge(
+    migrated_db: DatabaseConnection, all_of_them: bool,
+) -> None:
+    """An unacknowledged notification counts in the owner's badge, so a phone
+    asleep keeps the old number unless it is sent the silent read-sync."""
+    owner = await insert_user(migrated_db)
+    async with migrated_db.session() as session:
+        account_id = await _seed_account(session)
+        notification_id = await _seed_notification(session, account_id=account_id)
+    await own_account(migrated_db, account_id, owner)
+    relay = _Relay()
+
+    with patch(_NOTIFICATIONS_EVENT_RING_TARGET, return_value=None), \
+            patch("mail_verdict.api.notifications.get_relay_client_if_ready", return_value=relay):
+        if all_of_them:
+            await acknowledge_all(account_id)
+        else:
+            await acknowledge(account_id, notification_id)
+
+    assert relay.read_syncs == [str(owner)]
 
 
 @pytest.mark.asyncio

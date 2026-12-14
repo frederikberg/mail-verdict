@@ -15,6 +15,7 @@ from mail_verdict.api.accounts import router as accounts_router
 from mail_verdict.api.admin import router as admin_router
 from mail_verdict.api.alerts import router as alerts_router
 from mail_verdict.api.assistant import admin_router as assistant_admin_router
+from mail_verdict.api.assistant import key_router as assistant_key_router
 from mail_verdict.api.assistant import router as assistant_router
 from mail_verdict.api.assistant_secrets import router as assistant_secrets_router
 from mail_verdict.api.auth_config import router as auth_config_router
@@ -97,4 +98,5 @@ all_routers: list[APIRouter] = [
     assistant_router,
     assistant_secrets_router,
     assistant_admin_router,
+    assistant_key_router,
 ]

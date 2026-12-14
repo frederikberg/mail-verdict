@@ -11,7 +11,8 @@ message and a stop cannot interleave. Lock order is always chat, then item.
 What changed is announced once the transaction has committed
 (assistant.item for each item at its newest version, assistant.chat for the
 chat row), so a client that reads `?since_version=` after an event finds
-what the event named.
+what the event named. A chat whose status turns `waiting`, or stops being
+it, raises or resolves its alert (alerts/assistant_waiting.py) then too.
 
 An item's `payload` column is its kind's own fields exactly as the API
 returns them; the fields every item has (id, seq, version, ...) live in
@@ -263,15 +264,35 @@ async def chat_write(db: DatabaseConnection, chat_id: uuid.UUID) -> AsyncIterato
         )
         if chat is None:
             raise ChatGone(str(chat_id))
+        was_waiting = chat.status == "waiting"
         write = ChatWrite(session, chat)
         yield write
         await session.flush()
         summary, items = await write.announcements()
         user_id = chat.user_id
+        now_waiting = chat.status == "waiting"
+        waiting_text = None
+        if now_waiting and not was_waiting and summary is not None \
+                and summary.waiting_item_id is not None:
+            waiting_text = await session.scalar(
+                select(AssistantItem.fallback_text)
+                .where(AssistantItem.id == summary.waiting_item_id)
+            )
+        title, version = chat.title, chat.version
     for item in items:
         await announce_item(user_id, item)  # type: ignore[arg-type]
     if summary is not None:
         await announce_chat(user_id, summary)
+    if now_waiting != was_waiting:
+        from mail_verdict.alerts import assistant_waiting
+
+        if now_waiting:
+            await assistant_waiting.raise_waiting(
+                db, user_id=user_id, chat_id=chat_id, version=version, chat_title=title,
+                waiting_text=waiting_text,
+            )
+        else:
+            await assistant_waiting.resolve_waiting(db, chat_id)
 
 
 async def epoch_messages(

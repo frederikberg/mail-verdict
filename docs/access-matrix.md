@@ -139,6 +139,8 @@ open is refused with 403 `scope_required`.
 | `GET /api/mails/{mail_id}/verdict` | full access only |
 | `GET /api/me` | every scope |
 | `GET /api/me/access-keys` | full access only |
+| `DELETE /api/me/assistant-key` | full access only |
+| `PUT /api/me/assistant-key` | full access only |
 | `GET /api/me/sign-ins` | full access only |
 | `POST /api/me/sign-ins/current/revoke` | full access only |
 | `POST /api/me/sign-ins/{sign_in_id}/revoke` | full access only |

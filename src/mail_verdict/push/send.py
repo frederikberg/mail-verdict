@@ -15,8 +15,9 @@ connects only to public addresses (push/endpoint_guard.py); an endpoint
 that is not, or cannot be reached at all, is a failed send like any other.
 A phone app ("native") is sent an envelope sealed with its own content key
 (push/envelope.py) through its push relay (push/relay.py), carrying its
-user's badge (alerts/badge.py) and that user's mail alerts recently
-resolved, so the phone can withdraw those banners. Each transport's credential is fetched
+user's badge (alerts/badge.py) and that user's alerts recently resolved
+(mail read elsewhere, a chat no longer waiting), so the phone can withdraw
+those banners. Each transport's credential is fetched
 only when a row of that transport is about to be sent to.
 
 Read-sync: a UnifiedPush helper-app device (a webpush row registered with
@@ -181,7 +182,7 @@ async def send_read_sync_webpush(
     """
     Tell every read-sync Web Push device of an audience which alerts were read
     elsewhere, so it withdraws their notifications. Each device gets its
-    own user's recently resolved mail alerts; a failed send is stamped on
+    own user's recently resolved alerts; a failed send is stamped on
     its row and a gone one deleted, as for an alert.
     """
     repo = PushSubscriptionRepository(db)
@@ -196,7 +197,7 @@ async def send_read_sync_webpush(
                 await Scope.for_user(db, sub.user_id)
                 if sub.user_id is not None else Scope.system()
             )
-            resolved_by_user[sub.user_id] = await alerts.recently_resolved_mail(
+            resolved_by_user[sub.user_id] = await alerts.recently_resolved(
                 scope, limit=MAX_RESOLVED_IDS, within=_RESOLVED_WITHIN,
             )
     outcomes = await asyncio.gather(
@@ -278,7 +279,7 @@ async def _send_native(
         await Scope.for_user(db, sub.user_id) if sub.user_id is not None else Scope.system()
     )
     badge = await badge_count(db, get_settings_service(), scope, subscription=sub)
-    resolved = await AlertRepository(db).recently_resolved_mail(
+    resolved = await AlertRepository(db).recently_resolved(
         scope, limit=MAX_RESOLVED_IDS, within=_RESOLVED_WITHIN,
     )
     blob = seal_payload(

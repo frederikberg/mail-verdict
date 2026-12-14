@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import copy
 import re
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -52,7 +53,7 @@ APP_NOTE_PREFIX = "[From the app, not the person]"
 _KEY_SHAPED = re.compile(r"\b(?:sk|key)-[\w*.-]{4,}", re.IGNORECASE)
 
 
-def _provider_said(exc: anthropic.APIStatusError, key: str | None) -> str | None:
+def provider_said(exc: anthropic.APIStatusError, key: str | None) -> str | None:
     """The provider's explanation of a refused call, without key material."""
     said = exc.api_message
     if not said:
@@ -79,7 +80,7 @@ class ModelUnavailable(Exception):
 
 class AssistantUnavailable(Exception):
     """No model can answer: `reason` is an UnavailableReason of the API
-    (`provider_unsupported`, `no_provider_key`)."""
+    (`provider_unsupported`, `no_provider_key`, `own_key_unreadable`)."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -105,10 +106,12 @@ class ModelReply:
 
 
 class ChatModel(Protocol):
-    """A model the assistant can hold a conversation with."""
+    """A model the assistant can hold a conversation with. `own_key` is
+    whether it is billed to the person's own key (assistant/own_key.py)."""
 
     provider: str
     model: str
+    own_key: bool
 
     async def reply(
         self, *, system: str, tools: list[dict[str, Any]], messages: list[dict[str, Any]],
@@ -196,7 +199,7 @@ class AnthropicChatModel:
 
     def __init__(
         self, client: anthropic.AsyncAnthropic, *, model: str, effort: str, max_tokens: int,
-        timeout_seconds: float, web_lookup: bool,
+        timeout_seconds: float, web_lookup: bool, own_key: bool = False,
     ) -> None:
         """
         Args:
@@ -206,9 +209,11 @@ class AnthropicChatModel:
             max_tokens: Output tokens of one turn, thinking included
             timeout_seconds: How long the stream may stay silent
             web_lookup: Offer the provider's web search tool
+            own_key: The client holds the person's own key
         """
         self._client = client.with_options(timeout=timeout_seconds, max_retries=2)
         self.model = model
+        self.own_key = own_key
         self._effort = effort
         self._max_tokens = max_tokens
         self._web_lookup = web_lookup
@@ -247,13 +252,13 @@ class AnthropicChatModel:
             raise ModelUnavailable("rate_limited", str(exc.status_code)) from exc
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
             raise ModelUnavailable(
-                "auth", str(exc.status_code), _provider_said(exc, self._client.api_key),
+                "auth", str(exc.status_code), provider_said(exc, self._client.api_key),
             ) from exc
         except anthropic.APIStatusError as exc:
             reason = "overloaded" if exc.status_code >= 500 else "rejected"
             raise ModelUnavailable(
                 reason, f"{exc.status_code} {exc.message}",
-                _provider_said(exc, self._client.api_key),
+                provider_said(exc, self._client.api_key),
             ) from exc
         except anthropic.APIConnectionError as exc:
             raise ModelUnavailable("connection", type(exc).__name__) from exc
@@ -294,6 +299,7 @@ class FakeChatModel:
     )
     provider: str = "fake"
     model: str = "fake"
+    own_key: bool = False
 
     async def reply(
         self, *, system: str, tools: list[dict[str, Any]], messages: list[dict[str, Any]],
@@ -338,25 +344,40 @@ def fake_tool_calls(
     )
 
 
-async def build_model(settings: dict[str, Any]) -> ChatModel:
+async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel:
     """
-    The model the `assistant` settings name.
+    The model the `assistant` settings name, billed to the person's own key
+    where they stored one (assistant/own_key.py), else to the instance's.
 
     Args:
         settings: The `assistant` settings category
+        user_id: Whose chat it answers
 
     Raises:
         AssistantUnavailable: The provider is one the chat does not speak,
-            or no key is configured for it
+            no key is configured for it, or the person's own key does not
+            decrypt
     """
-    from mail_verdict.core.anthropic_provider import get_anthropic_client
+    from mail_verdict.assistant import own_key
+    from mail_verdict.core.anthropic_provider import (
+        get_anthropic_client,
+        get_personal_anthropic_client,
+    )
+    from mail_verdict.database.connection import get_db_connection
 
     provider = str(settings["provider"]).lower()
     if provider == "fake":
         return FakeChatModel()
     if provider != "anthropic":
         raise AssistantUnavailable("provider_unsupported")
-    client = get_anthropic_client(await get_provider_credential_repo().resolve_key("anthropic"))
+    try:
+        personal = await own_key.stored_key(get_db_connection(), user_id)
+    except own_key.KeyUnreadable as exc:
+        raise AssistantUnavailable("own_key_unreadable") from exc
+    if personal is not None:
+        client: anthropic.AsyncAnthropic | None = get_personal_anthropic_client(personal)
+    else:
+        client = get_anthropic_client(await get_provider_credential_repo().resolve_key("anthropic"))
     if client is None:
         raise AssistantUnavailable("no_provider_key")
     return AnthropicChatModel(
@@ -366,4 +387,5 @@ async def build_model(settings: dict[str, Any]) -> ChatModel:
         max_tokens=int(settings["max_tokens"]),
         timeout_seconds=float(settings["call_timeout_seconds"]),
         web_lookup=bool(settings["web_lookup_enabled"]),
+        own_key=personal is not None,
     )
