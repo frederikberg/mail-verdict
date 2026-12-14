@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -530,6 +530,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 payload["dtend"] = context.dtend.isoformat() if context.dtend else None
                 payload["is_recurring"] = context.is_recurring
             await event_ring.add(account_uuid, sse_type, payload)
+            if event.op == "delete" or "deleted_at" in event.changed:
+                _spawn_background(_mark_deleted_dav_chips(db, account_uuid, context.kind, event.id))
 
         elif event.type == "dav_notification":
             await event_ring.add(
@@ -818,6 +820,30 @@ async def _dav_object_event_context(db: Any, event: Any) -> _DavObjectEventConte
     if row is None:
         return empty
     return _DavObjectEventContext(row.kind, row.dtstart, row.dtend, row.is_recurring)
+
+
+_background_tasks: set[asyncio.Task[None]] = set()
+
+
+def _spawn_background(coro: Coroutine[Any, Any, None]) -> None:
+    """Run `coro` beside the listener so a slow job never holds up the next
+    event; the set keeps the task referenced until it ends."""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+async def _mark_deleted_dav_chips(
+    db: Any, dav_account_id: uuid.UUID, kind: str | None, object_id: str,
+) -> None:
+    """Turn the assistant chips of a calendar or contact object deleted
+    elsewhere into `missing`; a failure is logged, never raised."""
+    from mail_verdict.assistant.store import mark_dav_chips_missing
+
+    try:
+        await mark_dav_chips_missing(db, dav_account_id, kind, uuid.UUID(object_id))
+    except Exception:
+        logger.exception("Marking chips of a deleted calendar object missing failed")
 
 
 def _resolve_ui_build_dir() -> Path:

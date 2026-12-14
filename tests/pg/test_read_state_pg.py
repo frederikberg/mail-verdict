@@ -341,6 +341,36 @@ class TestAlertResolvesWhenItsMailIsRead:
         assert (await _alert(migrated_db, read_alert)).dismissed_at is not None
         assert (await _alert(migrated_db, unread_alert)).dismissed_at is None
 
+    @pytest.mark.asyncio
+    async def test_the_sweep_resolves_the_alert_of_mail_deleted_unread_elsewhere(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        settings = await _settings(migrated_db)
+        account_id, inbox_id, *_ = await _seed_account_with_archive(migrated_db)
+        async with migrated_db.session() as session:
+            gone_id = await _insert_message(
+                session, account_id, inbox_id, imap_uid=1, header=f"<{uuid.uuid4()}@x>",
+            )
+            moved_header = f"<{uuid.uuid4()}@x>"
+            moved_id = await _insert_message(
+                session, account_id, inbox_id, imap_uid=2, header=moved_header,
+            )
+            await _insert_message(
+                session, account_id, inbox_id, imap_uid=3, header=moved_header,
+            )
+            await session.execute(
+                text("UPDATE messages SET expunged_at = now() WHERE id = ANY(:ids)"),
+                {"ids": [gone_id, moved_id]},
+            )
+        gone_alert = await _delivered_alert(migrated_db, account_id, gone_id)
+        moved_alert = await _delivered_alert(migrated_db, account_id, moved_id)
+
+        await reconcile_read_state_once(migrated_db, None, settings)
+
+        assert (await _alert(migrated_db, gone_alert)).dismissed_at is not None
+        # Another live, unread copy of the same mail still counts.
+        assert (await _alert(migrated_db, moved_alert)).dismissed_at is None
+
 
 class TestEachOwnersSettingDecides:
     @pytest.mark.asyncio

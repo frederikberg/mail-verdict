@@ -340,3 +340,29 @@ async def mark_chips_missing(
                         write.update_item(row, payload)
         except ChatGone:
             continue
+
+
+async def mark_dav_chips_missing(
+    db: DatabaseConnection, dav_account_id: uuid.UUID, kind: str | None, ident: uuid.UUID,
+) -> None:
+    """
+    An event or contact was deleted somewhere else and the deletion arrived
+    through sync: its chips in the owner of the DAV account's chats turn
+    `missing`, as when the deletion was made here.
+
+    Args:
+        db: Database connection
+        dav_account_id: The DAV account the object belongs to
+        kind: The object's collection kind, `calendar` or `addressbook`;
+            None when the collection is already gone, which tries both chip kinds
+        ident: The object's id
+    """
+    from mail_verdict.auth.ownership import owner_of_dav_account
+
+    async with db.session() as session:
+        owner = await owner_of_dav_account(session, dav_account_id)
+    chip_kinds = {"addressbook": ["contact"], "calendar": ["event"]}.get(
+        kind or "", ["event", "contact"],
+    )
+    for chip_kind in chip_kinds:
+        await mark_chips_missing(db, owner, chip_kind, ident)
