@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.3.0] - 2026-12-14
+
 ### Added
 
 - On wide screens the assistant opens as a panel docked on the right beside the mail (or any
