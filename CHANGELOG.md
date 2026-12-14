@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   page), with the open mail as context when it is started from the mail. The panel remembers
   whether it was open; the Assistant page and the phone layout are unchanged.
 
+### Fixed
+
+- Assistant chips of an event or contact deleted in another app turn missing, as when it is deleted
+  here.
+- A new-mail alert whose mail was deleted or moved away unread, with no copy left, resolves
+  instead of counting in the badge for good.
+- Every account that has addresses of its own but not the one it signs in with gets that address
+  as a sending address (from the outgoing sign-in name where that is an address), so the From menu
+  of the web and the apps offers it; the default address is unchanged.
+
 ## [10.2.0] - 2026-12-12
 
 ### Added

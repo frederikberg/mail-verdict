@@ -2,7 +2,10 @@
 A mail alert resolves itself -- dismissed_at stamped, exactly as a click
 on it would -- once the mail it announced is read, by whatever path:
 opened here, marked read here or in another client, or marked read on
-landing in Archive or Trash (filing/read_state.py).
+landing in Archive or Trash (filing/read_state.py); or once no live copy
+of it is left, because it was deleted or moved away unread in another
+client and nothing will ever read it. A staged alert for such mail is
+not resolved here: the finalizer drops it (alerts/dispatch.py).
 
 "The mail it announced" is the alert's own message row, or any live row
 in the same account carrying the same Message-ID header. The second half
@@ -52,17 +55,28 @@ def _same_mail(row: str, origin: str) -> str:
 
 
 _RESOLVED = f"""
-    EXISTS (
-        SELECT 1 FROM messages m
-        WHERE {_same_mail("m", "origin")}
-          AND m.is_seen
-          AND m.expunged_at IS NULL
+    (
+        EXISTS (
+            SELECT 1 FROM messages m
+            WHERE {_same_mail("m", "origin")}
+              AND m.is_seen
+              AND m.expunged_at IS NULL
+        )
+        OR (
+            a.delivered_at IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM messages m
+                WHERE {_same_mail("m", "origin")}
+                  AND m.expunged_at IS NULL
+            )
+        )
     )
 """
 
 
 async def _resolve(session: AsyncSession, scope: str, params: dict[str, Any]) -> list[uuid.UUID]:
-    """Stamp every unresolved mail alert within `scope` whose mail is read.
+    """Stamp every unresolved mail alert within `scope` whose mail is read or
+    has no live copy left.
 
     Args:
         session: Active AsyncSession (caller commits)

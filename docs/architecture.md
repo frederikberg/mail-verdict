@@ -788,7 +788,7 @@ files elsewhere from announcing itself against the folder it merely arrived in.
 
 A mail alert resolves itself once its mail is read, by any path — `alerts/resolve.py` holds the one
 predicate: the alert's own message row, or a live row in the same account with the same Message-ID
-header, is read. The header half is what follows a move made in another client, which PostIMAP
+header, is read, or no live row of that mail is left at all (deleted or moved away unread). The header half is what follows a move made in another client, which PostIMAP
 mirrors as an expunge plus a fresh row. It is checked on every message insert and read-state
 event, before an immediate alert is announced, before a staged one is delivered, and by the
 periodic read-state pass below as the net for a lost event. What a badge counts is decided in one
