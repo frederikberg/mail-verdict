@@ -1367,7 +1367,9 @@ class QueuePatchRequest(BaseModel):
 class EmbeddingStatusResponse(BaseModel):
     """Coverage snapshot for one embedding model.
 
-    encoded/pending/failed are message_embeddings row counts by status.
+    encoded/pending/failed/skipped are message_embeddings row counts by
+    status; a failed row is retried automatically, a skipped one has been
+    given up on and no longer counts as failed.
     reachable/unreachable/shadowed further split "done": reachable is a
     done row whose message_id join hint resolves to a live, non-expunged
     message (what semantic search can actually return); unreachable is a
@@ -1396,6 +1398,7 @@ class EmbeddingStatusResponse(BaseModel):
     encoded: int
     pending: int
     failed: int
+    skipped: int
     reachable: int
     unreachable: int
     shadowed: int

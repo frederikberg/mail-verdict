@@ -62,7 +62,7 @@ function SemanticIndexCard() {
     <SectionCard
       icon={Database}
       title="Semantic search index"
-      description="How many mails have an embedding from the configured model. Coverage seldom reaches 100%: some mails never embed."
+      description="How many mails have an embedding from the configured model. Failed ones are retried by themselves; one that keeps failing is skipped. Coverage seldom reaches 100%: some mails never embed."
     >
       {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
       {status && (
@@ -73,7 +73,7 @@ function SemanticIndexCard() {
             {Math.round(status.coverage * 100)}% of {status.in_scope} mails searchable
             <span className="text-muted-foreground">
               {" "}
-              ({status.pending} pending, {status.failed} failed)
+              ({status.pending} pending, {status.failed} failed, {status.skipped} skipped)
               {!status.active && ", not serving search yet"}
             </span>
           </div>

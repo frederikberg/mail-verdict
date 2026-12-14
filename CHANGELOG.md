@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   page), with the open mail as context when it is started from the mail. The panel remembers
   whether it was open; the Assistant page and the phone layout are unchanged.
 
+### Changed
+
+- A failed embedding is put back in the queue by itself, after a wait that doubles from 15 minutes
+  up to a day, and is skipped once it keeps failing, with its last error as the reason. Admin >
+  Processing counts skipped apart from failed, so a mail that cannot be embedded stops showing as
+  a failure. Fill missing now also revives failed and skipped embeddings.
+- A provider outage longer than a few minutes no longer leaves embeddings failed for good: the
+  quick retries ran out within about three minutes, and nothing tried those messages again.
+
 ### Fixed
 
 - Assistant chips of an event or contact deleted in another app turn missing, as when it is deleted

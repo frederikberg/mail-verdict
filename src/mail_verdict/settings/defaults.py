@@ -205,6 +205,16 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         "max_attempts": 5,
         "base_delay_seconds": 2.0,
         "max_delay_seconds": 60.0,
+        # What happens once those attempts are spent and the row is
+        # 'failed': the reconciler puts it back in the queue after
+        # failed_retry_base_seconds (doubling each round, at most
+        # failed_retry_max_seconds), and after failed_retry_rounds rounds
+        # the next failure makes it 'skipped', keeping its last error as the
+        # reason. Long waits, so a provider outage that burned the quick
+        # attempts is over by the next round.
+        "failed_retry_rounds": 8,
+        "failed_retry_base_seconds": 900,
+        "failed_retry_max_seconds": 86400,
         # The model actually serving search and the classify stage's
         # neighbour hints right now -- distinct from `model`, which is the
         # target new mail is embedded with and the backfill reconciler

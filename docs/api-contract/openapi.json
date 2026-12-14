@@ -4940,7 +4940,7 @@
         "type": "object"
       },
       "EmbeddingStatusResponse": {
-        "description": "Coverage snapshot for one embedding model.\n\nencoded/pending/failed are message_embeddings row counts by status.\nreachable/unreachable/shadowed further split \"done\": reachable is a\ndone row whose message_id join hint resolves to a live, non-expunged\nmessage (what semantic search can actually return); unreachable is a\ndone row whose hint is dead; shadowed is an in-scope message with no\nembedding of its own because a sibling sharing its Message-ID header\nalready holds one (see embeddings/repository.py's status()).\ncoverage is reachable/in_scope, not encoded/in_scope -- a drift shows\nup here as coverage below 1.0 instead of as an empty search. It never\nreaches exactly 1.0 in a real mailbox (a message can permanently fail\nto embed), so it is not what gates a migration's cutover -- see\noutstanding/cutover_ready/cutover_blocked_reason for that.\n\nactive is whether this model is the one currently serving search and\nthe classify stage's neighbour hints (embeddings/provider.py's\nresolve_active_embedding_model) -- distinct from being the configured\n`semantic.model`, which can be a migration still in flight. outstanding\nis in-scope messages with no terminal (or in-progress) accounting yet\nunder this model at all (EmbeddingStatus.outstanding). cutover_ready\nand cutover_blocked_reason are only meaningful, and only populated,\nwhen queried for a model that is not (yet) active -- see\nEmbeddingRepository.cutover_readiness for the predicate.",
+        "description": "Coverage snapshot for one embedding model.\n\nencoded/pending/failed/skipped are message_embeddings row counts by\nstatus; a failed row is retried automatically, a skipped one has been\ngiven up on and no longer counts as failed.\nreachable/unreachable/shadowed further split \"done\": reachable is a\ndone row whose message_id join hint resolves to a live, non-expunged\nmessage (what semantic search can actually return); unreachable is a\ndone row whose hint is dead; shadowed is an in-scope message with no\nembedding of its own because a sibling sharing its Message-ID header\nalready holds one (see embeddings/repository.py's status()).\ncoverage is reachable/in_scope, not encoded/in_scope -- a drift shows\nup here as coverage below 1.0 instead of as an empty search. It never\nreaches exactly 1.0 in a real mailbox (a message can permanently fail\nto embed), so it is not what gates a migration's cutover -- see\noutstanding/cutover_ready/cutover_blocked_reason for that.\n\nactive is whether this model is the one currently serving search and\nthe classify stage's neighbour hints (embeddings/provider.py's\nresolve_active_embedding_model) -- distinct from being the configured\n`semantic.model`, which can be a migration still in flight. outstanding\nis in-scope messages with no terminal (or in-progress) accounting yet\nunder this model at all (EmbeddingStatus.outstanding). cutover_ready\nand cutover_blocked_reason are only meaningful, and only populated,\nwhen queried for a model that is not (yet) active -- see\nEmbeddingRepository.cutover_readiness for the predicate.",
         "properties": {
           "active": {
             "title": "Active",
@@ -5004,6 +5004,10 @@
             "title": "Shadowed",
             "type": "integer"
           },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
           "unreachable": {
             "title": "Unreachable",
             "type": "integer"
@@ -5015,6 +5019,7 @@
           "encoded",
           "pending",
           "failed",
+          "skipped",
           "reachable",
           "unreachable",
           "shadowed",
@@ -18999,7 +19004,7 @@
     },
     "/embeddings/backfill": {
       "post": {
-        "description": "Enqueue every in-scope message missing a current-model embedding.\n\nOnly inserts pending rows -- the embedding calls themselves happen\nasynchronously through the registered \"embeddings\" queue, so this\nreturns quickly even over a large mailbox. The periodic reconciler\n(embeddings/worker.py) does the same thing on its own interval; this\nexists for an operator or a test that does not want to wait for it.",
+        "description": "Enqueue every in-scope message missing a current-model embedding, and\nput failed and skipped rows back in the queue with their retries reset.\n\nOnly inserts pending rows -- the embedding calls themselves happen\nasynchronously through the registered \"embeddings\" queue, so this\nreturns quickly even over a large mailbox. The periodic reconciler\n(embeddings/worker.py) does the same on its own interval, retrying failed\nrows in rounds and skipping the ones that keep failing; this exists for\nan operator or a test that does not want to wait for it.",
         "operationId": "trigger_backfill_embeddings_backfill_post",
         "parameters": [
           {
