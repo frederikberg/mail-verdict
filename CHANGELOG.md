@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- On wide screens the assistant opens as a panel docked on the right beside the mail (or any
+  page), with the open mail as context when it is started from the mail. The panel remembers
+  whether it was open; the Assistant page and the phone layout are unchanged.
+
 ## [10.2.0] - 2026-12-12
 
 ### Added

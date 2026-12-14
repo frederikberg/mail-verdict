@@ -17,3 +17,18 @@ export function useIsMobile() {
 
   return !!isMobile
 }
+
+/** True from the first client render on a screen wide enough for the
+ * docked assistant -- unlike `useIsMobile`, which answers desktop until
+ * its effect has run, so a phone never mounts what only wide screens have. */
+export function useIsWideScreen(): boolean {
+  return React.useSyncExternalStore(
+    (onChange) => {
+      const mql = window.matchMedia(`(min-width: ${MOBILE_BREAKPOINT}px)`)
+      mql.addEventListener("change", onChange)
+      return () => mql.removeEventListener("change", onChange)
+    },
+    () => window.innerWidth >= MOBILE_BREAKPOINT,
+    () => false,
+  )
+}

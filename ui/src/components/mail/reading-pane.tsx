@@ -3,7 +3,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "next/navigation";
 import {
   Mail,
   ShieldAlert,
@@ -38,7 +37,7 @@ import { DraftEditor } from "@/components/mail/draft-editor";
 import { ThreadMessage } from "@/components/mail/thread-message";
 import { BulkPanel } from "@/components/mail/bulk-panel";
 import { MoveToFolderPopover } from "@/components/mail/move-to-folder-popover";
-import { assistantHref } from "@/lib/assistant/url";
+import { useAssistantLaunch } from "@/hooks/use-assistant-launch";
 import { api } from "@/lib/api";
 import { mailKeys, useLoadMessageImages, useThread } from "@/hooks/use-mails";
 import { useMailAction } from "@/hooks/use-mail-intents";
@@ -70,7 +69,7 @@ function messageLink(id: string): string {
 
 export function ReadingPane() {
   const mailId = useAtomValue(selectedMailIdAtom);
-  const router = useRouter();
+  const launchAssistant = useAssistantLaunch();
   const requestSelectMail = useSetAtom(requestSelectMailAtom);
   const { count: selectionCount } = useSelection();
   const { data: thread, isLoading } = useThread(mailId);
@@ -391,7 +390,7 @@ export function ReadingPane() {
             size="icon"
             className="h-8 w-8"
             onClick={() =>
-              router.push(assistantHref({ kind: "draft", draft: { kind: "mail", messageId: primary.id, intent: "ask" } }))
+              launchAssistant({ kind: "mail", messageId: primary.id, intent: "ask" })
             }
             title="Ask the assistant about this mail"
             aria-label="Ask the assistant about this mail"
@@ -406,7 +405,7 @@ export function ReadingPane() {
               size="icon"
               className="h-8 w-8"
               onClick={() =>
-                router.push(assistantHref({ kind: "draft", draft: { kind: "rule", messageId: primary.id } }))
+                launchAssistant({ kind: "rule", messageId: primary.id })
               }
               title="Add rule: opens a chat with the assistant about mail like this"
               aria-label="Add rule"

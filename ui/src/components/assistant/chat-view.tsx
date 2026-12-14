@@ -21,7 +21,6 @@ import { api, ApiError } from "@/lib/api";
 import { assistantKeys } from "@/lib/assistant/cache";
 import { chipAction, type PreviewTarget } from "@/lib/assistant/chips";
 import { messageDeclinesWaiting, workingLine } from "@/lib/assistant/items";
-import { showAssistantView } from "@/lib/assistant/navigation";
 import { deviceTimezone, draftChatRequest, newClientId, type DraftStarter } from "@/lib/assistant/starters";
 import { sendRefusalWords, unavailableWords } from "@/lib/assistant/words";
 import type { AssistantView } from "@/lib/assistant/url";
@@ -68,10 +67,14 @@ function refusalOf(err: unknown, resetsAt: { resets_at: string } | null): string
 export function ChatView({
   view,
   isMobile,
+  show,
   openPreview,
 }: {
   view: Exclude<AssistantView, { kind: "none" }>;
+  /** The narrow layout: a back button in the header, nothing opened beside the chat. */
   isMobile: boolean;
+  /** Where the chat shows another view (back to the list, a draft that became a chat). */
+  show: (view: AssistantView, mode?: "push" | "replace") => void;
   openPreview: (target: PreviewTarget | null) => void;
 }) {
   const qc = useQueryClient();
@@ -115,7 +118,7 @@ export function ChatView({
           clientIdRef.current = null;
           qc.setQueryData<ChatDetail>(assistantKeys.chat(created.id), created);
           qc.invalidateQueries({ queryKey: assistantKeys.chatLists });
-          showAssistantView({ kind: "chat", chatId: created.id }, "replace");
+          show({ kind: "chat", chatId: created.id }, "replace");
           return null;
         }
         const accepted = await api.assistant.send(chatId!, {
@@ -134,7 +137,7 @@ export function ChatView({
         return refusalOf(err, state?.allowance ?? null);
       }
     },
-    [draft, chatId, qc, state?.allowance],
+    [draft, chatId, qc, state?.allowance, show],
   );
 
   const stop = useCallback(() => {
@@ -190,10 +193,14 @@ export function ChatView({
           title={title}
           chat={chat ?? null}
           isMobile={isMobile}
-          onBack={() => showAssistantView({ kind: "none" })}
+          onBack={() => show({ kind: "none" })}
           onRename={(next) => (chatId ? rename(chatId, next) : Promise.resolve(false))}
           onCompact={compact}
-          onDelete={() => chatId && remove(chatId, true)}
+          onDelete={() => {
+            if (!chatId) return;
+            show({ kind: "none" }, "replace");
+            remove(chatId, false);
+          }}
         />
         <Transcript
           key={chatId ?? "draft"}
