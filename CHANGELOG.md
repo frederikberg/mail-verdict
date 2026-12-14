@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   to them in the chat.
 - What the assistant cost this month in euros, beside the allowance in Settings and in the
   admin's per-person view, priced from the new `model_prices` config section.
+- The assistant runs on OpenAI (Responses API) or any OpenAI-compatible server (Chat Completions
+  at `assistant.base_url`) beside Anthropic, chosen by `assistant.provider`; chats, setup chats,
+  tool calls and summaries work on each, and an existing chat carries on when the provider
+  changes. Web lookup stays Anthropic's. On these providers a person's own Anthropic key is kept
+  but not used (`AssistantKeyStatus.applies` false, `PUT /api/me/assistant-key` answers `409
+  own_key_not_used`) and the allowance applies.
 
 ### Changed
 

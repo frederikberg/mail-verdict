@@ -1269,8 +1269,22 @@ line of printable characters). The notes come in their two parts under headings 
 the person's own text, then each line the assistant wrote itself as one quoted string
 (`assistant/tools/notes.py`), so no line of its own can pass for the person's word. A
 thinking block bound to an earlier system prompt or tool set is dropped by the API rather than
-failing the call, which is what keeps old chats working across upgrades. Another provider makes
-the assistant report itself unavailable; `fake` answers with a stand-in sentence.
+failing the call, which is what keeps old chats working across upgrades. `fake` answers with a
+stand-in sentence.
+
+**Or OpenAI's APIs** (`assistant/compatible.py`), when the admin sets `assistant.provider` to
+`openai` (the Responses API, stateless: OpenAI takes function tools together with reasoning only
+there) or `custom` (Chat Completions at `assistant.base_url`, with the shared `custom` key). The
+conversation stays stored in the Messages API's block shape, and the model translates it for each
+request and the answer back, so the loop, compaction and every stored chat are the same whichever
+provider answers, and a chat carries on when the provider changes: tool calls become function
+calls and their results the calls' outputs (moved ahead of anything else in the same message, an
+app note between a call and its results after them), a mid-conversation system message a user
+message marked as the app's, images and PDFs data URLs; thinking and web search blocks are left
+out. Arguments that are not a JSON object come back under `INVALID_ARGUMENTS` and the loop
+answers the call with an error instead of running it. Neither API returns reasoning in a form the
+conversation keeps, and neither offers the provider's web search, so web lookup is Anthropic's
+alone. A person's own key is not read on these providers (below).
 
 **Tools act as the chat's owner.** A run builds the owner's `Scope` (`Scope.for_user`, with admin
 dropped) anew before every step, so an account a tool added is within reach of the next call and
@@ -1341,9 +1355,11 @@ carries it. Never while a turn is open.
 **Usage belongs to a user.** Every model call of a run is recorded in `llm_usage` with the chat
 owner's `user_id` and a purpose of `assistant.chat`, `assistant.setup`, or `assistant.own_key`
 for a person whose own Anthropic key pays (`assistant/own_key.py`: stored encrypted on their
-`users` row, never returned, gone with the user). With a key stored, `build_model` builds the
-model on it, the allowance does not apply, and a key that no longer decrypts makes the assistant
-unavailable to them rather than falling back to the instance's key. What a month's use cost in
+`users` row, never returned, gone with the user). With a key stored and the assistant on
+Anthropic, `build_model` builds the model on it, the allowance does not apply, and a key that no
+longer decrypts makes the assistant unavailable to them rather than falling back to the instance's
+key. On an OpenAI-compatible provider a stored key is kept but not read (`own_key.applies`), the
+allowance applies, and no new key is taken. What a month's use cost in
 euros is priced from `model_prices` in config (`usage/cost.py`), for display only; a model with
 no price makes the sum unknown. A month's
 `assistant.chat` tokens against the user's allowance (`users.assistant_monthly_allowance_tokens`,

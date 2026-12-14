@@ -161,7 +161,7 @@ theirs alone.
 
 - **One provider and model per AI task:** spam verdicts (`ai`), embeddings (`semantic`), the
   order-matching, order-text and image-reading calls (`orders`' `decide_*`, `write_*` and `read_*`
-  keys) and the assistant (`assistant`, Anthropic only). A provider is OpenAI, Anthropic (not for
+  keys) and the assistant (`assistant`; its web lookup needs Anthropic). A provider is OpenAI, Anthropic (not for
   embeddings, it has no embedding model), or any OpenAI-compatible server by its own address, key and model
   name; a custom server's address is set on the task that uses it (`ai.base_url`,
   `semantic.base_url`, `orders.decide_base_url`, ...).

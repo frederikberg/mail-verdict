@@ -597,14 +597,6 @@ class TestPerTaskModels:
         )
         assert resp.status_code == 200
 
-    def test_assistant_takes_only_a_provider_its_chat_speaks(self, client: TestClient) -> None:
-        resp = client.put(
-            "/settings/assistant",
-            json={"data": {"provider": "openai", "reasoning_effort": "low"}},
-        )
-        assert resp.status_code == 400
-        assert "assistant.provider" in resp.json()["detail"]
-
     def test_the_assistant_is_validated_on_import_too(self, client: TestClient) -> None:
         resp = client.post(
             "/settings/import", json={"data": {"assistant": {"provider": "nope"}}},

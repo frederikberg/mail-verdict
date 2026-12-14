@@ -134,10 +134,6 @@ class TestAssistantValidation:
             {"provider": "anthropic", "reasoning_effort": "medium", "max_tokens": 8000}
         )
 
-    def test_a_provider_without_a_tool_loop_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="assistant.provider"):
-            validate_assistant_settings({"provider": "openai", "max_tokens": 8000})
-
     def test_token_budget_is_bounded(self) -> None:
         with pytest.raises(ValueError, match="assistant.max_tokens"):
             validate_assistant_settings({"provider": "anthropic", "max_tokens": 100})

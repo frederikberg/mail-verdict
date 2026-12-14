@@ -1811,8 +1811,12 @@
         "type": "object"
       },
       "AssistantKeyStatus": {
-        "description": "The person's own Anthropic key, never the key itself: whether one is\nstored and its last four characters (null when it is stored but no\nlonger readable, `own_key_unreadable`). `used_eur` is what chats billed\nto it cost this month, priced as AssistantAllowance.used_eur.",
+        "description": "The person's own Anthropic key, never the key itself: whether one is\nstored and its last four characters (null when it is stored but no\nlonger readable, `own_key_unreadable`). `used_eur` is what chats billed\nto it cost this month, priced as AssistantAllowance.used_eur.\n`applies` false means this server's assistant runs on another provider\nthan Anthropic: a stored key is kept but not used, the allowance\napplies, and no key can be added.",
         "properties": {
+          "applies": {
+            "title": "Applies",
+            "type": "boolean"
+          },
           "configured": {
             "title": "Configured",
             "type": "boolean"
@@ -1843,7 +1847,8 @@
         "required": [
           "configured",
           "hint",
-          "used_eur"
+          "used_eur",
+          "applies"
         ],
         "title": "AssistantKeyStatus",
         "type": "object"
@@ -19890,7 +19895,7 @@
         ]
       },
       "put": {
-        "description": "Store the caller's own Anthropic key: their chats are billed to it\nand the monthly allowance no longer applies to them. Anthropic is asked\nfirst whether the key may use the assistant's model; a refused key is\nnot stored (422 `key_refused`, the provider's words in `provider_said`).\n503 `no_encryption_key` without the server's encryption key.",
+        "description": "Store the caller's own Anthropic key: their chats are billed to it\nand the monthly allowance no longer applies to them. Anthropic is asked\nfirst whether the key may use the assistant's model; a refused key is\nnot stored (422 `key_refused`, the provider's words in `provider_said`).\n409 `own_key_not_used` while the assistant runs on a provider that does\nnot use one (AssistantKeyStatus.applies). 503 `no_encryption_key`\nwithout the server's encryption key.",
         "operationId": "put_assistant_key_me_assistant_key_put",
         "requestBody": {
           "content": {

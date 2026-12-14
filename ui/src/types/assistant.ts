@@ -437,6 +437,9 @@ export interface AssistantKeyStatus {
   configured: boolean;
   hint: string | null;
   used_eur: number | null;
+  /** False while this server's assistant runs on another provider than
+   * Anthropic: a stored key is kept but not used, and none can be added. */
+  applies: boolean;
 }
 
 export type SetupUnavailableReason = "no_encryption_key";

@@ -73,6 +73,7 @@ from mail_verdict.api.assistant_schemas import (
 from mail_verdict.assistant import chips as chip_builder
 from mail_verdict.assistant.model import (
     APP_NOTE_PREFIX,
+    INVALID_ARGUMENTS,
     AssistantUnavailable,
     ChatModel,
     ModelReply,
@@ -855,7 +856,8 @@ class RunWorker:
         await UsageRecorder(
             self.db, assistant_purpose(own_key=self.model.own_key, setup=self.exempt),
         ).record(
-            provider=self.model.provider, base_url=None, model=reply.model, tokens=reply.tokens,
+            provider=self.model.provider, base_url=self.model.base_url, model=reply.model,
+            tokens=reply.tokens,
             user_id=self.user_id,
         )
         await self.store_reply(reply, text_item["id"])
@@ -986,6 +988,11 @@ class RunWorker:
             spec = self.tools.get(call.name)
             if spec is None:
                 await self.record_result(call, f"There is no tool named {call.name}.", True)
+                continue
+            if INVALID_ARGUMENTS in call.arguments:
+                await self.record_result(
+                    call, "The arguments are not valid: they are not a JSON object.", True,
+                )
                 continue
             try:
                 arguments = spec.input_model.model_validate(call.arguments)

@@ -90,7 +90,8 @@ async def compact(worker: RunWorker) -> None:
     await UsageRecorder(
         worker.db, assistant_purpose(own_key=worker.model.own_key, setup=worker.exempt),
     ).record(
-        provider=worker.model.provider, base_url=None, model=reply.model, tokens=reply.tokens,
+        provider=worker.model.provider, base_url=worker.model.base_url, model=reply.model,
+        tokens=reply.tokens,
         user_id=worker.user_id,
     )
     summary = turn_text(reply.content) or "(nothing to keep)"
