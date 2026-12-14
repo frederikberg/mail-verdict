@@ -368,6 +368,13 @@ part of a row's identity, not a separate column to keep in sync — changing it 
 settings category makes coverage for the new model start at zero rather than mixing two vector
 spaces in one index; old rows are kept, not deleted, until the new coverage completes.
 
+A row that exhausts its quick attempts is `failed`, not final: the same reconciler tick puts a
+failed row back in the queue after a wait that doubles each round (`semantic.failed_retry_*`), so
+a provider outage that outlasts the quick attempts heals by itself. After the last round the next
+failure makes it `skipped`, its `last_error` kept as the reason; `skipped` is not counted as
+failed and still counts as tried for the cutover. A row whose message no longer exists is skipped
+at once. The admin's Fill missing now revives failed and skipped rows with their rounds reset.
+
 A model change alone would leave search reading an empty-to-partial vector space for however long
 the backfill takes, which for a real mailbox is not a moment a client should ever see. So
 `semantic.model` (the target the backfill fills toward) and `semantic.active_model` (what search

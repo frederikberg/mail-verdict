@@ -152,6 +152,7 @@ def register_embeddings(
                 "Embedding backfill enqueued messages",
                 extra={"model": model, "candidates": candidates, "inserted": inserted},
             )
+        await heal_failed(embedding_repo, settings, model)
         # Checked every tick, not only when this sweep inserted something --
         # coverage can complete purely from rows earlier sweeps already
         # queued, independent of whether this one found anything new.
@@ -168,6 +169,27 @@ def register_embeddings(
         db, _BACKFILL_LOCK_KEY, _reconcile, backfill_interval_seconds,
     )
     return EmbeddingComponents(backfill_timer)
+
+
+async def heal_failed(
+    embedding_repo: EmbeddingRepository, settings: Mapping[str, Any], model: str,
+) -> None:
+    """
+    Failed rows come back after their wait, and are skipped once they have
+    used up their rounds (settings.semantic.failed_retry_*) -- nobody has to
+    refill by hand.
+    """
+    requeued, skipped = await embedding_repo.requeue_failed(
+        model=model,
+        max_rounds=int(settings["failed_retry_rounds"]),
+        base_seconds=float(settings["failed_retry_base_seconds"]),
+        cap_seconds=float(settings["failed_retry_max_seconds"]),
+    )
+    if requeued or skipped:
+        logger.info(
+            "Failed embeddings retried",
+            extra={"model": model, "requeued": requeued, "skipped": skipped},
+        )
 
 
 async def _maybe_cutover(
@@ -368,8 +390,8 @@ async def _handle_one(
     if message_id is not None:
         message = await message_repo.get_by_id(account_id, message_id)
         if message is None:
-            await embedding_repo.fail(
-                item_id, worker_id=worker_id, last_error="message no longer exists",
+            await embedding_repo.skip(
+                item_id, worker_id=worker_id, reason="message no longer exists",
                 settings_service=settings_service,
             )
             return
@@ -384,9 +406,9 @@ async def _handle_one(
                 session, account_id=account_id, msg_key=msg_key,
             )
         if glacier_message is None:
-            await embedding_repo.fail(
+            await embedding_repo.skip(
                 item_id, worker_id=worker_id,
-                last_error="no message_id on row and no glacier row under its msg_key",
+                reason="no message_id on row and no glacier row under its msg_key",
                 settings_service=settings_service,
             )
             return

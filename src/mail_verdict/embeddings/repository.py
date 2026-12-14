@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select, tuple_, update
+from sqlalchemy import Float, delete, func, literal, literal_column, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -65,8 +65,10 @@ _PRUNE_BATCH_SIZE = 2000
 class EmbeddingStatus:
     """Coverage snapshot for one model, optionally scoped to one account.
 
-    encoded/pending/failed are plain message_embeddings row counts by
-    status. reachable/unreachable/shadowed further split "done" by
+    encoded/pending/failed/skipped are plain message_embeddings row counts
+    by status: failed rows are retried by the reconciler, skipped ones are
+    given up on (their last_error is the reason) and no longer count as
+    failed. reachable/unreachable/shadowed further split "done" by
     whether the row's message_id join hint actually resolves:
 
     - reachable: a done row whose hint points at a live, non-expunged
@@ -91,6 +93,7 @@ class EmbeddingStatus:
     reachable: int
     unreachable: int
     shadowed: int
+    skipped: int = 0
 
     @property
     def coverage(self) -> float:
@@ -104,12 +107,14 @@ class EmbeddingStatus:
     def outstanding(self) -> int:
         """In-scope messages with no terminal (or in-progress) accounting
         under this model yet -- not `encoded`, `pending`/`claimed`,
-        `failed`, or covered indirectly via a sibling's row (`shadowed`).
-        Zero means every in-scope message has been tried at least once;
-        it says nothing about whether the outcome was `done` or `failed`
-        -- see CutoverReadiness for the predicate that also weighs that."""
+        `failed`, `skipped`, or covered indirectly via a sibling's row
+        (`shadowed`). Zero means every in-scope message has been tried at
+        least once; it says nothing about whether the outcome was `done`
+        or not -- see CutoverReadiness for the predicate that also weighs
+        that."""
         return max(
-            self.in_scope - self.encoded - self.pending - self.failed - self.shadowed, 0,
+            self.in_scope - self.encoded - self.pending - self.failed - self.skipped
+            - self.shadowed, 0,
         )
 
 
@@ -557,9 +562,10 @@ class EmbeddingRepository:
         settings_service: SettingsService,
     ) -> bool:
         """
-        Move a claimed row permanently to 'failed' and, in the same
-        transaction, gate the message's pipeline run on this terminal
-        state (see the module docstring).
+        Move a claimed row to 'failed' and, in the same transaction, gate
+        the message's pipeline run on this terminal state (see the module
+        docstring). The reconciler puts a failed row back in the queue
+        later (requeue_failed) and skips it once it keeps failing.
 
         A message whose embedding can never succeed must still be
         classified rather than stranded forever waiting on a vector that
@@ -577,6 +583,49 @@ class EmbeddingRepository:
         Returns:
             True if this worker still held the claim and the update landed
         """
+        return await self._finish(
+            item_id, status="failed", worker_id=worker_id, last_error=last_error,
+            settings_service=settings_service,
+        )
+
+    async def skip(
+        self,
+        item_id: uuid.UUID,
+        *,
+        worker_id: str,
+        reason: str,
+        settings_service: SettingsService,
+    ) -> bool:
+        """
+        Move a claimed row to 'skipped': it can never be embedded (its
+        message is gone), so it is neither retried nor counted as failed.
+        Opens the pipeline gate exactly like fail().
+
+        Args:
+            item_id: Row to skip
+            worker_id: Must match the row's current claimant
+            reason: Recorded as the row's last_error
+            settings_service: Read for the live-eligibility check
+
+        Returns:
+            True if this worker still held the claim and the update landed
+        """
+        return await self._finish(
+            item_id, status="skipped", worker_id=worker_id, last_error=reason,
+            settings_service=settings_service,
+        )
+
+    async def _finish(
+        self,
+        item_id: uuid.UUID,
+        *,
+        status: str,
+        worker_id: str,
+        last_error: str,
+        settings_service: SettingsService,
+    ) -> bool:
+        """Move a claimed row to a terminal non-vector status and open the
+        pipeline gate in the same transaction."""
         from mail_verdict.pipeline.enqueue import enqueue_pipeline_run_if_live_eligible
         from mail_verdict.queue.notify import WorkQueueNotifier
 
@@ -589,7 +638,7 @@ class EmbeddingRepository:
                     MessageEmbedding.claimed_by == worker_id,
                 )
                 .values(
-                    status="failed", last_error=last_error, claimed_by=None, claimed_at=None,
+                    status=status, last_error=last_error, claimed_by=None, claimed_at=None,
                     lease_expires_at=None, updated_at=datetime.now(timezone.utc),
                 )
                 .returning(MessageEmbedding.account_id, MessageEmbedding.message_id)
@@ -604,6 +653,88 @@ class EmbeddingRepository:
             if enqueued:
                 await WorkQueueNotifier.notify(session, "pipeline")
             return True
+
+    async def requeue_failed(
+        self, *, model: str, max_rounds: int, base_seconds: float, cap_seconds: float,
+    ) -> tuple[int, int]:
+        """
+        Heal failed rows: skip the ones that have used up their retry
+        rounds, and put the others back in the queue once their wait is
+        over.
+
+        A row's wait before round n+1 is base_seconds * 2^n, at most
+        cap_seconds, counted from the failure -- long enough that a provider
+        outage which burned a row's quick attempts is over by then. A
+        requeued row starts with fresh attempts; `retry_rounds` is what
+        ends the cycle.
+
+        Args:
+            model: Embedding model whose rows to heal
+            max_rounds: Rounds a failed row gets before it is skipped
+            base_seconds: Wait before the first round
+            cap_seconds: The longest wait between two rounds
+
+        Returns:
+            (rows put back in the queue, rows skipped)
+        """
+        async with self._db.session() as session:
+            skipped = (await session.execute(
+                update(MessageEmbedding)
+                .where(
+                    MessageEmbedding.model == model,
+                    MessageEmbedding.status == "failed",
+                    MessageEmbedding.retry_rounds >= max_rounds,
+                )
+                .values(status="skipped")
+            )).rowcount or 0  # type: ignore[attr-defined]
+            wait = func.least(
+                literal(cap_seconds, Float),
+                literal(base_seconds, Float) * func.power(2, MessageEmbedding.retry_rounds),
+            ) * literal_column("interval '1 second'")
+            requeued = (await session.execute(
+                update(MessageEmbedding)
+                .where(
+                    MessageEmbedding.model == model,
+                    MessageEmbedding.status == "failed",
+                    MessageEmbedding.retry_rounds < max_rounds,
+                    MessageEmbedding.updated_at + wait <= func.now(),
+                )
+                .values(
+                    status="pending", attempts=0, retry_rounds=MessageEmbedding.retry_rounds + 1,
+                    next_attempt_at=func.now(),
+                )
+            )).rowcount or 0  # type: ignore[attr-defined]
+            return requeued, skipped
+
+    async def revive_failed(
+        self, *, model: str, account_id: uuid.UUID | None = None,
+    ) -> int:
+        """
+        Put every failed and skipped row back in the queue now, with its
+        attempts and retry rounds reset -- the admin's manual refill, for a
+        cause that has been fixed since the rows gave up.
+
+        Args:
+            model: Embedding model whose rows to revive
+            account_id: Scope to one account, or None for every account
+
+        Returns:
+            How many rows were put back
+        """
+        async with self._db.session() as session:
+            stmt = (
+                update(MessageEmbedding)
+                .where(
+                    MessageEmbedding.model == model,
+                    MessageEmbedding.status.in_(("failed", "skipped")),
+                )
+                .values(
+                    status="pending", attempts=0, retry_rounds=0, next_attempt_at=func.now(),
+                )
+            )
+            if account_id is not None:
+                stmt = stmt.where(MessageEmbedding.account_id == account_id)
+            return (await session.execute(stmt)).rowcount or 0  # type: ignore[attr-defined]
 
     async def status(
         self, *, model: str, account_id: uuid.UUID | None = None,
@@ -628,7 +759,7 @@ class EmbeddingRepository:
             account_id: Scope to one account, or None for every account
 
         Returns:
-            in_scope/encoded/pending/failed/reachable/unreachable/shadowed
+            in_scope/encoded/pending/failed/skipped/reachable/unreachable/shadowed
             counts and the derived coverage ratio
         """
         async with self._db.session() as session:
@@ -671,6 +802,7 @@ class EmbeddingRepository:
                     .filter(MessageEmbedding.status.in_(("pending", "claimed")))
                     .label("pending"),
                     func.count().filter(MessageEmbedding.status == "failed").label("failed"),
+                    func.count().filter(MessageEmbedding.status == "skipped").label("skipped"),
                 )
                 .select_from(MessageEmbedding)
                 .where(MessageEmbedding.model == model)
@@ -765,7 +897,8 @@ class EmbeddingRepository:
             return EmbeddingStatus(
                 model=model, in_scope=in_scope,
                 encoded=counts.encoded, pending=counts.pending, failed=counts.failed,
-                reachable=reachable, unreachable=unreachable, shadowed=shadowed,
+                skipped=counts.skipped, reachable=reachable, unreachable=unreachable,
+                shadowed=shadowed,
             )
 
     async def status_for_accounts(
@@ -783,6 +916,7 @@ class EmbeddingRepository:
             encoded=sum(p.encoded for p in parts),
             pending=sum(p.pending for p in parts),
             failed=sum(p.failed for p in parts),
+            skipped=sum(p.skipped for p in parts),
             reachable=sum(p.reachable for p in parts),
             unreachable=sum(p.unreachable for p in parts),
             shadowed=sum(p.shadowed for p in parts),

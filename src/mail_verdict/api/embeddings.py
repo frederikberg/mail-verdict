@@ -87,7 +87,7 @@ async def _status_response(
         cutover_blocked_reason = readiness.blocked_reason
     return EmbeddingStatusResponse(
         model=status.model, in_scope=status.in_scope, encoded=status.encoded,
-        pending=status.pending, failed=status.failed,
+        pending=status.pending, failed=status.failed, skipped=status.skipped,
         reachable=status.reachable, unreachable=status.unreachable, shadowed=status.shadowed,
         coverage=status.coverage, active=model == active_model, outstanding=status.outstanding,
         cutover_ready=cutover_ready, cutover_blocked_reason=cutover_blocked_reason,
@@ -120,16 +120,19 @@ async def trigger_backfill(
     account_id: uuid.UUID | None = Query(default=None),
 ) -> EmbeddingStatusResponse:
     """
-    Enqueue every in-scope message missing a current-model embedding.
+    Enqueue every in-scope message missing a current-model embedding, and
+    put failed and skipped rows back in the queue with their retries reset.
 
     Only inserts pending rows -- the embedding calls themselves happen
     asynchronously through the registered "embeddings" queue, so this
     returns quickly even over a large mailbox. The periodic reconciler
-    (embeddings/worker.py) does the same thing on its own interval; this
-    exists for an operator or a test that does not want to wait for it.
+    (embeddings/worker.py) does the same on its own interval, retrying failed
+    rows in rounds and skipping the ones that keep failing; this exists for
+    an operator or a test that does not want to wait for it.
     """
     repo = EmbeddingRepository(get_db_connection())
     model = _current_model()
+    await repo.revive_failed(model=model, account_id=account_id)
     while True:
         candidates, _ = await repo.enqueue_missing_batch(
             model=model, batch_size=_BACKFILL_BATCH_SIZE, account_id=account_id,

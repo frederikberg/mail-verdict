@@ -178,6 +178,7 @@ export interface EmbeddingStatusResponse {
   encoded: number;
   pending: number;
   failed: number;
+  skipped: number;
   reachable: number;
   unreachable: number;
   shadowed: number;
