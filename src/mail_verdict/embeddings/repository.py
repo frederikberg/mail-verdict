@@ -706,6 +706,41 @@ class EmbeddingRepository:
             )).rowcount or 0  # type: ignore[attr-defined]
             return requeued, skipped
 
+    async def revive_skipped(
+        self, *, model: str, max_rounds: int, after_seconds: float,
+    ) -> int:
+        """
+        Give a row that was skipped for failing through all its rounds a
+        fresh set of them once it has been skipped for `after_seconds`: what
+        made it fail (a provider outage, a model that was misconfigured, a
+        bug since fixed) is often over by then, and nobody should have to
+        press a refill. A row skipped because its message is gone has not
+        used its rounds up and stays skipped.
+
+        Args:
+            model: Embedding model whose rows to revive
+            max_rounds: Rounds a failed row gets (requeue_failed's own)
+            after_seconds: How long a row stays skipped before its next try
+
+        Returns:
+            How many rows were put back
+        """
+        async with self._db.session() as session:
+            return (await session.execute(
+                update(MessageEmbedding)
+                .where(
+                    MessageEmbedding.model == model,
+                    MessageEmbedding.status == "skipped",
+                    MessageEmbedding.retry_rounds >= max_rounds,
+                    MessageEmbedding.updated_at
+                    + literal(after_seconds, Float) * literal_column("interval '1 second'")
+                    <= func.now(),
+                )
+                .values(
+                    status="pending", attempts=0, retry_rounds=0, next_attempt_at=func.now(),
+                )
+            )).rowcount or 0  # type: ignore[attr-defined]
+
     async def revive_failed(
         self, *, model: str, account_id: uuid.UUID | None = None,
     ) -> int:

@@ -217,10 +217,13 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # failed_retry_max_seconds), and after failed_retry_rounds rounds
         # the next failure makes it 'skipped', keeping its last error as the
         # reason. Long waits, so a provider outage that burned the quick
-        # attempts is over by the next round.
+        # attempts is over by the next round. A row skipped that way gets a
+        # fresh set of rounds after failed_retry_skipped_revive_seconds
+        # (a week), so a cause fixed since needs no manual refill.
         "failed_retry_rounds": 8,
         "failed_retry_base_seconds": 900,
         "failed_retry_max_seconds": 86400,
+        "failed_retry_skipped_revive_seconds": 604800,
         # The model actually serving search and the classify stage's
         # neighbour hints right now -- distinct from `model`, which is the
         # target new mail is embedded with and the backfill reconciler

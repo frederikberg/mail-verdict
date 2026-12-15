@@ -80,6 +80,7 @@ const TASKS: TaskSpec[] = [
       { key: "failed_retry_rounds", label: "Later retries of a failed embedding before it is skipped", control: "number", min: 0 },
       { key: "failed_retry_base_seconds", label: "Wait before the first later retry (seconds)", control: "number", min: 1 },
       { key: "failed_retry_max_seconds", label: "Wait between later retries, at most (seconds)", control: "number", min: 1 },
+      { key: "failed_retry_skipped_revive_seconds", label: "Wait before a skipped embedding gets a fresh set of retries (seconds)", control: "number", min: 1 },
       { key: "query_instructions", label: SETTING_LABELS.query_instructions, control: "json" },
     ],
   },

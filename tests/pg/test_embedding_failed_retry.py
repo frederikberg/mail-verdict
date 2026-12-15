@@ -267,3 +267,51 @@ async def test_the_manual_refill_revives_failed_and_skipped_rows(
 
     row = await _row(migrated_db, item_id)
     assert (row["status"], row["attempts"], row["retry_rounds"]) == ("pending", 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_row_skipped_for_failing_gets_fresh_rounds_after_its_wait(
+    migrated_db: DatabaseConnection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = EmbeddingRepository(migrated_db)
+    _, item_id, model = await _seed_row(migrated_db)
+    await _process(migrated_db, item_id, monkeypatch, provider=_RefusesEveryText())
+    await repo.requeue_failed(model=model, max_rounds=0, base_seconds=0.0, cap_seconds=0.0)
+    assert (await _row(migrated_db, item_id))["status"] == "skipped"
+    week = {"model": model, "max_rounds": 0, "after_seconds": 604800.0}
+
+    assert await repo.revive_skipped(**week) == 0
+    assert (await _row(migrated_db, item_id))["status"] == "skipped"
+
+    async with migrated_db.session() as session:
+        await session.execute(
+            text("UPDATE message_embeddings SET updated_at = now() - interval '8 days' "
+                 "WHERE id = :id"),
+            {"id": item_id},
+        )
+    assert await repo.revive_skipped(**week) == 1
+    row = await _row(migrated_db, item_id)
+    assert (row["status"], row["attempts"], row["retry_rounds"]) == ("pending", 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_row_whose_message_is_gone_stays_skipped(
+    migrated_db: DatabaseConnection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = EmbeddingRepository(migrated_db)
+    _, item_id, model = await _seed_row(migrated_db)
+    async with migrated_db.session() as session:
+        await session.execute(
+            text("UPDATE message_embeddings SET message_id = :m WHERE id = :id"),
+            {"m": uuid.uuid4(), "id": item_id},
+        )
+    await _process(migrated_db, item_id, monkeypatch, provider=FakeEmbeddingProvider())
+    async with migrated_db.session() as session:
+        await session.execute(
+            text("UPDATE message_embeddings SET updated_at = now() - interval '8 days' "
+                 "WHERE id = :id"),
+            {"id": item_id},
+        )
+
+    assert await repo.revive_skipped(model=model, max_rounds=8, after_seconds=604800.0) == 0
+    assert (await _row(migrated_db, item_id))["status"] == "skipped"
