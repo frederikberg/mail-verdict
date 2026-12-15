@@ -41,10 +41,14 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from sqlalchemy import select
+
 from mail_verdict.auth.ownership import owner_of_account
-from mail_verdict.database.models import VerdictSource
+from mail_verdict.core.folder_roles import effective_role
+from mail_verdict.database.models import Folder, FolderPrefs, Message, VerdictSource
 from mail_verdict.database.repository import FolderRepository
 from mail_verdict.postimap.actions import move_message, move_messages_from, set_flags
 from mail_verdict.settings.service import get_settings_service
@@ -97,6 +101,34 @@ async def _should_mark_read_on_file(
     return bool(settings.get("mark_read_on_file_to_archive_or_junk", True))
 
 
+@dataclass(frozen=True)
+class RulingOutcome:
+    """What apply_human_ruling did.
+
+    Attributes:
+        recorded: The verdict row was written
+        applied: The ruling was carried out. False when it asked for a move
+            that did not happen: a not-spam ruling on a message that is not
+            in Junk (nothing to rescue it from), or a guarded ruling whose
+            message had left the folder it was seen in
+    """
+
+    recorded: bool
+    applied: bool = True
+
+
+async def _is_in_junk(session: AsyncSession, mail_id: uuid.UUID) -> bool:
+    """Whether the message's folder has the effective role junk."""
+    role = await session.scalar(
+        select(effective_role())
+        .select_from(Message)
+        .join(Folder, Folder.id == Message.folder_id)
+        .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
+        .where(Message.id == mail_id)
+    )
+    return bool(role == "junk")
+
+
 class SpamFeedbackHandler:
     """Records user_feedback verdict rows -- from an explicit ruling
     (recorded and moved together), and from folder moves that contradict
@@ -123,7 +155,7 @@ class SpamFeedbackHandler:
     async def apply_human_ruling(
         self, mail_id: uuid.UUID, account_id: uuid.UUID, *, is_spam: bool,
         expected_folder_id: uuid.UUID | None = None,
-    ) -> bool:
+    ) -> RulingOutcome:
         """
         Record an explicit ruling and move the message to match.
 
@@ -138,11 +170,12 @@ class SpamFeedbackHandler:
         ruling changes, not only on the ruling itself: a spam ruling
         always moves to Junk, confirming one that already said spam
         exactly as much as reversing one that said clean. A not-spam
-        ruling only moves the message when it reverses an existing spam
-        verdict (back to the inbox -- this application has no record of
-        where a message came from, so a rescue always lands there);
-        confirming a verdict that already said not-spam moves nothing,
-        since there is nowhere to rescue it from.
+        ruling moves a message that sits in Junk back to the inbox -- this
+        application has no record of where a message came from, so a
+        rescue always lands there -- whatever the prior verdict said, since
+        mail the provider's own filter put in Junk was never classified and
+        has none. Outside Junk there is nothing to rescue it from: the
+        ruling is recorded and nothing moves (applied=False).
 
         Also the one place a ruling is announced: verdict.issued reaches
         every open page over the event ring the moment the verdict row
@@ -161,9 +194,10 @@ class SpamFeedbackHandler:
                 either way
 
         Returns:
-            True if the verdict was recorded successfully. A message
-            already in the target folder is left untouched by the move
-            itself -- move_message's own idempotence, not reflected here.
+            Whether the verdict was recorded, and whether the ruling was
+            applied (see RulingOutcome). A message already in the target
+            folder is left untouched by the move itself -- move_message's
+            own idempotence, still applied.
 
         Raises:
             FolderResolutionError: The ruling requires a move (to junk,
@@ -172,7 +206,6 @@ class SpamFeedbackHandler:
                 announced by the time this raises -- only the move
                 didn't happen.
         """
-        prior = await self._verdict_repo.get_current_verdict(mail_id)
         ok = await self._record_feedback(mail_id, account_id, is_spam=is_spam)
 
         if ok and self._event_ring is not None:
@@ -184,27 +217,26 @@ class SpamFeedbackHandler:
                 },
             )
 
-        if is_spam:
-            role = "junk"
-        elif prior is not None and prior.is_spam:
+        role = "junk"
+        if not is_spam:
             role = "inbox"
-        else:
-            role = None
-
-        if role is not None:
-            folder_id = await FolderRepository(self._db).resolve_special_folder(account_id, role)
-            if folder_id is None:
-                raise FolderResolutionError(role, account_id)
             async with self._db.session() as session:
-                if expected_folder_id is None:
-                    await move_message(session, mail_id, folder_id)
-                elif expected_folder_id != folder_id and not await move_messages_from(
-                    session, [mail_id], expected_folder_id, folder_id,
-                ):
-                    return ok
-                if await _should_mark_read_on_file(session, account_id, role):
-                    await set_flags(session, mail_id, is_seen=True)
-        return ok
+                if not await _is_in_junk(session, mail_id):
+                    return RulingOutcome(recorded=ok, applied=False)
+
+        folder_id = await FolderRepository(self._db).resolve_special_folder(account_id, role)
+        if folder_id is None:
+            raise FolderResolutionError(role, account_id)
+        async with self._db.session() as session:
+            if expected_folder_id is None:
+                await move_message(session, mail_id, folder_id)
+            elif expected_folder_id != folder_id and not await move_messages_from(
+                session, [mail_id], expected_folder_id, folder_id,
+            ):
+                return RulingOutcome(recorded=ok, applied=False)
+            if await _should_mark_read_on_file(session, account_id, role):
+                await set_flags(session, mail_id, is_seen=True)
+        return RulingOutcome(recorded=ok)
 
     async def handle_folder_move_to_junk(self, mail_id: uuid.UUID, account_id: uuid.UUID) -> bool:
         """

@@ -836,12 +836,19 @@ async def submit_spam_feedback(mail_id: str, account_id: str, is_spam: bool) -> 
         return {"success": False, "error": "Spam feedback handler not available"}
 
     try:
-        ok = await processor.feedback.apply_human_ruling(
+        outcome = await processor.feedback.apply_human_ruling(
             uuid.UUID(mail_id), account_uuid, is_spam=is_spam,
         )
     except FolderResolutionError as exc:
         return {"success": False, "error": f"No {exc.role} folder found for this account"}
-    return {"success": ok, "message": "Feedback recorded" if ok else "Feedback processing failed"}
+    if not outcome.recorded:
+        return {"success": False, "message": "Feedback processing failed"}
+    if not outcome.applied:
+        return {
+            "success": True,
+            "message": "Feedback recorded; the message is not in Junk, so nothing moved",
+        }
+    return {"success": True, "message": "Feedback recorded"}
 
 
 async def _create_outbox_row(

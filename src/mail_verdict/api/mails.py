@@ -1972,7 +1972,7 @@ async def _handle_spam_action(
     if processor is None:
         raise HTTPException(status_code=503, detail="Spam feedback handler not available")
     try:
-        ok = await processor.feedback.apply_human_ruling(
+        outcome = await processor.feedback.apply_human_ruling(
             message_id, account_id, is_spam=is_spam, expected_folder_id=expected_folder_id,
         )
     except FolderResolutionError as exc:
@@ -1981,12 +1981,15 @@ async def _handle_spam_action(
         ) from exc
 
     action = "spam" if is_spam else "not_spam"
+    if not outcome.recorded:
+        message = "Feedback processing failed"
+    elif not outcome.applied:
+        message = "Marked as not spam; the message is not in Junk, so nothing moved"
+    else:
+        message = "Marked as spam" if is_spam else "Marked as not spam"
     return MessageActionResponse(
-        success=ok, action=action, message_id=message_id,
-        message=(
-            ("Marked as spam" if is_spam else "Marked as not spam")
-            if ok else "Feedback processing failed"
-        ),
+        success=outcome.recorded, action=action, message_id=message_id,
+        applied=outcome.applied, message=message,
     )
 
 
@@ -2469,14 +2472,14 @@ async def _apply_bulk_action(
             missing_role: str | None = None
             for mid in message_ids:
                 try:
-                    ok = await processor.feedback.apply_human_ruling(
+                    outcome = await processor.feedback.apply_human_ruling(
                         mid, account_id, is_spam=(action == "spam"),
                         expected_folder_id=expected_of[mid],
                     )
                 except FolderResolutionError as exc:
                     missing_role = exc.role
                     continue
-                if ok:
+                if outcome.recorded and outcome.applied:
                     succeeded += 1
             affected = succeeded
             if missing_role is not None:

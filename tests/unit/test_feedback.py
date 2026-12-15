@@ -26,6 +26,7 @@ def _mark_read_setting_on(monkeypatch: pytest.MonkeyPatch) -> None:
         "mail_verdict.spam.feedback.get_settings_service", lambda: settings_service,
     )
     monkeypatch.setattr("mail_verdict.spam.feedback.set_flags", AsyncMock())
+    monkeypatch.setattr("mail_verdict.spam.feedback._is_in_junk", AsyncMock(return_value=True))
     monkeypatch.setattr(
         "mail_verdict.spam.feedback.owner_of_account", AsyncMock(return_value=None),
     )
@@ -89,7 +90,7 @@ class TestApplyHumanRuling:
             )
             result = await handler.apply_human_ruling(mail_id, account_id, is_spam=True)
 
-        assert result is True
+        assert result.recorded is True
         verdict_repo.create_verdict.assert_awaited_once()
         assert verdict_repo.create_verdict.call_args.kwargs["is_spam"] is True
         assert verdict_repo.create_verdict.call_args.kwargs["source"] == VerdictSource.USER_FEEDBACK
@@ -122,7 +123,8 @@ class TestApplyHumanRuling:
                 mail_id, account_id, is_spam=True, expected_folder_id=seen_in,
             )
 
-        assert result is True
+        assert result.recorded is True
+        assert result.applied is False
         verdict_repo.create_verdict.assert_awaited_once()
         move_message.assert_not_awaited()
         assert move_from.call_args.args[1:] == ([mail_id], seen_in, junk_folder_id)
@@ -146,7 +148,7 @@ class TestApplyHumanRuling:
             )
             result = await handler.apply_human_ruling(mail_id, account_id, is_spam=False)
 
-        assert result is True
+        assert result.recorded is True
         assert verdict_repo.create_verdict.call_args.kwargs["is_spam"] is False
         folder_repo_cls.return_value.resolve_special_folder.assert_awaited_once_with(
             account_id, "inbox",
@@ -154,61 +156,51 @@ class TestApplyHumanRuling:
         move_message.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_confirming_an_already_clean_verdict_moves_nothing(self) -> None:
-        """Clean plus up: the ruling is recorded, but there is nothing to
-        rescue the message from, so it stays exactly where it is."""
+    async def test_a_junk_message_with_no_verdict_is_rescued_to_the_inbox(self) -> None:
+        """Mail the provider's own filter put in Junk was never classified,
+        so there is no verdict to reverse -- where the message sits decides."""
         handler, verdict_repo = _make_handler()
-        verdict_repo.get_current_verdict = AsyncMock(return_value=_Verdict(is_spam=False))
+        verdict_repo.get_current_verdict = AsyncMock(return_value=None)
+        inbox_folder_id = uuid.uuid4()
         mail_id, account_id = uuid.uuid4(), uuid.uuid4()
 
         with (
             patch("mail_verdict.spam.feedback.FolderRepository") as folder_repo_cls,
             patch("mail_verdict.spam.feedback.move_message", new=AsyncMock()) as move_message,
         ):
+            folder_repo_cls.return_value.resolve_special_folder = AsyncMock(
+                return_value=inbox_folder_id,
+            )
             result = await handler.apply_human_ruling(mail_id, account_id, is_spam=False)
 
-        assert result is True
-        assert verdict_repo.create_verdict.call_args.kwargs["is_spam"] is False
-        folder_repo_cls.assert_not_called()
-        move_message.assert_not_awaited()
+        assert result.recorded is True
+        assert result.applied is True
+        assert move_message.call_args.args[1:] == (mail_id, inbox_folder_id)
 
     @pytest.mark.asyncio
-    async def test_a_not_spam_ruling_with_no_prior_verdict_moves_nothing(self) -> None:
-        """Never classified at all -- there is still nothing to rescue
-        the message from, the same as an already-clean verdict."""
-        handler, verdict_repo = _make_handler()
-        verdict_repo.get_current_verdict = AsyncMock(return_value=None)
-        mail_id, account_id = uuid.uuid4(), uuid.uuid4()
-
-        with patch("mail_verdict.spam.feedback.move_message", new=AsyncMock()) as move_message:
-            result = await handler.apply_human_ruling(mail_id, account_id, is_spam=False)
-
-        assert result is True
-        move_message.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_reads_the_prior_verdict_before_recording_the_new_one(self) -> None:
-        """get_current_verdict has to run before create_verdict inserts
-        the new row -- reading it after would always see the ruling just
-        written, never what the verdict said before it, and a reversal
-        would never be distinguishable from a confirmation."""
-        handler, verdict_repo = _make_handler()
-        calls: list[str] = []
-        verdict_repo.get_current_verdict = AsyncMock(
-            side_effect=lambda *a, **kw: calls.append("read") or _Verdict(is_spam=True),
+    async def test_a_not_spam_ruling_outside_junk_moves_nothing_and_says_so(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Whatever the prior verdict says, a message outside Junk has
+        nothing to be rescued from: the ruling is recorded, nothing moves,
+        and the outcome is not applied."""
+        monkeypatch.setattr(
+            "mail_verdict.spam.feedback._is_in_junk", AsyncMock(return_value=False),
         )
-        verdict_repo.create_verdict = AsyncMock(side_effect=lambda **kw: calls.append("write"))
+        handler, verdict_repo = _make_handler()
+        verdict_repo.get_current_verdict = AsyncMock(return_value=_Verdict(is_spam=True))
 
         with (
             patch("mail_verdict.spam.feedback.FolderRepository") as folder_repo_cls,
-            patch("mail_verdict.spam.feedback.move_message", new=AsyncMock()),
+            patch("mail_verdict.spam.feedback.move_message", new=AsyncMock()) as move_message,
         ):
-            folder_repo_cls.return_value.resolve_special_folder = AsyncMock(
-                return_value=uuid.uuid4(),
-            )
-            await handler.apply_human_ruling(uuid.uuid4(), uuid.uuid4(), is_spam=False)
+            result = await handler.apply_human_ruling(uuid.uuid4(), uuid.uuid4(), is_spam=False)
 
-        assert calls == ["read", "write"]
+        assert result.recorded is True
+        assert result.applied is False
+        assert verdict_repo.create_verdict.call_args.kwargs["is_spam"] is False
+        folder_repo_cls.assert_not_called()
+        move_message.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_no_folder_found_records_but_raises(self) -> None:
@@ -278,7 +270,7 @@ class TestApplyHumanRuling:
             )
             result = await handler.apply_human_ruling(uuid.uuid4(), uuid.uuid4(), is_spam=True)
 
-        assert result is False
+        assert result.recorded is False
         event_ring.add.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -297,7 +289,7 @@ class TestApplyHumanRuling:
             )
             result = await handler.apply_human_ruling(uuid.uuid4(), uuid.uuid4(), is_spam=True)
 
-        assert result is False
+        assert result.recorded is False
 
 
 class TestMarkReadOnFile:
