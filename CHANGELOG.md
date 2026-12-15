@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Not spam on a message in Junk files it back to the inbox even when no verdict was ever
+  recorded for it, which is the case for everything the provider's own filter put in Junk. A
+  message outside Junk is left where it is and the answer says `applied: false` instead of
+  claiming a move.
+- On wide screens a waiting-card notification is no longer raised for the chat that is open in the
+  assistant panel.
+- The assistant's provider notice shows again when the instance switches to another provider
+  (`AssistantState.provider_notice_pending`; the acknowledged provider is the user setting
+  `assistant.provider_notice_acknowledged_provider`).
+- A personal assistant key containing whitespace or a control character is refused like any other
+  refused key instead of being saved unchecked, and checking keys with the provider is limited per
+  person (`assistant.own_key_checks_per_minute`, answered `429`).
+- Assistant chips of a calendar event or contact that came back from a tombstone are no longer
+  marked missing.
+- A new-mail alert of mail moved in another client stays until the move's second half has synced
+  (`alerts.no_live_copy_grace_seconds`), and an alert whose message row was purged resolves
+  instead of counting in the badge for good.
+- The euro figure of an OpenAI or compatible provider no longer reads unknown because the
+  response names a dated snapshot of the model; prices for `gpt-6.2-sol`, `gpt-6.1-terra` and
+  `gpt-6-luna` are in `model_prices`.
+- Embeddings skipped for failing get a fresh set of retries after a week
+  (`semantic.failed_retry_skipped_revive_seconds`).
+- The setting comment for the assistant provider says `openai` uses the Responses API.
+
 ## [10.3.0] - 2026-12-14
 
 ### Added

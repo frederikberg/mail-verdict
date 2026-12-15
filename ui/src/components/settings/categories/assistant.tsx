@@ -92,6 +92,9 @@ function keyRefusalWords(error: Error): string {
   if (error instanceof ApiError && error.message === "own_key_not_used") {
     return "This server's assistant does not run on Anthropic, so a key of your own is not used. Nothing was stored.";
   }
+  if (error instanceof ApiError && error.message === "rate_limited") {
+    return "Too many key checks just now. Wait a minute and try again. Nothing was stored.";
+  }
   if (error instanceof ApiError && error.message === "no_encryption_key") {
     return "This server cannot store keys: it has no encryption key. Your administrator can set one.";
   }
