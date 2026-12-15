@@ -454,6 +454,8 @@ export interface AssistantState {
   unavailable_reason?: Open<UnavailableReason> | null;
   setup_unavailable?: AssistantSetupUnavailable | null;
   provider?: string | null;
+  /** True until the person has acknowledged `provider`; shows the notice. */
+  provider_notice_pending: boolean;
   web_lookup: boolean;
   allowance: AssistantAllowance;
   own_key: AssistantKeyStatus;

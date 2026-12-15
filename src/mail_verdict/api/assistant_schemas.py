@@ -825,7 +825,12 @@ class AssistantState(BaseModel):
     set means it answers but cannot add or fix accounts, so adding an
     account falls back to the form as well. `provider` is the
     name of the company the person's words and mail are sent to, for the
-    notice shown before the first chat. `waiting_chats` counts chats with
+    notice shown before the first chat. `provider_notice_pending` true means
+    that notice is to be shown: the person has not yet acknowledged this
+    provider (the name last acknowledged is the setting
+    `provider_notice_acknowledged_provider`, which a client sets to
+    `provider` when the person confirms); always false while `provider` is
+    null. `waiting_chats` counts chats with
     an item waiting for the person. `own_key` is the person's own key.
     """
 
@@ -833,6 +838,7 @@ class AssistantState(BaseModel):
     unavailable_reason: UnavailableReason | None = None
     setup_unavailable: AssistantSetupUnavailable | None = None
     provider: str | None = None
+    provider_notice_pending: bool
     web_lookup: bool
     allowance: AssistantAllowance
     own_key: AssistantKeyStatus
