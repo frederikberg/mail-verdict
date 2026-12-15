@@ -54,6 +54,7 @@ import {
   streamIsStale,
 } from "@/lib/stream-watchdog";
 import { folderAlertsEnabled } from "@/lib/alert-prefs";
+import { assistantKeys } from "@/lib/assistant/cache";
 import { alertIsOnScreen, closeResolvedNotifications, showAlertNotification } from "@/lib/live-notifications";
 import {
   type CalendarObjectPayload,
@@ -600,6 +601,8 @@ export function useSSE(accountId?: string) {
       listen("settings.changed", (e: MessageEvent) => {
         lastEventIdRef.current = e.lastEventId;
         queryClient.invalidateQueries({ queryKey: ["settings"] });
+        // The assistant's provider notice follows a person's own setting.
+        queryClient.invalidateQueries({ queryKey: assistantKeys.state });
         // bell_badge_counts_new_mail decides what the server badge counts.
         queryClient.invalidateQueries({ queryKey: alertKeys.count });
       });

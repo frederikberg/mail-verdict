@@ -174,6 +174,19 @@ def _provider_name(settings: dict[str, Any]) -> str | None:
     return _PROVIDER_NAMES.get(provider)
 
 
+def _provider_notice_pending(settings: dict[str, Any], provider: str | None) -> bool:
+    """Whether the person has yet to read where their words and mail go:
+    there is a provider, and the one they acknowledged is another. An
+    acknowledgement from before the provider was recorded (a bare true)
+    stands for Anthropic."""
+    if provider is None:
+        return False
+    acknowledged = str(settings["provider_notice_acknowledged_provider"])
+    if not acknowledged and settings["provider_notice_acknowledged"]:
+        acknowledged = _PROVIDER_NAMES["anthropic"]
+    return acknowledged != provider
+
+
 async def owned_chat(chat_id: uuid.UUID, scope: Scope = Depends(current_scope)) -> uuid.UUID:
     """Dependency: 404 for a chat that is not the caller's own, whether it
     is someone else's or does not exist."""
@@ -358,11 +371,13 @@ async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
             )
         ) or 0)
     config = get_config().assistant
+    provider = _provider_name(settings)
     return AssistantState(
         available=reason is None,
         unavailable_reason=reason,  # type: ignore[arg-type]
         setup_unavailable=_setup_unavailable(scope),
-        provider=_provider_name(settings),
+        provider=provider,
+        provider_notice_pending=_provider_notice_pending(settings, provider),
         web_lookup=searches_web(settings),
         allowance=AssistantAllowance(
             limited=allowance.limited, used_fraction=allowance.used_fraction,

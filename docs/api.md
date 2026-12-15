@@ -527,7 +527,12 @@ All five go to the chat's owner only. Their schemas are in
   `unavailable_reason`: `no_provider_key`, `provider_unsupported` -- a provider the assistant does
   not speak, or `custom` without its address -- `disabled_for_user`, or `own_key_unreadable` for a
   key of the caller's own that no longer decrypts), which `provider` their words and mail go to
-  (`Anthropic`, `OpenAI`, or a custom server's host name), whether accounts can be added
+  (`Anthropic`, `OpenAI`, or a custom server's host name) and whether the notice saying so is
+  `provider_notice_pending`: true until the caller has acknowledged this provider, so it shows
+  again when the instance changes provider. A client confirming the notice writes the `provider`
+  it showed to the user setting `assistant.provider_notice_acknowledged_provider`
+  (`PUT /settings/assistant`; the earlier boolean `provider_notice_acknowledged` still counts as
+  an acknowledgement of Anthropic), whether accounts can be added
   through it (`setup_unavailable` with a `reason` and the notice to show; `no_encryption_key`: the
   server has no `ENCRYPTION_KEY` to keep the passwords with, and a setup chat is refused `503`), whether web lookup is on
   (never on an OpenAI-compatible provider, which has no web search the assistant uses),

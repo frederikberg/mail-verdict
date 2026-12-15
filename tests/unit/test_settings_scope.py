@@ -36,7 +36,7 @@ USER_KEYS = {
              "notify_wait_seconds", "account_order", "show_folder_totals"},
     "orders": {"language", "filter", "auto_close_days", "auto_close_grace_days"},
     "assistant": {"ask_before_changes", "show_technical_details",
-                  "provider_notice_acknowledged"},
+                  "provider_notice_acknowledged", "provider_notice_acknowledged_provider"},
 }
 
 

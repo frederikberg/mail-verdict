@@ -83,10 +83,10 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # orders its user asks it about.
         # Its own values, apart from the ai category's: changing one never
         # moves the other. "anthropic" is the Messages API with its web
-        # search; "openai" and "custom" (at base_url, with the "custom" key)
-        # are Chat Completions with tool calls and no web search
-        # (assistant/compatible.py); "fake" answers without a key, for local
-        # use. `reasoning_effort` is the provider's own effort level.
+        # search; "openai" is the Responses API and "custom" (at base_url,
+        # with the "custom" key) Chat Completions, both with tool calls and
+        # no web search (assistant/compatible.py); "fake" answers without a
+        # key, for local use. `reasoning_effort` is the provider's own effort level.
         "provider": "anthropic",
         "model": "claude-opus-5-5",
         "reasoning_effort": "medium",
@@ -135,8 +135,13 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         "ask_before_changes": False,
         # Show the calls, the model and the token counts behind each item.
         "show_technical_details": False,
-        # The person has read that their words and the mail the assistant
-        # reads go to the model provider.
+        # The name of the model provider (AssistantState.provider) whose
+        # notice the person has read: that their words and the mail the
+        # assistant reads go there. The notice shows again when the
+        # instance's provider is another one. Empty: none yet.
+        "provider_notice_acknowledged_provider": "",
+        # What apps from before the provider was recorded wrote: true counts
+        # as having read the notice for Anthropic, the only provider then.
         "provider_notice_acknowledged": False,
     },
     SettingCategory.RETRY: {
@@ -482,6 +487,7 @@ _ORDERS_USER_KEYS = frozenset({
 
 _ASSISTANT_USER_KEYS = frozenset({
     "ask_before_changes", "show_technical_details", "provider_notice_acknowledged",
+    "provider_notice_acknowledged_provider",
 })
 
 SETTING_SCOPE: dict[str, dict[str, SettingScope]] = {

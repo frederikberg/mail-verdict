@@ -10,7 +10,7 @@ import { settingsKeys, useSettings } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 
-export type AssistantUserSetting = "ask_before_changes" | "show_technical_details" | "provider_notice_acknowledged";
+export type AssistantUserSetting = "ask_before_changes" | "show_technical_details" | "provider_notice_acknowledged_provider";
 
 export function useAssistantUserSettings() {
   const qc = useQueryClient();
@@ -19,7 +19,7 @@ export function useAssistantUserSettings() {
   const key = settingsKeys.category("assistant");
 
   const set = useCallback(
-    async (name: AssistantUserSetting, value: boolean) => {
+    async (name: AssistantUserSetting, value: boolean | string) => {
       const before = qc.getQueryData<Record<string, unknown>>(key);
       qc.setQueryData<Record<string, unknown>>(key, (d) => ({ ...(d ?? {}), [name]: value }));
       try {
@@ -37,7 +37,6 @@ export function useAssistantUserSettings() {
     loaded: isSuccess,
     askBeforeChanges: data?.ask_before_changes === true,
     technical: data?.show_technical_details === true,
-    noticeAcknowledged: data?.provider_notice_acknowledged === true,
     set,
   };
 }
