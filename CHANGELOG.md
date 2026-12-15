@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.4.0] - 2026-12-15
+
 ### Fixed
 
 - Not spam on a message in Junk files it back to the inbox even when no verdict was ever
