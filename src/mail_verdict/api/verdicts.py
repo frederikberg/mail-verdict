@@ -225,7 +225,7 @@ async def submit_feedback(
         raise HTTPException(status_code=503, detail="Spam feedback handler not available")
 
     try:
-        ok = await processor.feedback.apply_human_ruling(
+        outcome = await processor.feedback.apply_human_ruling(
             mail_id, account_id, is_spam=request.is_spam,
         )
     except FolderResolutionError as exc:
@@ -234,8 +234,8 @@ async def submit_feedback(
         ) from exc
 
     return FeedbackResponse(
-        success=ok,
+        success=outcome.recorded,
         message_id=mail_id,
         is_spam=request.is_spam,
-        message="Feedback recorded" if ok else "Feedback processing failed",
+        message="Feedback recorded" if outcome.recorded else "Feedback processing failed",
     )
