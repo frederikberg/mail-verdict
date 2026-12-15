@@ -1066,9 +1066,10 @@ async def put_assistant_key(
     not stored (422 `key_refused`, the provider's words in `provider_said`;
     a key containing whitespace or a control character is refused the same
     way, `provider_said` null, without asking). 429 `rate_limited` past
-    `assistant.own_key_checks_per_minute` checks in a minute. 409 `own_key_not_used` while the assistant runs on a provider that does
-    not use one (AssistantKeyStatus.applies). 503 `no_encryption_key`
-    without the server's encryption key."""
+    `assistant.own_key_checks_per_minute` checks in a minute. 409
+    `own_key_not_used` while the assistant runs on a provider that does not
+    use one (AssistantKeyStatus.applies). 503 `no_encryption_key` without
+    the server's encryption key."""
     user_id = scope.require_user()
     key = body.key.get_secret_value()
     settings = _settings(user_id)
