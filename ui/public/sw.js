@@ -50,13 +50,30 @@ self.addEventListener("push", (event) => {
   );
 });
 
+// Whether a focused, visible window already shows `url`. Each window is
+// asked, because the chat in the assistant dock is not in its address; one
+// that does not answer in time (an older build, one still loading) is judged
+// by its address.
 async function isOnScreen(url) {
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  return windows.some((c) => {
-    if (!c.focused || c.visibilityState !== "visible") return false;
-    const shown = new URL(c.url);
-    return shown.pathname + shown.search === url;
-  });
+  const answers = windows
+    .filter((c) => c.focused && c.visibilityState === "visible")
+    .map(
+      (c) =>
+        new Promise((resolve) => {
+          const channel = new MessageChannel();
+          const timer = setTimeout(() => {
+            const shown = new URL(c.url);
+            resolve(shown.pathname + shown.search === url);
+          }, 500);
+          channel.port1.onmessage = (event) => {
+            clearTimeout(timer);
+            resolve(event.data === true);
+          };
+          c.postMessage({ type: "mailverdict:shows-url", url }, [channel.port2]);
+        }),
+    );
+  return (await Promise.all(answers)).some(Boolean);
 }
 
 // An open window is asked to open the URL itself -- the same in-app path a

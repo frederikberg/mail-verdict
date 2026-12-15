@@ -6,7 +6,7 @@
  * Open or closed is remembered; the Assistant page (sidebar entry) stays.
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAtom, useAtomValue } from "jotai";
@@ -23,6 +23,7 @@ import { previewKey, type PreviewTarget } from "@/lib/assistant/chips";
 import { assistantDockOpenAtom, assistantDockViewAtom, viewOnOpen } from "@/lib/assistant/dock";
 import { assistantHref, viewKey } from "@/lib/assistant/url";
 import { selectedMailIdAtom } from "@/lib/atoms";
+import { setDockChat } from "@/lib/live-notifications";
 
 /** The dock has nothing to do on the Assistant page, which is the same chat
  * at full size. */
@@ -37,6 +38,11 @@ export function AssistantDock() {
   const [view, setView] = useAtom(assistantDockViewAtom);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
   const openPreview = useCallback((target: PreviewTarget | null) => setPreview(target), []);
+  const shownChatId = available && open && view.kind === "chat" ? view.chatId : null;
+  useEffect(() => {
+    setDockChat(shownChatId);
+    return () => setDockChat(null);
+  }, [shownChatId]);
   if (!available || !open) return null;
 
   return (
