@@ -176,8 +176,9 @@ async def heal_failed(
 ) -> None:
     """
     Failed rows come back after their wait, and are skipped once they have
-    used up their rounds (settings.semantic.failed_retry_*) -- nobody has to
-    refill by hand.
+    used up their rounds (settings.semantic.failed_retry_*), and get a fresh
+    set of rounds once skipped for failed_retry_skipped_revive_seconds --
+    nobody has to refill by hand.
     """
     requeued, skipped = await embedding_repo.requeue_failed(
         model=model,
@@ -185,10 +186,15 @@ async def heal_failed(
         base_seconds=float(settings["failed_retry_base_seconds"]),
         cap_seconds=float(settings["failed_retry_max_seconds"]),
     )
-    if requeued or skipped:
+    revived = await embedding_repo.revive_skipped(
+        model=model,
+        max_rounds=int(settings["failed_retry_rounds"]),
+        after_seconds=float(settings["failed_retry_skipped_revive_seconds"]),
+    )
+    if requeued or skipped or revived:
         logger.info(
             "Failed embeddings retried",
-            extra={"model": model, "requeued": requeued, "skipped": skipped},
+            extra={"model": model, "requeued": requeued, "skipped": skipped, "revived": revived},
         )
 
 

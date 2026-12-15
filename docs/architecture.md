@@ -372,8 +372,8 @@ A row that exhausts its quick attempts is `failed`, not final: the same reconcil
 failed row back in the queue after a wait that doubles each round (`semantic.failed_retry_*`), so
 a provider outage that outlasts the quick attempts heals by itself. After the last round the next
 failure makes it `skipped`, its `last_error` kept as the reason; `skipped` is not counted as
-failed and still counts as tried for the cutover. A row whose message no longer exists is skipped
-at once. The admin's Fill missing now revives failed and skipped rows with their rounds reset.
+failed and still counts as tried for the cutover; after `semantic.failed_retry_skipped_revive_seconds` (a week) it gets a fresh set of rounds, so a cause fixed since needs no manual refill. A row whose message no longer exists is skipped
+at once and stays so. The admin's Fill missing now revives failed and skipped rows with their rounds reset.
 
 A model change alone would leave search reading an empty-to-partial vector space for however long
 the backfill takes, which for a real mailbox is not a moment a client should ever see. So
