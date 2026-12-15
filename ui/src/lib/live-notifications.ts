@@ -35,13 +35,30 @@ export function trackPageNotification(tag: string, notification: Notification): 
  * here so an alert looks the same whichever route raised it. */
 const ALERT_ICON = "/icon-192.png";
 
+/** The chat the assistant dock shows right now, null when the dock is
+ * closed, hidden or on something else. The dock is not in the URL, so the
+ * page cannot tell from its address that a chat is on screen. */
+let dockChatId: string | null = null;
+
+export function setDockChat(chatId: string | null): void {
+  dockChatId = chatId;
+}
+
+/** Whether `url`, an alert's, opens the chat the dock shows. Pure. */
+export function urlIsDockChat(url: string, chatId: string | null): boolean {
+  if (!chatId) return false;
+  const target = new URL(url, "http://local");
+  return target.pathname === "/assistant" && target.searchParams.get("chat") === chatId;
+}
+
 /** Whether this page, focused and visible, already shows what an alert's
- * url opens -- the chat a waiting card is in -- so a notification for it
- * would only interrupt. public/sw.js asks the same of its windows. */
+ * url opens -- the chat a waiting card is in, on the Assistant page or in
+ * the dock -- so a notification for it would only interrupt. public/sw.js
+ * asks each window this through ServiceWorkerNavigation. */
 export function alertIsOnScreen(url: string | null | undefined): boolean {
   if (!url || typeof document === "undefined") return false;
   if (document.visibilityState !== "visible" || !document.hasFocus()) return false;
-  return window.location.pathname + window.location.search === url;
+  return window.location.pathname + window.location.search === url || urlIsDockChat(url, dockChatId);
 }
 
 /** What an alert needs to become a system notification. The id is the

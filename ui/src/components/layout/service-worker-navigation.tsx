@@ -5,13 +5,16 @@
  * this window is open: the URL is opened in place, through the same path an
  * alert clicked in the bell takes, instead of the window being navigated
  * and the whole application reloaded. Answering tells the worker not to
- * fall back to that navigation -- see public/sw.js.
+ * fall back to that navigation -- see public/sw.js. Also answers whether
+ * this window already shows a URL, which the worker asks before raising a
+ * notification for it.
  */
 
 import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
 import { useOpenMessage } from "@/hooks/use-open-message";
+import { alertIsOnScreen } from "@/lib/live-notifications";
 
 export function ServiceWorkerNavigation() {
   const router = useRouter();
@@ -26,6 +29,10 @@ export function ServiceWorkerNavigation() {
 
     const onMessage = (event: MessageEvent) => {
       const data = event.data as { type?: unknown; url?: unknown } | null;
+      if (data?.type === "mailverdict:shows-url" && typeof data.url === "string") {
+        event.ports[0]?.postMessage(alertIsOnScreen(data.url));
+        return;
+      }
       if (data?.type !== "mailverdict:open-url" || typeof data.url !== "string") return;
       const target = new URL(data.url, window.location.origin);
       if (target.origin !== window.location.origin) return;
