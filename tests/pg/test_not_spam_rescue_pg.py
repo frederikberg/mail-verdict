@@ -57,7 +57,9 @@ async def _folder_of(db: DatabaseConnection, message_id: uuid.UUID) -> uuid.UUID
         ).scalar_one()
 
 
-def _not_spam(client: TestClient, db: DatabaseConnection, message_id: uuid.UUID) -> dict[str, object]:
+def _not_spam(
+    client: TestClient, db: DatabaseConnection, message_id: uuid.UUID,
+) -> dict[str, object]:
     processor = SimpleNamespace(feedback=SpamFeedbackHandler(db, VerdictRepository(db)))
     with patch("mail_verdict.api.mails.get_db_connection", return_value=db), \
          patch("mail_verdict.server.get_spam_processor", return_value=processor):
@@ -70,7 +72,9 @@ def _not_spam(client: TestClient, db: DatabaseConnection, message_id: uuid.UUID)
 def test_a_junk_message_without_a_verdict_goes_to_the_inbox(
     client: TestClient, migrated_db: DatabaseConnection,
 ) -> None:
-    message_id, inbox_id, junk_id = client.portal.call(functools.partial(_seed, in_junk=True), migrated_db)
+    message_id, inbox_id, junk_id = client.portal.call(
+        functools.partial(_seed, in_junk=True), migrated_db,
+    )
     assert client.portal.call(_folder_of, migrated_db, message_id) == junk_id
 
     body = _not_spam(client, migrated_db, message_id)
@@ -82,7 +86,9 @@ def test_a_junk_message_without_a_verdict_goes_to_the_inbox(
 def test_a_message_outside_junk_stays_and_the_answer_says_nothing_moved(
     client: TestClient, migrated_db: DatabaseConnection,
 ) -> None:
-    message_id, inbox_id, _junk_id = client.portal.call(functools.partial(_seed, in_junk=False), migrated_db)
+    message_id, inbox_id, _junk_id = client.portal.call(
+        functools.partial(_seed, in_junk=False), migrated_db,
+    )
 
     body = _not_spam(client, migrated_db, message_id)
 
