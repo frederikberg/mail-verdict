@@ -1360,8 +1360,9 @@ Anthropic, `build_model` builds the model on it, the allowance does not apply, a
 longer decrypts makes the assistant unavailable to them rather than falling back to the instance's
 key. On an OpenAI-compatible provider a stored key is kept but not read (`own_key.applies`), the
 allowance applies, and no new key is taken. What a month's use cost in
-euros is priced from `model_prices` in config (`usage/cost.py`), for display only; a model with
-no price makes the sum unknown. A month's
+euros is priced from `model_prices` in config (`usage/cost.py`), by the reported model name or that
+name without a trailing snapshot date, for display only; a model with no price (a custom provider's, say)
+makes the sum unknown. A month's
 `assistant.chat` tokens against the user's allowance (`users.assistant_monthly_allowance_tokens`,
 else `assistant.default_monthly_allowance_tokens`) decide whether a new message, a summary on
 request or another round after the step limit is taken. A setup chat's runs are
