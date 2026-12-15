@@ -359,7 +359,10 @@ class TestAlertResolvesWhenItsMailIsRead:
                 session, account_id, inbox_id, imap_uid=3, header=moved_header,
             )
             await session.execute(
-                text("UPDATE messages SET expunged_at = now() WHERE id = ANY(:ids)"),
+                text(
+                    "UPDATE messages SET expunged_at = now() - interval '1 hour' "
+                    "WHERE id = ANY(:ids)"
+                ),
                 {"ids": [gone_id, moved_id]},
             )
         gone_alert = await _delivered_alert(migrated_db, account_id, gone_id)
@@ -370,6 +373,55 @@ class TestAlertResolvesWhenItsMailIsRead:
         assert (await _alert(migrated_db, gone_alert)).dismissed_at is not None
         # Another live, unread copy of the same mail still counts.
         assert (await _alert(migrated_db, moved_alert)).dismissed_at is None
+
+    @pytest.mark.asyncio
+    async def test_the_sweep_waits_out_the_gap_between_the_two_halves_of_a_move(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """Another client's move arrives as an expunge in the source folder
+        and, on that folder's own sync, a row in the destination. A sweep
+        between the two finds no live copy of mail that is still unread."""
+        settings = await _settings(migrated_db)
+        account_id, inbox_id, *_ = await _seed_account_with_archive(migrated_db)
+        header = f"<{uuid.uuid4()}@x>"
+        async with migrated_db.session() as session:
+            original_id = await _insert_message(
+                session, account_id, inbox_id, imap_uid=1, header=header,
+            )
+        alert_id = await _delivered_alert(migrated_db, account_id, original_id)
+        async with migrated_db.session() as session:
+            await session.execute(
+                text("UPDATE messages SET expunged_at = now() WHERE id = :id"),
+                {"id": original_id},
+            )
+
+        await reconcile_read_state_once(migrated_db, None, settings)
+        assert (await _alert(migrated_db, alert_id)).dismissed_at is None
+
+        async with migrated_db.session() as session:
+            await _insert_message(session, account_id, inbox_id, imap_uid=2, header=header)
+        await reconcile_read_state_once(migrated_db, None, settings)
+        assert (await _alert(migrated_db, alert_id)).dismissed_at is None
+
+    @pytest.mark.asyncio
+    async def test_the_sweep_resolves_an_alert_whose_mail_row_is_gone(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """Rows PostIMAP purged long after they were expunged leave an alert
+        naming nothing; it counts in the badge until something resolves it."""
+        settings = await _settings(migrated_db)
+        account_id, inbox_id, *_ = await _seed_account_with_archive(migrated_db)
+        async with migrated_db.session() as session:
+            purged_id = await _insert_message(
+                session, account_id, inbox_id, imap_uid=1, header=f"<{uuid.uuid4()}@x>",
+            )
+        alert_id = await _delivered_alert(migrated_db, account_id, purged_id)
+        async with migrated_db.session() as session:
+            await session.execute(text("DELETE FROM messages WHERE id = :id"), {"id": purged_id})
+
+        await reconcile_read_state_once(migrated_db, None, settings)
+
+        assert (await _alert(migrated_db, alert_id)).dismissed_at is not None
 
 
 class TestEachOwnersSettingDecides:

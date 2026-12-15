@@ -353,6 +353,15 @@ search:
   # message again.
   prune_superseded_models: true
 
+# Mail alerts (alerts/resolve.py).
+alerts:
+  # How long after the newest expunged copy of a mail an alert waits before it
+  # counts as having no live copy left. A mail moved in another client
+  # arrives as an expunge in the source folder and a new row in the
+  # destination, each on its own folder's sync; resolving between the two
+  # would withdraw the alert of mail that is still unread.
+  no_live_copy_grace_seconds: 600
+
 # The glacier: a per-account place a message can be moved to where it
 # leaves the mail server for good and lives on only in this database
 # (glacier/). Every write it makes to the mail server -- an EXPUNGE, an

@@ -369,6 +369,12 @@ class MailActionsConfig(BaseModel):
     submission_retention_hours: float
 
 
+class AlertsConfig(BaseModel):
+    """How mail alerts resolve (alerts/resolve.py) -- see config.yaml."""
+
+    no_live_copy_grace_seconds: float
+
+
 class GlacierConfig(BaseModel):
     """The automatic sweep and the manual-action caps for the glacier
     (glacier/sweep.py) -- see config.yaml for what each one is for."""
@@ -477,6 +483,7 @@ class InfraConfig(BaseModel):
     database: DatabaseConfig
     search: SearchConfig
     push: PushConfig
+    alerts: AlertsConfig
     glacier: GlacierConfig
     webhooks: WebhooksConfig
     extraction: ExtractionConfig
@@ -532,6 +539,7 @@ def get_config() -> InfraConfig:
                 database=database,
                 search=SearchConfig(**(cfg.get("search") or {})),
                 push=PushConfig(**(cfg.get("push") or {})),
+                alerts=AlertsConfig(**(cfg.get("alerts") or {})),
                 glacier=GlacierConfig(**(cfg.get("glacier") or {})),
                 webhooks=WebhooksConfig(**(cfg.get("webhooks") or {})),
                 extraction=ExtractionConfig(**(cfg.get("extraction") or {})),
