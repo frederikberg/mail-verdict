@@ -19900,7 +19900,7 @@
         ]
       },
       "put": {
-        "description": "Store the caller's own Anthropic key: their chats are billed to it\nand the monthly allowance no longer applies to them. Anthropic is asked\nfirst whether the key may use the assistant's model; a refused key is\nnot stored (422 `key_refused`, the provider's words in `provider_said`).\n409 `own_key_not_used` while the assistant runs on a provider that does\nnot use one (AssistantKeyStatus.applies). 503 `no_encryption_key`\nwithout the server's encryption key.",
+        "description": "Store the caller's own Anthropic key: their chats are billed to it\nand the monthly allowance no longer applies to them. Anthropic is asked\nfirst whether the key may use the assistant's model; a refused key is\nnot stored (422 `key_refused`, the provider's words in `provider_said`;\na key containing whitespace or a control character is refused the same\nway, `provider_said` null, without asking). 429 `rate_limited` past\n`assistant.own_key_checks_per_minute` checks in a minute. 409 `own_key_not_used` while the assistant runs on a provider that does\nnot use one (AssistantKeyStatus.applies). 503 `no_encryption_key`\nwithout the server's encryption key.",
         "operationId": "put_assistant_key_me_assistant_key_put",
         "requestBody": {
           "content": {

@@ -1063,8 +1063,10 @@ async def put_assistant_key(
     """Store the caller's own Anthropic key: their chats are billed to it
     and the monthly allowance no longer applies to them. Anthropic is asked
     first whether the key may use the assistant's model; a refused key is
-    not stored (422 `key_refused`, the provider's words in `provider_said`).
-    409 `own_key_not_used` while the assistant runs on a provider that does
+    not stored (422 `key_refused`, the provider's words in `provider_said`;
+    a key containing whitespace or a control character is refused the same
+    way, `provider_said` null, without asking). 429 `rate_limited` past
+    `assistant.own_key_checks_per_minute` checks in a minute. 409 `own_key_not_used` while the assistant runs on a provider that does
     not use one (AssistantKeyStatus.applies). 503 `no_encryption_key`
     without the server's encryption key."""
     user_id = scope.require_user()
@@ -1072,7 +1074,15 @@ async def put_assistant_key(
     settings = _settings(user_id)
     if not own_key.applies(str(settings["provider"])):
         raise HTTPException(status_code=409, detail="own_key_not_used")
+    if own_key.has_unusable_characters(key):
+        return JSONResponse(  # type: ignore[return-value]
+            status_code=422, content={"detail": "key_refused", "provider_said": None},
+        )
     if str(settings["provider"]).lower() == "anthropic":
+        if not own_key.allow_check(user_id, get_config().assistant.own_key_checks_per_minute):
+            raise HTTPException(
+                status_code=429, detail="rate_limited", headers={"Retry-After": "60"},
+            )
         try:
             await own_key.check_key(key, str(settings["model"]))
         except own_key.KeyRefused as exc:

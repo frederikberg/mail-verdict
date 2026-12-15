@@ -433,6 +433,7 @@ class AssistantConfig(BaseModel):
     poll_interval_seconds: float
     sweep_interval_seconds: float
     max_attachment_bytes: int
+    own_key_checks_per_minute: int
     attachment_content_types: list[str]
 
 

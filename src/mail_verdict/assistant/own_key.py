@@ -22,7 +22,9 @@ read, the allowance applies, and no new key is taken.
 
 from __future__ import annotations
 
+import time
 import uuid
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -39,6 +41,10 @@ if TYPE_CHECKING:
 
 # How long the check of a key being saved may take.
 _CHECK_TIMEOUT_SECONDS = 15.0
+
+
+# When each person's recent checks started, for allow_check.
+_recent_checks: defaultdict[uuid.UUID, deque[float]] = defaultdict(deque)
 
 
 class KeyUnreadable(Exception):
@@ -70,6 +76,26 @@ def applies(provider: str) -> bool:
     from mail_verdict.assistant.model import OPENAI_COMPATIBLE
 
     return provider.lower() not in OPENAI_COMPATIBLE
+
+
+def has_unusable_characters(key: str) -> bool:
+    """Whether the key holds whitespace or a control character. No key has
+    one, and one reaching the provider's client fails there as a connection
+    error, which the check would read as "provider unreachable" and save."""
+    return any(c.isspace() or not c.isprintable() for c in key)
+
+
+def allow_check(user_id: uuid.UUID, per_minute: int) -> bool:
+    """Whether this person may have a key checked with the provider now,
+    counting the attempt: at most `per_minute` in any minute."""
+    now = time.monotonic()
+    recent = _recent_checks[user_id]
+    while recent and now - recent[0] >= 60:
+        recent.popleft()
+    if len(recent) >= per_minute:
+        return False
+    recent.append(now)
+    return True
 
 
 def _hint(key: str) -> str:

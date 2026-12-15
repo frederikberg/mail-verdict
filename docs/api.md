@@ -549,7 +549,10 @@ All five go to the chat's owner only. Their schemas are in
   on another provider a stored key is kept but not used, and `PUT` answers `409
   own_key_not_used`. Before storing, Anthropic is asked whether the
   key may use the assistant's model: `422` `{"detail": "key_refused", "provider_said": ...}` when
-  it refuses (nothing is stored), `503 no_encryption_key` without `ENCRYPTION_KEY`. A refused or
+  it refuses (nothing is stored), the same answer with `provider_said` null for a key containing
+  whitespace or a control character (not sent to Anthropic at all), `429 rate_limited` with
+  `Retry-After` past `assistant.own_key_checks_per_minute` checks of one person in a minute,
+  `503 no_encryption_key` without `ENCRYPTION_KEY`. A refused or
   rate-limited personal key is told to that person in their chat, the provider's words included.
   Full access only; a scoped access key cannot reach either route.
 - `GET`/`PUT /assistant/notes` is what the assistant keeps in mind about the caller, as plain
