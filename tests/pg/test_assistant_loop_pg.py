@@ -250,7 +250,7 @@ class Harness:
 def _config() -> AssistantConfig:
     return AssistantConfig(
         max_concurrent_runs=1, run_lease_seconds=60, poll_interval_seconds=1,
-        sweep_interval_seconds=60, max_attachment_bytes=1_000_000,
+        sweep_interval_seconds=60, max_attachment_bytes=1_000_000, own_key_checks_per_minute=5,
         attachment_content_types=["image/png", "application/pdf"],
     )
 

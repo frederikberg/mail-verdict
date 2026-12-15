@@ -279,6 +279,10 @@ assistant:
   # A file attached to a chat message: the largest one, and the types the
   # model reads (images and PDFs).
   max_attachment_bytes: 10485760
+  # How often one person may have a key of their own checked with the
+  # provider (PUT /me/assistant-key) in a minute, so the route cannot be used
+  # to test keys at will. Counted per server process.
+  own_key_checks_per_minute: 5
   attachment_content_types:
     - image/png
     - image/jpeg
