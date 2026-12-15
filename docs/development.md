@@ -310,7 +310,8 @@ python scripts/export_api_contract.py --check   # what CI runs: a diff and exit 
 The package version is written as `0.0.0`, so a release bump alone leaves it unchanged. A
 FastAPI or Pydantic upgrade can change how the document is rendered with no code change here;
 regenerate and read the diff before committing it. Changing the snapshot is also the trigger for
-[IOS_PARITY.md](IOS_PARITY.md).
+[IOS_PARITY.md](IOS_PARITY.md) and [ANDROID_PARITY.md](ANDROID_PARITY.md): a user-facing change
+reaches the web, the iPhone app and the Android app together.
 
 A new SSE event name goes into `SSE_EVENT_TYPES` (`api/events.py`) first; `EventRing.add` refuses
 anything else.
