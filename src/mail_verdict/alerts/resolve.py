@@ -8,7 +8,8 @@ client and nothing will ever read it. A staged alert for such mail is
 not resolved here: the finalizer drops it (alerts/dispatch.py).
 
 "The mail it announced" is the alert's own message row, or any live row
-in the same account carrying the same Message-ID header. The second half
+in the same account carrying the same Message-ID header. An alert whose own
+row is gone (purged, or never recorded) announces mail with no live copy. The second half
 is what follows a move made in another mail client: PostIMAP mirrors that
 as an expunge in the source folder plus a fresh row in the destination
 (consumer contract, "Moving a message"), so the alert still names the
@@ -35,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import text
 
 from mail_verdict.alerts.audience import audiences_of
+from mail_verdict.config.loader import get_config
 from mail_verdict.push.relay import get_relay_client_if_ready
 
 if TYPE_CHECKING:
@@ -69,6 +71,11 @@ _RESOLVED = f"""
                 WHERE {_same_mail("m", "origin")}
                   AND m.expunged_at IS NULL
             )
+            AND NOT EXISTS (
+                SELECT 1 FROM messages m
+                WHERE {_same_mail("m", "origin")}
+                  AND m.expunged_at > now() - make_interval(secs => :no_live_copy_grace_seconds)
+            )
         )
     )
 """
@@ -88,21 +95,25 @@ async def _resolve(session: AsyncSession, scope: str, params: dict[str, Any]) ->
     Returns:
         The ids of the alerts this call resolved
     """
+    grace = get_config().alerts.no_live_copy_grace_seconds
     result = await session.execute(
         text(
             f"""
             UPDATE alerts a
             SET dismissed_at = now(), delivered_at = coalesce(a.delivered_at, now())
-            FROM messages origin
+            FROM (
+                SELECT al.id AS alert_id, o.id, o.account_id, o.message_id
+                FROM alerts al LEFT JOIN messages o ON o.id = al.message_id
+            ) origin
             WHERE a.kind = 'mail'
               AND a.dismissed_at IS NULL
-              AND origin.id = a.message_id
+              AND origin.alert_id = a.id
               AND ({scope})
               AND {_RESOLVED}
             RETURNING a.id
             """
         ),
-        params,
+        {**params, "no_live_copy_grace_seconds": grace},
     )
     return list(result.scalars().all())
 
