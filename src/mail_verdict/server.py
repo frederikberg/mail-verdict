@@ -530,7 +530,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 payload["dtend"] = context.dtend.isoformat() if context.dtend else None
                 payload["is_recurring"] = context.is_recurring
             await event_ring.add(account_uuid, sse_type, payload)
-            if event.op == "delete" or "deleted_at" in event.changed:
+            if event.op == "delete" or ("deleted_at" in event.changed and context.removed):
                 _spawn_background(_mark_deleted_dav_chips(db, account_uuid, context.kind, event.id))
 
         elif event.type == "dav_notification":
@@ -770,6 +770,10 @@ class _DavObjectEventContext(NamedTuple):
     dtstart: datetime | None
     dtend: datetime | None
     is_recurring: bool | None
+    # The object row is gone or tombstoned. Also True where that cannot be
+    # told (no readable collection), as an event naming a deleted object
+    # must be taken as one.
+    removed: bool
 
 
 async def _dav_object_event_context(db: Any, event: Any) -> _DavObjectEventContext:
@@ -784,13 +788,15 @@ async def _dav_object_event_context(db: Any, event: Any) -> _DavObjectEventConte
     collection it named, as in _dav_collection_kind), or the object row
     itself is gone (deleted and since purged) -- calendar.object then
     carries null for dtstart/dtend/is_recurring, and a listener falls back
-    to treating the change as covering every month.
+    to treating the change as covering every month. `removed` says whether
+    the object is gone or tombstoned, which an update naming `deleted_at`
+    does not: it names the column on a restore too.
     """
     from sqlalchemy import select
 
     from mail_verdict.database.models import DavCollection, DavObject
 
-    empty = _DavObjectEventContext(None, None, None, None)
+    empty = _DavObjectEventContext(None, None, None, None, True)
     if not event.collection_id:
         return empty
 
@@ -805,7 +811,8 @@ async def _dav_object_event_context(db: Any, event: Any) -> _DavObjectEventConte
             await session.execute(
                 select(
                     DavCollection.kind, DavObject.dtstart, DavObject.dtend,
-                    DavObject.is_recurring,
+                    DavObject.is_recurring, DavObject.id.label("object_id"),
+                    DavObject.deleted_at,
                 )
                 .select_from(DavCollection)
                 .outerjoin(
@@ -819,7 +826,10 @@ async def _dav_object_event_context(db: Any, event: Any) -> _DavObjectEventConte
 
     if row is None:
         return empty
-    return _DavObjectEventContext(row.kind, row.dtstart, row.dtend, row.is_recurring)
+    return _DavObjectEventContext(
+        row.kind, row.dtstart, row.dtend, row.is_recurring,
+        removed=row.object_id is None or row.deleted_at is not None,
+    )
 
 
 _background_tasks: set[asyncio.Task[None]] = set()
