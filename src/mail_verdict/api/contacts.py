@@ -9,6 +9,8 @@ POST   /api/contacts              -- create
 PATCH  /api/contacts/:id          -- edit (full replacement per given field)
 DELETE /api/contacts/:id          -- delete
 
+Every write refuses a read-only address book up front (require_writable).
+
 Requires PostIMAP >= 1.6.0 -- see postimap/contract.py's MIN_DAV_SERVICE_VERSION.
 """
 
@@ -23,6 +25,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
+from mail_verdict.api.calendars import require_writable
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.image_exceptions import is_sender_image_allowed
 from mail_verdict.api.schemas import (
@@ -77,6 +80,13 @@ async def _require_support() -> None:
             status_code=501,
             detail=_UNSUPPORTED_DETAIL.format(version=info.service_version if info else "unknown"),
         )
+
+
+async def _require_writable_book(collection_id: uuid.UUID) -> None:
+    """require_writable() for the address book an existing contact is in."""
+    collection = await CollectionRepository(get_db_connection()).get_by_id(collection_id)
+    if collection is not None:
+        require_writable(collection)
 
 
 def _encode_cursor(offset: int) -> str:
@@ -587,6 +597,7 @@ async def create_contact(
         raise HTTPException(status_code=404, detail="Address book not found")
     scope.require_dav_account(collection.account_id)
     scope.require_addressbook_write(request.addressbook_id)
+    require_writable(collection)
 
     data = vcard.build_contact(
         summary=request.summary,
@@ -623,6 +634,7 @@ async def update_contact(
         raise HTTPException(status_code=404, detail="Contact not found")
     scope.require_dav_account(obj.account_id)
     scope.require_addressbook_write(obj.collection_id)
+    await _require_writable_book(obj.collection_id)
 
     values = request.model_dump(exclude_unset=True)
     emails = None
@@ -672,6 +684,7 @@ async def delete_contact(contact_id: uuid.UUID, scope: Scope = Depends(current_s
         raise HTTPException(status_code=404, detail="Contact not found")
     scope.require_dav_account(obj.account_id)
     scope.require_addressbook_write(obj.collection_id)
+    await _require_writable_book(obj.collection_id)
     async with db.session() as session:
         await delete_object(session, contact_id)
     from mail_verdict.assistant.store import mark_chips_missing

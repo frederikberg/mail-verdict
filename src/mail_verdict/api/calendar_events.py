@@ -28,11 +28,12 @@ edit keeps whatever zone the event is already bound to and writes its new
 instants against that, so a series does not need tz to stay correct
 across a daylight-saving change.
 
-source_message_id (which invitation email an event came from) is left
-null throughout: resolving it needs a join from calendar_intake.msg_key
-back to messages.message_id, which only works for the common case where
-msg_key is the literal header rather than its hash fallback, and is not
-implemented here -- flagged in the report as unfinished.
+source_message_id names the invitation mail an event came from
+(CalendarIntakeRepository.source_messages), only ever one in the caller's
+own mail accounts.
+
+Every write refuses a read-only calendar up front (require_writable), the
+target of a move included.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.api.calendars import require_writable
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.schemas import (
     EventAttendeeOut,
@@ -66,6 +68,7 @@ from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import expansion_cache, ical
 from mail_verdict.calendar.prefs import calendar_is_enabled
 from mail_verdict.calendar.repository import (
+    CalendarIntakeRepository,
     CalendarPrefsRepository,
     CalendarReplyRepository,
     CollectionRepository,
@@ -226,9 +229,18 @@ def _reminders_in(reminders: list[EventReminder] | None) -> list[ical.Reminder] 
     return [ical.Reminder(offset_minutes=r.offset_minutes, at=r.at) for r in reminders]
 
 
+async def _source_message_id(scope: Scope, object_id: uuid.UUID) -> uuid.UUID | None:
+    """The invitation mail one event came from, for the single-event routes."""
+    db = get_db_connection()
+    async with db.session() as session:
+        sources = await CalendarIntakeRepository(db).source_messages(session, scope, [object_id])
+    return sources.get(object_id)
+
+
 async def _to_instance(
     parsed: ical.ParsedEvent, obj: DavObject, *,
     own_identity_email: str | None, read_only: bool, sync_error: str | None,
+    source_message_id: uuid.UUID | None,
     reply_repo: CalendarReplyRepository,
     own_replies: Mapping[tuple[uuid.UUID, str | None], OwnReplyOut] | None = None,
 ) -> EventInstanceOut:
@@ -280,7 +292,7 @@ async def _to_instance(
         pending=obj.etag is None,
         sync_error=sync_error,
         own_reply=own_reply,
-        source_message_id=None,
+        source_message_id=source_message_id,
         read_only=read_only,
         reminders=_reminders_out(parsed.reminders),
         transparency=parsed.transparency,  # type: ignore[arg-type]
@@ -472,6 +484,9 @@ async def list_events(
         )
         errors = await object_repo.get_write_errors([o.id for o in objects], session)
         own_replies = await _own_replies_for_month(reply_repo, session, [o.id for o in objects])
+        sources = await CalendarIntakeRepository(db).source_messages(
+            session, scope, [o.id for o in objects],
+        )
         identity_by_collection = {c.id: email for c, email in visible}
         read_only_by_collection = {c.id: c.read_only for c, _ in visible}
 
@@ -489,6 +504,7 @@ async def list_events(
                     own_identity_email=identity_by_collection.get(obj.collection_id),
                     read_only=read_only_by_collection.get(obj.collection_id, False),
                     sync_error=errors.get(obj.id),
+                    source_message_id=sources.get(obj.id),
                     reply_repo=reply_repo,
                     own_replies=own_replies,
                 )
@@ -549,7 +565,9 @@ async def get_event(
     return await _to_instance(
         parsed, obj, own_identity_email=identity_email,
         read_only=collection.read_only if collection else False,
-        sync_error=errors.get(obj.id), reply_repo=CalendarReplyRepository(db),
+        sync_error=errors.get(obj.id),
+        source_message_id=await _source_message_id(scope, obj.id),
+        reply_repo=CalendarReplyRepository(db),
     )
 
 
@@ -575,6 +593,7 @@ async def create_event(
         raise HTTPException(status_code=404, detail="Calendar not found")
     scope.require_dav_account(collection.account_id)
     scope.require_calendar_write(request.calendar_id)
+    require_writable(collection)
     if request.attendees:
         scope.forbid_scheduling()
 
@@ -630,6 +649,7 @@ async def create_event(
                 return await _to_instance(
                     existing_master, existing, own_identity_email=None,
                     read_only=collection.read_only, sync_error=None,
+                    source_message_id=await _source_message_id(scope, existing.id),
                     reply_repo=CalendarReplyRepository(db),
                 )
         obj = await create_object(
@@ -647,7 +667,7 @@ async def create_event(
     master, _ = ical.parse_master_and_exceptions(data)
     return await _to_instance(
         master, obj, own_identity_email=organizer_email, read_only=False, sync_error=None,
-        reply_repo=CalendarReplyRepository(db),
+        source_message_id=None, reply_repo=CalendarReplyRepository(db),
     )
 
 
@@ -711,8 +731,8 @@ async def update_event(
 
     collection_repo = CollectionRepository(db)
     collection = await collection_repo.get_by_id(obj.collection_id)
-    if collection is not None and collection.read_only:
-        raise HTTPException(status_code=400, detail="This calendar is read-only")
+    if collection is not None:
+        require_writable(collection)
     if request.calendar_id is not None and request.calendar_id != obj.collection_id:
         # Moving an event is a write into the target calendar too.
         target = await collection_repo.get_by_id(request.calendar_id)
@@ -720,6 +740,7 @@ async def update_event(
             raise HTTPException(status_code=404, detail="Calendar not found")
         scope.require_dav_account(target.account_id)
         scope.require_calendar_write(request.calendar_id)
+        require_writable(target)
 
     if request.recurrence_id is not None and request.scope != "this":
         raise HTTPException(
@@ -808,6 +829,7 @@ async def update_event(
     return await _to_instance(
         parsed, refreshed, own_identity_email=identity_email,
         read_only=collection.read_only if collection else False, sync_error=None,
+        source_message_id=await _source_message_id(scope, object_id),
         reply_repo=CalendarReplyRepository(db),
     )
 
@@ -838,6 +860,9 @@ async def delete_event(
         raise HTTPException(status_code=404, detail="Event not found")
     scope.require_dav_account(obj.account_id)
     scope.require_calendar_write(obj.collection_id)
+    collection = await CollectionRepository(db).get_by_id(obj.collection_id)
+    if collection is not None:
+        require_writable(collection)
 
     master, exceptions = ical.parse_master_and_exceptions(obj.data)
     if master.attendees or any(e.attendees for e in exceptions):
@@ -920,6 +945,10 @@ async def respond_to_event(
     if obj is None or obj.deleted_at is not None or obj.kind != "calendar":
         raise HTTPException(status_code=404, detail="Event not found")
     scope.require_dav_account(obj.account_id)
+    collection_repo = CollectionRepository(db)
+    collection = await collection_repo.get_by_id(obj.collection_id)
+    if collection is not None:
+        require_writable(collection)
 
     identity = await get_identity_in_scope(db, scope, request.identity_id)
     if identity is None:
@@ -977,10 +1006,9 @@ async def respond_to_event(
         parsed = next(
             (e for e in exceptions2 if e.recurrence_id == request.recurrence_id), master2,
         )
-    collection_repo = CollectionRepository(db)
-    collection = await collection_repo.get_by_id(refreshed.collection_id)
     return await _to_instance(
         parsed, refreshed, own_identity_email=identity.email,
         read_only=collection.read_only if collection else False, sync_error=None,
+        source_message_id=await _source_message_id(scope, object_id),
         reply_repo=CalendarReplyRepository(db),
     )

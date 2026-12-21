@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
 from mail_verdict.api.calendar_events import resolve_own_reply
+from mail_verdict.api.calendars import require_writable
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.schemas import (
     EventAttendeeOut,
@@ -283,8 +284,8 @@ async def import_invitation(
 
     if existing is not None:
         target_collection = await collection_repo.get_by_id(existing.collection_id)
-        if target_collection is not None and target_collection.read_only:
-            raise HTTPException(status_code=400, detail="This calendar is read-only")
+        if target_collection is not None:
+            require_writable(target_collection)
         if invitation.method == "CANCEL":
             new_data = ical.mark_cancelled(
                 existing.data, recurrence_id=invitation.master.recurrence_id,
@@ -314,8 +315,7 @@ async def import_invitation(
         if collection is None or collection.deleted_at is not None or collection.kind != "calendar":
             raise HTTPException(status_code=404, detail="Calendar not found")
         scope.require_dav_account(collection.account_id)
-        if collection.read_only:
-            raise HTTPException(status_code=400, detail="This calendar is read-only")
+        require_writable(collection)
         fixed = ical.set_schedule_agent_client_on_organizer(ical.strip_method(data))
         async with db.session() as session:
             obj = await create_object(

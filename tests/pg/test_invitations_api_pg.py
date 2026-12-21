@@ -17,13 +17,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.invitations import router as invitations_router
 from mail_verdict.calendar import ical
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Identity
-from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
 
 _TARGET = "mail_verdict.api.invitations.get_db_connection"
+_EVENTS_TARGET = "mail_verdict.api.calendar_events.get_db_connection"
 
 
 @pytest.fixture()
@@ -789,3 +791,104 @@ class TestImportInvitation:
         assert body["status"] == "pending_review"
         assert body["object_id"] == str(object_id)
         assert body["calendar_id"] == str(collection_id)
+
+
+class TestEventNamesItsInvitation:
+    """An event imported from an invitation mail names that mail
+    (`source_message_id`), so a client can open it from the event -- but
+    only to a caller whose mail accounts hold it."""
+
+    def test_an_imported_event_names_the_mail_only_to_its_owner(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        app = FastAPI()
+        app.include_router(invitations_router)
+        app.include_router(events_router)
+        act_as_owner_of_everything(app, migrated_db)
+        uid = _new_uid()
+
+        async def _seed(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+            async with db.session() as session:
+                account_id, folder_id, _identity_id = (
+                    await _seed_mail_account_folder_and_identity(session, email=None)
+                )
+                dav_account_id, collection_id = await _seed_dav_calendar(session)
+                mail_id = await _seed_message_with_ics(
+                    session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
+                )
+                await session.commit()
+            return mail_id, collection_id, dav_account_id
+
+        with (
+            TestClient(app) as client,
+            patch(_TARGET, return_value=migrated_db),
+            patch(_EVENTS_TARGET, return_value=migrated_db),
+        ):
+            mail_id, collection_id, dav_account_id = client.portal.call(_seed, migrated_db)
+            imported = client.post(
+                f"/calendar/invitations/{mail_id}/import",
+                json={"calendar_id": str(collection_id)},
+            )
+            assert imported.status_code == 200, imported.text
+            object_id = imported.json()["object_id"]
+
+            detail = client.get(f"/calendar/events/{object_id}")
+            listed = client.get(
+                "/calendar/events",
+                params={"month": "2026-09", "calendars": str(collection_id)},
+            )
+
+            # The same calendar, seen by someone who owns it but not the
+            # mail account the invitation arrived in.
+            act_as(app, user_scope(uuid.uuid4(), dav_account_ids=[dav_account_id]))
+            foreign = client.get(f"/calendar/events/{object_id}")
+
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["source_message_id"] == str(mail_id)
+        assert listed.status_code == 200, listed.text
+        instances = [e for e in listed.json()["events"] if e["object_id"] == object_id]
+        assert [e["source_message_id"] for e in instances] == [str(mail_id)]
+        assert foreign.status_code == 200, foreign.text
+        assert foreign.json()["source_message_id"] is None
+
+    def test_importing_into_a_read_only_calendar_is_refused(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        app = FastAPI()
+        app.include_router(invitations_router)
+        act_as_owner_of_everything(app, migrated_db)
+        uid = _new_uid()
+
+        async def _seed(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID]:
+            async with db.session() as session:
+                account_id, folder_id, _identity_id = (
+                    await _seed_mail_account_folder_and_identity(session, email=None)
+                )
+                _dav_account_id, collection_id = await _seed_dav_calendar(session)
+                await session.execute(
+                    text("UPDATE dav_collections SET read_only = true WHERE id = :id"),
+                    {"id": collection_id},
+                )
+                mail_id = await _seed_message_with_ics(
+                    session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
+                )
+                await session.commit()
+            return mail_id, collection_id
+
+        async def _events_in(db: DatabaseConnection, collection_id: uuid.UUID) -> int:
+            async with db.session() as session:
+                count = await session.scalar(
+                    text("SELECT count(*) FROM dav_objects WHERE collection_id = :c"),
+                    {"c": collection_id},
+                )
+            return int(count or 0)
+
+        with TestClient(app) as client, patch(_TARGET, return_value=migrated_db):
+            mail_id, collection_id = client.portal.call(_seed, migrated_db)
+            resp = client.post(
+                f"/calendar/invitations/{mail_id}/import",
+                json={"calendar_id": str(collection_id)},
+            )
+            assert resp.status_code == 400, resp.text
+            assert resp.json()["detail"] == "This calendar is read-only"
+            assert client.portal.call(_events_in, migrated_db, collection_id) == 0

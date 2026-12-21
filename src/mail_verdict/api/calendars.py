@@ -73,6 +73,23 @@ async def _require_support() -> None:
         )
 
 
+def require_writable(collection: DavCollection) -> None:
+    """
+    Refuse (400) a write into a calendar or address book the DAV server
+    grants read access only. The mirror would take the write and the server
+    refuse it, so the caller would see success while the change ends as a
+    sync error. Every route writing an event or a contact asks this first,
+    for the collection it writes into.
+
+    Raises:
+        HTTPException: 400 "This calendar is read-only" / "This address book
+            is read-only"
+    """
+    if collection.read_only:
+        noun = "calendar" if collection.kind == "calendar" else "address book"
+        raise HTTPException(status_code=400, detail=f"This {noun} is read-only")
+
+
 def _slugify(display_name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", display_name.lower()).strip("-")
     return slug or uuid.uuid4().hex[:8]

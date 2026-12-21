@@ -358,7 +358,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   one, and deleting one say whom they mail before they do.
 - Clicking an event shows everything about it without opening the editor: when and how it
   repeats, location and description with their links clickable, a button for a Google Meet,
-  Zoom, Teams, Webex, Jitsi or Whereby link, organizer, and each guest's answer.
+  Zoom, Teams, Webex, Jitsi or Whereby link, organizer, and each guest's answer. An event that
+  came from an invitation mail opens that mail.
+- A change to a calendar or address book the server shares read-only is refused rather than taken
+  and lost later: an event or contact in one offers no Edit or Delete, and an invitation in one
+  says it cannot be answered there.
+- Months are the browser's own: an event shortly after midnight on the 1st is in the month it
+  falls in where the person is, not the month it falls in in UTC.
 - Repeats offers the common rules named for the event's day ("every month on the first
   Thursday") and a custom rule: every n days, weeks on chosen weekdays, months on a day or an nth
   weekday, or years, ending never, on a day or after a number of times. A rule from another

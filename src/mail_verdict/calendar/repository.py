@@ -32,6 +32,7 @@ from mail_verdict.database.models import (
     DavObject,
     Identity,
 )
+from mail_verdict.database.msg_key import resolve_by_msg_key
 
 if TYPE_CHECKING:
     from mail_verdict.auth.scope import Scope
@@ -723,16 +724,47 @@ class CalendarIntakeRepository:
             for key, value in fields.items():
                 setattr(row, key, value)
 
-    async def get_by_object(self, object_id: uuid.UUID) -> CalendarIntake | None:
-        """The row an event's invitation card renders from, when it has one."""
-        async with self._db.session() as session:
-            result = await session.execute(
-                select(CalendarIntake)
-                .where(CalendarIntake.object_id == object_id)
+    async def source_messages(
+        self, session: AsyncSession, scope: Scope, object_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, uuid.UUID]:
+        """
+        The invitation mail each event came from: per object, the newest
+        REQUEST that was imported into it or applied to it as an update,
+        among the caller's own mail accounts, whose message still exists
+        (live or in the glacier). An older invitation stands in when the
+        newest one's mail is gone; an event no mail of the caller's
+        created or changed has no entry.
+
+        Args:
+            session: Active AsyncSession
+            scope: The caller; only its mail accounts' invitations count
+            object_ids: The events asked about
+
+        Returns:
+            object id -> the message id a client opens the mail by
+        """
+        if not object_ids:
+            return {}
+        rows = (
+            await session.execute(
+                select(CalendarIntake.object_id, CalendarIntake.account_id, CalendarIntake.msg_key)
+                .where(
+                    CalendarIntake.object_id.in_(object_ids),
+                    CalendarIntake.method == "REQUEST",
+                    CalendarIntake.status.in_(("imported", "updated")),
+                    scope.account_filter(CalendarIntake.account_id),
+                )
                 .order_by(desc(CalendarIntake.created_at))
-                .limit(1)
             )
-            return result.scalar_one_or_none()
+        ).all()
+        found: dict[uuid.UUID, uuid.UUID] = {}
+        for object_id, account_id, msg_key in rows:
+            if object_id is None or object_id in found:
+                continue
+            message = await resolve_by_msg_key(session, account_id=account_id, msg_key=msg_key)
+            if message is not None:
+                found[object_id] = message.id
+        return found
 
 
 class CalendarReplyRepository:

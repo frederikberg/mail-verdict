@@ -66,8 +66,11 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
     event.own_reply !== null && ownReply === null && partstat !== null && !respond.isPending;
   const organizer = event.organizer;
 
+  // The server refuses an answer written into a read-only calendar.
+  const readOnly = event.read_only;
+
   const send = (value: Answer, sendReply: boolean) => {
-    if (!identity) return;
+    if (!identity || readOnly) return;
     respond.mutate(
       {
         objectId: event.object_id,
@@ -110,7 +113,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
             size="sm"
             variant={partstat === value ? "default" : "outline"}
             className={cn("h-9 flex-1 gap-1.5", "sm:h-7")}
-            disabled={!identity || respond.isPending}
+            disabled={!identity || readOnly || respond.isPending}
             onClick={() => ask(value)}
           >
             <Icon className="h-3.5 w-3.5" />
@@ -119,7 +122,12 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
         ))}
       </div>
 
-      {!identity && (
+      {readOnly && (
+        <span className="text-xs text-muted-foreground">
+          This calendar is read-only, so the invitation cannot be answered here.
+        </span>
+      )}
+      {!readOnly && !identity && (
         <span className="text-xs text-muted-foreground">
           This calendar has no identity to reply from.
         </span>
