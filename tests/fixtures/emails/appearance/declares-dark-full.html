@@ -1,0 +1,9 @@
+<!-- A complete dark design of its own in prefers-color-scheme rules; the derived dark view is used instead. -->
+<html><head><meta name="color-scheme" content="light dark"><style>
+:root{color-scheme:light dark}
+.card{background:#ffffff} .code{background:#f4f4f5;color:#18181b}
+@media (prefers-color-scheme: dark){ .card{background:#333333 !important} .text{color:#f4f4f5 !important} .code{background:#1f1f1f !important;color:#e4e4e7 !important} a{color:#fb923c !important} }
+</style></head><body>
+<p class="text" style="font-family:Verdana;color:#2f2f2f">Hi, here is your monthly backup report: 11 repositories with 4.1 TB stored, 32819 connections over the month.</p>
+<table width="600" class="card" cellpadding="24"><tr><td>
+<p class="text" style="font-family:Verdana;color:#27272a">Run <span class="code">backup --list</span> to see them. <a href="https://example.com/rc" style="color:#c2410c">Try the release candidate</a></p></td></tr></table></body></html>

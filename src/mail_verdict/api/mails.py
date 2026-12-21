@@ -18,6 +18,7 @@ propagate them to IMAP, and postimap/listener.py fans them out to SSE.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import uuid
@@ -39,6 +40,7 @@ from mail_verdict.api.image_exceptions import (
 )
 from mail_verdict.api.schemas import (
     AttachmentSummary,
+    BodyAppearance,
     BulkActionRequest,
     BulkActionResponse,
     BulkActionScope,
@@ -57,6 +59,7 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.config import get_config
+from mail_verdict.core.appearance import AppearanceError, adapt_body
 from mail_verdict.core.content_disposition import content_disposition
 from mail_verdict.core.cursor import after_cursor, before_cursor
 from mail_verdict.core.envelope_sender import envelope_sender, return_path_option
@@ -987,6 +990,7 @@ def _to_message_detail(
     verdict: Verdict | None,
     is_glacier: bool = False,
     origin_folder_name: str | None = None,
+    body_appearance: BodyAppearance = "plain",
 ) -> MessageDetail:
     """
     Assemble a MessageDetail from a message row plus its tags, attachments
@@ -1022,6 +1026,7 @@ def _to_message_detail(
         references=m.msg_references,
         body_text=m.body_text,
         body_html=body_html,
+        body_appearance=body_appearance,
         received_at=m.received_at,
         size_bytes=m.size_bytes,
         is_seen=m.is_seen,
@@ -1055,10 +1060,34 @@ def _to_message_detail(
     )
 
 
+async def _in_appearance(
+    body_html: str | None, source_html: str | None, appearance: BodyAppearance,
+) -> tuple[str | None, BodyAppearance]:
+    """The body as served, in the appearance the client asked for.
+
+    An adaptive body is rewritten off the event loop (a large newsletter
+    takes a noticeable fraction of a second); one that cannot be rewritten
+    is served as written, and the response says so.
+    """
+    if appearance != "adaptive" or not body_html:
+        return body_html, "plain"
+    try:
+        adapted = await asyncio.to_thread(adapt_body, body_html, source_html or "")
+    except AppearanceError:
+        logger.warning("Serving a body as written: it could not be adapted", exc_info=True)
+        return body_html, "plain"
+    return adapted, "adaptive"
+
+
 @router.get("/{message_id}", response_model=MessageDetail)
 async def get_message(
     message_id: uuid.UUID,
     load_images: bool = Query(default=False, description="Load remote images if allowed"),
+    appearance: BodyAppearance = Query(
+        default="plain",
+        description="adaptive returns a body the client draws in light or dark by "
+        "setting --mv-flow on its container (see body_appearance)",
+    ),
 ) -> MessageDetail:
     """
     Get full message detail by ID.
@@ -1164,10 +1193,12 @@ async def get_message(
                 has_blocked_images = False
             else:
                 body_html, has_blocked_images = strip_remote_images(body_html)
+        body_html, body_appearance = await _in_appearance(body_html, msg.body_html, appearance)
 
         return _to_message_detail(
             msg,
             body_html=body_html,
+            body_appearance=body_appearance,
             has_blocked_images=has_blocked_images,
             images_allowed=images_allowed,
             tags=tags,
@@ -1211,6 +1242,11 @@ def _rewrite_cid_references(
 async def get_thread(
     message_id: uuid.UUID,
     load_images: bool = Query(default=True, description="Load remote images if allowed"),
+    appearance: BodyAppearance = Query(
+        default="plain",
+        description="adaptive returns a body the client draws in light or dark by "
+        "setting --mv-flow on its container (see body_appearance)",
+    ),
 ) -> ThreadResponse:
     """
     Get every message in this message's conversation, across folders, ascending.
@@ -1334,11 +1370,13 @@ async def get_thread(
                 )
             else:
                 images_allowed, has_blocked = False, False
+            body_html, body_appearance = await _in_appearance(body_html, m.body_html, appearance)
 
             details.append(
                 _to_message_detail(
                     m,
                     body_html=body_html,
+                    body_appearance=body_appearance,
                     has_blocked_images=has_blocked,
                     images_allowed=images_allowed,
                     tags=tags_by_mail[m.id],

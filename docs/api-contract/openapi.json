@@ -7626,6 +7626,16 @@
             ],
             "title": "Bcc Addrs"
           },
+          "body_appearance": {
+            "default": "plain",
+            "description": "The form body_html is in: as written (plain), or adaptive -- drawn light or dark by setting --mv-flow on its container. A request for adaptive is answered plain when the body could not be adapted, and always for plain text.",
+            "enum": [
+              "plain",
+              "adaptive"
+            ],
+            "title": "Body Appearance",
+            "type": "string"
+          },
           "body_html": {
             "anyOf": [
               {
@@ -20610,6 +20620,22 @@
               "title": "Load Images",
               "type": "boolean"
             }
+          },
+          {
+            "description": "adaptive returns a body the client draws in light or dark by setting --mv-flow on its container (see body_appearance)",
+            "in": "query",
+            "name": "appearance",
+            "required": false,
+            "schema": {
+              "default": "plain",
+              "description": "adaptive returns a body the client draws in light or dark by setting --mv-flow on its container (see body_appearance)",
+              "enum": [
+                "plain",
+                "adaptive"
+              ],
+              "title": "Appearance",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -20911,6 +20937,22 @@
               "description": "Load remote images if allowed",
               "title": "Load Images",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "adaptive returns a body the client draws in light or dark by setting --mv-flow on its container (see body_appearance)",
+            "in": "query",
+            "name": "appearance",
+            "required": false,
+            "schema": {
+              "default": "plain",
+              "description": "adaptive returns a body the client draws in light or dark by setting --mv-flow on its container (see body_appearance)",
+              "enum": [
+                "plain",
+                "adaptive"
+              ],
+              "title": "Appearance",
+              "type": "string"
             }
           }
         ],
