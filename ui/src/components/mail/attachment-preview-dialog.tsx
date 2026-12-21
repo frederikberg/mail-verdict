@@ -17,10 +17,8 @@ import type { AttachmentSummary } from "@/types/api";
 
 /** UX safety valve, not a security control -- above this, a preview is
  * refused rather than risking hanging the tab on a huge multi-hundred-page
- * PDF or a multi-hundred-megabyte image. Comparable in spirit to
- * ROOT_COLOR_SCAN_DEPTH in email-renderer.tsx: a frontend-only constant,
- * not a config.yaml entry, since it governs no user-configurable
- * behaviour. */
+ * PDF or a multi-hundred-megabyte image. A frontend-only constant, not a
+ * config.yaml entry, since it governs no user-configurable behaviour. */
 const MAX_PREVIEW_BYTES = 25 * 1024 * 1024;
 
 type PreviewKind = "image" | "pdf" | "none";

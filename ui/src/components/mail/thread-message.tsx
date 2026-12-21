@@ -25,8 +25,8 @@ import { InitialsAvatar } from "@/components/common/initials-avatar";
 import { AttachmentPreviewDialog } from "@/components/mail/attachment-preview-dialog";
 import {
   EmailRenderer,
-  MessageCanvasToggle,
-  useMessageCanvas,
+  MessageSchemeToggle,
+  useMessageScheme,
 } from "@/components/mail/email-renderer";
 import { ImageBanner } from "@/components/mail/image-banner";
 import { TruncatedBanner } from "@/components/mail/truncated-banner";
@@ -154,9 +154,8 @@ export function ThreadMessage({
   onMatchCountChange?: (count: number) => void;
 }) {
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentSummary | null>(null);
-  // Judged only once expanded: pickCanvas parses the whole body, and a
-  // collapsed row shows none of it.
-  const { canvas, toggleCanvas } = useMessageCanvas(expanded ? mail.body_html : null, mail.id);
+  const { scheme, choice, toggleScheme } = useMessageScheme(mail.id);
+  const adaptive = Boolean(mail.body_html) && mail.body_appearance === "adaptive";
   const { push: pushToast } = useToast();
   const senderName = extractSenderName(mail.from_addr);
   const senderEmail = extractEmail(mail.from_addr);
@@ -271,8 +270,8 @@ export function ThreadMessage({
               <LocateFixed className="h-3.5 w-3.5" />
             </button>
           )}
-          {mail.body_html && !mail.is_truncated && (
-            <MessageCanvasToggle canvas={canvas} onToggle={toggleCanvas} />
+          {adaptive && !mail.is_truncated && (
+            <MessageSchemeToggle scheme={scheme} onToggle={toggleScheme} />
           )}
           <span
             data-testid="thread-message-date"
@@ -347,8 +346,9 @@ export function ThreadMessage({
         <div className="min-h-0">
           <EmailRenderer
             html={mail.body_html}
+            appearance={mail.body_appearance}
             plainText={mail.body_text}
-            canvas={canvas}
+            schemeChoice={choice}
             searchQuery={searchQuery}
             activeMatchIndex={activeMatchIndex}
             onMatchCountChange={onMatchCountChange}

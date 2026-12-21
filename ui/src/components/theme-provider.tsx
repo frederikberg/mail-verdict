@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -16,17 +17,28 @@ interface ThemeContextValue {
   theme: Theme;
   resolvedTheme: ResolvedTheme;
   setTheme: (theme: Theme) => void;
+  /** Whether the dark theme also draws mail in dark; off, every mail keeps
+   * its original colours on a white canvas. */
+  darkensMail: boolean;
+  setDarkensMail: (darkens: boolean) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
   theme: "system",
   resolvedTheme: "dark",
   setTheme: () => {},
+  darkensMail: true,
+  setDarkensMail: () => {},
 });
 
 export function useTheme() {
   return useContext(ThemeContext);
 }
+
+/** Both are device preferences, read before the first paint by the script
+ * in app/layout.tsx, which sets the same two classes on <html>. */
+const THEME_KEY = "theme";
+const MAIL_COLOURS_KEY = "mail-colours";
 
 function getSystemTheme(): ResolvedTheme {
   if (typeof window === "undefined") return "dark";
@@ -42,37 +54,52 @@ function resolveTheme(theme: Theme): ResolvedTheme {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>("system");
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("dark");
+  const [darkensMail, setDarkensMailState] = useState(true);
+  // What the system listener below compares against: the choice made last,
+  // not the one the page loaded with.
+  const themeRef = useRef<Theme>("system");
 
-  const setTheme = useCallback((newTheme: Theme) => {
-    setThemeState(newTheme);
-    localStorage.setItem("theme", newTheme);
-    const resolved = resolveTheme(newTheme);
+  const applyTheme = useCallback((next: Theme) => {
+    themeRef.current = next;
+    setThemeState(next);
+    const resolved = resolveTheme(next);
     setResolvedTheme(resolved);
     document.documentElement.classList.toggle("dark", resolved === "dark");
+  }, []);
+
+  const setTheme = useCallback(
+    (newTheme: Theme) => {
+      localStorage.setItem(THEME_KEY, newTheme);
+      applyTheme(newTheme);
+    },
+    [applyTheme],
+  );
+
+  const setDarkensMail = useCallback((darkens: boolean) => {
+    setDarkensMailState(darkens);
+    if (darkens) localStorage.removeItem(MAIL_COLOURS_KEY);
+    else localStorage.setItem(MAIL_COLOURS_KEY, "original");
+    document.documentElement.classList.toggle("mail-original", !darkens);
   }, []);
 
   useEffect(() => {
-    const saved = localStorage.getItem("theme") as Theme | null;
-    const initial = saved ?? "system";
-    setThemeState(initial);
-    const resolved = resolveTheme(initial);
-    setResolvedTheme(resolved);
-    document.documentElement.classList.toggle("dark", resolved === "dark");
+    applyTheme((localStorage.getItem(THEME_KEY) as Theme | null) ?? "system");
+    const original = localStorage.getItem(MAIL_COLOURS_KEY) === "original";
+    setDarkensMailState(!original);
+    document.documentElement.classList.toggle("mail-original", original);
 
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const handler = () => {
-      if (initial === "system") {
-        const r = getSystemTheme();
-        setResolvedTheme(r);
-        document.documentElement.classList.toggle("dark", r === "dark");
-      }
+      if (themeRef.current === "system") applyTheme("system");
     };
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);
-  }, []);
+  }, [applyTheme]);
 
   return (
-    <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme }}>
+    <ThemeContext.Provider
+      value={{ theme, resolvedTheme, setTheme, darkensMail, setDarkensMail }}
+    >
       {children}
     </ThemeContext.Provider>
   );

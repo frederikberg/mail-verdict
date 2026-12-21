@@ -129,6 +129,7 @@ import type {
 } from "@/types/assistant";
 import { calendarMonthQuery } from "@/lib/calendar-month-query";
 import { isSignInFailure } from "@/lib/sign-in-failure";
+import { requestedAppearance } from "@/lib/mail-appearance";
 
 const BASE_URL = "/api";
 
@@ -417,11 +418,13 @@ export const api = {
     },
 
     get(id: string, loadImages?: boolean): Promise<MessageDetail> {
-      return request(`/messages/${id}${qs({ load_images: loadImages })}`);
+      return request(
+        `/messages/${id}${qs({ load_images: loadImages, appearance: requestedAppearance() })}`,
+      );
     },
 
     thread(id: string): Promise<ThreadResponse> {
-      return request(`/messages/${id}/thread`);
+      return request(`/messages/${id}/thread${qs({ appearance: requestedAppearance() })}`);
     },
 
     action(

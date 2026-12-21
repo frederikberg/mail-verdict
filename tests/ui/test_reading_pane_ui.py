@@ -506,11 +506,10 @@ _DARK_AWARE_HTML = (
 
 
 class TestSenderDarkMode:
-    """A message that ships its own dark styles gets them whenever it is drawn
-    on the dark canvas -- which is decided by this application's theme, not by
-    whatever the operating system happens to prefer -- and never when it is
-    drawn on the light one. Trust only decides whether the dark variant's
-    images load, the same way it does for every other image."""
+    """A sender's own dark styles never apply: in the dark theme the reader
+    sees the mail's light design with its colours paired, whatever the
+    operating system prefers, and the images those dark rules would fetch
+    are never requested -- not even once the sender is trusted."""
 
     def _open_in(
         self, browser: Browser, app_server: str, account: dict[str, Any], mail_id: str,
@@ -522,7 +521,7 @@ class TestSenderDarkMode:
         _open(page, app_server, account, mail_id)
         return context, page
 
-    def test_dark_theme_applies_the_senders_own_dark_styles(
+    def test_dark_theme_draws_the_light_design_dark_and_fetches_nothing_for_dark(
         self,
         browser: Browser,
         app_server: str,
@@ -540,20 +539,25 @@ class TestSenderDarkMode:
             body=_DARK_AWARE_HTML.format(logo=f"{beacon.base}/{token}/dark-logo"),
         )
 
-        # The application is dark while the operating system is light: the
-        # sender's dark rules must follow the canvas, not the system.
+        def text_is_light(page: Page) -> bool:
+            colour = page.locator('[data-testid="email-body"]').locator(".msg").evaluate(
+                "(el) => getComputedStyle(el).color"
+            )
+            channels = [int(c) for c in colour[colour.index("(") + 1:-1].split(",")[:3]]
+            # The sender's own dark rule would make it exactly #eeeeee.
+            return min(channels) > 180 and channels != [238, 238, 238]
+
+        # The application is dark while the operating system is light.
         context, page = self._open_in(
             browser, app_server, reader_account, target["id"],
             app_theme="dark", system_scheme="light",
         )
         try:
-            body = page.locator('[data-testid="email-body"]')
             expect(page.get_by_role(
-                "button", name="Switch this message to light mode", exact=True,
+                "button", name="Show original colours", exact=True,
             )).to_be_visible(timeout=10_000)
-            expect(body.locator(".msg")).to_have_css("color", "rgb(238, 238, 238)")
+            assert text_is_light(page)
             page.wait_for_timeout(_SETTLE_MS)
-            assert beacon.hits_for(token) == [], "an untrusted sender's dark logo loaded"
 
             resp = api_client.post(
                 f"/api/accounts/{reader_account['id']}/image-exceptions",
@@ -562,13 +566,16 @@ class TestSenderDarkMode:
             )
             assert resp.status_code == 201, resp.text
             _open(page, app_server, reader_account, target["id"], cold=True)
-            expect(body.locator(".msg")).to_have_css("color", "rgb(238, 238, 238)")
-            wait_for(lambda: beacon.hits_for(token) or None, timeout_s=10,
-                     description="the trusted sender's dark logo to load")
+            expect(page.get_by_role(
+                "button", name="Show original colours", exact=True,
+            )).to_be_visible(timeout=10_000)
+            assert text_is_light(page)
+            page.wait_for_timeout(_SETTLE_MS)
+            assert beacon.hits_for(token) == [], "a dark-mode-only image was fetched"
         finally:
             context.close()
 
-    def test_light_theme_keeps_the_senders_dark_styles_off(
+    def test_light_theme_shows_the_mail_as_written_on_a_dark_system(
         self,
         browser: Browser,
         app_server: str,
@@ -584,9 +591,6 @@ class TestSenderDarkMode:
             subject=f"Light theme {token}",
             body=_DARK_AWARE_HTML.format(logo=f"{beacon.base}/{token}/dark-logo"),
         )
-        # The operating system prefers dark, the application is light: a
-        # message on the light canvas must not pick up its dark rules, or its
-        # light text lands on white.
         context, page = self._open_in(
             browser, app_server, reader_account, target["id"],
             app_theme="light", system_scheme="dark",
@@ -594,7 +598,7 @@ class TestSenderDarkMode:
         try:
             body = page.locator('[data-testid="email-body"]')
             expect(page.get_by_role(
-                "button", name="Enable dark message mode", exact=True,
+                "button", name="Show in dark", exact=True,
             )).to_be_visible(timeout=10_000)
             expect(body.locator(".msg")).to_have_css("color", "rgb(17, 17, 17)")
         finally:
