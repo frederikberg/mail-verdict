@@ -530,6 +530,7 @@ export function useLoadMessageImages() {
     onSuccess: (detail) => {
       updateMailInThreadCaches(qc, detail.id, {
         body_html: detail.body_html,
+        body_appearance: detail.body_appearance,
         has_blocked_images: detail.has_blocked_images,
       });
     },

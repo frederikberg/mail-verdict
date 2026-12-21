@@ -1,21 +1,24 @@
 "use client";
 
 import { userLocalStorage } from "@/lib/user-storage";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/components/theme-provider";
+import type { BodyAppearance } from "@/lib/mail-appearance";
 
 interface EmailRendererProps {
   /** Sanitized HTML content from backend. */
   html?: string | null;
+  /** The form `html` is in -- see lib/mail-appearance.ts. */
+  appearance?: BodyAppearance;
   /** Plain text fallback. */
   plainText?: string | null;
-  /** The canvas to draw an HTML body on -- from useMessageCanvas, whose
-   * toggle lives in the message header rather than here. */
-  canvas: Canvas;
+  /** The reader's own choice of scheme for this adaptive body, from
+   * useMessageScheme; null follows the theme. */
+  schemeChoice?: Canvas | null;
   /** Highlights every occurrence of this text in the rendered message --
    * the reading pane's own in-message find, since the browser's own find
    * cannot reach content inside this component's shadow root. Absent or
@@ -29,101 +32,8 @@ interface EmailRendererProps {
   onMatchCountChange?: (count: number) => void;
 }
 
-/** Which canvas a message body renders on -- see pickCanvas below. */
+/** A light or dark drawing of a message body. */
 export type Canvas = "light" | "dark";
-
-/** A stylesheet's own dark-mode media query, or a color-scheme declaration
- * naming dark support -- both live in a message's own (now sanitised
- * rather than discarded) `<style>` block, or occasionally in an inline
- * style on the document's root element. A plain substring search over the
- * already-sanitised HTML is enough: this is a display default, not a
- * security decision, and the manual toggle always has the final say
- * regardless of what it returns. */
-const DARK_MODE_MEDIA_RE = /@media[^{]*prefers-color-scheme\s*:\s*dark/i;
-const COLOR_SCHEME_DARK_RE = /color-scheme\s*:[^;"'}]*\bdark\b/i;
-
-function declaresDarkModeSupport(html: string): boolean {
-  return DARK_MODE_MEDIA_RE.test(html) || COLOR_SCHEME_DARK_RE.test(html);
-}
-
-/** The two ways a root-level inline colour declaration goes wrong on a
- * canvas the sender did not choose -- see isDarkSafeMessage below. */
-interface RootColorDeclaration {
-  color: boolean;
-  background: boolean;
-}
-
-/** How many levels into the document a colour declaration still counts as
- * "the message's own colour scheme" rather than an isolated inline style
- * on one link or one span deep inside it -- a template sets its overall
- * background and text colour on the outer wrapper table or the body
- * itself, within a couple of levels of the root. */
-const ROOT_COLOR_SCAN_DEPTH = 2;
-
-function collectRootColorDeclarations(doc: Document): RootColorDeclaration[] {
-  const declarations: RootColorDeclaration[] = [];
-  const walk = (el: Element, depth: number) => {
-    if (depth > ROOT_COLOR_SCAN_DEPTH) return;
-    const style = el.getAttribute("style");
-    if (style) {
-      const hasColor = /(?:^|;)\s*color\s*:/i.test(style);
-      const hasBackground = /(?:^|;)\s*background(?:-color)?\s*:/i.test(style);
-      if (hasColor || hasBackground) declarations.push({ color: hasColor, background: hasBackground });
-    }
-    for (const child of Array.from(el.children)) walk(child, depth + 1);
-  };
-  if (doc.body) walk(doc.body, 0);
-  return declarations;
-}
-
-/**
- * Whether a message's own root-level inline colours read safely on either
- * canvas, judged from the colours that survive rather than from any
- * declared intent.
- *
- * A shadow root isolates rules but not inherited properties, so `color`
- * and `background` reach the message independently of each other -- a
- * template that sets one without the other is safe only on the canvas it
- * was written against, because the missing half comes from :host and a
- * dark :host supplies dark text or a dark background exactly where the
- * message assumed white. A template that always sets both together is
- * safe on either: its own pair dominates wherever it applies, and :host
- * only shows through the parts it left unstyled. Nothing declared at all
- * is the majority case and is judged unsafe -- there is no positive
- * evidence either way, and the failure mode of guessing wrong is opposite
- * in severity (mildly disappointing on light, unreadable on dark).
- */
-function isDarkSafeMessage(html: string): boolean {
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const declarations = collectRootColorDeclarations(doc);
-  if (declarations.length === 0) return false;
-  return declarations.every((d) => d.color === d.background);
-}
-
-/**
- * The canvas a given HTML message body renders on by default, before any
- * per-message choice is applied.
- *
- * In the light theme that is always light -- the canvas mail is written
- * for. In the dark theme, a message that declares its own dark-mode support
- * opens dark: it has told us it restyles itself for a dark canvas, and
- * alignColorSchemeQueries below makes sure its own dark rules are the ones
- * that apply there. Everything else -- most mail, which carries only inline
- * styling -- falls back to judging the colours that survive: dark only when
- * the message's own root-level styling reads safely on either canvas, light
- * otherwise. Failing towards light is deliberate: a wrong guess there is
- * mildly disappointing, while the reverse guess is unreadable.
- *
- * The reader can always override this default with the per-message toggle
- * below, and the plain-text wrapper this component generates itself
- * carries no colours of its own, so it follows the app's own theme
- * instead of going through any of this.
- */
-function pickCanvas(html: string | null | undefined, theme: Canvas): Canvas {
-  if (!html || theme === "light") return theme;
-  if (declaresDarkModeSupport(html)) return "dark";
-  return isDarkSafeMessage(html) ? "dark" : "light";
-}
 
 const COLOR_SCHEME_FEATURE_RE = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi;
 // Media features whose answer never changes while a message is on screen,
@@ -147,17 +57,16 @@ function alignRules(rules: CSSRuleList, canvas: Canvas): void {
 }
 
 /**
- * Make a message's own `prefers-color-scheme` rules answer to the canvas it
- * is drawn on rather than to the operating system.
+ * Make a body as written answer its own `prefers-color-scheme` rules for the
+ * white canvas it is drawn on rather than for the operating system.
  *
- * The media query inside a shadow root reads the system's preference, which
- * says nothing about the canvas this component chose -- a dark application
- * on a light system leaves a message's dark rules off while it sits on a
- * dark canvas, its dark text on black, and a light canvas on a dark system
- * switches them on, its light text on white. Rewriting each query through
- * the browser's own parsed stylesheet, after it has resolved comments and
- * escapes, replaces only the colour-scheme feature and leaves the rest of
- * the query to mean what the sender wrote.
+ * Only a plain body needs this: an adaptive one carries no colour-scheme
+ * query (the server removed them). The media query inside a shadow root
+ * reads the system's preference, so on a dark system a sender's dark rules
+ * would switch on over white. Rewriting each query through the browser's
+ * own parsed stylesheet, after it has resolved comments and escapes,
+ * replaces only the colour-scheme feature and leaves the rest of the query
+ * to mean what the sender wrote.
  */
 function alignColorSchemeQueries(root: ShadowRoot, canvas: Canvas): void {
   for (const sheet of Array.from(root.styleSheets)) {
@@ -166,46 +75,83 @@ function alignColorSchemeQueries(root: ShadowRoot, canvas: Canvas): void {
   }
 }
 
-const DARK_MODE_STORAGE_KEY = "mail-verdict:message-dark-mode";
+/** Per-message scheme choices, remembered across reopening the same
+ * message. Keyed by message id rather than sender or globally: how a
+ * message reads is a property of its own markup. Only a choice that differs
+ * from what the theme would show is stored, so a message switched back
+ * follows the theme again; the oldest entries go first past the cap. An
+ * earlier key, written for a rendering that picked a canvas per message, is
+ * removed rather than read: those choices were made against other output. */
+const SCHEME_STORAGE_KEY = "mail-verdict:message-scheme";
+const RETIRED_STORAGE_KEY = "mail-verdict:message-dark-mode";
+const MAX_STORED_SCHEMES = 2000;
 
-/** Per-message dark-mode choices, remembered across reopening the same
- * message -- a toggle that resets on every open is an irritation rather
- * than a feature. Keyed by message id rather than sender or globally:
- * whether dark rendering looks right is a property of one message's own
- * markup, not of who sent it or of every other open message. Stored in
- * localStorage alongside the rest of this app's client-only view state
- * (theme, query cache) rather than as a database-backed preference --
- * purely cosmetic, and not worth a table that grows with the mailbox. */
-function readStoredCanvasChoice(messageId: string): Canvas | null {
+function readStoredSchemes(): Record<string, Canvas> {
   try {
-    const raw = userLocalStorage().getItem(DARK_MODE_STORAGE_KEY);
-    if (!raw) return null;
-    const stored = JSON.parse(raw) as Record<string, Canvas>;
-    return stored[messageId] ?? null;
+    const raw = userLocalStorage().getItem(SCHEME_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, Canvas>) : {};
   } catch {
-    return null;
+    return {};
   }
 }
 
-function writeStoredCanvasChoice(messageId: string, canvas: Canvas): void {
+function writeStoredScheme(messageId: string, scheme: Canvas | null): void {
   try {
-    const raw = userLocalStorage().getItem(DARK_MODE_STORAGE_KEY);
-    const stored = raw ? (JSON.parse(raw) as Record<string, Canvas>) : {};
-    stored[messageId] = canvas;
-    userLocalStorage().setItem(DARK_MODE_STORAGE_KEY, JSON.stringify(stored));
+    const stored = readStoredSchemes();
+    delete stored[messageId];
+    if (scheme) stored[messageId] = scheme;
+    const ids = Object.keys(stored);
+    for (const id of ids.slice(0, Math.max(0, ids.length - MAX_STORED_SCHEMES))) delete stored[id];
+    const storage = userLocalStorage();
+    storage.setItem(SCHEME_STORAGE_KEY, JSON.stringify(stored));
+    storage.removeItem(RETIRED_STORAGE_KEY);
   } catch {
-    // Private browsing or a full quota loses the memory, not the toggle.
+    // Private browsing or a full quota loses the memory, not the switch.
   }
 }
 
 /** CSS injected into the Shadow DOM for email rendering.
  *
+ * `canvas` draws a body as written, or plain text, on that canvas.
+ * "adaptive" is for a body the server made adaptive: it brings its own
+ * default colours, and the scheme comes from `--mv-flow` on the host --
+ * the reader's choice set inline on the host element, otherwise
+ * `--mv-theme` from the document (globals.css) -- so a theme change or the
+ * switch recolours the body without rebuilding it.
+ *
  * Exported for the compose editor's quoted-message node, which renders a
  * quoted or forwarded message's own HTML the same way -- isolated in a
  * shadow root, on the light canvas mail is always written against -- and
  * has no reason to keep a second copy of this ruleset. */
-export function getEmailStyles(canvas: Canvas): string {
-  const isDark = canvas === "dark";
+export function getEmailStyles(canvas: Canvas | "adaptive"): string {
+  const adaptive = canvas === "adaptive";
+  // A colour pair resolved by the scheme of wherever it sits, for an
+  // adaptive body; a fixed colour for a body drawn on one canvas.
+  const pick = (light: string, dark: string) =>
+    adaptive ? `light-dark(${light}, ${dark})` : canvas === "dark" ? dark : light;
+  const host = adaptive
+    ? `--mv-flow: var(--mv-theme, light);
+      color-scheme: var(--mv-flow);
+      background: light-dark(#ffffff, #09090b);`
+    : `color: ${pick("#18181b", "#e4e4e7")};
+      background: ${pick("#ffffff", "#09090b")};`;
+  // In an adaptive body these come from the server's own stylesheet.
+  const contentColours = adaptive
+    ? ""
+    : `
+    a {
+      color: ${pick("#2563eb", "#60a5fa")};
+    }
+    blockquote {
+      border-left-color: ${pick("#d4d4d8", "#3f3f46")};
+      color: ${pick("#71717a", "#a1a1aa")};
+    }
+    pre {
+      background: ${pick("#f4f4f5", "#18181b")};
+    }
+    hr {
+      border-top-color: ${pick("#e4e4e7", "#27272a")};
+    }`;
   return `
     :host {
       display: block;
@@ -221,8 +167,7 @@ export function getEmailStyles(canvas: Canvas): string {
       line-height: 1.6;
       word-wrap: break-word;
       overflow-wrap: break-word;
-      color: ${isDark ? "#e4e4e7" : "#18181b"};
-      background: ${isDark ? "#09090b" : "#ffffff"};
+      ${host}
     }
     img {
       /* max-width alone contains a wide image, but not a tall one: a
@@ -239,9 +184,6 @@ export function getEmailStyles(canvas: Canvas): string {
       height: auto;
       object-fit: contain;
     }
-    a {
-      color: ${isDark ? "#60a5fa" : "#2563eb"};
-    }
     table {
       max-width: 100%;
       border-collapse: collapse;
@@ -249,31 +191,34 @@ export function getEmailStyles(canvas: Canvas): string {
     td, th {
       padding: 4px 8px;
     }
+    /* Width and style only: the colour is the canvas's (below) or, in an
+       adaptive body, the server stylesheet's, which a shorthand here would
+       override. */
     blockquote {
-      border-left: 3px solid ${isDark ? "#3f3f46" : "#d4d4d8"};
+      border-left-width: 3px;
+      border-left-style: solid;
       margin: 0.5em 0;
       padding: 0.25em 1em;
-      color: ${isDark ? "#a1a1aa" : "#71717a"};
     }
     pre {
-      background: ${isDark ? "#18181b" : "#f4f4f5"};
       padding: 8px 12px;
       border-radius: 4px;
       overflow-x: auto;
       font-size: 13px;
     }
     hr {
-      border: none;
-      border-top: 1px solid ${isDark ? "#27272a" : "#e4e4e7"};
+      border-style: none;
+      border-top-style: solid;
+      border-top-width: 1px;
       margin: 1em 0;
-    }
+    }${contentColours}
     /* collapseQuotedReply below injects this pair around an incoming
        reply's own quoted original -- the composer already collapses its
        *outgoing* quote the same way, in quoted-message-node.ts. */
     .quoted-reply-toggle {
       display: inline-block;
       font-size: 0.75rem;
-      color: ${isDark ? "#60a5fa" : "#2563eb"};
+      color: ${pick("#2563eb", "#60a5fa")};
       text-decoration: underline;
       cursor: pointer;
       background: none;
@@ -286,13 +231,13 @@ export function getEmailStyles(canvas: Canvas): string {
        stronger, more saturated fill so stepping between matches is
        visible even though every match already stands out from the body. */
     mark.search-match {
-      background: ${isDark ? "#78350f" : "#fef08a"};
+      background: ${pick("#fef08a", "#78350f")};
       color: inherit;
     }
     mark.search-match-active {
       background: #f97316;
       color: #1c1917;
-      box-shadow: 0 0 0 2px ${isDark ? "#fdba74" : "#c2410c"};
+      box-shadow: 0 0 0 2px ${pick("#c2410c", "#fdba74")};
     }
   `;
 }
@@ -474,60 +419,51 @@ export function linkifyText(escaped: string): string {
 }
 
 /**
- * The canvas one message's HTML body renders on, and the reader's toggle
- * for it -- remembered per message.
+ * The scheme one adaptive message is drawn in, and the reader's switch for
+ * it -- remembered per message.
+ *
+ * `scheme` is what shows: the reader's choice for this message, otherwise
+ * dark when the theme is dark and darkens mail. `choice` is only the
+ * reader's own, which is all the renderer needs: without one, the host
+ * follows the theme through CSS, so the first paint is already right.
  */
-export function useMessageCanvas(
-  html: string | null | undefined,
-  messageId: string,
-): { canvas: Canvas; toggleCanvas: () => void } {
-  const { resolvedTheme } = useTheme();
-  // The reader's explicit choice for this message, overriding both the
-  // light default and a sender's own dark declaration. Starts unset -- it
-  // is loaded from localStorage in an effect below, once a messageId is
-  // known and the client has mounted, never read during the initial
-  // render (localStorage does not exist during a static export's build).
-  const [manualCanvas, setManualCanvas] = useState<Canvas | null>(null);
-
-  useEffect(() => {
-    setManualCanvas(readStoredCanvasChoice(messageId));
+export function useMessageScheme(messageId: string): {
+  scheme: Canvas;
+  choice: Canvas | null;
+  toggleScheme: () => void;
+} {
+  const { resolvedTheme, darkensMail } = useTheme();
+  const themeScheme: Canvas = resolvedTheme === "dark" && darkensMail ? "dark" : "light";
+  // Read before paint: a remembered choice would otherwise show the theme's
+  // scheme for a frame and then switch.
+  const [choice, setChoice] = useState<Canvas | null>(null);
+  useLayoutEffect(() => {
+    setChoice(readStoredSchemes()[messageId] ?? null);
   }, [messageId]);
 
-  // pickCanvas parses the message's own markup with DOMParser, which does
-  // not exist during a static export's build -- computed in an effect
-  // rather than during render, the same reason manualCanvas above is.
-  // "light" is a safe, non-crashing placeholder for the render or two
-  // before this settles, and also the correct fail-towards-light default
-  // if a message ever has no HTML to judge.
-  const [autoCanvas, setAutoCanvas] = useState<Canvas>("light");
-  useEffect(() => {
-    setAutoCanvas(pickCanvas(html, resolvedTheme));
-  }, [html, resolvedTheme]);
+  const scheme = choice ?? themeScheme;
+  const toggleScheme = useCallback(() => {
+    const next: Canvas = scheme === "dark" ? "light" : "dark";
+    const stored = next === themeScheme ? null : next;
+    setChoice(stored);
+    writeStoredScheme(messageId, stored);
+  }, [scheme, themeScheme, messageId]);
 
-  const canvas = manualCanvas ?? autoCanvas;
-
-  const toggleCanvas = useCallback(() => {
-    const next: Canvas = canvas === "dark" ? "light" : "dark";
-    setManualCanvas(next);
-    writeStoredCanvasChoice(messageId, next);
-  }, [canvas, messageId]);
-
-  return { canvas, toggleCanvas };
+  return { scheme, choice, toggleScheme };
 }
 
-/** The per-message light/dark switch. html messages render on their own
- * fixed canvas rather than the app's theme (see pickCanvas), so the choice
- * needs a control of its own -- plain text already follows the theme and
- * gets none. */
-export function MessageCanvasToggle({
-  canvas,
+/** The per-message switch between a mail's original colours and its dark
+ * drawing, named for what pressing it does. Offered for adaptive bodies in
+ * either theme; a body as written is always drawn on white, and plain text
+ * follows the theme. */
+export function MessageSchemeToggle({
+  scheme,
   onToggle,
 }: {
-  canvas: Canvas;
+  scheme: Canvas;
   onToggle: () => void;
 }) {
-  const label =
-    canvas === "dark" ? "Switch this message to light mode" : "Enable dark message mode";
+  const label = scheme === "dark" ? "Show original colours" : "Show in dark";
   return (
     <Button
       variant="ghost"
@@ -540,7 +476,7 @@ export function MessageCanvasToggle({
       title={label}
       aria-label={label}
     >
-      {canvas === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+      {scheme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
     </Button>
   );
 }
@@ -553,8 +489,9 @@ export function MessageCanvasToggle({
  */
 export function EmailRenderer({
   html,
+  appearance,
   plainText,
-  canvas,
+  schemeChoice,
   searchQuery,
   activeMatchIndex,
   onMatchCountChange,
@@ -563,6 +500,21 @@ export function EmailRenderer({
   const shadowRootRef = useRef<ShadowRoot | null>(null);
   const searchMatchesRef = useRef<HTMLElement[]>([]);
   const [hoveredHref, setHoveredHref] = useState<string | null>(null);
+  const { resolvedTheme } = useTheme();
+  const adaptive = Boolean(html) && appearance === "adaptive";
+  // What the body is drawn on: a body as written always on white, plain
+  // text with the theme, an adaptive body by CSS (so a theme change does
+  // not rebuild it and keeps find highlights).
+  const drawing: Canvas | "adaptive" = adaptive ? "adaptive" : html ? "light" : resolvedTheme;
+
+  // The reader's choice for an adaptive body, on the host so it wins over
+  // the theme's --mv-flow; applied before paint.
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    if (adaptive && schemeChoice) host.style.setProperty("--mv-flow", schemeChoice);
+    else host.style.removeProperty("--mv-flow");
+  }, [adaptive, schemeChoice]);
 
   // Attach Shadow DOM once
   useEffect(() => {
@@ -599,11 +551,9 @@ export function EmailRenderer({
           "header", "hr", "i", "img", "ins", "kbd", "li", "main", "mark",
           "nav", "ol", "p", "pre", "q", "s", "section", "small", "span",
           // style is here for the same reason it is in the backend's own
-          // allowlist -- a message's own sanitised stylesheet, which is
-          // what pickCanvas's declaresDarkModeSupport reads. Dropping it
-          // here would still leave the canvas decision correct (that
-          // reads the raw html prop, before this pass) but the message's
-          // own dark-mode rule would never actually reach the browser.
+          // allowlist -- a message's own sanitised stylesheet, and in an
+          // adaptive body the server's default colours and the rules its
+          // legacy colour attributes became.
           "strong", "style", "sub", "summary", "sup", "table", "tbody", "td",
           "tfoot", "th", "thead", "tr", "u", "ul", "wbr",
         ],
@@ -638,10 +588,9 @@ export function EmailRenderer({
       content = '<p style="color: #71717a; font-style: italic;">No content available</p>';
     }
 
-    const styles = getEmailStyles(canvas);
-    shadowRootRef.current.innerHTML = `<style>${styles}</style>${content}`;
-    alignColorSchemeQueries(shadowRootRef.current, canvas);
-  }, [html, plainText, canvas]);
+    shadowRootRef.current.innerHTML = `<style>${getEmailStyles(drawing)}</style>${content}`;
+    if (drawing === "light") alignColorSchemeQueries(shadowRootRef.current, "light");
+  }, [html, plainText, drawing]);
 
   // Handle link clicks to open in new tab
   useEffect(() => {
@@ -714,7 +663,7 @@ export function EmailRenderer({
     };
   }, [html, plainText]);
 
-  // Recompute the find highlight. Depends on html/plainText/canvas as well
+  // Recompute the find highlight. Depends on html/plainText/drawing as well
   // as searchQuery because the content-render effect above rebuilds
   // shadowRoot.innerHTML on any of those and would otherwise wipe out
   // marks this effect isn't re-running to replace.
@@ -726,7 +675,7 @@ export function EmailRenderer({
     searchMatchesRef.current = marks;
     onMatchCountChange?.(marks.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, html, plainText, canvas]);
+  }, [searchQuery, html, plainText, drawing]);
 
   // Move the active highlight without recomputing every match -- stepping
   // between them is one class toggle plus a scroll, not a re-search. Also
@@ -745,7 +694,7 @@ export function EmailRenderer({
       marks[activeMatchIndex]?.scrollIntoView({ block: "center", behavior: "smooth" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeMatchIndex, searchQuery, html, plainText, canvas]);
+  }, [activeMatchIndex, searchQuery, html, plainText, drawing]);
 
   return (
     <div className="flex flex-col">

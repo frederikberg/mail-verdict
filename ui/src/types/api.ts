@@ -1,4 +1,5 @@
 /** API response and request types matching backend Pydantic schemas. */
+import type { BodyAppearance } from "@/lib/mail-appearance";
 
 export interface TagResponse {
   tag_name: string;
@@ -74,6 +75,9 @@ export interface MessageDetail extends MessageSummary {
   references: string[] | null;
   body_text: string | null;
   body_html: string | null;
+  /** The form body_html is in (see lib/mail-appearance.ts); absent on a
+   * cached copy from before the field existed, which is the plain form. */
+  body_appearance?: BodyAppearance;
   size_bytes: number | null;
   keywords: string[];
   has_blocked_images: boolean;

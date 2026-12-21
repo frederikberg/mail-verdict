@@ -1,9 +1,10 @@
 "use client";
 
-import { Monitor, Moon, Palette, Sun } from "lucide-react";
+import { Mail, Monitor, Moon, Palette, Sun } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { CategoryHeader, SectionCard } from "@/components/settings/blocks";
+import { Switch } from "@/components/ui/switch";
+import { CategoryHeader, FieldRow, SectionCard } from "@/components/settings/blocks";
 import { useTheme } from "@/components/theme-provider";
 
 const THEMES = [
@@ -13,7 +14,7 @@ const THEMES = [
 ];
 
 export function AppearanceSettings() {
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, darkensMail, setDarkensMail } = useTheme();
   return (
     <>
       <CategoryHeader title="Appearance" />
@@ -32,6 +33,20 @@ export function AppearanceSettings() {
             </Button>
           ))}
         </div>
+      </SectionCard>
+      <SectionCard icon={Mail} title="Mail">
+        <FieldRow
+          inline
+          label="Dark theme also darkens mail"
+          htmlFor="appearance-darkens-mail"
+          help="Off: in the dark theme every mail keeps its original colours, on white. Each mail's sun and moon button switches that one mail either way."
+        >
+          <Switch
+            id="appearance-darkens-mail"
+            checked={darkensMail}
+            onCheckedChange={(on: boolean) => setDarkensMail(on)}
+          />
+        </FieldRow>
       </SectionCard>
     </>
   );

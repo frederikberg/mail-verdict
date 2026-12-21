@@ -1,11 +1,10 @@
 """
 The message renderer: what a real message's own markup can and cannot do
-to the reading pane, and the controls layered over it that do not depend
-on any one message's content -- the per-message dark-mode toggle and the
-sender avatar. Every test here delivers real HTML over LMTP and asserts
-against the rendered reading pane, never against the sanitizer's output
-string directly -- tests/unit/test_sanitizer.py already covers that layer
-in isolation.
+to the reading pane, how a mail is drawn in the dark theme and its
+per-message switch, and the sender avatar. Every test here delivers real
+HTML over LMTP and asserts against the rendered reading pane, never against
+the sanitizer's output string directly -- tests/unit/test_sanitizer.py and
+tests/unit/test_appearance.py cover that layer in isolation.
 """
 
 from __future__ import annotations
@@ -14,11 +13,12 @@ import asyncio
 import base64
 import concurrent.futures
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from playwright.sync_api import Browser, Page, Request, expect
+from playwright.sync_api import Browser, Locator, Page, Request, expect
 
 from mail_verdict.config.loader import DatabaseConfig
 from mail_verdict.database.connection import DatabaseConnection
@@ -372,111 +372,349 @@ class TestLoadImagesForThisMessage:
         expect(body.locator('img[src*="tracker.example.com"]')).to_have_count(1)
 
 
-class TestPerMessageDarkMode:
-    """A message renders on a light canvas by default -- correct, since mail
-    is written assuming one -- unless it declares its own dark-mode support,
-    in which case it opens dark straight away; either way the reader can
-    override with the per-message toggle."""
+_APPEARANCE_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "emails" / "appearance"
 
-    def test_the_toggle_switches_the_canvas_and_the_choice_survives_reopening(
-        self,
-        page: Page,
-        app_server: str,
-        api_client: httpx.Client,
-        dovecot_endpoint: tuple[str, int, int],
-        rendering_account: dict[str, Any],
-        inbox_folder: dict[str, Any],
-    ) -> None:
-        target = _deliver_html(
-            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
-            inbox_folder["id"], "UI dark toggle test",
-            "<p>Ordinary light-assuming mail</p>",
-        )
+# Runs inside the page: every visible text run in a message body, with the
+# contrast between its colour and the background composited behind it, and
+# the box of every element (to see whether switching moved anything). Text
+# hidden on purpose -- display:none, a collapsed box, a 1 px font -- is left
+# out, as a reader never sees it either.
+_MEASURE_JS = """
+(host) => {
+  const root = host.shadowRoot;
+  const rgba = (s) => {
+    const m = s.match(/rgba?\\(([\\d.]+)[, ]+([\\d.]+)[, ]+([\\d.]+)(?:[, /]+([\\d.]+))?\\)/);
+    if (!m) return [0, 0, 0, 0];
+    return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
+  };
+  const over = (top, under) =>
+    [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1);
+  const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+  const contrast = (a, b) => {
+    const x = lum(a) + 0.05, y = lum(b) + 0.05;
+    return x > y ? x / y : y / x;
+  };
+  const backgroundOf = (el) => {
+    const layers = [];
+    for (let n = el; n; n = n.parentElement || (n.getRootNode().host ?? null)) {
+      const cs = getComputedStyle(n);
+      if (cs.backgroundImage.includes("gradient")) {
+        const stops = [...cs.backgroundImage.matchAll(/rgba?\\([^)]*\\)/g)].map((m) => rgba(m[0]));
+        if (stops.length) {
+          const mean = (i) => stops.reduce((s, c) => s + c[i], 0) / stops.length;
+          layers.push([mean(0), mean(1), mean(2), 1]);
+          break;
+        }
+      }
+      const c = rgba(cs.backgroundColor);
+      if (c[3] > 0) { layers.push(c); if (c[3] >= 0.999) break; }
+      if (n === host) break;
+    }
+    return layers.reduceRight((under, top) => over(top, under), [255, 255, 255, 1]);
+  };
+  const hidden = (el) => {
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (cs.display === "none" || cs.visibility === "hidden" || +cs.opacity < 0.1) return true;
+      if (cs.overflow !== "visible" && (n.clientHeight <= 1 || n.clientWidth <= 1)) return true;
+    }
+    return false;
+  };
+  const texts = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.nodeValue.replace(/\\s+/g, " ").trim();
+    const el = node.parentElement;
+    if (text.length < 2 || !el || el.tagName === "STYLE" || hidden(el)) continue;
+    const cs = getComputedStyle(el);
+    if (parseFloat(cs.fontSize) < 3) continue;
+    const bg = backgroundOf(el);
+    const fg = over(rgba(cs.color), bg);
+    texts.push({ text, contrast: contrast(fg, bg), fg: fg.slice(0, 3), bg: bg.slice(0, 3) });
+  }
+  const boxes = [host.getBoundingClientRect().height];
+  for (const el of root.querySelectorAll("*")) {
+    const r = el.getBoundingClientRect();
+    boxes.push(r.top, r.left, r.width, r.height);
+  }
+  return { texts, boxes };
+}
+"""
 
+
+def _luminance(rgb: list[float]) -> float:
+    def lin(c: float) -> float:
+        c /= 255
+        return c / 12.92 if c <= 0.04045 else float(((c + 0.055) / 1.055) ** 2.4)
+
+    return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+
+
+def _dark_page(browser: Browser, *, system: str = "dark", theme: str = "dark") -> Any:
+    """A fresh context in the given app theme; the shared page fixture's
+    colour scheme is whatever the host session left it at."""
+    context = browser.new_context(color_scheme=system)  # type: ignore[arg-type]
+    context.add_init_script(f"localStorage.setItem('theme', '{theme}')")
+    return context
+
+
+def _open_message(page: Page, app_server: str, account: dict[str, Any], mail_id: str) -> Locator:
+    """Open one message through its link (`?message=<id>`), inside a page
+    that has the account open already: eighteen fixtures in one folder are
+    more rows than the list renders at once."""
+    if not page.evaluate("Boolean(window.mailVerdictOpened)"):
         page.goto(app_server)
-        select_account(page, rendering_account)
-        mail_row(page, target["id"]).click()
+        select_account(page, account)
+        page.evaluate("window.mailVerdictOpened = true")
+    page.evaluate(f"history.pushState(null, '', '/?message={mail_id}')")
+    body = page.locator(f'[data-testid="thread-message"][data-message-id="{mail_id}"]').locator(
+        '[data-testid="email-body"]'
+    )
+    expect(body).to_be_visible(timeout=30_000)
+    return body
 
-        body = page.locator('[data-testid="email-body"]')
-        expect(body).to_be_visible(timeout=15_000)
-        toggle = page.get_by_role("button", name="Enable dark message mode", exact=True)
-        expect(toggle).to_be_visible(timeout=10_000)
 
-        def _host_background() -> str:
-            return body.evaluate(
-                "(el) => getComputedStyle(el.shadowRoot.host).backgroundColor"
-            )
+def _expect_button(page: Page, name: str) -> None:
+    expect(page.get_by_role("button", name=name, exact=True)).to_be_visible(timeout=10_000)
 
-        light_mode_button = page.get_by_role(
-            "button", name="Switch this message to light mode", exact=True,
+
+def _root_background(body: Locator) -> str:
+    return str(body.evaluate(
+        "(el) => getComputedStyle(el.shadowRoot.querySelector('.mv-root')).backgroundColor"
+    ))
+
+
+_DARK_CANVAS = "rgb(9, 9, 11)"
+_WHITE = "rgb(255, 255, 255)"
+
+
+@pytest.fixture(scope="module")
+def appearance_mails(
+    api_client: httpx.Client,
+    dovecot_endpoint: tuple[str, int, int],
+    rendering_account: dict[str, Any],
+    inbox_folder: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Every invented appearance fixture, delivered once."""
+    paths = sorted(_APPEARANCE_FIXTURES.glob("*.html"))
+    assert len(paths) >= 18, f"appearance fixtures missing from {_APPEARANCE_FIXTURES}"
+    return {
+        path.stem: _deliver_html(
+            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
+            inbox_folder["id"], f"Appearance {path.stem}", path.read_text(encoding="utf-8"),
         )
+        for path in paths
+    }
 
-        light_bg = _host_background()
-        toggle.click()
-        expect(light_mode_button).to_be_visible(timeout=10_000)
-        dark_bg = _host_background()
-        assert dark_bg != light_bg
 
-        # Collapse and re-expand the same message -- the choice must not
-        # reset just because the component unmounted its shadow content.
-        # The header's own padding: its addresses and date copy instead.
-        header = page.locator('[data-testid="thread-message-header"]')
-        header.click(position={"x": 3, "y": 3})
-        header.click(position={"x": 3, "y": 3})
-        expect(light_mode_button).to_be_visible(timeout=10_000)
-        assert _host_background() == dark_bg
+class TestMailInDarkTheme:
+    """In the dark theme a mail is drawn dark with every colour it declared
+    paired: text readable as written stays readable, regions dark or vivid
+    as written keep their colours, and the per-message switch recolours in
+    place."""
 
-    def test_a_message_declaring_dark_support_opens_dark_and_its_own_rule_applies(
+    def test_every_fixture_stays_readable_and_switches_without_moving(
         self,
-        page: Page,
+        browser: Browser,
+        app_server: str,
+        rendering_account: dict[str, Any],
+        appearance_mails: dict[str, dict[str, Any]],
+    ) -> None:
+        context = _dark_page(browser)
+        page = context.new_page()
+        failures: list[str] = []
+        try:
+            for name, mail in appearance_mails.items():
+                body = _open_message(page, app_server, rendering_account, mail["id"])
+                to_original = page.get_by_role("button", name="Show original colours", exact=True)
+                expect(to_original).to_be_visible(timeout=10_000)
+                assert _root_background(body) == _DARK_CANVAS, name
+
+                dark = body.evaluate(_MEASURE_JS)
+                to_original.click()
+                to_dark = page.get_by_role("button", name="Show in dark", exact=True)
+                expect(to_dark).to_be_visible(timeout=10_000)
+                light = body.evaluate(_MEASURE_JS)
+                to_dark.click()
+                expect(to_original).to_be_visible(timeout=10_000)
+
+                assert light["texts"], f"{name}: no text measured"
+                assert len(light["texts"]) == len(dark["texts"]), name
+                for lit, drk in zip(light["texts"], dark["texts"], strict=True):
+                    if lit["contrast"] >= 3 and drk["contrast"] < 3:
+                        failures.append(
+                            f"{name}: {lit['text'][:40]!r} {lit['contrast']:.2f} in light, "
+                            f"{drk['contrast']:.2f} in dark"
+                        )
+                moved = sum(
+                    1 for a, b in zip(light["boxes"], dark["boxes"], strict=True)
+                    if abs(a - b) > 0.5
+                )
+                if moved:
+                    failures.append(f"{name}: {moved} box edges moved on switching")
+        finally:
+            context.close()
+        assert not failures, "\n".join(failures)
+
+    def test_the_shipping_notice_kind_is_light_text_on_a_dark_pane(
+        self,
+        browser: Browser,
+        app_server: str,
+        rendering_account: dict[str, Any],
+        appearance_mails: dict[str, dict[str, Any]],
+    ) -> None:
+        """Black text declaring a transparent background next to it: the
+        shape that once opened as black on black."""
+        context = _dark_page(browser)
+        page = context.new_page()
+        try:
+            body = _open_message(
+                page, app_server, rendering_account, appearance_mails["paired-transparent"]["id"],
+            )
+            _expect_button(page, "Show original colours")
+            texts = body.evaluate(_MEASURE_JS)["texts"]
+            assert texts
+            for text in texts:
+                assert _luminance(text["bg"]) < 0.02, text
+                assert text["contrast"] >= 4.5, text
+        finally:
+            context.close()
+
+    def test_a_dark_band_keeps_its_colours(
+        self,
+        browser: Browser,
+        app_server: str,
+        rendering_account: dict[str, Any],
+        appearance_mails: dict[str, dict[str, Any]],
+    ) -> None:
+        context = _dark_page(browser)
+        page = context.new_page()
+        try:
+            body = _open_message(
+                page, app_server, rendering_account, appearance_mails["white-card-on-grey"]["id"],
+            )
+            _expect_button(page, "Show original colours")
+            footer = body.locator('table[bgcolor="#1f2937"] td')
+            band = body.locator('table[bgcolor="#1f2937"]')
+            expect(band).to_have_css("background-color", "rgb(31, 41, 55)")
+            expect(footer).to_have_css("color", "rgb(229, 231, 235)")
+        finally:
+            context.close()
+
+
+class TestPerMessageScheme:
+    def test_the_switch_flips_one_mail_and_is_remembered(
+        self,
+        browser: Browser,
         app_server: str,
         api_client: httpx.Client,
         dovecot_endpoint: tuple[str, int, int],
         rendering_account: dict[str, Any],
         inbox_folder: dict[str, Any],
-        browser: Browser,
     ) -> None:
-        """The shape a real ESP uses: an inline colour for the common case,
-        overridden with `!important` in an `@media (prefers-color-scheme:
-        dark)` block for a reader whose environment is actually dark --
-        `!important` is what real dark-mode email CSS guides all call for,
-        since an inline style otherwise always outranks a class rule
-        regardless of whether its media query matched. The stylesheet
-        survives sanitisation now, so the reading pane reads the
-        declaration and opens dark without a click -- and, since this
-        test's own browser context is genuinely dark, the message's own
-        media query fires for real too, so the light-mode inline colour is
-        never what is shown."""
         target = _deliver_html(
             api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
-            inbox_folder["id"], "UI dark declared test",
-            "<style>@media (prefers-color-scheme: dark) "
-            "{ .msg { color: #eeeeee !important } }</style>"
-            '<p class="msg" style="color:#111111">Assumes its own dark rules survived</p>',
+            inbox_folder["id"], "UI scheme switch test",
+            '<p style="color:#222222">Ordinary light-assuming mail</p>',
         )
-
-        # A dedicated dark-scheme context: the shared page fixture's colour
-        # scheme is whatever the host session left it at, and this is the
-        # one assertion in the module that depends on it being dark.
-        context = browser.new_context(color_scheme="dark")
-        dark_page = context.new_page()
+        user_id = api_client.get("/api/me").json()["user_id"]
+        context = _dark_page(browser)
+        # A choice stored by the earlier per-message canvas toggle is not
+        # carried over: it was made against another rendering.
+        context.add_init_script(
+            f"localStorage.setItem('mail-verdict:message-dark-mode@{user_id}', "
+            f"JSON.stringify({{'{target['id']}': 'light'}}))"
+        )
+        page = context.new_page()
         try:
-            dark_page.goto(app_server)
-            select_account(dark_page, rendering_account)
-            mail_row(dark_page, target["id"]).click()
+            body = _open_message(page, app_server, rendering_account, target["id"])
+            to_original = page.get_by_role("button", name="Show original colours", exact=True)
+            expect(to_original).to_be_visible(timeout=10_000)
+            assert _root_background(body) == _DARK_CANVAS
 
-            body = dark_page.locator('[data-testid="email-body"]')
-            expect(body).to_be_visible(timeout=15_000)
-            # Already dark: the toggle offers to switch *back* to light,
-            # rather than offering to enable dark -- the declaration alone
-            # is enough, with no click needed.
-            toggle = dark_page.get_by_role(
-                "button", name="Switch this message to light mode", exact=True,
-            )
-            expect(toggle).to_be_visible(timeout=10_000)
+            to_original.click()
+            to_dark = page.get_by_role("button", name="Show in dark", exact=True)
+            expect(to_dark).to_be_visible(timeout=10_000)
+            assert _root_background(body) == _WHITE
 
-            msg = body.locator(".msg")
-            expect(msg).to_have_css("color", "rgb(238, 238, 238)")
+            # Collapsing and expanding the message keeps it.
+            header = page.locator('[data-testid="thread-message-header"]')
+            header.click(position={"x": 3, "y": 3})
+            header.click(position={"x": 3, "y": 3})
+            expect(to_dark).to_be_visible(timeout=10_000)
+            assert _root_background(body) == _WHITE
+
+            # So does reopening it after a reload.
+            page.reload()
+            body = _open_message(page, app_server, rendering_account, target["id"])
+            expect(to_dark).to_be_visible(timeout=10_000)
+            assert _root_background(body) == _WHITE
+        finally:
+            context.close()
+
+    def test_the_switch_is_offered_in_the_light_theme_too(
+        self,
+        browser: Browser,
+        app_server: str,
+        api_client: httpx.Client,
+        dovecot_endpoint: tuple[str, int, int],
+        rendering_account: dict[str, Any],
+        inbox_folder: dict[str, Any],
+    ) -> None:
+        target = _deliver_html(
+            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
+            inbox_folder["id"], "UI scheme light theme test",
+            '<p style="color:#222222">Shown as written</p>',
+        )
+        context = _dark_page(browser, system="dark", theme="light")
+        page = context.new_page()
+        try:
+            body = _open_message(page, app_server, rendering_account, target["id"])
+            to_dark = page.get_by_role("button", name="Show in dark", exact=True)
+            expect(to_dark).to_be_visible(timeout=10_000)
+            assert _root_background(body) == _WHITE
+            to_dark.click()
+            _expect_button(page, "Show original colours")
+            assert _root_background(body) == _DARK_CANVAS
+        finally:
+            context.close()
+
+    def test_turning_off_darkened_mail_changes_an_open_mail_without_a_reload(
+        self,
+        browser: Browser,
+        app_server: str,
+        api_client: httpx.Client,
+        dovecot_endpoint: tuple[str, int, int],
+        rendering_account: dict[str, Any],
+        inbox_folder: dict[str, Any],
+    ) -> None:
+        target = _deliver_html(
+            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
+            inbox_folder["id"], "UI darkens mail setting test",
+            '<p style="color:#222222">Follows the setting</p>',
+        )
+        context = _dark_page(browser)
+        page = context.new_page()
+        try:
+            body = _open_message(page, app_server, rendering_account, target["id"])
+            _expect_button(page, "Show original colours")
+            assert _root_background(body) == _DARK_CANVAS
+            page.evaluate("window.__sameDocument = true")
+
+            page.get_by_role("link", name="Settings").click()
+            page.get_by_role("link", name="Appearance").click()
+            darkens = page.get_by_role("switch", name="Dark theme also darkens mail")
+            expect(darkens).to_be_checked(timeout=10_000)
+            darkens.click()
+            expect(darkens).not_to_be_checked()
+            page.go_back()
+            page.go_back()
+
+            _expect_button(page, "Show in dark")
+            body = page.locator('[data-testid="email-body"]')
+            assert _root_background(body) == _WHITE
+            assert page.evaluate("window.__sameDocument") is True
         finally:
             context.close()
 

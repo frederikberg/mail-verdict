@@ -83,6 +83,19 @@
   --sidebar-ring: oklch(0.708 0 0);
 }
 
+/* The scheme a mail body is drawn in, read by the message renderer's
+   shadow root (email-renderer.tsx): it follows the theme unless the reader
+   chose to keep mail in its original colours. */
+html {
+  --mv-theme: light;
+}
+html.dark {
+  --mv-theme: dark;
+}
+html.dark.mail-original {
+  --mv-theme: light;
+}
+
 .dark {
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
