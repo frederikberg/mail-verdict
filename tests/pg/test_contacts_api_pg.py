@@ -345,6 +345,87 @@ class TestUpdateAndDelete:
 _IMAGE_EXCEPTIONS_TARGET = "mail_verdict.api.image_exceptions.get_db_connection"
 
 
+class TestReadOnlyAddressbook:
+    """An address book the DAV server grants read access only refuses every
+    write, rather than taking a change the server then refuses."""
+
+    @staticmethod
+    async def _seed_read_only_with_contact(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID]:
+        async with db.session() as session:
+            dav_account_id, collection_id = await _seed_addressbook(session)
+            contact_id = uuid.uuid4()
+            await session.execute(
+                text(
+                    "INSERT INTO dav_objects "
+                    "(id, account_id, collection_id, kind, data, summary, emails) "
+                    "VALUES (:id, :account_id, :collection_id, 'addressbook', :data, "
+                    "'Ada Shared', ARRAY['ada@example.com'])"
+                ),
+                {
+                    "id": contact_id, "account_id": dav_account_id,
+                    "collection_id": collection_id,
+                    "data": (
+                        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Shared\r\n"
+                        "EMAIL:ada@example.com\r\nEND:VCARD\r\n"
+                    ),
+                },
+            )
+            await session.execute(
+                text("UPDATE dav_collections SET read_only = true WHERE id = :id"),
+                {"id": collection_id},
+            )
+            await session.commit()
+        return collection_id, contact_id
+
+    @staticmethod
+    async def _contacts(
+        db: DatabaseConnection, collection_id: uuid.UUID,
+    ) -> list[tuple[uuid.UUID, str, bool]]:
+        async with db.session() as session:
+            rows = await session.execute(
+                text(
+                    "SELECT id, data, deleted_at IS NOT NULL FROM dav_objects "
+                    "WHERE collection_id = :c ORDER BY id"
+                ),
+                {"c": collection_id},
+            )
+            return [tuple(r) for r in rows.all()]
+
+    def _assert_refused(self, resp: httpx.Response) -> None:
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == "This address book is read-only"
+
+    def test_create_is_refused(self, client: TestClient, migrated_db: DatabaseConnection) -> None:
+        book_id, _contact_id = client.portal.call(self._seed_read_only_with_contact, migrated_db)
+        before = client.portal.call(self._contacts, migrated_db, book_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.post(
+                "/contacts",
+                json={
+                    "addressbook_id": str(book_id), "summary": "Grace",
+                    "emails": [{"email": "grace@example.com"}],
+                },
+            )
+        self._assert_refused(resp)
+        assert client.portal.call(self._contacts, migrated_db, book_id) == before
+
+    def test_edit_is_refused(self, client: TestClient, migrated_db: DatabaseConnection) -> None:
+        book_id, contact_id = client.portal.call(self._seed_read_only_with_contact, migrated_db)
+        before = client.portal.call(self._contacts, migrated_db, book_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.patch(f"/contacts/{contact_id}", json={"summary": "Ada Renamed"})
+        self._assert_refused(resp)
+        assert client.portal.call(self._contacts, migrated_db, book_id) == before
+
+    def test_delete_is_refused(self, client: TestClient, migrated_db: DatabaseConnection) -> None:
+        book_id, contact_id = client.portal.call(self._seed_read_only_with_contact, migrated_db)
+        before = client.portal.call(self._contacts, migrated_db, book_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.delete(f"/contacts/{contact_id}")
+        self._assert_refused(resp)
+        assert client.portal.call(self._contacts, migrated_db, book_id) == before
+
+
 class TestPhotoIndex:
     """`is_sender_image_allowed` (imported from api/image_exceptions.py)
     resolves its own `get_db_connection()` independently of contacts.py's

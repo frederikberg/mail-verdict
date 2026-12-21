@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Creating, moving into, deleting or answering an event in a read-only calendar, and creating,
+  editing or deleting a contact in a read-only address book, is refused with `400` and writes
+  nothing, the way editing an event in one already was. Before, the change was taken and then
+  refused by the server, ending as a sync error. The web answer buttons say so for such an event.
+- An event imported from an invitation mail carries `source_message_id`, so the event's
+  "Open invitation email" link shows; only a mail in the caller's own accounts is named.
+- The web calendar asks for each month in the browser's time zone, so an event shortly after
+  midnight on the 1st appears in that month, and a live change to it refreshes the month that
+  shows it.
+
 ## [10.4.1] - 2026-12-22
 
 ### Fixed

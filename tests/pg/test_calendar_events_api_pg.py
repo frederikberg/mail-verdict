@@ -2012,3 +2012,175 @@ class TestEventLoopNotBlocked:
             f"a handler touching nothing took up to {max(live_timings):.2f}s "
             f"to respond while a calendar burst was in flight"
         )
+
+
+class TestReadOnlyCalendar:
+    """A calendar the DAV server grants read access only refuses every write
+    here, with the answer an edit already gave: the mirror would otherwise
+    take the change, the server refuse it, and the person learn of it only
+    as a sync error."""
+
+    _INVITED = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        "UID:{uid}\r\nDTSTAMP:20260901T120000Z\r\n"
+        "DTSTART:20260910T090000Z\r\nDTEND:20260910T100000Z\r\n"
+        "SUMMARY:Shared planning\r\nSEQUENCE:0\r\n"
+        "ORGANIZER;CN=Anna:mailto:anna@example.com\r\n"
+        "ATTENDEE;CN=Sam;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT:"
+        "mailto:{email}\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+    async def _seed(
+        self, db: DatabaseConnection, *, read_only: bool,
+    ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
+        """A calendar holding one event its identity is invited to:
+        (calendar, event, identity, the identity's mail account)."""
+        email = f"sam-{uuid.uuid4().hex[:8]}@work.example"
+        async with db.session() as session:
+            dav_account_id, collection_id = await _seed_calendar(session)
+            account_id, identity_id = await _seed_mail_account_and_identity(session, email)
+            await session.execute(
+                text(
+                    "INSERT INTO calendar_prefs (collection_id, identity_id) "
+                    "VALUES (:collection_id, :identity_id)"
+                ),
+                {"collection_id": collection_id, "identity_id": identity_id},
+            )
+            object_id = uuid.uuid4()
+            await session.execute(
+                text(
+                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
+                    "VALUES (:id, :account_id, :collection_id, 'calendar', :data)"
+                ),
+                {
+                    "id": object_id, "account_id": dav_account_id,
+                    "collection_id": collection_id,
+                    "data": self._INVITED.format(uid=uuid.uuid4().hex, email=email),
+                },
+            )
+            await session.execute(
+                text("UPDATE dav_collections SET read_only = :ro WHERE id = :id"),
+                {"ro": read_only, "id": collection_id},
+            )
+            await session.commit()
+        return collection_id, object_id, identity_id, account_id
+
+    @staticmethod
+    async def _state(
+        db: DatabaseConnection, collection_id: uuid.UUID, account_id: uuid.UUID,
+    ) -> tuple[list[tuple[uuid.UUID, uuid.UUID, str, bool]], int]:
+        """Every event of the calendar (id, calendar, body, deleted) and
+        how many mails the identity's account has queued."""
+        async with db.session() as session:
+            objects = (
+                await session.execute(
+                    text(
+                        "SELECT id, collection_id, data, deleted_at IS NOT NULL "
+                        "FROM dav_objects WHERE collection_id = :c ORDER BY id"
+                    ),
+                    {"c": collection_id},
+                )
+            ).all()
+            outbox = await session.scalar(
+                text("SELECT count(*) FROM outbox WHERE account_id = :a"), {"a": account_id},
+            )
+        return [tuple(o) for o in objects], int(outbox or 0)
+
+    def _assert_refused(self, resp: httpx.Response) -> None:
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == "This calendar is read-only"
+
+    def test_create_is_refused(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        calendar_id, _object_id, _identity_id, account_id = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=True),
+        )
+        before = client.portal.call(self._state, migrated_db, calendar_id, account_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.post(
+                "/calendar/events",
+                json={
+                    "calendar_id": str(calendar_id), "summary": "Mine",
+                    "dtstart": "2026-09-11T10:00:00+00:00",
+                    "dtend": "2026-09-11T11:00:00+00:00",
+                },
+            )
+        self._assert_refused(resp)
+        assert client.portal.call(self._state, migrated_db, calendar_id, account_id) == before
+
+    def test_edit_is_refused(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        calendar_id, object_id, _identity_id, account_id = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=True),
+        )
+        before = client.portal.call(self._state, migrated_db, calendar_id, account_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.patch(f"/calendar/events/{object_id}", json={"summary": "Renamed"})
+        self._assert_refused(resp)
+        assert client.portal.call(self._state, migrated_db, calendar_id, account_id) == before
+
+    def test_moving_an_event_into_it_is_refused(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        source_id, object_id, _identity_id, account_id = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=False),
+        )
+        target_id, _other, _identity, _account = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=True),
+        )
+        before = client.portal.call(self._state, migrated_db, source_id, account_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.patch(
+                f"/calendar/events/{object_id}", json={"calendar_id": str(target_id)},
+            )
+        self._assert_refused(resp)
+        assert client.portal.call(self._state, migrated_db, source_id, account_id) == before
+
+    def test_delete_is_refused(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        calendar_id, object_id, _identity_id, account_id = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=True),
+        )
+        before = client.portal.call(self._state, migrated_db, calendar_id, account_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.request("DELETE", f"/calendar/events/{object_id}")
+        self._assert_refused(resp)
+        assert client.portal.call(self._state, migrated_db, calendar_id, account_id) == before
+
+    def test_answering_an_invitation_in_it_is_refused(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        calendar_id, object_id, identity_id, account_id = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=True),
+        )
+        before = client.portal.call(self._state, migrated_db, calendar_id, account_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.post(
+                f"/calendar/events/{object_id}/respond",
+                json={"identity_id": str(identity_id), "partstat": "accepted"},
+            )
+        self._assert_refused(resp)
+        assert client.portal.call(self._state, migrated_db, calendar_id, account_id) == before
+
+    def test_a_writable_calendar_takes_the_same_answer(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        """The control for the refusals above: the identical seed, writable,
+        is answered and mailed."""
+        calendar_id, object_id, identity_id, account_id = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=False),
+        )
+        before = client.portal.call(self._state, migrated_db, calendar_id, account_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.post(
+                f"/calendar/events/{object_id}/respond",
+                json={"identity_id": str(identity_id), "partstat": "accepted"},
+            )
+        assert resp.status_code == 200, resp.text
+        after = client.portal.call(self._state, migrated_db, calendar_id, account_id)
+        assert after != before
+        assert after[1] == before[1] + 1

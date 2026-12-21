@@ -127,6 +127,7 @@ import type {
   MessageAccepted,
   MessageCreateRequest,
 } from "@/types/assistant";
+import { calendarMonthQuery } from "@/lib/calendar-month-query";
 import { isSignInFailure } from "@/lib/sign-in-failure";
 
 const BASE_URL = "/api";
@@ -1068,8 +1069,9 @@ export const api = {
   },
 
   events: {
-    /** One calendar-month chunk, e.g. "2026-09", across every visible calendar
-     * unless `calendars` narrows it. Omitting `calendars` means "all visible". */
+    /** One calendar-month chunk, e.g. "2026-09" in the browser's own zone
+     * (`calendarMonthQuery`), across every visible calendar unless
+     * `calendars` narrows it. Omitting `calendars` means "all visible". */
     /** `signal` is the query's own -- a month chunk whose row has scrolled
      * out of view keeps a browser connection until it completes otherwise,
      * and six of those are all the connections there are. */
@@ -1077,7 +1079,7 @@ export const api = {
       params: { month: string; calendars?: string[] }, signal?: AbortSignal,
     ): Promise<EventListResponse> {
       return request(
-        `/calendar/events${qs({ month: params.month, calendars: params.calendars?.join(",") })}`,
+        `/calendar/events${qs(calendarMonthQuery(params.month, params.calendars))}`,
         { signal },
       );
     },

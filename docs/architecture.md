@@ -1073,6 +1073,12 @@ user's edit was actually discarded rather than merely still pending, worded acco
 notification centre (list/acknowledge endpoints, its own UI surface, mirroring the mail side's
 bell) is not built; only the event-level surfacing above is.
 
+A write the server would refuse for lack of privilege never gets that far: every route that writes
+an event or a contact — create, edit, the target of a move, delete, an RSVP, an invitation import —
+refuses a collection PostIMAP reports `read_only` with `400` before writing anything
+(`api/calendars.py`'s `require_writable`), and automatic intake leaves such an invitation
+`unlinked`.
+
 Three tables are owned by MailVerdict, migrated alongside `identities`:
 
 - **`calendar_prefs`** — one row per calendar, linking it to an identity and marking at most one
@@ -1085,7 +1091,11 @@ Three tables are owned by MailVerdict, migrated alongside `identities`:
   any other reason answers a question nobody asked it, and every surface that reads it has to
   re-derive the fallback for itself.
 - **`calendar_intake`** — the never-classify-twice gate's calendar counterpart, keyed on the same
-  `(account_id, msg_key)` identity `verdicts` and `message_embeddings` use.
+  `(account_id, msg_key)` identity `verdicts` and `message_embeddings` use. It is also how an
+  event names the mail it came from: `source_message_id` is the newest `REQUEST` imported into or
+  applied to the object from one of the caller's own mail accounts, resolved through
+  `resolve_by_msg_key` (`CalendarIntakeRepository.source_messages`), so the same event shows no
+  mail to a user who owns the calendar but not the mailbox the invitation arrived in.
 - **`calendar_replies`** — insert-only: every RSVP attempt gets its own row rather than overwriting
   one in place, so a reply that failed to send and was retried keeps its history. `own_reply` on an
   `EventInstance` is the latest row for `(object_id, recurrence_id)`, with its outbox status read
