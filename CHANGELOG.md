@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A CSS declaration in a message whose property name is escaped or not a plain identifier is
+  dropped by the sanitiser.
+
 ## [10.4.0] - 2026-12-15
 
 ### Fixed
