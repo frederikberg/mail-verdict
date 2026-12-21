@@ -169,6 +169,7 @@ _ESCAPING_PROPERTIES = frozenset({
 # genuinely change what box the content resolves against.
 
 _VENDOR_PREFIX_RE = re.compile(r"^-[a-z]+-")
+_PLAIN_PROPERTY_NAME_RE = re.compile(r"-{0,2}[A-Za-z_][A-Za-z0-9_-]*")
 
 
 def _rewrite_src(match: re.Match[str]) -> str:
@@ -244,6 +245,11 @@ def _filter_declarations(nodes: list[Node]) -> list[Declaration]:
     kept = []
     for node in nodes:
         if node.type != "declaration":
+            continue
+        # A name is written back as the tokenizer resolved it, so it must
+        # be a plain identifier: an escape can make a name hold characters
+        # that end the declaration once serialised. No property needs one.
+        if not _PLAIN_PROPERTY_NAME_RE.fullmatch(node.name):
             continue
         name = _canonical_property_name(node.lower_name)
         if name in _ESCAPING_PROPERTIES and not _is_allowed_position_value(name, node.value):

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from html import unescape
 from pathlib import Path
 
 import pytest
+import tinycss2
 
 from mail_verdict.core.image_sanitizer import restore_remote_images
 from mail_verdict.core.sanitizer import ALLOWED_TAGS, sanitize_email_html
@@ -407,6 +410,28 @@ class TestCssParsingCannotBeSyntaxedAround:
         )
         assert "position" not in out
         assert "color:red" in out
+
+    @pytest.mark.parametrize("wrap", [
+        lambda css: f'<div style="{css}">x</div>',
+        lambda css: f"<style>.a {{ {css} }}</style><div class='a'>x</div>",
+        lambda css: f"<style>@font-face {{ {css} }}</style>",
+    ])
+    def test_a_property_name_that_is_not_a_plain_identifier_is_dropped(
+        self, wrap: Callable[[str], str],
+    ) -> None:
+        r"""A name is an identifier, and an escape lets an identifier hold
+        `;`, `:` or `(`; written back unescaped, those would be read as
+        declarations of their own. color\3a red is one declaration whose
+        name merely contains a colon."""
+        out = sanitize_email_html(wrap("x\\;margin\\:0\\;y:1; colo\\72\\3a red:1; padding:2px"))
+        declarations = [
+            node.lower_name
+            for block in re.findall(r'style="([^"]*)"|\{([^{}]*)\}', out)
+            for text in block if text
+            for node in tinycss2.parse_declaration_list(unescape(text))
+            if node.type == "declaration"
+        ]
+        assert declarations == ["padding"], out
 
     def test_an_escaped_url_function_name_cannot_hide_a_tracking_pixel(self) -> None:
         r"""ur\6c( is `url(` to a browser -- the same escape, not the same target."""
