@@ -150,6 +150,13 @@ class MessageLocation(BaseModel):
     thread_id: uuid.UUID
 
 
+BodyAppearance = Literal["plain", "adaptive"]
+"""How body_html is to be drawn. plain: as written, on a white canvas.
+adaptive: every colour the sender declared is paired with a dark counterpart,
+and the client chooses the scheme with one CSS variable, --mv-flow (light or
+dark), on the element around the body."""
+
+
 class MessageDetail(BaseModel):
     """Full message detail view."""
 
@@ -181,6 +188,12 @@ class MessageDetail(BaseModel):
     references: list[str] | None = None
     body_text: str | None = None
     body_html: str | None = None
+    body_appearance: BodyAppearance = Field(
+        default="plain",
+        description="The form body_html is in: as written (plain), or adaptive -- drawn "
+        "light or dark by setting --mv-flow on its container. A request for adaptive is "
+        "answered plain when the body could not be adapted, and always for plain text.",
+    )
     size_bytes: int | None = None
     keywords: list[str] = Field(default_factory=list)
     has_blocked_images: bool = False

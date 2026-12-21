@@ -7,6 +7,10 @@ Export the API contract snapshot under docs/api-contract/.
 - sse-events.json: every SSE event name, sorted
 - sse-payloads.json: the JSON Schema of each event's `data`, for the events
   whose payload is a declared model
+- appearance-fixtures.json: the invented mails in
+  tests/fixtures/emails/appearance/ as the reading routes return them with
+  appearance=adaptive (remote images blocked), so a client can render real
+  adaptive bodies without a server
 
 Clients mirroring the API by hand (the iOS app, the web client's own types)
 check themselves against these files, so every API change shows up as a
@@ -26,13 +30,41 @@ import sys
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DIR = Path(__file__).resolve().parent.parent / "docs" / "api-contract"
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DIR = ROOT / "docs" / "api-contract"
+APPEARANCE_FIXTURES = ROOT / "tests" / "fixtures" / "emails" / "appearance"
 SNAPSHOT_VERSION = "0.0.0"
 
 
 def _dump(value: Any) -> str:
     """Serialise deterministically: sorted keys, two-space indent, trailing newline."""
     return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+
+
+def render_appearance_fixtures() -> list[dict[str, str]]:
+    """
+    Every appearance fixture, adapted the way GET /api/messages/{id} does it.
+
+    Returns:
+        One entry per fixture, sorted by name: its name, what it reproduces
+        (the comment on its first line), and the adaptive body
+    """
+    from mail_verdict.core.appearance import adapt_body
+    from mail_verdict.core.image_sanitizer import strip_remote_images
+    from mail_verdict.core.sanitizer import sanitize_email_html
+
+    entries = []
+    for path in sorted(APPEARANCE_FIXTURES.glob("*.html")):
+        source = path.read_text(encoding="utf-8")
+        first_line = source.splitlines()[0]
+        about = first_line.removeprefix("<!--").removesuffix("-->").strip()
+        served, _ = strip_remote_images(sanitize_email_html(source))
+        entries.append({
+            "name": path.stem,
+            "about": about,
+            "body_html": adapt_body(served, source),
+        })
+    return entries
 
 
 def render_contract() -> dict[str, str]:
@@ -65,6 +97,7 @@ def render_contract() -> dict[str, str]:
         "openapi.json": _dump(document),
         "sse-events.json": _dump(sorted(SSE_EVENT_TYPES)),
         "sse-payloads.json": _dump(payloads),
+        "appearance-fixtures.json": _dump(render_appearance_fixtures()),
     }
 
 
