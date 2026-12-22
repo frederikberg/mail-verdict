@@ -96,6 +96,7 @@ open is refused with 403 `scope_required`.
 | `DELETE /api/calendar/events/{object_id}` | `calendar:write` |
 | `GET /api/calendar/events/{object_id}` | `calendar:read`, `calendar:write` |
 | `PATCH /api/calendar/events/{object_id}` | `calendar:write` |
+| `POST /api/calendar/events/{object_id}/occurrences/{recurrence_id}/revert` | `calendar:write` |
 | `POST /api/calendar/events/{object_id}/respond` | full access only |
 | `GET /api/calendar/invitations/{message_id}` | full access only |
 | `POST /api/calendar/invitations/{message_id}/import` | full access only |
