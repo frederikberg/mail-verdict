@@ -557,7 +557,7 @@ ITEM_KINDS: tuple[str, ...] = tuple(
 # --- Chats -------------------------------------------------------------------
 
 StarterKind = Literal["blank", "mail", "rule", "setup_mail", "setup_dav", "fix_account"]
-MailIntent = Literal["ask", "summarise", "draft_reply", "add_to_calendar"]
+MailIntent = Literal["ask", "summarise", "draft_reply", "add_to_calendar", "add_to_contacts"]
 ChatStatus = Literal["idle", "running", "waiting", "failed"]
 
 

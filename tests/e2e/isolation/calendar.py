@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from starlette.testclient import TestClient
 
+from mail_verdict.api.contacts import _sync_token
+from mail_verdict.auth.scope import Scope
 from tests.e2e.isolation import RouteCase, ToolCase, World
 from tests.setup.containers import RADICALE_ALIAS, RADICALE_PORT
 from tests.setup.dav_helpers import SAMPLE_EVENT_MONTH
@@ -114,7 +117,16 @@ ROUTE_CASES: list[RouteCase] = [
             "emails": [{"email": "planted@example.com"}],
         },
     ),
+    RouteCase(
+        "GET /api/contacts/changes", "own",
+        # A token minted over A's first DAV account; A may hold a second by
+        # the time this runs (the POST /api/dav-accounts case), which the
+        # feed answers with 410. check_contact_changes_stay_inside_the_callers_books
+        # mints a live token.
+        query=lambda world: {"since": _sync_token_for(world.a_dav_account_id)}, also=(410,),
+    ),
     RouteCase("GET /api/contacts/groups", "own"),
+    RouteCase("GET /api/contacts/recent", "own"),
     RouteCase("GET /api/contacts/photo-index", "own"),
     RouteCase(
         "GET /api/contacts/resolve", "own", query=lambda world: {"email": world.b["contact_email"]},
@@ -193,6 +205,43 @@ TOOL_CASES: list[ToolCase] = [
 
 def _as(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _sync_token_for(dav_account_id: str) -> str:
+    """A contact sync token as the server mints it, for a caller holding
+    exactly this DAV account, standing for a minute ago."""
+    scope = Scope(
+        user_id=None, is_admin=False, dav_account_ids=frozenset({uuid.UUID(dav_account_id)}),
+    )
+    return _sync_token(datetime.now(UTC) - timedelta(minutes=1), scope)
+
+
+def check_contact_changes_stay_inside_the_callers_books(
+    client: TestClient, world: World,
+) -> None:
+    """B editing a contact after A's sync reaches B's changes feed and not A's."""
+    first_page = client.get("/api/contacts", headers=_as(world.a_token), params={"limit": 1})
+    assert first_page.status_code == 200, first_page.text
+    a_token = first_page.json()["sync_token"]
+    b_page = client.get("/api/contacts", headers=_as(world.b_token), params={"limit": 1})
+    b_token = b_page.json()["sync_token"]
+
+    edited = client.patch(
+        f"/api/contacts/{world.b['contact_id']}", headers=_as(world.b_token),
+        json={"notes": "Edited after the sync"},
+    )
+    assert edited.status_code == 200, edited.text
+
+    own = client.get(
+        "/api/contacts/changes", headers=_as(world.b_token), params={"since": b_token},
+    )
+    assert own.status_code == 200, own.text
+    assert world.b["contact_id"] in [c["id"] for c in own.json()["changed"]]
+    theirs = client.get(
+        "/api/contacts/changes", headers=_as(world.a_token), params={"since": a_token},
+    )
+    assert theirs.status_code == 200, theirs.text
+    assert world.b["contact_id"] not in theirs.text
 
 
 def _links(client: TestClient, token: str) -> dict[str, Any]:
@@ -305,5 +354,6 @@ CHECKS = [
     check_links_belong_to_their_owner,
     check_event_lists_never_reach_another_users_calendars,
     check_contact_lookups_stay_inside_the_callers_books,
+    check_contact_changes_stay_inside_the_callers_books,
     check_the_photo_index_refuses_a_foreign_account,
 ]

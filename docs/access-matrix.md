@@ -107,8 +107,10 @@ open is refused with 403 `scope_required`.
 | `PATCH /api/calendars/{collection_id}` | full access only |
 | `GET /api/contacts` | `contacts:read`, `contacts:write` |
 | `POST /api/contacts` | `contacts:write` |
+| `GET /api/contacts/changes` | `contacts:read`, `contacts:write` |
 | `GET /api/contacts/groups` | `contacts:read`, `contacts:write` |
 | `GET /api/contacts/photo-index` | `contacts:read`, `contacts:write` |
+| `GET /api/contacts/recent` | `contacts:read`, `contacts:write` |
 | `GET /api/contacts/resolve` | `contacts:read`, `contacts:write` |
 | `GET /api/contacts/search` | `contacts:read`, `contacts:write` |
 | `DELETE /api/contacts/{contact_id}` | `contacts:write` |

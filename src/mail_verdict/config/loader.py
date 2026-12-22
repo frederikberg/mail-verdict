@@ -375,6 +375,13 @@ class AlertsConfig(BaseModel):
     no_live_copy_grace_seconds: float
 
 
+class ContactsConfig(BaseModel):
+    """How far back the contact changes feed answers (api/contacts.py) --
+    see config.yaml."""
+
+    changes_max_age_days: float
+
+
 class GlacierConfig(BaseModel):
     """The automatic sweep and the manual-action caps for the glacier
     (glacier/sweep.py) -- see config.yaml for what each one is for."""
@@ -484,6 +491,7 @@ class InfraConfig(BaseModel):
     search: SearchConfig
     push: PushConfig
     alerts: AlertsConfig
+    contacts: ContactsConfig
     glacier: GlacierConfig
     webhooks: WebhooksConfig
     extraction: ExtractionConfig
@@ -540,6 +548,7 @@ def get_config() -> InfraConfig:
                 search=SearchConfig(**(cfg.get("search") or {})),
                 push=PushConfig(**(cfg.get("push") or {})),
                 alerts=AlertsConfig(**(cfg.get("alerts") or {})),
+                contacts=ContactsConfig(**(cfg.get("contacts") or {})),
                 glacier=GlacierConfig(**(cfg.get("glacier") or {})),
                 webhooks=WebhooksConfig(**(cfg.get("webhooks") or {})),
                 extraction=ExtractionConfig(**(cfg.get("extraction") or {})),

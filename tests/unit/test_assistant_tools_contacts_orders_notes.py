@@ -110,6 +110,15 @@ async def test_a_read_only_address_book_is_refused(book: dict[str, Any]) -> None
 
 
 @pytest.mark.asyncio
+async def test_an_address_book_outside_the_callers_is_refused(book: dict[str, Any]) -> None:
+    args = contacts.CreateContactArgs(addressbook_id=str(uuid.uuid4()), name="X")
+    with pytest.raises(ToolRefusal):
+        await contacts._plan_create(context(), args)
+    with pytest.raises(ToolRefusal):
+        await contacts._writable_book(context(), args.addressbook_id)
+
+
+@pytest.mark.asyncio
 async def test_a_list_given_replaces_the_list_and_the_card_shows_old_and_new(
     book: dict[str, Any],
 ) -> None:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import uuid
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -1938,8 +1939,36 @@ class ContactPhoneIO(BaseModel):
     type: str | None = None
 
 
-class ContactAddressIO(BaseModel):
+class ContactNameIO(BaseModel):
+    """A contact's structured name (vCard N), each part "" when empty."""
+
+    given: str = ""
+    family: str = ""
+    additional: str = ""
+    prefix: str = ""
+    suffix: str = ""
+
+
+class ContactAddressIn(BaseModel):
+    """A postal address as written. Sent with any part (even ""), it is
+    written as those parts and `text` is ignored; sent with `text` alone,
+    the text becomes the street, as one line."""
+
     label: str | None = None
+    text: str = ""
+    street: str | None = None
+    postal_code: str | None = None
+    city: str | None = None
+    region: str | None = None
+    country: str | None = None
+
+
+class ContactAddressIO(ContactAddressIn):
+    """A postal address as read: `text` is always filled (the parts joined
+    for display: street, city, region, postal code, country) and every part
+    is a string, "" when the card leaves it empty. Accepted wherever an
+    address is written, as its text alone unless parts are set."""
+
     text: str
 
 
@@ -1954,6 +1983,9 @@ class ContactPhotoOut(BaseModel):
 
     kind: Literal["embedded", "url"]
     url: str
+    # Changes whenever the picture does; the same value is the photo
+    # endpoint's ETag.
+    version: str | None = None
 
 
 class ContactResponse(BaseModel):
@@ -1961,7 +1993,11 @@ class ContactResponse(BaseModel):
     addressbook_id: uuid.UUID
     addressbook_name: str
     read_only: bool
+    # The name shown (vCard FN).
     summary: str
+    # The structured name (vCard N); null when the card has none. A card
+    # written as one string reads with everything in `family`.
+    name: ContactNameIO | None = None
     emails: list[ContactEmailIO]
     organization: str | None
     title: str | None
@@ -1975,9 +2011,38 @@ class ContactResponse(BaseModel):
 
 
 class ContactListResponse(BaseModel):
+    """One page of the list, ordered by `summary` then id. On the first
+    page only (no cursor): `total`, the number of contacts under the same
+    filters (null under a `category:` group), and `sync_token`, what
+    `GET /contacts/changes` takes to report every change from the moment
+    this page was read."""
+
     contacts: list[ContactResponse]
     has_more: bool
     next_cursor: str | None = None
+    total: int | None = None
+    sync_token: str | None = None
+
+
+class RecentContactOut(ContactResponse):
+    # When mail last went to or came from one of the contact's addresses.
+    last_exchanged_at: datetime
+
+
+class RecentContactsResponse(BaseModel):
+    contacts: list[RecentContactOut]
+
+
+class ContactChangesResponse(BaseModel):
+    """What changed since a sync token: contacts added or edited (or moved
+    to another of the caller's address books) in `changed`, the ids of
+    those deleted or no longer shown as contacts in `removed`, and the
+    token for the next call. A change near a token's moment can come
+    again in the next answer; applying it twice changes nothing."""
+
+    changed: list[ContactResponse]
+    removed: list[uuid.UUID]
+    sync_token: str
 
 
 class ContactPhotoIndexEntry(BaseModel):
@@ -1993,6 +2058,8 @@ class ContactPhotoIndexEntry(BaseModel):
 
     contact_id: uuid.UUID
     photo_url: str
+    # An embedded photo's version, as on ContactPhotoOut.
+    version: str | None = None
 
 
 class ContactPhotoIndexResponse(BaseModel):
@@ -2056,13 +2123,19 @@ _MAX_PHOTO_DATA_URL_LENGTH = 1_400_000
 
 
 class ContactCreateRequest(BaseModel):
+    """`summary` may be left out when `name`, `organization` or an email
+    is given: the name shown is then the name's parts joined (prefix,
+    given, additional, family, suffix), else the company, else the first
+    address."""
+
     addressbook_id: uuid.UUID
-    summary: str
-    emails: list[ContactEmailIO]
+    summary: str | None = None
+    name: ContactNameIO | None = None
+    emails: list[ContactEmailIO] = Field(default_factory=list)
     organization: str | None = None
     title: str | None = None
     phones: list[ContactPhoneIO] = Field(default_factory=list)
-    addresses: list[ContactAddressIO] = Field(default_factory=list)
+    addresses: Sequence[ContactAddressIn] = Field(default_factory=list)
     birthday: str | None = None
     urls: list[str] = Field(default_factory=list)
     notes: str | None = None
@@ -2072,12 +2145,15 @@ class ContactCreateRequest(BaseModel):
 
 
 class ContactUpdateRequest(BaseModel):
+    """`name` without `summary` also sets the name shown, from the parts."""
+
     summary: str | None = None
+    name: ContactNameIO | None = None
     emails: list[ContactEmailIO] | None = None
     organization: str | None = None
     title: str | None = None
     phones: list[ContactPhoneIO] | None = None
-    addresses: list[ContactAddressIO] | None = None
+    addresses: Sequence[ContactAddressIn] | None = None
     birthday: str | None = None
     urls: list[str] | None = None
     notes: str | None = None

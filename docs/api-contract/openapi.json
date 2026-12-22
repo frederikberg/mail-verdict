@@ -3298,7 +3298,8 @@
                   "ask",
                   "summarise",
                   "draft_reply",
-                  "add_to_calendar"
+                  "add_to_calendar",
+                  "add_to_contacts"
                 ],
                 "type": "string"
               },
@@ -4094,7 +4095,30 @@
         "type": "object"
       },
       "ContactAddressIO": {
+        "description": "A postal address as read: `text` is always filled (the parts joined\nfor display: street, city, region, postal code, country) and every part\nis a string, \"\" when the card leaves it empty. Accepted wherever an\naddress is written, as its text alone unless parts are set.",
         "properties": {
+          "city": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "country": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country"
+          },
           "label": {
             "anyOf": [
               {
@@ -4105,6 +4129,39 @@
               }
             ],
             "title": "Label"
+          },
+          "postal_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postal Code"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "street": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Street"
           },
           "text": {
             "title": "Text",
@@ -4117,7 +4174,117 @@
         "title": "ContactAddressIO",
         "type": "object"
       },
+      "ContactAddressIn": {
+        "description": "A postal address as written. Sent with any part (even \"\"), it is\nwritten as those parts and `text` is ignored; sent with `text` alone,\nthe text becomes the street, as one line.",
+        "properties": {
+          "city": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "country": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "postal_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postal Code"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "street": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Street"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "title": "ContactAddressIn",
+        "type": "object"
+      },
+      "ContactChangesResponse": {
+        "description": "What changed since a sync token: contacts added or edited (or moved\nto another of the caller's address books) in `changed`, the ids of\nthose deleted or no longer shown as contacts in `removed`, and the\ntoken for the next call. A change near a token's moment can come\nagain in the next answer; applying it twice changes nothing.",
+        "properties": {
+          "changed": {
+            "items": {
+              "$ref": "#/components/schemas/ContactResponse"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "sync_token": {
+            "title": "Sync Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "changed",
+          "removed",
+          "sync_token"
+        ],
+        "title": "ContactChangesResponse",
+        "type": "object"
+      },
       "ContactCreateRequest": {
+        "description": "`summary` may be left out when `name`, `organization` or an email\nis given: the name shown is then the name's parts joined (prefix,\ngiven, additional, family, suffix), else the company, else the first\naddress.",
         "properties": {
           "addressbook_id": {
             "format": "uuid",
@@ -4126,7 +4293,7 @@
           },
           "addresses": {
             "items": {
-              "$ref": "#/components/schemas/ContactAddressIO"
+              "$ref": "#/components/schemas/ContactAddressIn"
             },
             "title": "Addresses",
             "type": "array"
@@ -4155,6 +4322,16 @@
             },
             "title": "Emails",
             "type": "array"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContactNameIO"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "notes": {
             "anyOf": [
@@ -4198,8 +4375,15 @@
             "title": "Photo Data Url"
           },
           "summary": {
-            "title": "Summary",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
           },
           "title": {
             "anyOf": [
@@ -4221,9 +4405,7 @@
           }
         },
         "required": [
-          "addressbook_id",
-          "summary",
-          "emails"
+          "addressbook_id"
         ],
         "title": "ContactCreateRequest",
         "type": "object"
@@ -4307,6 +4489,7 @@
         "type": "object"
       },
       "ContactListResponse": {
+        "description": "One page of the list, ordered by `summary` then id. On the first\npage only (no cursor): `total`, the number of contacts under the same\nfilters (null under a `category:` group), and `sync_token`, what\n`GET /contacts/changes` takes to report every change from the moment\nthis page was read.",
         "properties": {
           "contacts": {
             "items": {
@@ -4329,6 +4512,28 @@
               }
             ],
             "title": "Next Cursor"
+          },
+          "sync_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sync Token"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
           }
         },
         "required": [
@@ -4336,6 +4541,38 @@
           "has_more"
         ],
         "title": "ContactListResponse",
+        "type": "object"
+      },
+      "ContactNameIO": {
+        "description": "A contact's structured name (vCard N), each part \"\" when empty.",
+        "properties": {
+          "additional": {
+            "default": "",
+            "title": "Additional",
+            "type": "string"
+          },
+          "family": {
+            "default": "",
+            "title": "Family",
+            "type": "string"
+          },
+          "given": {
+            "default": "",
+            "title": "Given",
+            "type": "string"
+          },
+          "prefix": {
+            "default": "",
+            "title": "Prefix",
+            "type": "string"
+          },
+          "suffix": {
+            "default": "",
+            "title": "Suffix",
+            "type": "string"
+          }
+        },
+        "title": "ContactNameIO",
         "type": "object"
       },
       "ContactPhoneIO": {
@@ -4373,6 +4610,17 @@
           "photo_url": {
             "title": "Photo Url",
             "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           }
         },
         "required": [
@@ -4418,6 +4666,17 @@
           "url": {
             "title": "Url",
             "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           }
         },
         "required": [
@@ -4474,6 +4733,16 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContactNameIO"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "notes": {
             "anyOf": [
@@ -4615,12 +4884,13 @@
         "type": "object"
       },
       "ContactUpdateRequest": {
+        "description": "`name` without `summary` also sets the name shown, from the parts.",
         "properties": {
           "addresses": {
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/ContactAddressIO"
+                  "$ref": "#/components/schemas/ContactAddressIn"
                 },
                 "type": "array"
               },
@@ -4668,6 +4938,16 @@
               }
             ],
             "title": "Emails"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContactNameIO"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "notes": {
             "anyOf": [
@@ -10655,6 +10935,172 @@
           "at"
         ],
         "title": "ReceiptRow",
+        "type": "object"
+      },
+      "RecentContactOut": {
+        "properties": {
+          "addressbook_id": {
+            "format": "uuid",
+            "title": "Addressbook Id",
+            "type": "string"
+          },
+          "addressbook_name": {
+            "title": "Addressbook Name",
+            "type": "string"
+          },
+          "addresses": {
+            "items": {
+              "$ref": "#/components/schemas/ContactAddressIO"
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "birthday": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Birthday"
+          },
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "emails": {
+            "items": {
+              "$ref": "#/components/schemas/ContactEmailIO"
+            },
+            "title": "Emails",
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_exchanged_at": {
+            "format": "date-time",
+            "title": "Last Exchanged At",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContactNameIO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "organization": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organization"
+          },
+          "phones": {
+            "items": {
+              "$ref": "#/components/schemas/ContactPhoneIO"
+            },
+            "title": "Phones",
+            "type": "array"
+          },
+          "photo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContactPhotoOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "read_only": {
+            "title": "Read Only",
+            "type": "boolean"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Urls",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "addressbook_id",
+          "addressbook_name",
+          "read_only",
+          "summary",
+          "emails",
+          "organization",
+          "title",
+          "phones",
+          "addresses",
+          "birthday",
+          "urls",
+          "notes",
+          "categories",
+          "photo",
+          "last_exchanged_at"
+        ],
+        "title": "RecentContactOut",
+        "type": "object"
+      },
+      "RecentContactsResponse": {
+        "properties": {
+          "contacts": {
+            "items": {
+              "$ref": "#/components/schemas/RecentContactOut"
+            },
+            "title": "Contacts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "contacts"
+        ],
+        "title": "RecentContactsResponse",
         "type": "object"
       },
       "RespondRequest": {
@@ -18335,7 +18781,7 @@
     },
     "/contacts": {
       "get": {
-        "description": "List contacts, paged -- never an unpaged fetch, an address book can\nhold thousands of rows.\n\n`group` is one of the `id`s `GET /contacts/groups` hands back.\n`group_card:<id>` resolves to that card's own member uids and narrows\nin SQL, the same way `addressbook_id` already does. `category:<name>`\ncannot: CATEGORIES is not a column PostIMAP parses, so it is checked\nper card during the same drop-and-refill pass that already removes\ngroup cards from the page below -- a card failing either check is\ndropped, and the loop reads on rather than handing back a short page.\n\nGroup cards are dropped after the database has already applied the\nlimit, so a page can come back short of what was asked for; it is\nrefilled by reading on from where the last batch ended rather than\nby returning fewer rows than requested. The cursor is therefore how\nfar into the underlying order this page read, not a multiple of the\npage size -- a client counting rows and a server counting rows agree\nhowever many groups or non-matching cards the book holds.",
+        "description": "List contacts, paged -- never an unpaged fetch, an address book can\nhold thousands of rows.\n\nOrdered by summary, then id; the cursor names the last row read, so a\ncontact added or deleted between two pages shifts nothing on the next\none. The first page also carries `total` and `sync_token`\n(ContactListResponse).\n\n`group` is one of the `id`s `GET /contacts/groups` hands back.\n`group_card:<id>` resolves to that card's own member uids and narrows\nin SQL, the same way `addressbook_id` already does. `category:<name>`\ncannot: CATEGORIES is not a column PostIMAP parses, so it is checked\nper card during the same drop-and-refill pass that already removes\ngroup cards from the page below -- a card failing either check is\ndropped, and the loop reads on rather than handing back a short page.\n\nGroup cards are dropped after the database has already applied the\nlimit, so a page can come back short of what was asked for; it is\nrefilled by reading on from where the last batch ended rather than\nby returning fewer rows than requested.",
         "operationId": "list_contacts_contacts_get",
         "parameters": [
           {
@@ -18484,6 +18930,50 @@
         ]
       }
     },
+    "/contacts/changes": {
+      "get": {
+        "description": "Every contact of the caller's written since the moment `since`\nstands for (the first list page's `sync_token`, or the previous\nanswer's): the ones still contacts in `changed`, the ones deleted --\nor turned into a group card, which the list never shows -- in\n`removed`. 410 tells the client to read the whole list again: the\ntoken is older than `contacts.changes_max_age_days`, the caller's DAV\naccounts changed since, or more than one answer's worth changed.",
+        "operationId": "get_contact_changes_contacts_changes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Since",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactChangesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Contact Changes",
+        "tags": [
+          "contacts"
+        ]
+      }
+    },
     "/contacts/groups": {
       "get": {
         "description": "Every group an address book's own contacts are actually in, for\nthe groups filter beside the address-book filter -- an address book\ngroups people two ways and a real one uses both, so both are offered\nrather than one being treated as the only kind that exists. `id` on\neach entry is what `list_contacts`'s own `group` param takes back.\n\nScoped to `addressbook_id` when given; the whole mirror otherwise,\nthe same default `GET /contacts/photo-index` already uses. `partial`\ncarries the same meaning as that endpoint's: the scan ran out of\nbudget, so an address book with more groups than shown may still\nhave them.",
@@ -18581,6 +19071,52 @@
           }
         },
         "summary": "Get Photo Index",
+        "tags": [
+          "contacts"
+        ]
+      }
+    },
+    "/contacts/recent": {
+      "get": {
+        "description": "The contacts the caller's mail accounts last exchanged mail with,\nnewest first -- by any of a contact's addresses, never one of the\ncaller's own.",
+        "operationId": "list_recent_contacts_contacts_recent_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 12,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecentContactsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Recent Contacts",
         "tags": [
           "contacts"
         ]
@@ -18840,6 +19376,22 @@
               "format": "uuid",
               "title": "Contact Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-none-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
             }
           }
         ],

@@ -79,6 +79,8 @@ ROUTE_SCOPES: dict[str, str] = {
     "GET /api/contacts/resolve": CONTACTS_READ,
     "GET /api/contacts/groups": CONTACTS_READ,
     "GET /api/contacts/photo-index": CONTACTS_READ,
+    "GET /api/contacts/changes": CONTACTS_READ,
+    "GET /api/contacts/recent": CONTACTS_READ,
     "GET /api/contacts/{contact_id}": CONTACTS_READ,
     "GET /api/contacts/{contact_id}/photo": CONTACTS_READ,
     "POST /api/contacts": CONTACTS_WRITE,

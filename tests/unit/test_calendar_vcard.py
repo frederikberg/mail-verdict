@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import base64
 
+import pytest
+
 from mail_verdict.calendar import vcard
 
 _SIMPLE_CARD = (
@@ -300,3 +302,234 @@ class TestDetectEmails:
     def test_a_card_with_no_address_reads_as_empty(self) -> None:
         bare = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:No Details\r\nEND:VCARD\r\n"
         assert vcard.detect_emails(bare) == []
+
+
+_PHOTO = base64.b64encode(b"\xff\xd8\xff" + b"p" * 300).decode()
+
+# A card as Apple's Contacts app writes it: grouped properties tying a label
+# or a country code to a line (item1., item2.), several TYPE parameters,
+# X- properties, an escaped note and a photo.
+_APPLE_CARD = (
+    "BEGIN:VCARD\r\n"
+    "VERSION:3.0\r\n"
+    "PRODID:-//Apple Inc.//iPhone OS 17.0//EN\r\n"
+    "N:Neumann;Clara;Maria;Dr.;\r\n"
+    "FN:Dr. Clara Maria Neumann\r\n"
+    "ORG:Acme GmbH;Sales;\r\n"
+    "item1.EMAIL;type=INTERNET;type=pref:clara@example.com\r\n"
+    "item1.X-ABLabel:_$!<Other>!$_\r\n"
+    "TEL;type=CELL;type=VOICE;type=pref:+49 151 1234567\r\n"
+    "item2.ADR;type=HOME;type=pref:PO 7;c/o Weber;Hauptstr. 1;Aachen;;52062;Germany\r\n"
+    "item2.X-ABADR:de\r\n"
+    "X-SOCIALPROFILE;type=twitter:x-apple:clara\r\n"
+    "NOTE:Line one\\, with comma\\nLine two\r\n"
+    "BDAY;VALUE=date:1990-05-17\r\n"
+    f"PHOTO;ENCODING=b;TYPE=JPEG:{_PHOTO}\r\n"
+    "UID:abc-123\r\n"
+    "END:VCARD\r\n"
+)
+
+# vCard 4.0 as Nextcloud and Google write it: a quoted LABEL parameter holding
+# separators, a street with two values, a URI-valued phone, unfolded at 75.
+_V4_CARD = (
+    "BEGIN:VCARD\r\n"
+    "VERSION:4.0\r\n"
+    "UID:urn:uuid:4fbe8971-0bc3-424c-9c26-36c3e1eff6b1\r\n"
+    "FN:Ben Fischer\r\n"
+    "N:Fischer;Ben;;;\r\n"
+    'ADR;TYPE=work;LABEL="Ben Fischer\\nStreet 2; Floor 3\\nBerlin":;;Street 2,Floor 3;Berlin;;'
+    "\r\n 10115;DE\r\n"
+    "TEL;VALUE=uri;TYPE=cell:tel:+49-30-1234567\r\n"
+    "EMAIL;TYPE=work:ben@example.com\r\n"
+    "X-NEXTCLOUD-FIELD;X-PARAM=keep:untouched value\r\n"
+    "CATEGORIES:Work,Berlin\r\n"
+    "END:VCARD\r\n"
+)
+
+# What this application wrote before names were structured: the whole name
+# as the family name, the whole address in the street slot.
+_ONE_STRING_CARD = (
+    "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:legacy-1\r\nFN:Lena Schmidt\r\n"
+    "N:Lena Schmidt;;;;\r\nADR;TYPE=home:;;Ringstr. 5\\, 50667 Köln;;;;\r\n"
+    "EMAIL:lena@example.com\r\nEND:VCARD\r\n"
+)
+
+
+def _resend(card: str) -> str:
+    """Every field sent back exactly as it reads -- what a client's edit
+    form does when only one of them was changed."""
+    parsed = vcard.parse_contact(card, decode_photo=False)
+    return vcard.apply_contact_fields(
+        card, summary=parsed.summary, name=parsed.name, emails=parsed.emails,
+        organization=parsed.organization or "", title=parsed.title or "", phones=parsed.phones,
+        addresses=[
+            vcard.ContactAddress(
+                label=a.label, street=a.street, postal_code=a.postal_code, city=a.city,
+                region=a.region, country=a.country,
+            )
+            for a in parsed.addresses
+        ],
+        birthday=parsed.birthday or "", urls=parsed.urls, notes=parsed.notes or "",
+        categories=parsed.categories,
+    )
+
+
+class TestAnEditLeavesTheRestOfTheCardAsItWas:
+    """Other contact apps read the same address book: whatever an edit does
+    not change must reach them byte for byte."""
+
+    def test_a_form_sent_back_unchanged_changes_no_byte(self) -> None:
+        for card in (_APPLE_CARD, _V4_CARD, _ONE_STRING_CARD):
+            assert _resend(card) == card
+
+    def test_one_changed_phone_rewrites_that_line_only(self) -> None:
+        for card, old in (
+            (_APPLE_CARD, "TEL;type=CELL;type=VOICE;type=pref:+49 151 1234567"),
+            (_V4_CARD, "TEL;VALUE=uri;TYPE=cell:tel:+49-30-1234567"),
+        ):
+            parsed = vcard.parse_contact(card)
+            phone = parsed.phones[0]
+            edited = vcard.apply_contact_fields(
+                card, summary=parsed.summary, emails=parsed.emails,
+                phones=[vcard.ContactPhone(number="+49 30 999", type=phone.type)],
+            )
+            before, _, after = card.partition(old + "\r\n")
+            assert edited.startswith(before) and edited.endswith(after)
+            assert vcard.parse_contact(edited).phones == [
+                vcard.ContactPhone(number="+49 30 999", type=phone.type),
+            ]
+
+    def test_an_edited_address_keeps_what_ties_it_to_the_rest_of_the_card(self) -> None:
+        """The group that carries Apple's country code and label, the other
+        TYPE values, and the post office box and extended address nobody
+        here shows."""
+        parsed = vcard.parse_contact(_APPLE_CARD)
+        address = parsed.addresses[0]
+        edited = vcard.apply_contact_fields(
+            _APPLE_CARD,
+            addresses=[
+                vcard.ContactAddress(
+                    label=address.label, street="Domplatz 2", postal_code="52062",
+                    city="Aachen", region="", country="Germany",
+                ),
+            ],
+        )
+        assert vcard._unfold_lines(edited) == [
+            "item2.ADR;type=HOME;type=pref:PO 7;c/o Weber;Domplatz 2;Aachen;;52062;Germany"
+            if line.startswith("item2.ADR") else line
+            for line in vcard._unfold_lines(_APPLE_CARD)
+        ]
+
+    def test_a_changed_v4_address_drops_the_label_that_described_the_old_one(self) -> None:
+        edited = vcard.apply_contact_fields(
+            _V4_CARD,
+            addresses=[
+                vcard.ContactAddress(
+                    label="work", street="Allee 9", postal_code="10115", city="Berlin",
+                    region="", country="DE",
+                ),
+            ],
+        )
+        assert "LABEL" not in edited
+        assert "X-NEXTCLOUD-FIELD;X-PARAM=keep:untouched value\r\n" in edited
+        [address] = vcard.parse_contact(edited).addresses
+        assert (address.street, address.city, address.postal_code, address.label) == (
+            "Allee 9", "Berlin", "10115", "work",
+        )
+
+    def test_a_removed_entry_takes_only_its_own_line(self) -> None:
+        card = _SIMPLE_CARD
+        edited = vcard.apply_contact_fields(
+            card, emails=[vcard.ContactEmail(email="anna.home@example.com", type="home")],
+        )
+        assert edited == card.replace("EMAIL;TYPE=work:anna@example.com\r\n", "")
+
+
+class TestStructuredNamesAndAddresses:
+    def test_a_one_string_contact_reads_unsplit(self) -> None:
+        parsed = vcard.parse_contact(_ONE_STRING_CARD)
+        assert parsed.name == vcard.ContactName(family="Lena Schmidt")
+        [address] = parsed.addresses
+        assert address.text == "Ringstr. 5, 50667 Köln"
+        assert address.street == "Ringstr. 5, 50667 Köln"
+
+    def test_a_name_written_alone_sets_both_name_properties(self) -> None:
+        edited = vcard.apply_contact_fields(
+            _ONE_STRING_CARD, name=vcard.ContactName(given="Lena", family="Schmidt"),
+        )
+        parsed = vcard.parse_contact(edited)
+        assert parsed.name == vcard.ContactName(given="Lena", family="Schmidt")
+        assert parsed.summary == "Lena Schmidt"
+        assert "N:Schmidt;Lena;;;\r\n" in edited
+
+    def test_a_renamed_one_string_contact_keeps_its_name_properties_agreeing(self) -> None:
+        edited = vcard.apply_contact_fields(_ONE_STRING_CARD, summary="Lena Schmidt-Wolf")
+        assert vcard.parse_contact(edited).name == vcard.ContactName(family="Lena Schmidt-Wolf")
+
+    def test_a_rename_leaves_a_structured_name_alone(self) -> None:
+        edited = vcard.apply_contact_fields(_APPLE_CARD, summary="Clara N.")
+        assert edited == _APPLE_CARD.replace(
+            "FN:Dr. Clara Maria Neumann", "FN:Clara N.",
+        )
+
+    def test_an_address_sent_as_text_alone_is_written_as_one_line(self) -> None:
+        edited = vcard.apply_contact_fields(
+            _SIMPLE_CARD, addresses=[vcard.ContactAddress(label="home", text="Elsewhere 3")],
+        )
+        [address] = vcard.parse_contact(edited).addresses
+        assert (address.street, address.city, address.text) == ("Elsewhere 3", "", "Elsewhere 3")
+
+    def test_separators_and_line_breaks_in_a_value_read_back_as_written(self) -> None:
+        """Commas, semicolons and backslashes are vCard syntax; a value that
+        holds them must still come back as the same text."""
+        note = "Gate code 4;2\\1, then\nsecond floor — ünd mehr " * 4
+        name = vcard.ContactName(given="Jean, Luc", family="O'Neil; Jr", additional="a\\b")
+        street = "Rue de l'Église 4; Bât. B, 2e étage"
+        data = vcard.build_contact(
+            summary=None, name=name, emails=[], notes=note,
+            addresses=[
+                vcard.ContactAddress(
+                    label="home", street=street, postal_code="75001", city="Paris",
+                    region="", country="France",
+                ),
+            ],
+        )
+        assert all(len(line.encode()) <= 75 for line in data.split("\r\n"))
+        parsed = vcard.parse_contact(data)
+        assert parsed.name == name
+        assert parsed.notes == note
+        assert parsed.addresses[0].street == street
+
+    def test_a_new_contact_without_a_name_is_shown_by_what_it_has(self) -> None:
+        company = vcard.build_contact(summary=None, emails=[], organization="Bäckerei Frank")
+        assert vcard.parse_contact(company).summary == "Bäckerei Frank"
+        address = vcard.build_contact(summary=None, emails=[vcard.ContactEmail("x@example.com")])
+        assert vcard.parse_contact(address).summary == "x@example.com"
+
+    def test_a_new_contact_with_nothing_to_show_is_refused(self) -> None:
+        with pytest.raises(ValueError):
+            vcard.build_contact(
+                summary=None, emails=[], phones=[vcard.ContactPhone(number="123")],
+            )
+
+
+class TestPhotoVersion:
+    def test_the_version_follows_the_picture(self) -> None:
+        first = vcard.detect_photo(_APPLE_CARD)
+        assert first is not None
+        unchanged = vcard.detect_photo(_resend(_APPLE_CARD))
+        assert unchanged is not None and unchanged.version == first.version
+        replaced = vcard.apply_contact_fields(
+            _APPLE_CARD,
+            photo_data_url="data:image/png;base64," + base64.b64encode(b"\x89PNG other").decode(),
+        )
+        second = vcard.detect_photo(replaced)
+        assert second is not None and second.version != first.version
+
+    def test_a_v4_card_gets_its_photo_as_a_data_uri(self) -> None:
+        payload = base64.b64encode(b"\xff\xd8\xff new").decode()
+        edited = vcard.apply_contact_fields(
+            _V4_CARD, photo_data_url=f"data:image/jpeg;base64,{payload}",
+        )
+        assert "ENCODING" not in edited
+        assert vcard.extract_photo_bytes(edited) == ("image/jpeg", b"\xff\xd8\xff new")

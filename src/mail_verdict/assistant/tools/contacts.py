@@ -30,7 +30,7 @@ from mail_verdict.api.contacts import (
     update_contact,
 )
 from mail_verdict.api.schemas import (
-    ContactAddressIO,
+    ContactAddressIn,
     ContactCreateRequest,
     ContactEmailIO,
     ContactPhoneIO,
@@ -231,7 +231,7 @@ def _io(args: _ContactFields) -> dict[str, Any]:
     if args.phones is not None:
         out["phones"] = [ContactPhoneIO(number=p.number, type=p.type) for p in args.phones]
     if args.addresses is not None:
-        out["addresses"] = [ContactAddressIO(label=a.label, text=a.text) for a in args.addresses]
+        out["addresses"] = [ContactAddressIn(label=a.label, text=a.text) for a in args.addresses]
     for name in ("organization", "title", "birthday", "urls", "notes", "categories"):
         if getattr(args, name) is not None:
             out[name] = getattr(args, name)
@@ -309,11 +309,16 @@ async def _undo_create(ctx: ToolContext, data: dict[str, Any]) -> bool:
     return True
 
 
+# An address's parts, which its `text` already shows joined.
+_ADDRESS_PARTS = frozenset({"street", "postal_code", "city", "region", "country"})
+
+
 def _lines(contact: ContactResponse, field: str) -> str | None:
     value = getattr(contact, field)
     if isinstance(value, list):
         value = "; ".join(
-            str(v) if isinstance(v, str) else " ".join(str(x) for x in v.model_dump().values() if x)
+            str(v) if isinstance(v, str)
+            else " ".join(str(x) for x in v.model_dump(exclude=_ADDRESS_PARTS).values() if x)
             for v in value
         )
     return value or None
