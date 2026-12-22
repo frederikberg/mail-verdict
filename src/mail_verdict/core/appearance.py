@@ -4,19 +4,23 @@ dark by setting one CSS variable.
 
 Every colour the sender declared becomes ``light-dark(written, counterpart)``
 (see dark_colours.py for the counterpart). A block whose own background is
-dark or vivid -- a navy band, a red button -- is a kept region: it sets its
-colour scheme to light, so it and everything on it resolve to what the
-sender wrote. Every other region follows the scheme the client chose. A
-client sets ``--mv-flow: dark`` on the element around the body to get the
-dark view; unset or ``light``, every value resolves to what the sender
-wrote.
+an opaque dark or vivid colour -- a navy band, a red button -- is a kept
+region: it sets its colour scheme to light, so it and everything on it
+resolve to what the sender wrote. A block that paints an opaque light, pale
+background follows the scheme the client chose, and one that sets its
+background to something that does not paint (transparent, translucent,
+``none``) takes the scheme of whatever is beneath it. A client sets
+``--mv-flow: dark`` on the element around the body to get the dark view;
+unset or ``light``, every value resolves to what the sender wrote.
 
 What would let a sender steer the scheme or defeat the derivation is
-removed: their own ``color-scheme``, this module's ``--mv-*`` names,
-``all``, blend modes, ``filter``, ``-webkit-text-fill-color``, their
+removed: their own ``color-scheme``, any declaration naming this module's
+``--mv-*`` properties, ``all``, blend modes, ``filter``,
+``-webkit-text-fill-color``, colours this module cannot convert, their
 ``light-dark()`` (its light half is kept) and every rule that applies only
-in dark mode. What a reader sees in dark is therefore a fixed function of
-what they would see in light.
+in dark mode. Colours in a dark view are therefore a fixed function of the
+colours in the light view; only an image behind text can still look
+different in the two.
 
 Runs on the body exactly as the reading routes return it -- sanitised, with
 remote images blocked or restored -- because the image policy decides which
@@ -25,6 +29,10 @@ attribute replaces the blocked one wholesale. The sender's own ``<body>``
 start tag, which the sanitiser drops, is read from the original source and
 becomes a wrapper element; its values re-enter through the same
 declaration filter as any other style.
+
+A body that would cost more than a mail plausibly needs (too many distinct
+colours, or an output much larger than its input) is refused with
+AppearanceError, and the caller serves it as written.
 """
 
 from __future__ import annotations
@@ -38,7 +46,6 @@ from tinycss2.ast import Declaration, FunctionBlock, IdentToken, LiteralToken, N
 from tinycss2.serializer import serialize_identifier
 
 from mail_verdict.core.dark_colours import (
-    OPAQUE_ALPHA,
     dark_counterpart,
     hex_colour,
     is_light_region,
@@ -50,6 +57,7 @@ from mail_verdict.core.sanitizer import (
     _canonical_property_name,
     _filter_declarations,
     _neutralize_remote_urls,
+    _parsed_declarations,
     _reintroduces_a_style_close_tag,
     _selector_escapes_containment,
 )
@@ -67,6 +75,16 @@ SERVER_STYLESHEET = (
     ":where(.mv-root) pre{background:light-dark(#f4f4f5,#18181b)}"
     ":where(.mv-root) hr{border-top-color:light-dark(#e4e4e7,#27272a)}"
 )
+
+# A mail with more distinct colours than this is a crafted one or a colour
+# chart: each costs a search over the colour space, so past this the body is
+# served as written.
+MAX_DISTINCT_COLOURS = 500
+# The adaptive form of a real mail is a fraction larger than the mail; an
+# output past this many times its input (or past the floor, for a short
+# mail) is refused rather than sent.
+MAX_GROWTH = 3
+GROWTH_FLOOR_CHARS = 65_536
 
 # Compared after _canonical_property_name has folded a vendor prefix away,
 # so -webkit-filter goes with filter and -webkit-text-fill-color arrives as
@@ -87,6 +105,13 @@ _COLOUR_PROPERTIES = frozenset({
     "text-stroke",
 })
 
+# Functions that denote a colour by themselves. One this module cannot turn
+# into sRGB (calc() or var() inside, a wide-gamut space) would stay unpaired
+# and keep its light-view value in dark, so its declaration is dropped.
+_COLOUR_FUNCTIONS = frozenset({
+    "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color",
+})
+
 # `color` values that mean "whatever the parent has": the text variable is
 # then inherited and resolved again here, so it follows this element's own
 # scheme rather than the parent's.
@@ -102,6 +127,28 @@ class AppearanceError(Exception):
     """A body that could not be adapted; the caller serves it as written."""
 
 
+_RGB = tuple[int, int, int]
+
+
+class _Pass:
+    """The work of adapting one body: the colours paired so far and the
+    style attributes already rewritten (a newsletter repeats the same few
+    style strings thousands of times)."""
+
+    def __init__(self) -> None:
+        self.counterparts: dict[_RGB, _RGB] = {}
+        self.styles: dict[tuple[str, bool], str] = {}
+
+    def counterpart(self, rgb: _RGB) -> _RGB:
+        """The dark counterpart of one colour, counted against the budget."""
+        found = self.counterparts.get(rgb)
+        if found is None:
+            if len(self.counterparts) >= MAX_DISTINCT_COLOURS:
+                raise AppearanceError("too many distinct colours")
+            found = self.counterparts[rgb] = dark_counterpart(rgb)
+        return found
+
+
 def _is_colour_property(name: str) -> bool:
     return (
         name.startswith("--")
@@ -111,13 +158,13 @@ def _is_colour_property(name: str) -> bool:
     )
 
 
-_Parsed = tuple[str, tuple[int, int, int], float]
+_Parsed = tuple[str, _RGB, float]
 
 
-def _parse_colour(node: Node, words_are_colours: bool) -> _Parsed | None:
-    """(as written, sRGB bytes, alpha) when this one token is a colour the map
-    can pair; None for anything else, `transparent` and system colours
-    included -- those resolve against the scheme by themselves."""
+def _read_colour(node: Node, words_are_colours: bool) -> _Parsed | None:
+    """(as written, sRGB bytes, alpha) when this one token is a colour this
+    module can convert, `transparent` included; None for anything else,
+    system colours and `currentcolor` among them."""
     if node.type == "ident" and not words_are_colours:
         return None
     if node.type not in ("ident", "hash", "function"):
@@ -126,18 +173,20 @@ def _parse_colour(node: Node, words_are_colours: bool) -> _Parsed | None:
     if not isinstance(parsed, color4.Color):
         return None
     srgb = to_srgb(parsed)
-    if srgb is None or srgb[1] <= 0:
+    if srgb is None:
         return None
     rgb, alpha = srgb
     return tinycss2.serialize([node]).strip(), to_bytes(rgb), alpha
 
 
-def _paired(node: Node, words_are_colours: bool) -> str | None:
-    colour = _parse_colour(node, words_are_colours)
-    if colour is None:
+def _paired(node: Node, words_are_colours: bool, work: _Pass) -> str | None:
+    """`light-dark()` of a colour and its counterpart; None for what is not
+    a colour, and for a fully transparent one, which needs no pair."""
+    colour = _read_colour(node, words_are_colours)
+    if colour is None or colour[2] <= 0:
         return None
     written, rgb, alpha = colour
-    return f"light-dark({written},{hex_colour(dark_counterpart(rgb), alpha)})"
+    return f"light-dark({written},{hex_colour(work.counterpart(rgb), alpha)})"
 
 
 def _first_argument(arguments: list[Node]) -> list[Node]:
@@ -150,22 +199,23 @@ def _first_argument(arguments: list[Node]) -> list[Node]:
     return out
 
 
-def _rewrite_value(nodes: list[Node], words_are_colours: bool) -> str:
+def _rewrite_value(nodes: list[Node], words_are_colours: bool, work: _Pass) -> str:
     """A declaration value with every colour in it paired, at any depth."""
     parts: list[str] = []
     for node in nodes:
-        paired = _paired(node, words_are_colours)
+        paired = _paired(node, words_are_colours, work)
         if paired is not None:
             parts.append(paired)
         elif node.type == "function" and node.lower_name == "light-dark":
-            parts.append(_rewrite_value(_first_argument(node.arguments), words_are_colours))
+            parts.append(_rewrite_value(_first_argument(node.arguments), words_are_colours, work))
         elif node.type == "function":
-            inner = _rewrite_value(node.arguments, words_are_colours)
+            inner = _rewrite_value(node.arguments, words_are_colours, work)
             parts.append(f"{serialize_identifier(node.name)}({inner})")
         elif node.type in ("() block", "[] block", "{} block"):
             opening = node.type[0]
             closing = {"(": ")", "[": "]", "{": "}"}[opening]
-            parts.append(f"{opening}{_rewrite_value(node.content, words_are_colours)}{closing}")
+            inner = _rewrite_value(node.content, words_are_colours, work)
+            parts.append(f"{opening}{inner}{closing}")
         else:
             parts.append(tinycss2.serialize([node]))
     return "".join(parts)
@@ -175,11 +225,56 @@ def _significant(nodes: list[Node]) -> list[Node]:
     return [n for n in nodes if n.type not in ("whitespace", "comment")]
 
 
-def _colours_in(nodes: list[Node]) -> list[tuple[tuple[int, int, int], float]]:
-    """Every colour in a value, nested ones included."""
-    found: list[tuple[tuple[int, int, int], float]] = []
+def _children(node: Node) -> list[Node]:
+    if node.type == "function":
+        return list(node.arguments)
+    if node.type in ("() block", "[] block", "{} block"):
+        return list(node.content)
+    return []
+
+
+def _names_reserved(nodes: list[Node]) -> bool:
+    """Whether a value refers to one of this module's `--mv-*` properties
+    anywhere -- through var(), a style query or an alias. Their values are
+    the scheme itself, and a declaration reading them could show or hide
+    content by scheme without declaring a colour."""
     for node in nodes:
-        colour = _parse_colour(node, True)
+        if node.type == "ident" and node.lower_value.startswith(_RESERVED_PREFIX):
+            return True
+        if node.type == "function" and node.lower_name.startswith(_RESERVED_PREFIX):
+            return True
+        if _names_reserved(_children(node)):
+            return True
+    return False
+
+
+def _is_relative_colour(node: Node) -> bool:
+    """`rgb(from <colour> ...)`: its origin colour is paired where it stands."""
+    args = _significant(node.arguments)
+    return bool(args) and args[0].type == "ident" and args[0].lower_value == "from"
+
+
+def _has_unconvertible_colour(nodes: list[Node]) -> bool:
+    """Whether a value holds a colour function that cannot be turned into
+    sRGB, so it could not be paired."""
+    for node in nodes:
+        if (
+            node.type == "function"
+            and node.lower_name in _COLOUR_FUNCTIONS
+            and not _is_relative_colour(node)
+        ):
+            if _read_colour(node, True) is None:
+                return True
+        elif _has_unconvertible_colour(_children(node)):
+            return True
+    return False
+
+
+def _colours_in(nodes: list[Node]) -> list[tuple[_RGB, float]]:
+    """Every colour in a value, nested and transparent ones included."""
+    found: list[tuple[_RGB, float]] = []
+    for node in nodes:
+        colour = _read_colour(node, True)
         if colour is not None:
             found.append((colour[1], colour[2]))
         elif node.type == "function":
@@ -187,23 +282,48 @@ def _colours_in(nodes: list[Node]) -> list[tuple[tuple[int, int, int], float]]:
     return found
 
 
+def _is_light(rgb: _RGB) -> bool:
+    return is_light_region((rgb[0] / 255, rgb[1] / 255, rgb[2] / 255))
+
+
 class _Background:
     """What one declaration block paints behind its content, from what it
-    declares -- never from the surrounding markup."""
+    declares -- never from the surrounding markup.
+
+    Declarations are read in order, the way the cascade reads one block: a
+    later one replaces an earlier one, except that a normal declaration
+    never replaces an `!important` one.
+    """
 
     def __init__(self) -> None:
-        self.colour: tuple[tuple[int, int, int], float] | None = None
+        # Whether the block sets its background colour at all, and to what;
+        # None where what it sets paints nothing this module can name
+        # (transparent, none, inherit, an unresolved var()).
+        self.colour_set = False
+        self.colour: tuple[_RGB, float] | None = None
         self.colour_important = False
         self.image: str | None = None  # "url" or "gradient"
         self.gradient_light: bool | None = None
         self.image_important = False
         self.no_repeat = False
         self.covers = False
+        self.clip_text = False
+
+    def _set_colour(self, colour: tuple[_RGB, float] | None, important: bool) -> None:
+        if self.colour_important and not important:
+            return
+        self.colour_set, self.colour, self.colour_important = True, colour, important
+
+    def _set_image(self, image: str | None, gradient_light: bool | None, important: bool) -> None:
+        if self.image_important and not important:
+            return
+        self.image, self.gradient_light, self.image_important = image, gradient_light, important
 
     def _read_layers(self, nodes: list[Node], important: bool, *, shorthand: bool) -> None:
-        if shorthand:
-            self.colour, self.image, self.gradient_light = None, None, None
-            self.no_repeat, self.covers = False, False
+        image: str | None = None
+        gradient_light: bool | None = None
+        colour: tuple[_RGB, float] | None = None
+        no_repeat = covers = clip_text = False
         after_slash = False
         for node in _significant(nodes):
             if node.type == "literal" and node.value == ",":
@@ -220,37 +340,50 @@ class _Background:
                 # The sanitiser blocks a remote image as url(about:blank):
                 # nothing is drawn, so the block is judged by its colour.
                 if not url.strip().lower().startswith("about:"):
-                    self.image, self.image_important = "url", important
+                    image = "url"
             elif node.type == "function" and node.lower_name.endswith("gradient"):
-                stops = [rgb for rgb, alpha in _colours_in(node.arguments) if alpha >= OPAQUE_ALPHA]
-                if stops and self.image != "url":
-                    light = all(is_light_region(tuple(c / 255 for c in rgb)) for rgb in stops)  # type: ignore[arg-type]
-                    self.gradient_light = light if self.gradient_light is None else (
-                        self.gradient_light and light
-                    )
-                    self.image, self.image_important = "gradient", important
+                stops = _colours_in(node.arguments)
+                # A gradient with a see-through stop shows what is beneath
+                # it, so only a fully opaque one is judged by its stops.
+                if stops and image != "url":
+                    opaque = all(alpha >= 1 for _, alpha in stops)
+                    light = all(_is_light(rgb) for rgb, _ in stops)
+                    if not opaque:
+                        gradient_light = None
+                    elif image == "gradient" and gradient_light is not None:
+                        gradient_light = gradient_light and light
+                    else:
+                        gradient_light = light
+                    image = "gradient"
             elif node.type == "ident" and node.lower_value == "no-repeat":
-                self.no_repeat = True
+                no_repeat = True
+            elif node.type == "ident" and node.lower_value == "text":
+                clip_text = True
             elif node.type == "ident" and node.lower_value == "cover" and after_slash:
-                self.covers = True
+                covers = True
             elif node.type == "percentage" and node.value >= 100 and after_slash:
-                self.covers = True
+                covers = True
             elif shorthand:
-                colour = _parse_colour(node, True)
-                if colour is not None:
-                    self.colour, self.colour_important = (colour[1], colour[2]), important
+                parsed = _read_colour(node, True)
+                if parsed is not None:
+                    colour = (parsed[1], parsed[2])
+        self._set_image(image, gradient_light, important)
+        if shorthand:
+            # The shorthand resets every longhand it does not name: no colour
+            # in it is a transparent background.
+            self._set_colour(colour, important)
+            if not (self.image_important and not important):
+                self.no_repeat, self.covers, self.clip_text = no_repeat, covers, clip_text
 
     def read(self, name: str, nodes: list[Node], important: bool) -> None:
         if name == "background":
             self._read_layers(nodes, important, shorthand=True)
         elif name == "background-image":
-            self.image, self.gradient_light = None, None
             self._read_layers(nodes, important, shorthand=False)
         elif name == "background-color":
             values = _significant(nodes)
-            colour = _parse_colour(values[0], True) if len(values) == 1 else None
-            self.colour = (colour[1], colour[2]) if colour else None
-            self.colour_important = important
+            parsed = _read_colour(values[0], True) if len(values) == 1 else None
+            self._set_colour((parsed[1], parsed[2]) if parsed else None, important)
         elif name == "background-repeat":
             self.no_repeat = any(
                 n.type == "ident" and n.lower_value == "no-repeat" for n in nodes
@@ -261,25 +394,53 @@ class _Background:
                 or (n.type == "percentage" and n.value >= 100)
                 for n in nodes
             )
+        elif name == "background-clip":
+            self.clip_text = any(n.type == "ident" and n.lower_value == "text" for n in nodes)
 
     def region(self) -> tuple[str, bool] | None:
-        """("island" or "flow", importance), or None where the block paints
-        no opaque background of its own."""
+        """("island", "flow" or "inherit", importance), or None where the
+        block says nothing about its background colour or image.
+
+        island: an opaque dark or vivid background, or an image that covers
+        the box, kept as written. flow: an opaque light, pale background,
+        following the reader's scheme. inherit: a background that does not
+        paint, which takes the scheme of whatever is beneath it -- without
+        it, a losing rule's mark would still apply.
+        """
+        if self.clip_text:
+            # Painted into the text only: nothing is behind the text.
+            if self.colour_set or self.image is not None:
+                return "inherit", self.colour_important or self.image_important
+            return None
         if self.image == "url" and (not self.no_repeat or self.covers):
             return "island", self.image_important
         if self.image == "gradient" and self.gradient_light is not None:
             return ("flow" if self.gradient_light else "island"), self.image_important
-        if self.colour is not None and self.colour[1] >= OPAQUE_ALPHA:
-            rgb = tuple(c / 255 for c in self.colour[0])
-            return ("flow" if is_light_region(rgb) else "island"), self.colour_important  # type: ignore[arg-type]
+        if self.colour_set:
+            if self.colour is not None and self.colour[1] >= 1:
+                kind = "flow" if _is_light(self.colour[0]) else "island"
+                return kind, self.colour_important
+            return "inherit", self.colour_important
         return None
+
+    def needs_base(self) -> bool:
+        """Whether this block is kept only for an image it lays over nothing:
+        if the image never arrives, the text would sit as written over the
+        dark canvas, so it gets the white page the image was designed on."""
+        return (
+            self.image == "url"
+            and (not self.no_repeat or self.covers)
+            and self.colour_set
+            and self.colour is None
+            and not self.clip_text
+        )
 
 
 def _important(important: bool) -> str:
     return "!important" if important else ""
 
 
-def adapt_declarations(declarations: list[Declaration]) -> str:
+def adapt_declarations(declarations: list[Declaration], work: _Pass) -> str:
     """One declaration block -- a style attribute or a rule's body -- as the
     adaptive form of it, serialised."""
     out: list[str] = []
@@ -289,6 +450,8 @@ def adapt_declarations(declarations: list[Declaration]) -> str:
         name = decl.name if decl.name.startswith("--") else decl.lower_name
         canonical = _canonical_property_name(name)
         if canonical in _REMOVED_PROPERTIES or decl.lower_name.startswith(_RESERVED_PREFIX):
+            continue
+        if _names_reserved(decl.value) or _has_unconvertible_colour(decl.value):
             continue
         background.read(canonical, decl.value, decl.important)
         bang = _important(decl.important)
@@ -302,7 +465,7 @@ def adapt_declarations(declarations: list[Declaration]) -> str:
             elif single is not None and single.type == "ident" and single.lower_value == "initial":
                 text = "canvastext"
             elif single is not None and single.type in ("ident", "hash", "function"):
-                text = _rewrite_value([single], True)
+                text = _rewrite_value([single], True, work)
             else:
                 out.append(f"{name}:{tinycss2.serialize(decl.value).strip()}{bang}")
                 continue
@@ -310,27 +473,34 @@ def adapt_declarations(declarations: list[Declaration]) -> str:
             out.append(f"--mv-c:{text}{bang}")
             out.append(f"color:var(--mv-c){bang}")
             continue
-        value = _rewrite_value(decl.value, _is_colour_property(canonical)).strip()
+        value = _rewrite_value(decl.value, _is_colour_property(canonical), work).strip()
         out.append(f"{name}:{value}{bang}")
 
     region = background.region()
     if region is not None:
         kind, important = region
-        scheme = "island" if kind == "island" else "flow"
-        out.append(f"color-scheme:var(--mv-{scheme}){_important(important)}")
-        if not declares_colour:
-            out.append("color:var(--mv-c)")
+        if kind == "inherit":
+            out.append(f"color-scheme:inherit{_important(important)}")
+        else:
+            out.append(f"color-scheme:var(--mv-{kind}){_important(important)}")
+            if not declares_colour:
+                out.append("color:var(--mv-c)")
+        if background.needs_base():
+            out.append(f"background-color:#ffffff{_important(background.image_important)}")
     return ";".join(out)
 
 
-def _adapt_style_text(style: str, *, block_remote: bool = False) -> str:
-    declarations = _filter_declarations(
-        tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True)
-    )
+def _adapt_style_text(style: str, work: _Pass, *, block_remote: bool = False) -> str:
+    key = (style, block_remote)
+    done = work.styles.get(key)
+    if done is not None:
+        return done
+    declarations = _parsed_declarations(style)
     if block_remote:
         for decl in declarations:
             _neutralize_remote_urls(decl.value)
-    return adapt_declarations(declarations)
+    done = work.styles[key] = adapt_declarations(declarations, work)
+    return done
 
 
 def _rewrite_selector(nodes: list[Node]) -> list[Node]:
@@ -438,7 +608,7 @@ def adapt_media_query(nodes: list[Node]) -> str | None:
     return ", ".join(kept) if kept else None
 
 
-def _adapt_rules(rules: list[Node], *, keyframes: bool = False) -> str:
+def _adapt_rules(rules: list[Node], work: _Pass, *, keyframes: bool = False) -> str:
     parts: list[str] = []
     for rule in rules:
         if rule.type == "qualified-rule":
@@ -451,7 +621,7 @@ def _adapt_rules(rules: list[Node], *, keyframes: bool = False) -> str:
             declarations = _filter_declarations(tinycss2.parse_declaration_list(
                 rule.content, skip_comments=True, skip_whitespace=True,
             ))
-            parts.append(f"{selector}{{{adapt_declarations(declarations)}}}")
+            parts.append(f"{selector}{{{adapt_declarations(declarations, work)}}}")
         elif rule.type == "at-rule" and rule.content is not None:
             name = rule.lower_at_keyword
             prelude = tinycss2.serialize(rule.prelude).strip()
@@ -465,39 +635,30 @@ def _adapt_rules(rules: list[Node], *, keyframes: bool = False) -> str:
                 inner = tinycss2.parse_rule_list(
                     rule.content, skip_comments=True, skip_whitespace=True,
                 )
-                parts.append(f"{header}{{{_adapt_rules(inner)}}}")
+                parts.append(f"{header}{{{_adapt_rules(inner, work)}}}")
             elif name.endswith("keyframes"):
                 inner = tinycss2.parse_rule_list(
                     rule.content, skip_comments=True, skip_whitespace=True,
                 )
-                parts.append(f"{header}{{{_adapt_rules(inner, keyframes=True)}}}")
+                parts.append(f"{header}{{{_adapt_rules(inner, work, keyframes=True)}}}")
             else:
                 parts.append(f"{header}{{{tinycss2.serialize(rule.content)}}}")
     return "".join(parts)
 
 
-def adapt_stylesheet(css: str) -> str:
+def adapt_stylesheet(css: str, work: _Pass) -> str:
     """A sender's `<style>` block in adaptive form."""
     rules = tinycss2.parse_stylesheet(css, skip_comments=True, skip_whitespace=True)
-    out = _adapt_rules(rules)
+    out = _adapt_rules(rules, work)
     return "" if _reintroduces_a_style_close_tag(out) else out
 
 
-def _css_string(value: str) -> str:
-    """A CSS string literal that can sit inside a `<style>` block."""
-    escaped = (
-        value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\a ")
-        .replace("\r", "\\d ").replace("<", "\\3c ").replace(">", "\\3e ")
-    )
-    return f'"{escaped}"'
-
-
-def _legacy_rule(selector: str, prop: str, rgb: tuple[int, int, int]) -> str:
+def _legacy_rule(selector: str, prop: str, rgb: _RGB, work: _Pass) -> str:
     declarations = [
         node for node in tinycss2.parse_declaration_list(f"{prop}:{hex_colour(rgb)}")
         if node.type == "declaration"
     ]
-    return f"{selector}{{{adapt_declarations(declarations)}}}"
+    return f"{selector}{{{adapt_declarations(declarations, work)}}}"
 
 
 def _attributes(attrs: list[tuple[str, str | None]]) -> str:
@@ -517,23 +678,43 @@ class _Rewriter(HTMLParser):
 
     The input is sanitiser output, so every attribute is quoted and every
     text character that could start markup is escaped; tags this pass does
-    not change are passed through as written.
+    not change are passed through as written. A legacy colour attribute is
+    written back as the colour it parses to, and only that canonical form
+    is ever placed in a selector: what the browser paints from the
+    attribute and what the rule matches are then the same by construction,
+    and nothing the sender wrote reaches the stylesheet.
     """
 
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=False)
+    def __init__(self, work: _Pass) -> None:
+        # Text arrives with its character references resolved and is escaped
+        # again on the way out: one call per run of text rather than one per
+        # reference, which a body of escaped `<` turns into millions.
+        super().__init__(convert_charrefs=True)
+        self.work = work
         self.parts: list[str] = []
         self.legacy_rules: dict[str, str] = {}
         self.background_attribute = False
         self._style_attrs: list[tuple[str, str | None]] | None = None
         self._style_text: list[str] = []
 
+    def _legacy_colour(self, selector_for: str, prop: str, value: str) -> str | None:
+        """The canonical `#rrggbb` of a legacy colour attribute, its rule
+        recorded; None where a browser paints nothing from it."""
+        rgb = parse_legacy_colour(value)
+        if rgb is None:
+            return None
+        canonical = hex_colour(rgb)
+        selector = selector_for.format(canonical)
+        if selector not in self.legacy_rules:
+            self.legacy_rules[selector] = _legacy_rule(selector, prop, rgb, self.work)
+        return canonical
+
     def _start(self, tag: str, attrs: list[tuple[str, str | None]]) -> str:
         changed = False
         out: list[tuple[str, str | None]] = []
         for name, value in attrs:
             if name == "style" and value is not None:
-                value = _adapt_style_text(value)
+                value = _adapt_style_text(value, self.work)
                 changed = True
                 if not value:
                     continue
@@ -542,17 +723,15 @@ class _Rewriter(HTMLParser):
                 if kept != value:
                     changed, value = True, kept
             elif name == "bgcolor" and value is not None:
-                rgb = parse_legacy_colour(value)
-                if rgb is not None:
-                    selector = f":where([bgcolor={_css_string(value)} i])"
-                    self.legacy_rules.setdefault(
-                        selector, _legacy_rule(selector, "background-color", rgb),
-                    )
+                changed = True
+                value = self._legacy_colour(':where([bgcolor="{}"])', "background-color", value)
+                if value is None:
+                    continue
             elif name == "color" and tag == "font" and value is not None:
-                rgb = parse_legacy_colour(value)
-                if rgb is not None:
-                    selector = f":where(font[color={_css_string(value)} i])"
-                    self.legacy_rules.setdefault(selector, _legacy_rule(selector, "color", rgb))
+                changed = True
+                value = self._legacy_colour(':where(font[color="{}"])', "color", value)
+                if value is None:
+                    continue
             elif name == "background" and value:
                 self.background_attribute = True
             out.append((name, value))
@@ -587,19 +766,15 @@ class _Rewriter(HTMLParser):
                     return
                 value = answered
             kept_attrs.append((name, value))
-        self.parts.append(f"<style{_attributes(kept_attrs)}>{adapt_stylesheet(css)}</style>")
+        self.parts.append(
+            f"<style{_attributes(kept_attrs)}>{adapt_stylesheet(css, self.work)}</style>"
+        )
 
     def handle_data(self, data: str) -> None:
         if self._style_attrs is not None:
             self._style_text.append(data)
         else:
-            self.parts.append(data)
-
-    def handle_entityref(self, name: str) -> None:
-        self.parts.append(f"&{name};")
-
-    def handle_charref(self, name: str) -> None:
-        self.parts.append(f"&#{name};")
+            self.parts.append(html.escape(data, quote=False))
 
     def handle_comment(self, data: str) -> None:
         # The sanitiser strips comments; anything resembling one is dropped
@@ -648,7 +823,7 @@ def _body_attributes(source_html: str) -> dict[str, str]:
     return {}
 
 
-def _body_wrapper(source_html: str, rules: list[str]) -> str:
+def _body_wrapper(source_html: str, rules: list[str], work: _Pass) -> str:
     """The `<div class="mv-body">` start tag standing in for the sender's
     `<body>`; its legacy colours go into `rules` at zero specificity, as a
     browser would treat them, while its `style` stays inline."""
@@ -657,7 +832,9 @@ def _body_wrapper(source_html: str, rules: list[str]) -> str:
     wrapper: list[tuple[str, str | None]] = [("class", f"mv-body {extra}".strip())]
     if attrs.get("id"):
         wrapper.append(("id", attrs["id"]))
-    style = _adapt_style_text(attrs["style"], block_remote=True) if attrs.get("style") else ""
+    style = (
+        _adapt_style_text(attrs["style"], work, block_remote=True) if attrs.get("style") else ""
+    )
     if style:
         wrapper.append(("style", style))
 
@@ -673,10 +850,10 @@ def _body_wrapper(source_html: str, rules: list[str]) -> str:
             node for node in tinycss2.parse_declaration_list(";".join(body_declarations))
             if node.type == "declaration"
         ]
-        rules.append(f":where(.mv-body){{{adapt_declarations(declarations)}}}")
+        rules.append(f":where(.mv-body){{{adapt_declarations(declarations, work)}}}")
     link = parse_legacy_colour(attrs["link"]) if attrs.get("link") else None
     if link is not None:
-        rules.append(_legacy_rule(":where(.mv-body) a", "color", link))
+        rules.append(_legacy_rule(":where(.mv-body) a", "color", link, work))
     return f"<div{_attributes(wrapper)}>"
 
 
@@ -686,9 +863,11 @@ def adapt_body(sanitized_html: str, source_html: str) -> str:
     `sanitized_html` is the body as served (sanitised, images blocked or
     restored); `source_html` is the stored original, read only for its
     `<body>` start tag. Raises AppearanceError if the markup cannot be
-    rewritten, so the caller can serve the body as written instead.
+    rewritten, or would cost more than the budget above allows, so the
+    caller can serve the body as written instead.
     """
-    rewriter = _Rewriter()
+    work = _Pass()
+    rewriter = _Rewriter(work)
     try:
         rewriter.feed(sanitized_html)
         rewriter.close()
@@ -698,7 +877,10 @@ def adapt_body(sanitized_html: str, source_html: str) -> str:
         rules = list(rewriter.legacy_rules.values())
         if rewriter.background_attribute:
             rules.append(":where([background]){color-scheme:var(--mv-island);color:var(--mv-c)}")
-        wrapper = _body_wrapper(source_html, rules)
+            rules.append(":where([background]:not([bgcolor])){background-color:#ffffff}")
+        wrapper = _body_wrapper(source_html, rules, work)
+    except AppearanceError:
+        raise
     except Exception as exc:
         # A display transform: whatever it trips over, the body as written
         # is still there to serve.
@@ -706,7 +888,10 @@ def adapt_body(sanitized_html: str, source_html: str) -> str:
     stylesheet = SERVER_STYLESHEET + "".join(rules)
     if _reintroduces_a_style_close_tag(stylesheet):
         raise AppearanceError("a generated rule would close its own stylesheet")
-    return (
+    body = (
         f'<div class="mv-root mv-html"><style>{stylesheet}</style>'
         f"{wrapper}{''.join(rewriter.parts)}</div></div>"
     )
+    if len(body) > max(MAX_GROWTH * len(sanitized_html), GROWTH_FLOOR_CHARS):
+        raise AppearanceError("the adaptive body would be too large")
+    return body

@@ -6,12 +6,13 @@ these pin what the rewrite must never let through."""
 from __future__ import annotations
 
 import itertools
+import re
 from html.parser import HTMLParser
 
 import pytest
 import tinycss2
 
-from mail_verdict.core.appearance import adapt_body
+from mail_verdict.core.appearance import AppearanceError, adapt_body
 from mail_verdict.core.dark_colours import (
     DARK_CANVAS,
     contrast,
@@ -117,12 +118,16 @@ class _Collected(HTMLParser):
                 self.declarations.append((selector, node.name, value))
 
 
+def _collect(body: str) -> _Collected:
+    collected = _Collected()
+    collected.feed(body)
+    return collected
+
+
 def _adapted(source: str, *, images: bool = False) -> _Collected:
     served = sanitize_email_html(source)
     served = restore_remote_images(served) if images else strip_remote_images(served)[0]
-    collected = _Collected()
-    collected.feed(adapt_body(served, source))
-    return collected
+    return _collect(adapt_body(served, source))
 
 
 def _sender_declarations(collected: _Collected) -> list[tuple[str, str, str]]:
@@ -186,6 +191,43 @@ class TestNothingSteersTheScheme:
             "background-blend-mode", "filter", "-webkit-filter", "-webkit-text-fill-color",
         }
 
+    @pytest.mark.parametrize("declaration", [
+        "animation:var(--mv-flow) 1s both", "grid-area:var(--mv-flow)",
+        "display:if(style(--mv-flow: dark): none; else: block)", "--x:var(--mv-flow)",
+        "width:calc(var(--mv-theme, 1px) * 2)", "color:var(--mv-c)",
+    ])
+    def test_a_value_reading_the_scheme_is_dropped(self, declaration: str) -> None:
+        """The scheme is the value of the server's own properties; a sender
+        reading it could show or hide content by scheme with no colour in
+        sight."""
+        collected = _adapted(f'<p style="{declaration};margin:0">x</p>')
+        assert [(n, v) for _, n, v in _sender_declarations(collected)] == [("margin", "0")]
+
+    def test_a_name_escaped_twice_does_not_survive_into_the_adaptive_body(self) -> None:
+        source = (
+            '<p style="a\\5c\\3b color-scheme\\5c\\3a dark\\5c\\3b position\\5c\\3a fixed:1;'
+            'margin:0">x</p>'
+        )
+        body = adapt_body(sanitize_email_html(source), source)
+        names = {n for _, n, _ in _sender_declarations(_collect(body))}
+        assert names == {"margin"}, body
+
+    @pytest.mark.parametrize("declaration", [
+        "background:color(display-p3 1 1 1)", "background-color:rgb(calc(255) 255 255)",
+        "color:rgba(9,9,11,var(--a))", "color:color(rec2020 0 0 0)",
+        "--brand:hsl(var(--h) 50% 50%)", "border:1px solid lab(var(--l) 0 0)",
+    ])
+    def test_a_colour_that_cannot_be_paired_is_dropped(self, declaration: str) -> None:
+        """Left as written it would keep its light-view value in dark: a
+        white box under text turned light, or dark text on the dark canvas."""
+        collected = _adapted(f'<p style="{declaration};margin:0">x</p>')
+        assert [(n, v) for _, n, v in _sender_declarations(collected)] == [("margin", "0")]
+
+    def test_a_relative_colour_keeps_its_origin_paired(self) -> None:
+        collected = _adapted('<p style="color:rgb(from #336699 r g b / 50%)">x</p>')
+        values = " ".join(v for _, _, v in _sender_declarations(collected))
+        assert "light-dark(#336699," in values
+
     def test_in_a_stylesheet(self) -> None:
         collected = _adapted(
             "<style>* { color-scheme: dark !important; --mv-flow: dark }"
@@ -241,6 +283,62 @@ class TestKeptRegions:
         inline = [d for d in collected.declarations if d[0] == ""]
         assert ("", "color-scheme", scheme) in inline
 
+    @pytest.mark.parametrize("style", [
+        "background:transparent", "background-color:transparent", "background:none",
+        "background-color:inherit", "background:var(--card)",
+        "background-color:rgba(0,0,0,0.5)", "background:rgba(255, 255, 255, 0.25)",
+        "background:linear-gradient(#14213d, transparent)",
+    ])
+    def test_a_background_that_does_not_paint_takes_the_scheme_beneath(
+        self, style: str,
+    ) -> None:
+        """Otherwise a dark region's mark from a rule this declaration beat
+        -- a class, a legacy bgcolor -- would still keep its text as written,
+        dark over the dark canvas. A translucent colour shows what is beneath
+        it, so it is no region of its own either."""
+        collected = _adapted(f'<td bgcolor="#14213d"><div style="{style};width:1px">x</div></td>')
+        inline = [d for d in collected.declarations if d[0] == ""]
+        assert ("", "color-scheme", "inherit") in inline
+
+    def test_a_rule_that_clears_the_background_outranks_the_one_that_set_it(self) -> None:
+        collected = _adapted(
+            "<style>.btn { background: #1a3c6e } .btn.link { background: transparent }"
+            "</style><a class='btn link'>x</a>"
+        )
+        marks = {s: v for s, n, v in _sender_declarations(collected) if n == "color-scheme"}
+        assert marks == {".btn": "var(--mv-island)", ".btn.link": "inherit"}
+
+    def test_a_normal_declaration_does_not_unset_an_important_background(self) -> None:
+        collected = _adapted(
+            '<div style="background:#14213d !important;background:transparent">x</div>'
+        )
+        inline = [d for d in collected.declarations if d[0] == ""]
+        assert ("", "color-scheme", "var(--mv-island)") in inline
+
+    @pytest.mark.parametrize("clip", ["background-clip:text", "-webkit-background-clip:text"])
+    def test_a_background_painted_into_the_text_is_no_region(self, clip: str) -> None:
+        collected = _adapted(
+            f'<h1 style="background:linear-gradient(#111111,#222222);{clip};'
+            'color:transparent">x</h1>'
+        )
+        marks = [v for s, n, v in collected.declarations if s == "" and n == "color-scheme"]
+        assert marks == ["inherit"]
+
+    def test_an_image_over_nothing_gets_the_page_it_was_designed_on(self) -> None:
+        """If the image never arrives, the text kept as written would sit on
+        the dark canvas; a colour of the sender's own stays."""
+        bare = _adapted(
+            '<div style="background:url(https://example.com/hero.jpg) center / cover">x</div>',
+            images=True,
+        )
+        coloured = _adapted(
+            '<div style="background:#14213d url(https://example.com/hero.jpg) center / cover">'
+            "x</div>",
+            images=True,
+        )
+        assert ("", "background-color", "#ffffff") in bare.declarations
+        assert not [d for d in coloured.declarations if d[1] == "background-color"]
+
     def test_no_background_means_no_region(self) -> None:
         collected = _adapted('<div style="color:#333333">x</div>')
         assert not [d for d in collected.declarations if d[0] == "" and d[1] == "color-scheme"]
@@ -258,13 +356,57 @@ class TestKeptRegions:
 
 
 class TestLegacyAttributes:
-    def test_become_rules_a_senders_own_rule_still_beats(self) -> None:
-        collected = _adapted(
-            '<table bgcolor="#003366"><tr><td><font color="#FFFFFF">x</font></td></tr></table>'
+    def test_become_rules_that_match_the_attribute_as_served(self) -> None:
+        """The attribute is written back as the colour it parses to and the
+        rule selects that form, however the sender padded or spelled it --
+        a client sanitiser that trims attribute values must not be able to
+        make the two disagree."""
+        source = (
+            '<table bgcolor=" #FFFFFF "><tr><td bgcolor="navy"><font color="#FFF">x</font>'
+            '</td></tr></table>'
         )
-        selectors = {s for s, _, _ in collected.declarations}
-        assert ':where([bgcolor="#003366" i])' in selectors
-        assert ':where(font[color="#FFFFFF" i])' in selectors
+        body = adapt_body(sanitize_email_html(source), source)
+        markup = body[body.index("</style>"):]
+        attributes = re.findall(r'\b(bgcolor|color)="([^"]*)"', markup)
+        assert sorted(attributes) == [
+            ("bgcolor", "#000080"), ("bgcolor", "#ffffff"), ("color", "#ffffff"),
+        ]
+        selectors = {s for s, _, _ in _collect(body).declarations}
+        assert ':where([bgcolor="#ffffff"])' in selectors
+        assert ':where([bgcolor="#000080"])' in selectors
+        assert ':where(font[color="#ffffff"])' in selectors
+
+    def test_an_attribute_that_paints_nothing_is_dropped(self) -> None:
+        source = '<table bgcolor="transparent"><tr><td>x</td></tr></table>'
+        assert "bgcolor" not in adapt_body(sanitize_email_html(source), source)
+
+    @pytest.mark.parametrize("attribute", ["bgcolor", "color"])
+    @pytest.mark.parametrize("character", [chr(c) for c in range(0x80)] + ["&#12;", "&quot;"])
+    def test_no_attribute_value_reaches_the_stylesheet(
+        self, attribute: str, character: str,
+    ) -> None:
+        """Whatever a sender writes in a legacy colour attribute, the server's
+        stylesheet holds only rules this module generated: each selector is
+        one of its own, and nothing else is declared."""
+        tag = "font" if attribute == "color" else "td"
+        source = (
+            f'<table><tr><td><{tag} {attribute}="x{character}]){{}}#t{{position:fixed;'
+            f'background:url(https://tracker.example/p.gif)}}.mv-root'
+            f'{{--mv-flow:light}}[a={character}">x</{tag}></td></tr></table>'
+        )
+        body = adapt_body(sanitize_email_html(source), source)
+        server_sheet = body[body.index("<style>") + 7:body.index("</style>")]
+        rules = tinycss2.parse_stylesheet(server_sheet, skip_whitespace=True, skip_comments=True)
+        generated = re.compile(
+            r':where\((\.mv-root|\.mv-body|\[bgcolor="#[0-9a-f]{6}"\]|'
+            r'font\[color="#[0-9a-f]{6}"\]|\[background\](:not\(\[bgcolor\]\))?)\)'
+            r'( (a|blockquote|pre|hr))?'
+        )
+        for rule in rules:
+            assert rule.type == "qualified-rule", server_sheet
+            assert generated.fullmatch(tinycss2.serialize(rule.prelude).strip()), server_sheet
+        assert "position" not in server_sheet
+        assert "tracker.example" not in server_sheet
 
     def test_a_hostile_attribute_value_cannot_close_the_stylesheet(self) -> None:
         source = '<table bgcolor="red&quot;]{}</style><img src=x onerror=alert(1)>"><tr><td>x'
@@ -323,3 +465,19 @@ def test_text_is_carried_through_untouched() -> None:
     served = sanitize_email_html(source)
     body = adapt_body(served, source)
     assert 'a &amp; b &lt;style="color:red"&gt; \u00a9' in body
+
+
+class TestBudget:
+    """A crafted mail costs a bounded amount of work, then is served as
+    written."""
+
+    def test_too_many_distinct_colours(self) -> None:
+        source = "".join(f'<b style="color:#{i:06x}">x</b>' for i in range(0, 600 * 997, 997))
+        with pytest.raises(AppearanceError):
+            adapt_body(sanitize_email_html(source), source)
+
+    def test_an_output_far_larger_than_its_input(self) -> None:
+        shadows = ",".join(["0 0 #000"] * 40)
+        source = f'<p style="box-shadow:{shadows}">x</p>' * 400
+        with pytest.raises(AppearanceError):
+            adapt_body(sanitize_email_html(source), source)
