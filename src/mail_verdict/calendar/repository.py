@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.calendar import ical
+from mail_verdict.calendar.contact_repository import live_contacts
 from mail_verdict.core.folder_roles import effective_role
 from mail_verdict.database.models import (
     CalendarEventSource,
@@ -557,9 +558,7 @@ class DavObjectRepository:
             result = await session.execute(
                 select(DavObject)
                 .where(
-                    DavObject.kind == "addressbook",
-                    DavObject.deleted_at.is_(None),
-                    scope.dav_account_filter(DavObject.account_id),
+                    *live_contacts(scope),
                     or_(
                         DavObject.summary.ilike(pattern),
                         func.array_to_string(DavObject.emails, ",").ilike(pattern),
@@ -589,9 +588,7 @@ class DavObjectRepository:
             result = await session.execute(
                 select(DavObject)
                 .where(
-                    DavObject.kind == "addressbook",
-                    DavObject.deleted_at.is_(None),
-                    scope.dav_account_filter(DavObject.account_id),
+                    *live_contacts(scope),
                     func.array_to_string(DavObject.emails, ",").ilike(f"%{needle}%"),
                 )
                 .order_by(DavObject.summary)
@@ -615,8 +612,7 @@ class DavObjectRepository:
         async with self._db.session() as session:
             result = await session.execute(
                 select(DavObject.id, DavObject.data, DavObject.emails).where(
-                    DavObject.kind == "addressbook", DavObject.deleted_at.is_(None),
-                    scope.dav_account_filter(DavObject.account_id),
+                    *live_contacts(scope),
                 )
             )
             return [(row.id, row.data, row.emails) for row in result.all()]
@@ -636,10 +632,7 @@ class DavObjectRepository:
         async with self._db.session() as session:
             stmt = select(
                 DavObject.id, DavObject.collection_id, DavObject.summary, DavObject.data,
-            ).where(
-                DavObject.kind == "addressbook", DavObject.deleted_at.is_(None),
-                scope.dav_account_filter(DavObject.account_id),
-            )
+            ).where(*live_contacts(scope))
             if addressbook_ids is not None:
                 stmt = stmt.where(DavObject.collection_id.in_(addressbook_ids))
             result = await session.execute(stmt)

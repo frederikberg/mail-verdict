@@ -1144,7 +1144,12 @@ library of its own. Available from PostIMAP `service_version` 1.6.0 onward, gate
 `postimap/contract.py` (`supports_dav()`) the same way folder CRUD is. `calendar/repository.py`
 holds the SELECT-only reads on those four tables, and `calendar/contact_repository.py` the contact
 list's own (the page, its total, changes since a moment, the contacts last mailed with); every
-write still goes through `postimap/actions.py`.
+write still goes through `postimap/actions.py`. PostIMAP tombstones a deleted collection's own row
+and leaves its objects' rows live until retention purges the collection, so every read of
+contacts filters by `contact_repository.live_contacts()`, which checks the address book's row
+too, and the contacts changes feed reports a deleted book's cards as removed. The event list,
+search, changes feed and invitations look only inside the calendars
+`CollectionRepository.list_by_kind()` returns, which leaves deleted ones out.
 
 The unit of sync is the whole resource: one `dav_objects` row holds a whole VCALENDAR body — the
 master `VEVENT` plus every `RECURRENCE-ID` exception — as verbatim text. Recurrence is never

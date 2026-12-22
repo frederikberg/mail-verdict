@@ -105,6 +105,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - An event edited in MailVerdict read back as it was before the edit, in the month view and the
   reminders, until the calendar server had taken the change -- for as long as it was unreachable.
+- The contacts of an address book deleted on the server, or deleted here before the server had
+  confirmed it, stayed in the contact list, its total, the recent contacts, search, sender names
+  and avatars until the mirror purged them, and the changes feed never reported them; they
+  leave at once and the feed lists them as removed.
 - The mail carrying a tentative answer to an invitation read "has tentative the invitation"; it
   reads "has tentatively accepted the invitation".
 
