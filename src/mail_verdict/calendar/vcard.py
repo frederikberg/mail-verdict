@@ -1062,15 +1062,20 @@ def build_contact(
     """Build a fresh vCard 3.0 body with a new UID.
 
     FN is `summary`, else the name's display form, else the company, else
-    the first address; ValueError when there is none of them. N is the
-    name when given; a contact given only `summary` carries it whole as
-    the family name, since splitting one string would be a guess."""
+    the first address, else the first phone number (FN is required, and a
+    number is what other contacts apps show for a card that is only one);
+    ValueError when there is none of them. N is the name when given; a
+    contact given only `summary` carries it whole as the family name,
+    since splitting one string would be a guess."""
     shown = (
         summary or (display_name(name) if name else "") or organization
         or (emails[0].email if emails else "")
+        or next((p.number.strip() for p in phones or [] if p.number.strip()), "")
     )
     if not shown:
-        raise ValueError("A contact needs a name, a company or an email address")
+        raise ValueError(
+            "A contact needs a name, a company, an email address or a phone number",
+        )
     if name is None:
         name = ContactName(family=summary) if summary else ContactName()
     card = f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uuid.uuid4()}\r\nEND:VCARD\r\n"
@@ -1111,9 +1116,9 @@ def apply_contact_fields(
     ones and, where the label changed, TYPE.
 
     `name` given without `summary` sets FN to the name's display form.
-    `summary` given without `name` also rewrites N when N holds the whole
-    old FN as its family name (the one-string shape), so the two never
-    disagree; a structured N is left alone.
+    `summary` given without `name` also rewrites N when N is empty or holds
+    the whole old FN as its family name (the one-string shape), so the two
+    never disagree; a structured N is left alone.
     """
     props, newline = _props(data)
     current = parse_contact(data, decode_photo=False)
@@ -1121,8 +1126,8 @@ def apply_contact_fields(
 
     if name is not None and summary is None:
         summary = display_name(name) or None
-    if summary is not None and name is None and current.name == ContactName(
-        family=current.summary,
+    if summary is not None and name is None and current.name in (
+        ContactName(), ContactName(family=current.summary),
     ):
         name = ContactName(family=summary)
 
