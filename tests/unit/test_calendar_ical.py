@@ -1135,6 +1135,32 @@ class TestEditOccurrence:
         # test_recurring_master_carries_exception.
         assert new_exception.rrule == "FREQ=WEEKLY;COUNT=4"
 
+    def test_a_new_exception_keeps_its_occurrences_own_time(self) -> None:
+        """An exception cloned from the master for an edit that names no
+        time (a title, a reminder, an answer) stays where its occurrence
+        is. Copying the master's DTSTART moved it to the series' first
+        day, so the occurrence vanished from its own date. Zone-bound
+        across a daylight-saving change, so the wall clock and the length
+        have to survive the clone as well."""
+        berlin = ZoneInfo("Europe/Berlin")
+        series = ical.build_new_event(
+            summary="Weekly standup",
+            dtstart=datetime(2026, 10, 20, 9, 0), dtend=datetime(2026, 10, 20, 9, 30),
+            tz="Europe/Berlin", rrule="FREQ=WEEKLY;COUNT=4",
+        )
+        updated = ical.edit_occurrence(series, "20261103T080000Z", summary="Standup (special)")
+
+        instances = ical.expand_instances(
+            updated,
+            datetime(2026, 10, 1, tzinfo=timezone.utc),
+            datetime(2026, 12, 1, tzinfo=timezone.utc),
+        )
+        special = [i for i in instances if i.summary == "Standup (special)"]
+        assert len(special) == 1
+        assert special[0].dtstart.astimezone(berlin) == datetime(2026, 11, 3, 9, 0, tzinfo=berlin)
+        assert special[0].dtend - special[0].dtstart == timedelta(minutes=30)
+        assert len(instances) == 4
+
     def test_moving_only_dtstart_past_the_existing_dtend_raises(self) -> None:
         """The master's own DTEND is 20260901T100000Z, untouched by this
         edit -- checked after both fields are applied so inverting one
@@ -1145,6 +1171,67 @@ class TestEditOccurrence:
                 _RECURRING_EVENT, "20260901T090000Z",
                 dtstart=datetime(2026, 9, 1, 11, 0, tzinfo=timezone.utc),
             )
+
+
+class TestGuestList:
+    _SERIES_WITH_GUESTS = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        "UID:guests-1\r\nDTSTAMP:20260901T120000Z\r\n"
+        "DTSTART:20260901T090000Z\r\nDTEND:20260901T100000Z\r\n"
+        "RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Review\r\nSEQUENCE:2\r\n"
+        "ORGANIZER:mailto:me@example.com\r\n"
+        "ATTENDEE;CN=Ben;PARTSTAT=ACCEPTED;ROLE=OPT-PARTICIPANT:mailto:ben@example.com\r\n"
+        "ATTENDEE;PARTSTAT=DECLINED:mailto:anna@example.com\r\n"
+        "END:VEVENT\r\nBEGIN:VEVENT\r\n"
+        "UID:guests-1\r\nRECURRENCE-ID:20260908T090000Z\r\nDTSTAMP:20260901T120000Z\r\n"
+        "DTSTART:20260908T110000Z\r\nDTEND:20260908T120000Z\r\nSUMMARY:Review\r\nSEQUENCE:3\r\n"
+        "ORGANIZER:mailto:me@example.com\r\n"
+        "ATTENDEE;PARTSTAT=TENTATIVE:mailto:ben@example.com\r\n"
+        "ATTENDEE;PARTSTAT=DECLINED:mailto:anna@example.com\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+    def test_a_guest_who_stays_keeps_their_answer_everywhere(self) -> None:
+        """Changing the guest list must not reset the answers of the
+        guests who stay -- on the series or on an occurrence they answered
+        differently -- and the change reaches every occurrence."""
+        updated = ical.set_attendees(
+            self._SERIES_WITH_GUESTS, [("BEN@example.com", None), ("carl@example.com", "Carl")],
+            organizer_email="me@example.com",
+        )
+        master, exceptions = ical.parse_master_and_exceptions(updated)
+        assert [(a.email, a.partstat, a.role) for a in master.attendees] == [
+            ("ben@example.com", "accepted", "opt-participant"),
+            ("carl@example.com", "needs-action", "req-participant"),
+        ]
+        assert [(a.email, a.partstat) for a in exceptions[0].attendees] == [
+            ("ben@example.com", "tentative"), ("carl@example.com", "needs-action"),
+        ]
+        assert ical.changed_for_guests(self._SERIES_WITH_GUESTS, updated)
+
+    def test_reverting_drops_the_exception_and_outranks_its_version(self) -> None:
+        reverted = ical.remove_exception(
+            self._SERIES_WITH_GUESTS, "20260908T090000Z", bump_sequence=True,
+        )
+        master, exceptions = ical.parse_master_and_exceptions(reverted)
+        assert exceptions == []
+        assert master.sequence == 4
+        occurrence = ical.find_occurrence(reverted, "20260908T090000Z")
+        assert occurrence is not None
+        assert occurrence.dtstart == datetime(2026, 9, 8, 9, 0, tzinfo=timezone.utc)
+
+    def test_only_the_holders_own_side_changes_nothing_for_guests(self) -> None:
+        own = ical.edit_occurrence(
+            self._SERIES_WITH_GUESTS, "20260915T090000Z",
+            reminders=[ical.Reminder(offset_minutes=-10)], transparency="transparent",
+            bump_sequence=False,
+        )
+        assert not ical.changed_for_guests(self._SERIES_WITH_GUESTS, own, "20260915T090000Z")
+        retitled = ical.edit_occurrence(
+            self._SERIES_WITH_GUESTS, "20260915T090000Z", summary="Review (long)",
+            bump_sequence=False,
+        )
+        assert ical.changed_for_guests(self._SERIES_WITH_GUESTS, retitled, "20260915T090000Z")
 
 
 class TestParseItipMessage:

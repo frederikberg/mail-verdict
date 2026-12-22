@@ -1795,6 +1795,16 @@ class EventReminder(BaseModel):
         return self
 
 
+class EventMailOut(BaseModel):
+    """Who a write mailed, by kind of mail, as addresses. Empty lists when
+    it mailed nobody: notify was false, there were no guests, or the
+    change was only the person's own (reminders, Busy/Free, calendar)."""
+
+    invited: list[str]
+    updated: list[str]
+    cancelled: list[str]
+
+
 class EventInstanceOut(BaseModel):
     object_id: uuid.UUID
     recurrence_id: str | None
@@ -1828,6 +1838,9 @@ class EventInstanceOut(BaseModel):
     # Whether this occurrence reminds the person at all
     # (calendar/reminders.py's reminds()).
     reminds: bool = False
+    # Set on the answer of a create, an edit or a revert: who it mailed.
+    # Null on every read.
+    mailed: EventMailOut | None = None
 
 
 # An event's link, written: an http or https address without whitespace.
@@ -1865,6 +1878,8 @@ class EventCreateRequest(BaseModel):
     # The mail this event is made from (a message id in one of the
     # caller's mail accounts); read back as source_message_id.
     source_message_id: uuid.UUID | None = None
+    # False stores the guests and mails them no invitation.
+    notify: bool = True
 
 
 class EventUpdateRequest(BaseModel):
@@ -1877,6 +1892,8 @@ class EventUpdateRequest(BaseModel):
     location: str | None = None
     description: str | None = None
     rrule: str | None = None
+    # The whole guest list, for the whole series: None means unchanged,
+    # an empty list removes every guest. Only the organizer may send it.
     attendees: list[EventAttendeeIn] | None = None
     scope: RecurrenceScope | None = None
     recurrence_id: str | None = None
@@ -1886,11 +1903,20 @@ class EventUpdateRequest(BaseModel):
     transparency: EventTransparency | None = None
     # None means unchanged, "" removes the link.
     url: str | None = Field(default=None, max_length=2048, pattern=rf"^$|{_EVENT_URL_PATTERN}")
+    # False stores the change and mails the guests nothing.
+    notify: bool = True
 
 
 class EventDeleteRequest(BaseModel):
     scope: RecurrenceScope | None = None
     recurrence_id: str | None = None
+    # False deletes without mailing the guests a cancellation.
+    notify: bool = True
+
+
+class EventRevertRequest(BaseModel):
+    # False reverts without mailing the guests an update.
+    notify: bool = True
 
 
 class EventListResponse(BaseModel):
@@ -1908,6 +1934,10 @@ class RespondRequest(BaseModel):
     recurrence_id: str | None = None
     # False records the answer in the calendar without mailing the organizer.
     send_reply: bool = True
+    # The person's own reminders for what they answer (the occurrence, or
+    # the series), stored on their copy and never mailed: None leaves them
+    # as they are, a list replaces them, an empty list removes them.
+    reminders: list[EventReminder] | None = None
 
 
 # "ignored" -- a CANCEL or REPLY naming a UID this application never held:

@@ -15,18 +15,27 @@ RANGE=THISANDFUTURE) is not implemented -- rejected with 422 rather than
 silently treated as scope="this", per the design's own rule that an
 unsupported scope must never be accepted and ignored.
 
+POST /api/calendar/events/:id/occurrences/:rid/revert -- one occurrence back to its series
+
 POST honours tz -- an IANA zone name (e.g. "Europe/Berlin") DTSTART/DTEND
 are bound to, so the stored event carries a named-zone TZID rather than
-only a fixed UTC offset. PATCH rejects both attendees and tz outright
-(422) rather than accept and silently drop them -- neither is applied
-by update_event. Changing who is invited on an already-sent invitation
-needs its own REQUEST/CANCEL sends, the way create_event/delete_event
-already give attendees; re-timezoning an existing event without also
+only a fixed UTC offset. PATCH rejects tz outright (422) rather than
+accept and silently drop it: re-timezoning an existing event without also
 moving dtstart/dtend has no settled meaning here, unlike a fresh create,
 where there is no existing wall-clock reading to reconcile against. An
 edit keeps whatever zone the event is already bound to and writes its new
 instants against that, so a series does not need tz to stay correct
 across a daylight-saving change.
+
+Guests are mailed by this application itself (SCHEDULE-AGENT=CLIENT on
+every line), and only for an event this calendar's identity organizes:
+an invitation on create and to guests added by an edit, an update to the
+guests who stay when an edit or a revert changes what they see
+(ical.changed_for_guests -- a change of only reminders, Busy/Free or the
+calendar mails nobody), a cancellation on delete and to guests removed.
+`notify: false` on any of these writes stores the change and mails
+nobody. An event held as a guest is never mailed about from here; its
+answer goes through respond.
 
 source_message_id names the mail an event came from -- the invitation it
 was imported from, or the mail a create named (CalendarIntakeRepository.
@@ -64,8 +73,10 @@ from mail_verdict.api.schemas import (
     EventDeleteRequest,
     EventInstanceOut,
     EventListResponse,
+    EventMailOut,
     EventOrganizerOut,
     EventReminder,
+    EventRevertRequest,
     EventUpdateRequest,
     OwnReplyOut,
     RespondRequest,
@@ -680,6 +691,25 @@ async def list_events(
     return EventListResponse(events=events, truncated=truncated)
 
 
+def _nobody_mailed() -> EventMailOut:
+    """The answer of a write that mailed nobody."""
+    return EventMailOut(invited=[], updated=[], cancelled=[])
+
+
+def _split_guests(
+    before: list[str], after: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """(added, kept, removed) between two guest lists, addresses compared
+    case-insensitively, each in its list's own order."""
+    before_keys = {a.lower() for a in before}
+    after_keys = {a.lower() for a in after}
+    return (
+        [a for a in after if a.lower() not in before_keys],
+        [a for a in after if a.lower() in before_keys],
+        [a for a in before if a.lower() not in after_keys],
+    )
+
+
 @router.get("/{object_id}", response_model=EventInstanceOut)
 async def get_event(
     object_id: uuid.UUID, recurrence_id: str | None = None,
@@ -699,25 +729,10 @@ async def get_event(
         raise HTTPException(status_code=404, detail="Event not found")
     scope.require_dav_account(obj.account_id)
 
-    master, exceptions = ical.parse_master_and_exceptions(obj.data)
+    master, _ = ical.parse_master_and_exceptions(obj.data)
     parsed: ical.ParsedEvent | None = master
     if recurrence_id is not None:
-        parsed = next((e for e in exceptions if e.recurrence_id == recurrence_id), None)
-        if parsed is None:
-            # No stored exception at this occurrence -- RECURRENCE-ID is
-            # itself the occurrence's own DTSTART (RFC 5545), so a
-            # one-day window around that exact moment is where it would
-            # be, without expanding the whole series to look for it.
-            try:
-                target = ical.recurrence_id_to_datetime(recurrence_id)
-                candidates = ical.expand_instances(
-                    obj.data, target, target + timedelta(days=1),
-                )
-            except (ValueError, TypeError) as exc:
-                raise HTTPException(
-                    status_code=404, detail="Occurrence not found",
-                ) from exc
-            parsed = next((c for c in candidates if c.recurrence_id == recurrence_id), None)
+        parsed = ical.find_occurrence(obj.data, recurrence_id)
         if parsed is None:
             raise HTTPException(status_code=404, detail="Occurrence not found")
     assert parsed is not None
@@ -754,7 +769,8 @@ async def create_event(
 ) -> EventInstanceOut:
     """Create an event. With attendees, the calendar needs a linked
     identity -- MailVerdict sends the invitations itself over its outbox
-    rather than leaving the server's own scheduling engine to do it.
+    rather than leaving the server's own scheduling engine to do it --
+    unless `notify` is false, which stores the guests and mails nobody.
 
     With a `uid` the create is idempotent per calendar: an event already
     holding that uid is answered as it is, with 200 instead of 201 and
@@ -852,20 +868,23 @@ async def create_event(
         if source_key is not None:
             await intake_repo.link_source(session, obj.id, *source_key)
 
-    if request.attendees and organizer_identity is not None:
+    mailed = _nobody_mailed()
+    if request.attendees and organizer_identity is not None and request.notify:
+        mailed.invited = [a.email for a in request.attendees]
         await _send_itip(
             organizer_identity, data, method="REQUEST",
-            to_addrs=[a.email for a in request.attendees],
-            subject=f"Invitation: {request.summary}",
+            to_addrs=mailed.invited, subject=f"Invitation: {request.summary}",
         )
 
     master, _ = ical.parse_master_and_exceptions(data)
-    return await _to_instance(
+    created = await _to_instance(
         master, obj, own_identity_email=organizer_email,
         collection=collection, prefs=prefs, sync_error=None,
         source=await _source_mail(scope, obj.id) if source_key is not None else None,
         zone=zone, reply_repo=CalendarReplyRepository(db),
     )
+    created.mailed = mailed
+    return created
 
 
 async def _send_itip(
@@ -895,23 +914,28 @@ async def update_event(
     """Edit an event. scope="all" edits the whole series (or the only edit
     path for a non-recurring event); scope="this" edits one occurrence
     without touching the others; scope="following" is not implemented.
-    attendees and tz are refused outright (422) rather than accepted and
-    silently dropped -- neither is applied by this endpoint."""
+    tz is refused outright (422) rather than accepted and silently
+    dropped -- it is not applied by this endpoint.
+
+    `attendees` replaces the guest list of the whole series (422 with
+    scope="this"), and only on an event this calendar's identity
+    organizes or that has no organizer yet, which it then gets (409
+    otherwise). An edit that changes what guests see mails the added an
+    invitation, the removed a cancellation and the rest an update, unless
+    `notify` is false; `mailed` in the answer names who got what."""
     await _require_support()
     if request.scope == "following":
         raise HTTPException(
             status_code=422, detail="scope=following (splitting a series) is not implemented",
         )
-    # Neither field is applied below -- changing who is invited needs its
-    # own REQUEST/CANCEL sends the way create_event/delete_event already
-    # give attendees, which this endpoint does not do, and tz has no
-    # settled meaning apart from dtstart/dtend, which already carry their
-    # own instant. Rejecting outright is the one option that rules out a
-    # write reporting success for a field it never touched.
-    if request.attendees is not None:
+    if request.attendees is not None and request.scope == "this":
         raise HTTPException(
-            status_code=422, detail="changing attendees on an existing event is not supported",
+            status_code=422,
+            detail="the guest list is changed for the whole series, not one occurrence",
         )
+    # tz has no settled meaning apart from dtstart/dtend, which already
+    # carry their own instant. Rejecting outright is the one option that
+    # rules out a write reporting success for a field it never touched.
     if request.tz is not None:
         raise HTTPException(
             status_code=422,
@@ -945,13 +969,17 @@ async def update_event(
         )
 
     current_master, current_exceptions = ical.parse_master_and_exceptions(obj.data)
-    if current_master.attendees or any(e.attendees for e in current_exceptions):
+    if (
+        current_master.attendees or any(e.attendees for e in current_exceptions)
+        or request.attendees
+    ):
         # An edit would owe the attendees an update, which a key never causes:
         # the guests of one overridden occurrence count, since the server
         # may mail them itself.
         scope.forbid_scheduling()
     prefs = await CalendarPrefsRepository(db).get(obj.collection_id)
     identity_email = None
+    identity: Identity | None = None
     organizer_identity: Identity | None = None
     if prefs is not None and prefs.identity_id is not None:
         identity = await get_identity_in_scope(db, scope, prefs.identity_id)
@@ -961,6 +989,17 @@ async def update_event(
                 current_master.organizer.email.lower()
             ):
                 organizer_identity = identity
+    if request.attendees is not None and organizer_identity is None:
+        if current_master.organizer is not None:
+            raise HTTPException(
+                status_code=409, detail="only the organizer can change the guest list",
+            )
+        if request.attendees:
+            # The first guests of an event nobody organizes yet: this
+            # calendar's identity becomes its organizer, as on a create.
+            if identity is None:
+                raise HTTPException(status_code=409, detail="calendar has no identity")
+            organizer_identity = identity
 
     # SEQUENCE is the ORGANIZER's own version counter (RFC 5545) --
     # bumping it on an edit to an event this calendar does not organize
@@ -970,6 +1009,9 @@ async def update_event(
     # created it as an invitation) has no such external version to
     # collide with, so it keeps advancing as before; only an event
     # organized by someone else is held back.
+    # It advances only when the edit changed what guests see: a change of
+    # the holder's own reminders or Busy/Free is no new version of the
+    # event.
     bump_sequence = current_master.organizer is None or organizer_identity is not None
 
     if request.scope == "this":
@@ -980,7 +1022,7 @@ async def update_event(
                 obj.data, request.recurrence_id,
                 summary=request.summary, dtstart=request.dtstart, dtend=request.dtend,
                 all_day=request.all_day, location=request.location,
-                description=request.description, bump_sequence=bump_sequence,
+                description=request.description, bump_sequence=False,
                 reminders=_reminders_in(request.reminders), transparency=request.transparency,
                 url=request.url,
             )
@@ -993,12 +1035,21 @@ async def update_event(
                 summary=request.summary, dtstart=request.dtstart, dtend=request.dtend,
                 all_day=request.all_day, location=request.location,
                 description=request.description, rrule=request.rrule,
-                bump_sequence=bump_sequence,
+                bump_sequence=False,
                 reminders=_reminders_in(request.reminders), transparency=request.transparency,
                 url=request.url,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if request.attendees is not None:
+        updated_data = ical.set_attendees(
+            updated_data, [(a.email, a.cn) for a in request.attendees],
+            organizer_email=organizer_identity.email if organizer_identity else None,
+            organizer_cn=organizer_identity.display_name if organizer_identity else None,
+        )
+    changed = ical.changed_for_guests(obj.data, updated_data, request.recurrence_id)
+    if changed and bump_sequence:
+        updated_data = ical.advance_sequence(updated_data, request.recurrence_id)
 
     async with db.session() as session:
         await replace_object_data(session, object_id, updated_data)
@@ -1018,20 +1069,38 @@ async def update_event(
     # sent nothing taught the wrong lesson: an attendee's calendar still
     # says the old time, with nothing telling them it moved. Gated
     # exactly as delete_event gates its CANCEL, below.
-    if organizer_identity is not None and master.attendees:
-        await _send_itip(
-            organizer_identity, refreshed.data, method="REQUEST",
-            to_addrs=[a.email for a in master.attendees],
-            subject=f"Updated: {master.summary}",
+    mailed = _nobody_mailed()
+    if organizer_identity is not None and changed and request.notify:
+        added, kept, removed = _split_guests(
+            [a.email for a in current_master.attendees], [a.email for a in master.attendees],
         )
+        if added:
+            await _send_itip(
+                organizer_identity, refreshed.data, method="REQUEST",
+                to_addrs=added, subject=f"Invitation: {master.summary}",
+            )
+        if kept:
+            await _send_itip(
+                organizer_identity, refreshed.data, method="REQUEST",
+                to_addrs=kept, subject=f"Updated: {master.summary}",
+            )
+        if removed:
+            await _send_itip(
+                organizer_identity,
+                ical.mark_cancelled(obj.data, bump_sequence=bump_sequence),
+                method="CANCEL", to_addrs=removed, subject=f"Cancelled: {current_master.summary}",
+            )
+        mailed = EventMailOut(invited=added, updated=kept, cancelled=removed)
 
     now_in, now_in_prefs = await _calendar_of(refreshed.collection_id)
-    return await _to_instance(
+    edited = await _to_instance(
         parsed, refreshed, own_identity_email=identity_email,
         collection=now_in, prefs=now_in_prefs, sync_error=None,
         source=await _source_mail(scope, object_id), zone=await _reminder_zone(scope, None),
         reply_repo=CalendarReplyRepository(db),
     )
+    edited.mailed = mailed
+    return edited
 
 
 @router.delete("/{object_id}", status_code=204)
@@ -1043,11 +1112,13 @@ async def delete_event(
     Delete an event. scope="all" (or no scope, non-recurring) removes it
     from the calendar; scope="this" marks that one occurrence cancelled
     instead, since the event still exists for every other occurrence.
-    An event this identity organizes with attendees sends CANCEL first.
+    An event this identity organizes with attendees sends CANCEL first,
+    unless `notify` is false.
     """
     await _require_support()
     delete_scope = request.scope if request else None
     recurrence_id = request.recurrence_id if request else None
+    notify = request.notify if request else True
     if delete_scope == "following":
         raise HTTPException(
             status_code=422, detail="scope=following (splitting a series) is not implemented",
@@ -1094,7 +1165,7 @@ async def delete_event(
         )
         async with db.session() as session:
             await replace_object_data(session, object_id, updated_data)
-        if organizer_identity is not None and master.attendees:
+        if organizer_identity is not None and master.attendees and notify:
             await _send_itip(
                 organizer_identity, updated_data, method="CANCEL",
                 to_addrs=[a.email for a in master.attendees],
@@ -1102,7 +1173,7 @@ async def delete_event(
             )
         return
 
-    if organizer_identity is not None and master.attendees:
+    if organizer_identity is not None and master.attendees and notify:
         cancelled_data = ical.mark_cancelled(obj.data)
         await _send_itip(
             organizer_identity, cancelled_data, method="CANCEL",
@@ -1115,6 +1186,93 @@ async def delete_event(
     from mail_verdict.assistant.store import mark_chips_missing
 
     await mark_chips_missing(db, scope.user_id, "event", object_id)
+
+
+@router.post(
+    "/{object_id}/occurrences/{recurrence_id}/revert", response_model=EventInstanceOut,
+)
+async def revert_occurrence(
+    object_id: uuid.UUID, recurrence_id: str, request: EventRevertRequest | None = None,
+    scope: Scope = Depends(current_scope),
+) -> EventInstanceOut:
+    """
+    Drop the stored exception of one occurrence, so it follows its series
+    again -- everything the exception held goes with it, which is why a
+    client undoing a move uses this only when the occurrence was no
+    exception before. An occurrence that already follows its series is
+    answered as it is, with nothing written or mailed. On an event this
+    calendar's identity organizes, the guests who see a difference are
+    mailed an update unless `notify` is false.
+    """
+    await _require_support()
+    notify = request.notify if request else True
+    db = get_db_connection()
+    object_repo = DavObjectRepository(db)
+    obj = await object_repo.get_by_id(object_id)
+    if obj is None or obj.deleted_at is not None or obj.kind != "calendar":
+        raise HTTPException(status_code=404, detail="Event not found")
+    scope.require_dav_account(obj.account_id)
+    scope.require_calendar_write(obj.collection_id)
+    collection = await CollectionRepository(db).get_by_id(obj.collection_id)
+    if collection is not None:
+        require_writable(collection)
+
+    master, exceptions = ical.parse_master_and_exceptions(obj.data)
+    if ical.find_occurrence(obj.data, recurrence_id) is None:
+        raise HTTPException(status_code=404, detail="Occurrence not found")
+    if master.attendees or any(e.attendees for e in exceptions):
+        # A revert can owe the guests an update, which a key never causes.
+        scope.forbid_scheduling()
+    prefs = await CalendarPrefsRepository(db).get(obj.collection_id)
+    identity_email = None
+    organizer_identity: Identity | None = None
+    if prefs is not None and prefs.identity_id is not None:
+        identity = await get_identity_in_scope(db, scope, prefs.identity_id)
+        if identity is not None:
+            identity_email = identity.email
+            if master.organizer and identity.email.lower() == master.organizer.email.lower():
+                organizer_identity = identity
+
+    mailed = _nobody_mailed()
+    current = obj
+    if any(e.recurrence_id == recurrence_id for e in exceptions):
+        # See update_event: SEQUENCE is the organizer's own counter.
+        reverted = ical.remove_exception(
+            obj.data, recurrence_id,
+            bump_sequence=master.organizer is None or organizer_identity is not None,
+        )
+        if ical.find_occurrence(reverted, recurrence_id) is None:
+            raise HTTPException(
+                status_code=409, detail="This occurrence is no longer part of its series",
+            )
+        async with db.session() as session:
+            await replace_object_data(session, object_id, reverted)
+        refreshed = await object_repo.get_by_id(object_id)
+        assert refreshed is not None
+        current = refreshed
+        guests = ical.guest_addresses(reverted)
+        if (
+            organizer_identity is not None and guests and notify
+            and ical.changed_for_guests(obj.data, reverted, recurrence_id)
+        ):
+            await _send_itip(
+                organizer_identity, reverted, method="REQUEST",
+                to_addrs=guests, subject=f"Updated: {master.summary}",
+            )
+            mailed.updated = guests
+
+    parsed = ical.find_occurrence(current.data, recurrence_id)
+    assert parsed is not None
+    now_in, now_in_prefs = await _calendar_of(current.collection_id)
+    instance = await _to_instance(
+        parsed, current, own_identity_email=identity_email,
+        collection=now_in, prefs=now_in_prefs,
+        sync_error=(await object_repo.get_write_errors([current.id])).get(current.id),
+        source=await _source_mail(scope, object_id), zone=_reminder_zone(None),
+        reply_repo=CalendarReplyRepository(db),
+    )
+    instance.mailed = mailed
+    return instance
 
 
 def _reply_text(address: str, partstat: str, comment: str | None) -> str:
@@ -1131,7 +1289,10 @@ async def respond_to_event(
     """
     Accept, decline or tentatively accept an invitation: updates PARTSTAT
     on the stored object immediately, and sends the REPLY over the
-    identity's own outbox unless `send_reply` is false. The note travels
+    identity's own outbox unless `send_reply` is false. `reminders`, when
+    given, replace the person's own reminders on what they answered (the
+    occurrence, or the series); they are stored on their copy only and
+    never reach the reply, which carries nothing but the answer. The note travels
     both as the REPLY's COMMENT and in the mail's text, which is what a
     person reading the reply sees. A failing send does not roll the
     PARTSTAT back -- calling respond again inserts a fresh outbox row,
@@ -1173,6 +1334,18 @@ async def respond_to_event(
         )
     else:
         updated_data = ical.set_partstat(obj.data, identity.email, request.partstat)
+    if request.reminders is not None:
+        own_reminders = _reminders_in(request.reminders)
+        updated_data = (
+            ical.edit_occurrence(
+                updated_data, request.recurrence_id, reminders=own_reminders,
+                bump_sequence=False,
+            )
+            if request.recurrence_id is not None
+            else ical.replace_master_fields(
+                updated_data, reminders=own_reminders, bump_sequence=False,
+            )
+        )
 
     async with db.session() as session:
         await replace_object_data(session, object_id, updated_data)
