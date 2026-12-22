@@ -107,15 +107,52 @@ class ParsedContact:
     photo: ContactPhoto | None = None
 
 
-def _type_param(line: object) -> str | None:
-    types = getattr(line, "type_param", None)
-    if not types:
+# TYPE values that only qualify another one: a line typed `INTERNET,HOME`
+# or `CELL,VOICE,pref` is a home address or a mobile number.
+_QUALIFYING_TYPES = frozenset({"pref", "internet", "voice", "x400"})
+
+# The TYPE values every contacts app reads as a label of its own, per
+# property; any other label is written as Apple's grouped custom label
+# (`item1.TEL` beside `item1.X-ABLabel:Ski hut`), which Apple's Contacts,
+# DAVx5 (and so Google's Contacts on Android) and Nextcloud's Contacts all
+# show, where an unknown TYPE reads as "other" in the first two.
+_STANDARD_TYPES = {
+    "EMAIL": frozenset({"home", "work", "other", *_QUALIFYING_TYPES}),
+    "TEL": frozenset({
+        "home", "work", "cell", "fax", "pager", "text", "video", "textphone", "main",
+        "iphone", "car", "isdn", "msg", "bbs", "modem", "pcs", "other", *_QUALIFYING_TYPES,
+    }),
+    "ADR": frozenset({"home", "work", "dom", "intl", "postal", "parcel", "other", "pref"}),
+}
+
+# Apple writes its own fixed labels as `_$!<Other>!$_`.
+_APPLE_LABEL = re.compile(r"^_\$!<(.*)>!\$_$")
+
+
+def _type_param(line: object, labels: dict[str, str] | None = None) -> str | None:
+    """The label an entry shows: the custom label tied to it by group, else
+    its first TYPE that is not merely qualifying, else its first TYPE."""
+    group = getattr(line, "group", None)
+    if labels and group and group.casefold() in labels:
+        label = labels[group.casefold()].strip()
+        apple = _APPLE_LABEL.match(label)
+        return (apple.group(1) if apple else label) or None
+    params = getattr(line, "params", {})
+    # Every TYPE value, whether written as one comma list or as several
+    # TYPE parameters; the UI renders one badge per entry.
+    values = [v.strip() for t in params.get("TYPE", []) for v in str(t).split(",") if v.strip()]
+    if not values:
         return None
-    # vobject hands back a single string for one TYPE, a list for several
-    # -- the UI only renders one badge per entry, so the first is enough.
-    if isinstance(types, list):
-        return str(types[0]) if types else None
-    return str(types)
+    return next((t for t in values if t.casefold() not in _QUALIFYING_TYPES), values[0])
+
+
+def _labels(card: object) -> dict[str, str]:
+    """A card's custom labels by the group they name (casefolded)."""
+    contents = getattr(card, "contents", {})
+    return {
+        line.group.casefold(): str(line.value)
+        for line in contents.get("x-ablabel", []) if line.group
+    }
 
 
 def _unfold_lines(data: str) -> list[str]:
@@ -469,7 +506,7 @@ def _name_of(value: object) -> ContactName:
     )
 
 
-def _address_of(line: object) -> ContactAddress:
+def _address_of(line: object, labels: dict[str, str]) -> ContactAddress:
     """vobject's ADR line as a ContactAddress, `text` being its parts
     joined for display: street, city, region, postal code, country."""
     value = getattr(line, "value", None)
@@ -479,10 +516,41 @@ def _address_of(line: object) -> ContactAddress:
     postal_code = _part(getattr(value, "code", None))
     country = _part(getattr(value, "country", None))
     return ContactAddress(
-        label=_type_param(line),
+        label=_type_param(line, labels),
         text=", ".join(p for p in (street, city, region, postal_code, country) if p),
         street=street, postal_code=postal_code, city=city, region=region, country=country,
     )
+
+
+# The year Apple's vCard 3.0 cards, and DAVx5's and Nextcloud's, carry for a
+# birthday whose year is unknown, named again by X-APPLE-OMIT-YEAR: vCard
+# 3.0 has no date without a year.
+_UNKNOWN_YEAR = 1604
+_DATE = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})$")
+_DAY = re.compile(r"^--(\d{2})-?(\d{2})$")
+
+
+def _birthday_day(text: str, omit_years: Sequence[str] = ()) -> tuple[int | None, int, int] | None:
+    """A birthday as (year, month, day), year None when it is not known:
+    `--MMDD`, `--MM-DD`, or a date in the year 1604 or in the year
+    X-APPLE-OMIT-YEAR names. None for anything else."""
+    text = text.strip()
+    if day := _DAY.match(text):
+        return None, int(day.group(1)), int(day.group(2))
+    if not (date := _DATE.match(text.split("T")[0])):
+        return None
+    year, month, mday = (int(part) for part in date.groups())
+    unknown = year == _UNKNOWN_YEAR or str(year) in {y.strip() for y in omit_years}
+    return None if unknown else year, month, mday
+
+
+def _read_birthday(text: str, omit_years: Sequence[str]) -> str:
+    """A birthday as read: a date without a known year as `--MM-DD`,
+    whichever way the card writes it, anything else as stored."""
+    day = _birthday_day(text, omit_years)
+    if day is None or day[0] is not None:
+        return text
+    return f"--{day[1]:02d}-{day[2]:02d}"
 
 
 def display_name(name: ContactName) -> str:
@@ -505,9 +573,10 @@ def parse_contact(data: str, *, decode_photo: bool = True) -> ParsedContact:
 
     summary = str(card.fn.value) if hasattr(card, "fn") else ""
     name = _name_of(card.n.value) if hasattr(card, "n") else None
+    labels = _labels(card)
 
     emails = [
-        ContactEmail(email=str(line.value).strip(), type=_type_param(line))
+        ContactEmail(email=str(line.value).strip(), type=_type_param(line, labels))
         for line in getattr(card, "email_list", [])
     ]
 
@@ -519,16 +588,19 @@ def parse_contact(data: str, *, decode_photo: bool = True) -> ParsedContact:
     title = str(card.title.value) if hasattr(card, "title") else None
 
     phones = [
-        ContactPhone(number=str(line.value), type=_type_param(line))
+        ContactPhone(number=str(line.value), type=_type_param(line, labels))
         for line in getattr(card, "tel_list", [])
     ]
 
-    addresses = [_address_of(line) for line in getattr(card, "adr_list", [])]
+    addresses = [_address_of(line, labels) for line in getattr(card, "adr_list", [])]
 
     birthday = None
     if hasattr(card, "bday"):
         bday_value = card.bday.value
-        birthday = str(bday_value.date() if hasattr(bday_value, "date") else bday_value)
+        birthday = _read_birthday(
+            str(bday_value.date() if hasattr(bday_value, "date") else bday_value),
+            card.bday.params.get("X-APPLE-OMIT-YEAR", []),
+        )
 
     urls = [str(line.value) for line in getattr(card, "url_list", [])]
     # A card may carry several NOTE lines; the one notes field shows them all.
@@ -650,16 +722,19 @@ _ENCODING_PARAMS = frozenset({"VALUE", "ENCODING", "CHARSET"})
 def _render(
     name: str, value: str, *, base: _Prop | None = None, keep_type: bool = True,
     label: str | None = None, drop: frozenset[str] = frozenset(),
+    group: str | None = None, extra: Sequence[str] = (),
 ) -> _Prop:
     """A new property line, taking the group and parameters of `base`, the
     line it replaces -- so a label another app attached by group
     (`item1.X-ABLabel`) still names it. With `keep_type` false the TYPE
-    parameters are replaced by `label`."""
+    parameters are replaced by `label`. `group` is the group of a line with
+    no base group; `extra` parameters follow the kept ones."""
     dropped = _ENCODING_PARAMS | drop | (frozenset() if keep_type else frozenset({"TYPE"}))
     params = [p for p in base.params if _param_key(p) not in dropped] if base else []
     if not keep_type and label:
         params.append(f"TYPE={_param_value(label)}")
-    group = base.group if base else None
+    params.extend(extra)
+    group = (base.group if base else None) or group
     head = ";".join([f"{group}.{name}" if group else name, *params])
     return _Prop(
         lines=_fold(f"{head}:{value}"), group=group, name=name, params=params, value=value,
@@ -701,8 +776,8 @@ _COMPANIONS = frozenset({_LABEL, "X-ABADR"})
 
 
 def _pair_entries(
-    known: Sequence[_T | None], wanted: Sequence[_T], same: Callable[[_T, _T], bool],
-    text: Callable[[_T], str], kind: Callable[[_T], str | None],
+    known: Sequence[_T | None], wanted: Sequence[_T], same: Callable[[int, _T], bool],
+    text: Callable[[_T], str], same_kind: Callable[[int, _T], bool],
 ) -> dict[int, int]:
     """Which stored entry each wanted one is (wanted index -> stored index);
     a stored entry no wanted one is has been removed, a wanted one with no
@@ -711,7 +786,7 @@ def _pair_entries(
     A client sends the whole list without ids, so this is decided by what
     the entries say. First an entry equal to a stored one, then one whose
     value (`text`) closely resembles a stored one -- the nearest in the
-    list, and of the same type (`kind`), winning a tie -- wherever either
+    list, and of the same type (`same_kind`), winning a tie -- wherever either
     moved to. What is left pairs up by position: between the same two
     entries paired so far, in order, so an entry added where another was
     removed elsewhere in the list takes nothing of the removed one's."""
@@ -721,14 +796,14 @@ def _pair_entries(
         if was is None:
             continue
         for index, entry in enumerate(wanted):
-            if same(was, entry):
+            if same(stored, entry):
                 score = 2.0
             else:
                 score = difflib.SequenceMatcher(None, text(was), text(entry)).ratio()
                 if score < _RESEMBLANCE:
                     continue
             distance = abs(stored - index)
-            candidates.append((-score, kind(was) != kind(entry), distance, stored, index))
+            candidates.append((-score, not same_kind(stored, entry), distance, stored, index))
     taken: set[int] = set()
     for *_, stored, index in sorted(candidates):
         if stored not in taken and index not in pairs:
@@ -752,48 +827,102 @@ def _pair_entries(
     return pairs
 
 
-def _types(prop: _Prop) -> list[str]:
-    """A property's TYPE parameters as written."""
-    return [param for param in prop.params if _param_key(param) == "TYPE"]
+def _stored_type(prop: _Prop) -> str | None:
+    """A line's first TYPE value as written."""
+    for param in prop.params:
+        if _param_key(param) == "TYPE":
+            value = param.partition("=")[2] if "=" in param else param
+            return value.split(",")[0].strip('"') or None
+    return None
+
+
+def _type_kept(base: _Prop, was: str | None, wanted: str | None) -> bool:
+    """Whether a label sent for a stored line is the one it holds: the
+    label it reads as, or its first TYPE (what a client that read the line
+    before custom labels were read may send back), in any case."""
+    sent = (wanted or "").casefold()
+    return sent in {(was or "").casefold(), (_stored_type(base) or "").casefold()}
+
+
+def _next_group(props: list[_Prop]) -> Callable[[], str]:
+    """Fresh `itemN` groups, numbered after every one the card holds."""
+    taken = {prop.group.casefold() for prop in props if prop.group}
+    numbers = [int(g[4:]) for g in taken if g.startswith("item") and g[4:].isdigit()]
+    counter = iter(range(max(numbers, default=0) + 1, 1 << 30))
+    return lambda: f"item{next(counter)}"
+
+
+def _label_prop(group: str, label: str) -> _Prop:
+    """An Apple custom label line naming the property of `group`."""
+    value = _escape(label)
+    return _Prop(
+        lines=_fold(f"{group}.X-ABLabel:{value}"), group=group, name=_LABEL, value=value,
+    )
 
 
 def _edit_list(
-    props: list[_Prop], name: str, current: Sequence[_T], wanted: Sequence[_T],
-    same: Callable[[_T, _T], bool], render: Callable[[_T, _Prop | None, _T | None], _Prop],
+    props: list[_Prop], name: str, current: Sequence[_T], wanted: Sequence[_T], *,
+    same_value: Callable[[_T, _T], bool], value: Callable[[_T, _Prop | None], str],
     text: Callable[[_T], str], kind: Callable[[_T], str | None],
+    drop: frozenset[str] = frozenset(),
 ) -> list[_Prop]:
     """Replace a repeated property (EMAIL, TEL, ADR, URL) by `wanted`.
 
     `current` is what the card's lines of `name` read as, in order. Each
     wanted entry is paired with the stored line it is (`_pair_entries`):
-    one the card already holds keeps that line untouched, a changed one
-    is rendered over it (`render(entry, that line, what it read as)`), a
-    new one is rendered fresh. When the card's lines and `current` do not
-    line up one to one, nothing is known of the stored lines and they
-    pair by position alone.
+    one whose value and label the card already holds keeps that line
+    untouched, a changed one is rendered over it (`value(entry, that
+    line)`), a new one is rendered fresh. When the card's lines and
+    `current` do not line up one to one, nothing is known of the stored
+    lines and they pair by position alone.
 
-    A label line tied by group to a removed line goes with it, and a
-    custom label goes from a line whose type was changed, since phones
-    show that label in place of the type."""
+    A label (`kind`) that is not a standard TYPE of the property is
+    written as a custom label tied to the line by group. A label line tied
+    to a removed line goes with it, and a custom label goes from a line
+    given a standard type, since phones show that label in place of the
+    type."""
     existing = [prop for prop in props if prop.name == name]
     known: list[_T | None] = (
         list(current) if len(current) == len(existing) else [None] * len(existing)
     )
-    pairs = _pair_entries(known, wanted, same, text, kind)
+
+    def same_kind(stored: int, entry: _T) -> bool:
+        was = known[stored]
+        return was is not None and _type_kept(existing[stored], kind(was), kind(entry))
+
+    def same(stored: int, entry: _T) -> bool:
+        was = known[stored]
+        return was is not None and same_value(was, entry) and same_kind(stored, entry)
+
+    pairs = _pair_entries(known, wanted, same, text, same_kind)
+    fresh_group = _next_group(props)
+    standard = _STANDARD_TYPES.get(name, frozenset())
     items: list[_Prop] = []
     unlabel: set[str] = set()
+    relabel: dict[int, tuple[str, str]] = {}
     for index, entry in enumerate(wanted):
         stored = pairs.get(index)
-        if stored is None:
-            items.append(render(entry, None, None))
-            continue
-        base, was = existing[stored], known[stored]
-        if was is not None and same(was, entry):
+        base = existing[stored] if stored is not None else None
+        kept = stored is not None and same_kind(stored, entry)
+        if stored is not None and same(stored, entry):
+            assert base is not None
             items.append(base)
             continue
-        item = render(entry, base, was)
-        if base.group and _types(item) != _types(base):
-            unlabel.add(base.group.casefold())
+        label = kind(entry)
+        if kept:
+            item = _render(name, value(entry, base), base=base, drop=drop)
+        elif label and standard and label.casefold() not in standard:
+            group = base.group if base and base.group else fresh_group()
+            item = _render(
+                name, value(entry, base), base=base, keep_type=False, drop=drop, group=group,
+            )
+            relabel[id(item)] = (group, label)
+        else:
+            item = _render(
+                name, value(entry, base), base=base, keep_type=False, label=label, drop=drop,
+            )
+            if base is not None and base.group:
+                unlabel.add(base.group.casefold())
         items.append(item)
     edited = _splice(props, name, items)
     paired = set(pairs.values())
@@ -802,6 +931,12 @@ def _edit_list(
         base.group.casefold() for stored, base in enumerate(existing)
         if base.group and stored not in paired
     } - used
+    # A custom label is written over the group's label line where it has
+    # one (kept as it is when it already says so), else after the line.
+    labels = {group.casefold(): _label_prop(group, label) for group, label in relabel.values()}
+    placed = {
+        prop.group.casefold() for prop in edited if prop.name == _LABEL and prop.group
+    } & set(labels)
 
     def dropped(prop: _Prop) -> bool:
         group = (prop.group or "").casefold()
@@ -809,7 +944,17 @@ def _edit_list(
             group in unlabel and prop.name == _LABEL
         )
 
-    return [prop for prop in edited if not dropped(prop)]
+    out: list[_Prop] = []
+    for prop in edited:
+        group = (prop.group or "").casefold()
+        if prop.name == _LABEL and group in labels:
+            written = labels.pop(group)
+            out.append(prop if prop.value == written.value else written)
+        elif not dropped(prop) and not (prop.name == _LABEL and group in placed):
+            out.append(prop)
+        if id(prop) in relabel and group not in placed:
+            out.append(labels.pop(group))
+    return out
 
 
 def _set_single(props: list[_Prop], name: str, value: str) -> list[_Prop]:
@@ -821,6 +966,33 @@ def _set_single(props: list[_Prop], name: str, value: str) -> list[_Prop]:
         if prop.name == name:
             return [*props[:index], _render(name, value, base=prop), *props[index + 1:]]
     return _splice(props, name, [_render(name, value)])
+
+
+def _set_birthday(props: list[_Prop], was: str, wanted: str, version: str) -> list[_Prop]:
+    """BDAY set to `wanted` unless it names the day `was` does. A date
+    without a year is written the way the card's other readers write one:
+    `--MMDD` in vCard 4.0, and in 3.0, which has none, a date in 1604
+    marked X-APPLE-OMIT-YEAR."""
+    day = _birthday_day(wanted)
+    if day is not None and day == _birthday_day(was):
+        return props
+    if wanted == was:
+        return props
+    if not wanted or day is None:
+        return _set_single(props, "BDAY", wanted)
+    base = next((prop for prop in props if prop.name == "BDAY"), None)
+    year, month, mday = day
+    omit = frozenset({"X-APPLE-OMIT-YEAR"})
+    if year is not None:
+        line = _render("BDAY", wanted, base=base, drop=omit)
+    elif version.startswith("4"):
+        line = _render("BDAY", f"--{month:02d}{mday:02d}", base=base, drop=omit)
+    else:
+        line = _render(
+            "BDAY", f"{_UNKNOWN_YEAR}-{month:02d}-{mday:02d}", base=base, drop=omit,
+            extra=[f"X-APPLE-OMIT-YEAR={_UNKNOWN_YEAR}"],
+        )
+    return _splice(props, "BDAY", [line])
 
 
 def _photo_prop(photo_data_url: str, version: str) -> _Prop:
@@ -835,11 +1007,9 @@ def _photo_prop(photo_data_url: str, version: str) -> _Prop:
     return _Prop(lines=_fold(f"{head}:{encoded}"), name="PHOTO", value=encoded)
 
 
-def _same_address(was: ContactAddress, wanted: ContactAddress) -> bool:
-    """Whether an address sent is the one stored: its parts when it was
-    sent with parts, else its free text; the label either way."""
-    if was.label != wanted.label:
-        return False
+def _same_place(was: ContactAddress, wanted: ContactAddress) -> bool:
+    """Whether an address sent names the place stored: its parts when it
+    was sent with parts, else its free text."""
     if wanted.structured:
         return (was.street, was.postal_code, was.city, was.region, was.country) == (
             wanted.street or "", wanted.postal_code or "", wanted.city or "",
@@ -964,12 +1134,10 @@ def apply_contact_fields(
 
     if emails is not None:
         props = _edit_list(
-            props, "EMAIL", current.emails, emails, lambda was, wanted: was == wanted,
-            lambda wanted, base, was: _render(
-                "EMAIL", _escape(wanted.email), base=base, label=wanted.type,
-                keep_type=was is not None and was.type == wanted.type,
-            ),
-            lambda entry: entry.email.casefold(), lambda entry: entry.type,
+            props, "EMAIL", current.emails, emails,
+            same_value=lambda was, wanted: was.email == wanted.email,
+            value=lambda wanted, base: _escape(wanted.email),
+            text=lambda entry: entry.email.casefold(), kind=lambda entry: entry.type,
         )
     if organization is not None and organization != (current.organization or ""):
         props = _set_single(props, "ORG", _escape(organization))
@@ -977,30 +1145,23 @@ def apply_contact_fields(
         props = _set_single(props, "TITLE", _escape(title))
     if phones is not None:
         props = _edit_list(
-            props, "TEL", current.phones, phones, lambda was, wanted: was == wanted,
-            lambda wanted, base, was: _render(
-                "TEL", wanted.number, base=base, label=wanted.type,
-                keep_type=was is not None and was.type == wanted.type,
-            ),
-            _phone_digits, lambda entry: entry.type,
+            props, "TEL", current.phones, phones,
+            same_value=lambda was, wanted: was.number == wanted.number,
+            value=lambda wanted, base: wanted.number,
+            text=_phone_digits, kind=lambda entry: entry.type,
         )
     if addresses is not None:
         props = _edit_list(
-            props, "ADR", current.addresses, addresses, _same_address,
-            lambda wanted, base, was: _render(
-                "ADR", _address_value(wanted, base), base=base, label=wanted.label,
-                keep_type=was is not None and was.label == wanted.label,
-                drop=frozenset({"LABEL"}),
-            ),
-            _address_text, lambda entry: entry.label,
+            props, "ADR", current.addresses, addresses, same_value=_same_place,
+            value=_address_value, text=_address_text, kind=lambda entry: entry.label,
+            drop=frozenset({"LABEL"}),
         )
-    if birthday is not None and birthday != (current.birthday or ""):
-        props = _set_single(props, "BDAY", birthday)
+    if birthday is not None:
+        props = _set_birthday(props, current.birthday or "", birthday, version)
     if urls is not None:
         props = _edit_list(
-            props, "URL", current.urls, urls, lambda was, wanted: was == wanted,
-            lambda wanted, base, was: _render("URL", wanted, base=base),
-            lambda entry: entry, lambda entry: None,
+            props, "URL", current.urls, urls, same_value=lambda was, wanted: was == wanted,
+            value=lambda wanted, base: wanted, text=lambda entry: entry, kind=lambda entry: None,
         )
     if notes is not None and notes != (current.notes or ""):
         # `notes` is every NOTE of the card (`parse_contact`), so a change

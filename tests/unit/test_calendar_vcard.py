@@ -685,3 +685,121 @@ class TestPhotoVersion:
         )
         assert "ENCODING" not in edited
         assert vcard.extract_photo_bytes(edited) == ("image/jpeg", b"\xff\xd8\xff new")
+
+
+class TestCustomLabels:
+    """A label that is no standard TYPE is written the way Apple's Contacts,
+    DAVx5 and Nextcloud's Contacts write one -- the line in a group, the
+    label beside it as X-ABLabel -- and read back from any of them."""
+
+    def test_a_custom_label_reads_from_each_apps_own_shape(self) -> None:
+        card = _card(
+            "item1.TEL;type=pref:+49 241 1",
+            "item1.X-ABLabel:Ski hut",
+            "item2.X-ABLabel:Ferienhaus",
+            "item2.TEL:+49 241 2",
+            "nextcloud1.TEL;TYPE=WORK:+49 241 3",
+            "nextcloud1.x-ablabel:Assistant",
+            "item3.EMAIL;type=INTERNET;type=pref:erika@example.org",
+            "item3.X-ABLabel:_$!<Other>!$_",
+            "EMAIL;type=INTERNET;type=WORK;type=pref:e.t@firma.example",
+            "item4.ADR:;;Am Hafen 3;Hamburg;;20457;Deutschland",
+            "item4.X-ABLabel:Ferienwohnung",
+        )
+        parsed = vcard.parse_contact(card)
+        assert [p.type for p in parsed.phones] == ["Ski hut", "Ferienhaus", "Assistant"]
+        assert [e.type for e in parsed.emails] == ["Other", "WORK"]
+        assert parsed.addresses[0].label == "Ferienwohnung"
+        assert _resend(card) == card
+
+    def test_a_new_entry_with_a_custom_label_is_grouped_with_it(self) -> None:
+        card = _card(_HOME, _OFFICE, _OFFICE_LABEL, _CELL)
+        edited = vcard.apply_contact_fields(
+            card, phones=[
+                vcard.ContactPhone(number="+49 151 23456789", type="CELL"),
+                vcard.ContactPhone(number="+43 5412 1234", type="Ski hut, upstairs"),
+                vcard.ContactPhone(number="+49 241 9", type="work"),
+            ],
+        )
+        assert edited == _card(
+            _HOME, _OFFICE, _OFFICE_LABEL, _CELL,
+            "item3.TEL:+43 5412 1234", "item3.X-ABLabel:Ski hut\\, upstairs",
+            "TEL;TYPE=work:+49 241 9",
+        )
+        assert [p.type for p in vcard.parse_contact(edited).phones] == [
+            "CELL", "Ski hut, upstairs", "work",
+        ]
+
+    def test_a_standard_type_turned_custom_keeps_the_rest_of_the_line(self) -> None:
+        card = _card(_HOME, _CELL)
+        edited = vcard.apply_contact_fields(
+            card, phones=[vcard.ContactPhone(number="+49 151 23456789", type="Assistant")],
+        )
+        assert edited == _card(
+            _HOME, "item2.TEL:+49 151 23456789", "item2.X-ABLabel:Assistant",
+        )
+
+    def test_a_renamed_custom_label_is_rewritten_where_it_stands(self) -> None:
+        card = _card("item2.X-ABLabel:Ferienhaus", "item2.TEL:+49 241 2", _HOME)
+        edited = vcard.apply_contact_fields(
+            card, phones=[vcard.ContactPhone(number="+49 241 2", type="Bootshaus")],
+        )
+        assert edited == _card("item2.X-ABLabel:Bootshaus", "item2.TEL:+49 241 2", _HOME)
+
+    def test_what_a_client_read_before_labels_were_read_changes_nothing(self) -> None:
+        """A client still holding a line's old reading -- its first TYPE, or
+        no type -- and sending it back must not wipe the label."""
+        card = _card(
+            _HOME, _OFFICE, _OFFICE_LABEL, _WORKSHOP, _WORKSHOP_LABEL,
+            "item5.TEL;type=pref:+49 241 1", "item5.X-ABLabel:Ski hut",
+        )
+        edited = vcard.apply_contact_fields(
+            card,
+            emails=[_email("erika@example.org"), _email("erika.buero@example.com")],
+            phones=[
+                vcard.ContactPhone(number="+49 241 5550100"),
+                vcard.ContactPhone(number="+49 241 1", type="pref"),
+            ],
+        )
+        assert edited == card
+        corrected = vcard.apply_contact_fields(
+            card, emails=[_email("erika@example.org"), _email("erika.buero@example.de")],
+        )
+        assert corrected == card.replace(
+            "erika.buero@example.com", "erika.buero@example.de",
+        )
+
+
+class TestYearLessBirthdays:
+    """vCard 4.0 writes a birthday without a year as `--MMDD`; 3.0 has no
+    such date, and Apple's, DAVx5's and Nextcloud's cards put it in a year
+    named by X-APPLE-OMIT-YEAR (1604 by Apple and DAVx5)."""
+
+    _APPLE = _card("BDAY;X-APPLE-OMIT-YEAR=1604:1604-04-15")
+    _NEXTCLOUD_3 = _card("BDAY;X-APPLE-OMIT-YEAR=1990:1990-04-15")
+    _V4_BASIC = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:N\r\nBDAY:--0415\r\nEND:VCARD\r\n"
+    _V4_EXTENDED = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:N\r\nBDAY:--04-15\r\nEND:VCARD\r\n"
+
+    def test_every_form_reads_as_a_day_without_a_year_and_resends_unchanged(self) -> None:
+        for card in (self._APPLE, self._NEXTCLOUD_3, self._V4_BASIC, self._V4_EXTENDED):
+            assert vcard.parse_contact(card).birthday == "--04-15"
+            assert _resend(card) == card
+            for sent in ("--04-15", "--0415", "1604-04-15"):
+                assert vcard.apply_contact_fields(card, birthday=sent) == card
+        dated = _card("BDAY:1990-04-15")
+        assert vcard.parse_contact(dated).birthday == "1990-04-15"
+        assert vcard.apply_contact_fields(dated, birthday="1990-04-15") == dated
+
+    def test_a_changed_day_is_written_in_the_cards_own_form(self) -> None:
+        assert vcard.apply_contact_fields(self._APPLE, birthday="--03-03") == _card(
+            "BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-03",
+        )
+        assert vcard.apply_contact_fields(self._V4_EXTENDED, birthday="--03-03") == (
+            self._V4_EXTENDED.replace("BDAY:--04-15", "BDAY:--0303")
+        )
+        assert vcard.apply_contact_fields(self._APPLE, birthday="1990-03-03") == _card(
+            "BDAY:1990-03-03",
+        )
+        fresh = vcard.build_contact(summary="Neu", emails=[], birthday="--12-24")
+        assert "\r\nBDAY;X-APPLE-OMIT-YEAR=1604:1604-12-24\r\n" in fresh
+        assert vcard.parse_contact(fresh).birthday == "--12-24"
