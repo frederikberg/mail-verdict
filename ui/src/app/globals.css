@@ -280,9 +280,10 @@ html.dark.mail-original {
    window hidden, and every ancestor of what is printed unclipped so a long
    mail runs onto as many pages as it needs. Icon-only buttons (the colour
    switch, the collapse chevron; named by aria-label) and what is marked
-   data-print-hide mean nothing on paper. */
+   data-print-hide mean nothing on paper. A screen with no open mail has
+   nothing marked and prints as it is. */
 @media print {
-  body *:not(:has([data-print])):not([data-print]):not([data-print] *) {
+  html:has([data-print]) body *:not(:has([data-print])):not([data-print]):not([data-print] *) {
     display: none !important;
   }
   :has([data-print]) {

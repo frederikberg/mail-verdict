@@ -774,7 +774,12 @@ export function ReadingPane() {
           </div>
         )}
         {/* What a print shows, with the subject above (globals.css). */}
-        <div ref={threadScrollRef} data-print className="min-h-0 flex-1 overflow-auto">
+        <div
+          ref={threadScrollRef}
+          data-print
+          data-slot="reader-thread"
+          className="min-h-0 flex-1 overflow-auto"
+        >
           {newestFirst.map((m) => (
             <ThreadMessage
               key={m.id}

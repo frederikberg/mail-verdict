@@ -60,10 +60,17 @@ function isForComposer(target: EventTarget | null): boolean {
   );
 }
 
-/** Native controls only: a mail row carries role="button" from its drag
- * handle, and Enter on a focused row opens it (below). */
+/** A native control inside the open conversation: the colour switch, a
+ * message header's controls, an attachment. Everywhere else Enter opens the
+ * list's focused row -- a sidebar folder or a toolbar button keeps focus
+ * after a click, and pressing it again would repeat that action on whatever
+ * is open now. Native only: a mail row carries role="button" from its drag
+ * handle. */
 function activatesOnEnter(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest("button, a[href], summary") !== null;
+  return (
+    target instanceof Element &&
+    target.closest('[data-slot="reader-thread"] :is(button, a[href], summary)') !== null
+  );
 }
 
 /** Whether an undo keystroke belongs to something other than the mail
@@ -208,9 +215,8 @@ export function useKeyboardShortcuts({
           return;
         }
         case "Enter": {
-          // A focused button or link takes Enter as a press, the way it
-          // takes Space -- the message's own colour switch, a header
-          // control, a toolbar button.
+          // A focused control in the open conversation takes Enter as a
+          // press, the way it takes Space.
           if (activatesOnEnter(e.target)) return;
           const mail = getCurrentMail();
           if (!mail) return;
