@@ -22,6 +22,7 @@ import base64
 import json
 import os
 import uuid
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -39,6 +40,8 @@ MAX_BLOB_CHARS = 3000
 MAX_TITLE_CHARS = 160
 MAX_BODY_CHARS = 120
 MAX_RESOLVED_IDS = 20
+# Reminder ids (calendar/reminders.py) ride in `resolved` after the alert ids.
+MAX_RESOLVED_REMINDER_IDS = 10
 
 
 class EnvelopeError(Exception):
@@ -104,6 +107,7 @@ def _clip(value: str | None, limit: int) -> str | None:
 
 def alert_payload(
     alert: Alert, *, badge: int, resolved: list[uuid.UUID],
+    resolved_reminders: Sequence[str] = (), details: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     The plaintext of an alert's envelope.
@@ -112,6 +116,11 @@ def alert_payload(
         alert: The alert being announced (need not be a stored row)
         badge: The badge this device should show, from alerts/badge.py
         resolved: Ids of alerts the device should withdraw if still shown
+        resolved_reminders: Reminder ids whose banner or own copy on the
+            phone should be withdrawn -- listed in `resolved` after every
+            alert id, so the size trim in seal_payload drops them first
+        details: Keys of the alert's kind beside the common ones (a
+            reminder's event, alerts/calendar_reminders.py)
 
     Returns:
         The JSON-ready payload
@@ -120,7 +129,7 @@ def alert_payload(
     def _id(value: uuid.UUID | None) -> str | None:
         return str(value) if value is not None else None
 
-    return {
+    payload: dict[str, Any] = {
         "v": ENVELOPE_VERSION,
         "alert_id": str(alert.id),
         "kind": alert.kind,
@@ -131,8 +140,16 @@ def alert_payload(
         "folder_id": _id(alert.folder_id),
         "url": alert.url,
         "badge": badge,
-        "resolved": [str(r) for r in resolved[:MAX_RESOLVED_IDS]],
     }
+    for key, value in (details or {}).items():
+        if key in payload or key == "resolved":
+            raise ValueError(f"{key!r} is a key every alert payload carries")
+        payload[key] = value
+    payload["resolved"] = [
+        *(str(r) for r in resolved[:MAX_RESOLVED_IDS]),
+        *resolved_reminders[:MAX_RESOLVED_REMINDER_IDS],
+    ]
+    return payload
 
 
 def seal_payload(payload: dict[str, Any], key: bytes, installation_id: uuid.UUID) -> str:

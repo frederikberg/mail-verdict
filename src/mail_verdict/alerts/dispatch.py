@@ -56,7 +56,7 @@ from mail_verdict.database.repository import AlertRepository
 from mail_verdict.pipeline.enqueue import is_live_pipeline_possible
 from mail_verdict.pipeline.scope import folder_in_pipeline_scope
 from mail_verdict.push.relay import get_relay_client_if_ready
-from mail_verdict.push.send import dispatch_push_for_alert
+from mail_verdict.push.send import PushContent, dispatch_push_for_alert
 from mail_verdict.queue.notify import ReconciliationTimer
 
 if TYPE_CHECKING:
@@ -215,12 +215,14 @@ async def _deliver(
     event_ring: EventRing | None,
     vapid_repo: VapidKeyRepository | None,
     alert: Alert,
+    content: PushContent | None = None,
 ) -> None:
     """Push alert.new over SSE and hand the alert to a background push
     dispatch -- the part of turning a row into a live notification that is
     the same whichever path (immediate or staged-then-finalized) produced
     a delivered row. Both reach only the alert's audience
-    (alerts/audience.py); an alert with none is announced nowhere."""
+    (alerts/audience.py); an alert with none is announced nowhere.
+    `content` is what the push carries beyond the row (push/send.py)."""
     audience = alert_audience(alert)
     if audience is None:
         return
@@ -228,7 +230,9 @@ async def _deliver(
         # Fire-and-forget: _dispatch_push_safe never lets an exception
         # escape, so there is nothing for a caller to await.
         push_task = asyncio.create_task(
-            _dispatch_push_safe(db, vapid_repo, alert, audience, folder_id=alert.folder_id)
+            _dispatch_push_safe(
+                db, vapid_repo, alert, audience, folder_id=alert.folder_id, content=content,
+            )
         )
         _background_push_tasks.add(push_task)
         push_task.add_done_callback(_background_push_tasks.discard)
@@ -252,10 +256,12 @@ async def deliver_alert(
     event_ring: EventRing | None,
     vapid_repo: VapidKeyRepository | None,
     alert: Alert,
+    content: PushContent | None = None,
 ) -> None:
     """_deliver for a producer outside this module whose alert is
-    delivered the moment it is created (outbox/stalled.py)."""
-    await _deliver(db, event_ring, vapid_repo, alert)
+    delivered the moment it is created (outbox/stalled.py), or once its
+    time has come (alerts/calendar_reminders.py)."""
+    await _deliver(db, event_ring, vapid_repo, alert, content)
 
 
 async def _dispatch_push_safe(
@@ -265,6 +271,7 @@ async def _dispatch_push_safe(
     audience: str,
     *,
     folder_id: uuid.UUID | None,
+    content: PushContent | None,
 ) -> None:
     """dispatch_push_for_alert already catches everything it expects to go
     wrong; this is the backstop for a background task, where an
@@ -273,7 +280,7 @@ async def _dispatch_push_safe(
     try:
         await dispatch_push_for_alert(
             db, vapid_repo, alert, audience, folder_id=folder_id,
-            relay=get_relay_client_if_ready(),
+            relay=get_relay_client_if_ready(), content=content,
         )
     except Exception:
         logger.exception("Push dispatch failed for alert %s", alert.id)
