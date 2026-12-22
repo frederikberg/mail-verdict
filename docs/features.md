@@ -348,6 +348,14 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   calendar with its reminders off or added more than a minute late is not sent, and its banner
   goes when the event ends. A push that could not reach the phone in time is dropped five minutes
   after the event's start (an hour for an all-day event). Reminders stay out of the bell.
+- An invitation mail notifies as what it is on a phone that switched invitations on, in place of
+  its new-mail notification there — "Anna Weber invited you", "… changed an event", "… cancelled
+  an event" — with the event's title and date, what it overlaps, and "not in a calendar yet" for
+  one that reached none. Every other device gets the new-mail notification as before. Mail that
+  would not notify (in Junk, in a folder a device does not alert for, or muted) notifies nobody,
+  and an invitation from spam, a guest's reply or one already set aside notifies as plain mail.
+  Its banner goes once it is answered, applied or set aside, once its mail is read, or when a
+  newer change to the same event arrives. Invitations stay out of the bell.
 - Everything here is per user: each person sees and dismisses only the alerts of their own
   accounts, their devices are theirs alone, and a phone or browser someone else signs in on moves
   to them. An AI provider outage is an alert for the admins.

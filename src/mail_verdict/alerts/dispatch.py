@@ -48,7 +48,8 @@ from typing import TYPE_CHECKING, NamedTuple
 from sqlalchemy import delete, select, text, update
 
 from mail_verdict.alerts.audience import alert_audience
-from mail_verdict.alerts.resolve import resolve_alert, resolve_staged
+from mail_verdict.alerts.calendar_invitations import Raised, raise_for_mail_alert
+from mail_verdict.alerts.resolve import announce_alerts_dismissed, resolve_alert, resolve_staged
 from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.database.models import Alert, Message
 from mail_verdict.database.msg_key import compute_msg_key
@@ -222,7 +223,11 @@ async def _deliver(
     the same whichever path (immediate or staged-then-finalized) produced
     a delivered row. Both reach only the alert's audience
     (alerts/audience.py); an alert with none is announced nowhere.
-    `content` is what the push carries beyond the row (push/send.py)."""
+    `content` is what the push carries beyond the row (push/send.py).
+
+    A mail alert's push first raises the invitation alert its message may
+    stand for (alerts/calendar_invitations.py), delivered the same way; the
+    devices that take invitations get that one instead of the mail alert."""
     audience = alert_audience(alert)
     if audience is None:
         return
@@ -231,7 +236,8 @@ async def _deliver(
         # escape, so there is nothing for a caller to await.
         push_task = asyncio.create_task(
             _dispatch_push_safe(
-                db, vapid_repo, alert, audience, folder_id=alert.folder_id, content=content,
+                db, event_ring, vapid_repo, alert, audience, folder_id=alert.folder_id,
+                content=content,
             )
         )
         _background_push_tasks.add(push_task)
@@ -264,8 +270,22 @@ async def deliver_alert(
     await _deliver(db, event_ring, vapid_repo, alert, content)
 
 
+async def _raise_invitation(db: DatabaseConnection, alert: Alert) -> Raised | None:
+    """The invitation alert a delivered mail alert raises, if any. A
+    failure is logged and raises none, so the mail alert reaches every
+    device as it would without invitations."""
+    if alert.kind != "mail":
+        return None
+    try:
+        return await raise_for_mail_alert(db, alert)
+    except Exception:
+        logger.exception("Could not raise the invitation alert of alert %s", alert.id)
+        return None
+
+
 async def _dispatch_push_safe(
     db: DatabaseConnection,
+    event_ring: EventRing | None,
     vapid_repo: VapidKeyRepository,
     alert: Alert,
     audience: str,
@@ -277,13 +297,20 @@ async def _dispatch_push_safe(
     wrong; this is the backstop for a background task, where an
     uncaught exception would otherwise only ever surface as an "exception
     was never retrieved" log line with no context."""
+    invitation = await _raise_invitation(db, alert)
     try:
         await dispatch_push_for_alert(
             db, vapid_repo, alert, audience, folder_id=folder_id,
             relay=get_relay_client_if_ready(), content=content,
+            invitation_raised=invitation is not None,
         )
     except Exception:
         logger.exception("Push dispatch failed for alert %s", alert.id)
+    if invitation is None:
+        return
+    if invitation.superseded:
+        await announce_alerts_dismissed(db, event_ring, invitation.superseded)
+    await _deliver(db, event_ring, vapid_repo, invitation.alert, invitation.content)
 
 
 async def _finalize_pending_mail_alerts_once(

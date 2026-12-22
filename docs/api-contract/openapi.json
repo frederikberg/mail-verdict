@@ -7892,6 +7892,14 @@
             ],
             "title": "Email"
           },
+          "features": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Features",
+            "type": "array"
+          },
           "role": {
             "enum": [
               "admin",

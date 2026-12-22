@@ -811,7 +811,7 @@ browser open show the same number. `ui/src/lib/bell-badge.ts` decides which kind
 under Mail and which under System.
 
 Two alert kinds belong to the calendar: `reminder` (carrying `object_id` and `recurrence_id`)
-and `invitation` (standing in for the mail alert of an invitation mail; nothing produces it yet).
+and `invitation` (standing in for the mail alert of an invitation mail).
 Both are kept out of the bell — never listed, counted in the badge or the unseen counts, or
 cleared by a `dismiss-all` without a kind (`_OUT_OF_BELL_KINDS` in `database/repository.py`) —
 while `POST /api/alerts/lookup` answers for them, because a phone withdraws every notification
@@ -844,6 +844,25 @@ The push carries the occurrence and the firing beside the common keys
 start, at least five minutes and at most an hour (an hour for an all-day event); its title and
 body are the event's title and its dated time and place in the person's zone, for a client that
 cannot open it.
+
+**Invitation alerts** come from `alerts/calendar_invitations.py`, and each is the mail alert of its
+message in other words. It is raised when that mail alert is delivered (`alerts/dispatch.py`,
+staged or not), so it waits for the pipeline the same way and names the folder the mail is in by
+then; its row copies the mail alert's message, account, folder, owner and `url`, with
+`dedupe_key` `invitation:<account id>:<msg_key>`. The folder filter, the mail channel's mute and
+the read-state resolution (`alerts/resolve.py`) are therefore the mail alert's own. A device that
+takes invitations is sent it instead of the mail alert (`list_for_alert` leaves such a device out
+of a mail alert whose message raised one); every other device gets the mail alert as it would
+without. What the mail is comes from its `calendar_intake` row (`imported`: a new invitation;
+`pending_review`: a change or, after a `CANCEL`, a cancellation; `unlinked`: a new invitation in no
+calendar; anything else, a guest's reply among them, raises none), and it is raised only while its
+item waits in `open_invitations()` — not set aside, not from spam, answerable — and only for a
+person with a device that takes invitations. Its overlap is `find_overlaps()`'s first. Besides its
+mail being read, `settle_user` dismisses it once its item no longer waits (answered, applied, set
+aside) and when a newer invitation alert about the same event replaces it; the reminder producer
+runs that for a person whose calendar changed on the DAV side and, on its sweep, for everyone with
+one open. The push carries the invitation beside the common keys
+(`tests/fixtures/push_envelope_invitation_v1.json`) and lives as long as a mail alert's.
 
 Reaching a device with no page open at all is Web Push, layered on top of the mail alert path
 rather than replacing it: `push_subscriptions` (one row per browser, or per Android phone that

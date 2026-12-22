@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - What an invitation overlaps (`overlaps`: busy, timed events of shown calendars the person has
   not declined, the first three) on the invitations list, on every event instance the person has
   not answered or answered tentatively, and on the per-mail invitation.
+- Invitation mails notify as `invitation` alerts on a device that turned `invitations_enabled`
+  on, in place of their new-mail alert there: a new invitation, a change or a cancellation, with
+  who it is from, the event's title and dated time, what it overlaps and, for one that reached no
+  calendar, that it is in none. Every other device gets the new-mail alert as before. The alert is
+  withdrawn once the invitation is answered, applied or set aside, once its mail is read, or when a
+  newer change to the same event arrives.
+- `features` on `GET /api/me` lists the areas beyond mail the server carries in full
+  (`calendar_contacts`), which the phone apps read before showing their calendar and contacts
+  screens.
 
 ## [10.6.1] - 2026-12-22
 
