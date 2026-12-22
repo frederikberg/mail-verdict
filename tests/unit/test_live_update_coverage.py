@@ -67,6 +67,10 @@ _UNANNOUNCED: dict[str, str] = {
     "DELETE /accounts/{account_id}/image-exceptions/{exception_id}": (
         "The same, in the other direction."
     ),
+    "POST /calendar/events": (
+        "The event itself is a DAV object PostIMAP announces; the row beside it names the mail "
+        "the event was made from, and is read with the event."
+    ),
     "POST /calendar/events/{object_id}/respond": (
         "The RSVP itself is written to the DAV object PostIMAP announces; the reply row "
         "beside it records which outbox row carried the message, and is read with the event."
