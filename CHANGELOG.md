@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An event's own link, `url`, read and written on the events API (web addresses only).
 - A create may name the mail the event is made from (`source_message_id`), which the event then
   reads back.
+- A device reports its time zone (`time_zone` on push registration and on `PATCH
+  /alerts/subscriptions/{id}`), and an all-day event's reminders fire in the zone the person's
+  devices reported, before the request's `tz`. The web app sends the browser's zone when it turns
+  notifications on.
+- `invitations_enabled` on a push subscription, the switch for the coming `invitation` alerts.
+
+### Changed
+
+- Every device is switched out of reminder alerts, and a newly registered device starts with
+  reminders and invitations off until its app turns them on. Reminder and invitation alerts stay
+  out of the bell's list, badge and counts, and out of "dismiss all"; the alert lookup still
+  answers for them.
 
 ### Fixed
 

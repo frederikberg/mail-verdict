@@ -810,9 +810,15 @@ bell reads it from `GET /api/alerts/badge` and every native push carries it, so 
 browser open show the same number. `ui/src/lib/bell-badge.ts` decides which kinds the bell lists
 under Mail and which under System.
 
-`object_id`, `recurrence_id` and a per-subscription `reminders_enabled` flag are what a
-calendar-reminder alert would need on top of this — for a kind that nothing yet produces: no code
-path inserts one. Building that delivery path is future work, not a column left over from one.
+Two alert kinds belong to the calendar: `reminder` (carrying `object_id` and `recurrence_id`)
+and `invitation` (standing in for the mail alert of an invitation mail). Nothing produces either
+yet. Both are kept out of the bell — never listed, counted in the badge or the unseen counts, or
+cleared by a `dismiss-all` without a kind (`_OUT_OF_BELL_KINDS` in `database/repository.py`) —
+while `POST /api/alerts/lookup` answers for them, because a phone withdraws every notification
+the lookup does not report as live. Each reaches only a device that switched it on
+(`push_subscriptions.reminders_enabled`, `invitations_enabled`): false on every device until its
+app sets it, since the server knows no app version and an app that predates the kinds would show
+them as unknown system alerts.
 
 Reaching a device with no page open at all is Web Push, layered on top of the mail alert path
 rather than replacing it: `push_subscriptions` (one row per browser, or per Android phone that
@@ -858,11 +864,17 @@ this server ──sealed envelope + ticket──► relay ──► APNs or FCM 
   under `ENCRYPTION_KEY`, never returned, and refreshed by the app at least daily.
 - **Sending.** `push/send.py` branches per row: a browser gets Web Push, a phone gets an envelope
   (`push/envelope.py`) sealed with its content key, posted to its relay by `push/relay.py`. The
-  envelope carries the alert, the badge of the device's user and the ids of their mail and
-  `assistant_waiting` alerts resolved in the last day, so the phone withdraws those banners. The relay forwards ciphertext; it never sees subject,
+  envelope carries the alert, the badge of the device's user and the ids of their mail,
+  `assistant_waiting`, `reminder` and `invitation` alerts resolved in the last day, so the phone
+  withdraws those banners. The relay forwards ciphertext; it never sees subject,
   sender or account. `401`/`410` from the relay delete the row, anything else stamps `failed_at`.
 - **Channels.** `muted_channels` (`mail`, `system`, see `push/channels.py`) is a per-device
-  opt-out, filtered in `list_for_alert` alongside the folder scope.
+  opt-out, filtered in `list_for_alert` alongside the folder scope. An `invitation` rides `mail`
+  and takes the mail folder scope; a `reminder` rides no channel, only its own switch.
+- **Time zone.** Every registration and `PATCH` can carry the device's IANA zone
+  (`push_subscriptions.time_zone`); the one a user's devices changed to most recently
+  (`PushSubscriptionRepository.latest_time_zone`) is the person's zone for all-day reminder times
+  (`calendar/reminders.py`'s `zone_for`), ahead of a request's `tz`.
 - **Clearing.** A phone learns that mail was read elsewhere three ways: on opening the app
   (`POST /api/alerts/lookup` for the notifications it still shows), in the `resolved` list of the
   next push, and through a silent push that `announce_alerts_dismissed` schedules to every phone of
