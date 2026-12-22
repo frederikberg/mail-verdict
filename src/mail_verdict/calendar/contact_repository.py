@@ -165,11 +165,12 @@ class ContactRepository:
             if len(rows) > limit:
                 return None
             live = [row.id for row in rows if row.deleted_at is None]
-            bodies = dict(
-                (await session.execute(
+            bodies: dict[uuid.UUID, str] = {
+                row.id: row.data
+                for row in await session.execute(
                     select(DavObject.id, DavObject.data).where(DavObject.id.in_(live))
-                )).tuples().all()
-            ) if live else {}
+                )
+            } if live else {}
         return [
             ChangedRow(id=row.id, collection_id=row.collection_id, data=bodies.get(row.id))
             for row in rows
@@ -204,7 +205,9 @@ class ContactRepository:
                 .group_by(Correspondent.address)
                 .subquery()
             )
-            address = func.unnest(DavObject.emails).table_valued("address").render_derived().lateral()
+            address = (
+                func.unnest(DavObject.emails).table_valued("address").render_derived().lateral()
+            )
             last_at = func.max(exchanged.c.last_at)
             ranked = (
                 select(DavObject.id, last_at.label("last_at"))
