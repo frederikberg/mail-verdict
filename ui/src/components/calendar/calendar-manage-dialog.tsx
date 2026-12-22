@@ -9,7 +9,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
-  Bell, ChevronDown, ChevronRight, Loader2, Pencil, Plus, Settings2, Trash2,
+  Bell, BellOff, ChevronDown, ChevronRight, Loader2, Pencil, Plus, Settings2, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -82,15 +82,19 @@ function ColorPicker({ calendar }: { calendar: Calendar }) {
   );
 }
 
-/** A calendar's own reminder default -- two nullable questions
- * (calendar_prefs.reminders_enabled/default_reminder_minutes), both null
- * meaning inherit settings.calendar.default_reminder_minutes. Compact
- * popover, the same shape ColorPicker above already uses for a per-
- * calendar override that does not need its own row. */
+/** A calendar's two reminder questions, kept apart: whether its events
+ * remind the person at all, on every device (notify_reminders), and what
+ * a new event on it starts with -- two nullable prefs
+ * (reminders_enabled/default_reminder_minutes), both null meaning inherit
+ * settings.calendar.default_reminder_minutes. Compact popover, the same
+ * shape ColorPicker above already uses for a per-calendar override that
+ * does not need its own row; the bell is struck through while the
+ * calendar does not remind. */
 function ReminderPicker({ calendar }: { calendar: Calendar }) {
   const updateCalendar = useUpdateCalendar();
   const [open, setOpen] = useState(false);
   const enabled = calendar.reminders_enabled !== false;
+  const Icon = calendar.notify_reminders ? Bell : BellOff;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -99,15 +103,37 @@ function ReminderPicker({ calendar }: { calendar: Calendar }) {
           <Button
             variant="ghost" size="icon-xs"
             aria-label={`Reminder settings for ${calendar.display_name}`}
+            title={
+              calendar.notify_reminders
+                ? "Reminders"
+                : "Reminders are off for this calendar"
+            }
           />
         }
       >
-        <Bell className="h-3.5 w-3.5" />
+        <Icon className="h-3.5 w-3.5" />
       </PopoverTrigger>
-      <PopoverContent className="w-64 p-3">
+      <PopoverContent className="w-72 p-3">
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <Label className="text-xs">Default reminder</Label>
+          <div className="grid gap-1">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor={`notify-${calendar.id}`} className="text-xs">
+                Reminders from this calendar
+              </Label>
+              <Switch
+                id={`notify-${calendar.id}`}
+                checked={calendar.notify_reminders}
+                onCheckedChange={(checked) =>
+                  updateCalendar.mutate({ id: calendar.id, data: { notify_reminders: checked } })
+                }
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Off: its events never remind you, on any device.
+            </p>
+          </div>
+          <div className="flex items-center justify-between border-t pt-3">
+            <Label className="text-xs">Default reminder for new events</Label>
             <Switch
               checked={enabled}
               onCheckedChange={(checked) =>

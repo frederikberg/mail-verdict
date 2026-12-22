@@ -41,6 +41,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Web: accepting an invitation, or answering it tentatively, says which reminder you will get and
   stores it with the answer: the event's own reminders, else the calendar's usual one for a timed
   event, else none; the reply confirmation lets you pick another or none.
+- Web: a calendar's reminder settings have the switch "Reminders from this calendar" (off: its
+  events never remind you, on any device), apart from the default reminder for new events; the
+  bell in Manage calendars is struck through while it is off.
+
+### Changed
+
+- Web: an all-day event offers reminders on the day at 09:00, the day before at 18:00, two days
+  before at 09:00, a week before at 09:00 and a custom day and time, instead of minutes before
+  its start; a new all-day event starts without the calendar's default reminder. A guest's
+  tentative answer reads "Tentative" rather than "Maybe".
+
+### Fixed
+
+- Web: a reminder after an event's start reads as "after the start" in the event form instead of
+  a negative number of minutes before, and Custom in a reminder's menu opens its own fields.
 
 ### Changed
 

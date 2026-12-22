@@ -52,7 +52,7 @@ const WANTED_HEIGHT = 480;
 
 const ANSWER: Partial<Record<Partstat, { label: string; icon: typeof Check; className: string }>> = {
   accepted: { label: "Accepted", icon: Check, className: "text-emerald-600 dark:text-emerald-400" },
-  tentative: { label: "Maybe", icon: CircleHelp, className: "text-amber-600 dark:text-amber-400" },
+  tentative: { label: "Tentative", icon: CircleHelp, className: "text-amber-600 dark:text-amber-400" },
   declined: { label: "Declined", icon: X, className: "text-destructive" },
 };
 
