@@ -1035,6 +1035,43 @@ belongs to when it syncs back.
 
 There is no subject-based fallback. The raw headers remain on every row if one is ever wanted.
 
+## Drawing a mail in light and dark
+
+A mail is designed once, for a white page, and its dark view is derived from that design on the
+server, so the web reader and both phone apps draw it the same way and none of them carries colour
+logic or runs script in the mail view. `core/appearance.py` rewrites the body the reading routes
+are about to return, after the sanitiser and the image policy (which decides which background
+images are really there); `core/dark_colours.py` holds the colour map.
+
+- **Every declared colour becomes `light-dark(written, counterpart)`.** The counterpart keeps the
+  colour's hue and maps its contrast against white onto contrast against the dark canvas, so two
+  colours readable together stay readable together without the server knowing which is the text.
+  A text colour also becomes the inheritable variable `--mv-c`, so text inherited into a region
+  resolves in that region's scheme.
+- **Regions follow what each declaration block paints.** An opaque dark or vivid background, or an
+  image covering the box, keeps the sender's colours (`color-scheme: var(--mv-island)`, light); an
+  opaque light, pale background follows the reader's scheme (`var(--mv-flow)`); a background that
+  paints nothing (transparent, translucent, `none`, an unresolved `var()`, or painted into the text)
+  takes the scheme of whatever is beneath it (`inherit`), at the same priority as the declaration,
+  so a losing rule's mark never decides.
+- **What would let a sender steer the scheme is removed:** their `color-scheme`, any declaration
+  naming the `--mv-*` properties, `all`, blend modes, `filter`, `-webkit-text-fill-color`, colours
+  that cannot be converted to sRGB, the dark half of their own `light-dark()`, and every rule that
+  applies only in dark mode. Only an image behind text can still look different in the two schemes.
+- **Legacy colour attributes** (`bgcolor`, `<font color>`) are written back as the `#rrggbb` they
+  parse to and become zero-specificity rules selecting that canonical form; nothing the sender
+  wrote reaches the server's stylesheet.
+- **The sender's `<body>`**, which the sanitiser unwraps, becomes a `.mv-body` wrapper carrying its
+  class, id, style and legacy colours; `body` and `html` selectors are rewritten to the wrappers.
+- **A body that would cost too much** (the budget at the top of `core/appearance.py`), or that the
+  rewrite trips over, is served as written with `body_appearance: "plain"`. The rewrite runs off the
+  event loop.
+
+The client sets `--mv-flow: dark` or `light` on the element around the body: the web reader takes
+it from the theme in CSS (`--mv-theme` in `globals.css`), so a theme change recolours an open mail
+without rebuilding it, and a per-message choice sets it inline on the shadow host. Only the reading
+routes adapt; the quote endpoint and everything that sends mail use the body as written.
+
 ## Calendars and contacts
 
 CalDAV and CardDAV are mirrored the same way IMAP is: PostIMAP does the protocol work, mirroring

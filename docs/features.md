@@ -399,9 +399,17 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   anywhere, and a read-receipt request is never answered. An allowlisted sender's images and
   backgrounds load, while active content (frames, scripts, media, forms) and anything that escapes
   the message's box stay blocked for everyone.
-- **Dark mode:** in the dark theme a message opens dark when it declares its own dark-mode support,
-  with the sender's own dark styles applied, or when its own colours read safely on dark. In the
-  light theme every message opens light. A toggle in its header always overrides either default.
+- **Dark mode:** in the dark theme a mail is drawn dark from its own design. Every colour the
+  sender declared is paired with a dark counterpart that keeps its contrast, so text readable as
+  written stays readable; dark and vivid areas such as a navy header band or a red button keep
+  their colours, and pale ones are darkened. A sender's own dark-mode rules are not used, so a mail
+  cannot show one thing in light and another in dark through its colours. In the light theme a mail
+  shows as written, its page background and text colour included. *Dark theme also darkens mail*
+  in Settings > Appearance (on by default, per browser) turns this off: every mail then keeps its
+  original colours on white. The sun or moon in a message's header (*Show original colours* /
+  *Show in dark*) switches that one mail in either theme and is remembered for it on that browser.
+  A mail too costly to adapt (hundreds of distinct colours) is shown in its original colours, with a
+  muted sun saying so where the switch would be. A printed mail always has its original colours.
 - Hovering a link shows where it leads.
 - **What reaches the model provider.** The image block does not extend to the message body itself.
   A newly arrived message's subject, sender and a truncated body go to the configured model
