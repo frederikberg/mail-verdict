@@ -74,8 +74,12 @@ async def _seed_calendar(db: DatabaseConnection, *, read_only: bool = False) -> 
     return {"dav_account_id": dav_account_id, "calendar_id": calendar_id}
 
 
+async def _seed_read_only_calendar(db: DatabaseConnection) -> dict[str, Any]:
+    return await _seed_calendar(db, read_only=True)
+
+
 async def _seed_mailbox(
-    db: DatabaseConnection, *, folder_role: str | None = None, email: str | None = None,
+    db: DatabaseConnection, folder_role: str | None = None, email: str | None = None,
 ) -> dict[str, Any]:
     """A mail account with one folder and one message in it, and an
     identity when `email` is given."""
@@ -128,7 +132,7 @@ async def _store_event(db: DatabaseConnection, calendar: dict[str, Any], data: s
     return obj.id
 
 
-async def _execute(db: DatabaseConnection, sql: str, **params: Any) -> None:
+async def _execute(db: DatabaseConnection, sql: str, params: dict[str, Any]) -> None:
     async with db.session() as session:
         await session.execute(text(sql), params)
         await session.commit()
@@ -206,7 +210,7 @@ class TestRange:
             {"start": "2026-12-01"},
             {},
             {"start": "2026-12-10", "end": "2026-12-10"},
-            {"start": "2026-12-01", "end": "2027-03-11"},
+            {"start": "2026-12-01", "end": "2027-03-12"},
             {"start": "2026-12-01", "end": "2026-12-08", "tz": "Mars/Olympus"},
         ],
         ids=["month and range", "start alone", "nothing", "empty range", "101 days",
@@ -284,7 +288,7 @@ class TestReminders:
     def test_a_read_only_calendar_reminds_only_once_switched_on(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
-        calendar = client.portal.call(_seed_calendar, migrated_db, read_only=True)
+        calendar = client.portal.call(_seed_read_only_calendar, migrated_db)
         object_id = str(
             client.portal.call(
                 _store_event, migrated_db, calendar,
@@ -324,12 +328,12 @@ class TestReminders:
     ) -> None:
         calendar = client.portal.call(_seed_calendar, migrated_db)
         mailbox = client.portal.call(
-            _seed_mailbox, migrated_db, folder_role="junk", email="sam@example.com",
+            _seed_mailbox, migrated_db, "junk", "sam@example.com",
         )
         client.portal.call(
             _execute, migrated_db,
             "INSERT INTO calendar_prefs (collection_id, identity_id) VALUES (:c, :i)",
-            c=calendar["calendar_id"], i=mailbox["identity_id"],
+            {"c": calendar["calendar_id"], "i": mailbox["identity_id"]},
         )
         uid = f"invite-{uuid.uuid4().hex}"
         object_id = client.portal.call(
@@ -346,20 +350,26 @@ class TestReminders:
             _execute, migrated_db,
             "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, status, "
             "object_id) VALUES (:id, :a, :k, :u, 'REQUEST', 'imported', :o)",
-            id=uuid.uuid4(), a=mailbox["account_id"], k=mailbox["header"], u=uid, o=object_id,
+            {
+                "id": uuid.uuid4(), "a": mailbox["account_id"], "k": mailbox["header"],
+                "u": uid, "o": object_id,
+            },
         )
 
         [in_junk] = _instances(client, calendar, str(object_id), month="2026-12")
         client.portal.call(
             _execute, migrated_db, "UPDATE folders SET special_use = NULL WHERE id = :f",
-            f=mailbox["folder_id"],
+            {"f": mailbox["folder_id"]},
         )
         [in_inbox] = _instances(client, calendar, str(object_id), month="2026-12")
         client.portal.call(
             _execute, migrated_db,
             "INSERT INTO verdicts (id, mail_id, account_id, message_id_hdr, msg_key, is_spam, "
             "source) VALUES (:id, :m, :a, :k, :k, true, 'ai')",
-            id=uuid.uuid4(), m=mailbox["message_id"], a=mailbox["account_id"], k=mailbox["header"],
+            {
+                "id": uuid.uuid4(), "m": mailbox["message_id"], "a": mailbox["account_id"],
+                "k": mailbox["header"],
+            },
         )
         [verdict_spam] = _instances(client, calendar, str(object_id), month="2026-12")
 
@@ -439,7 +449,7 @@ class TestSourceMail:
         [listed] = _instances(client, calendar, object_id, month="2026-12")
         client.portal.call(
             _execute, migrated_db, "UPDATE messages SET expunged_at = now() WHERE id = :m",
-            m=mailbox["message_id"],
+            {"m": mailbox["message_id"]},
         )
         gone = client.get(f"/calendar/events/{object_id}").json()
 

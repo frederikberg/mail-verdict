@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import ColumnElement, and_, desc, func, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -822,7 +823,7 @@ class CalendarIntakeRepository:
         verdict_rows = (
             await session.execute(
                 select(Verdict.account_id, Verdict.msg_key, Verdict.is_spam)
-                .distinct(Verdict.account_id, Verdict.msg_key)
+                .ext(distinct_on(Verdict.account_id, Verdict.msg_key))
                 .where(tuple_(Verdict.account_id, Verdict.msg_key).in_(keys))
                 .order_by(Verdict.account_id, Verdict.msg_key, desc(Verdict.created_at))
             )
