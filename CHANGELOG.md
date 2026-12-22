@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.4.1] - 2026-12-22
+
 ### Fixed
 
 - A CSS declaration in a message whose property name is escaped or not a plain identifier is
