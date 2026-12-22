@@ -310,6 +310,12 @@ export const calendarDateAtom = atom<Date>(new Date());
  * which view is currently on screen. */
 export const calendarTruncatedAtom = atom<boolean>(false);
 
+/** What the calendar's event search field holds, and whether its results
+ * cover the calendar right now: picking a result closes them over the
+ * event it opened, and the words stay in the field. */
+export const calendarSearchQueryAtom = atom<string>("");
+export const calendarSearchOpenAtom = atom<boolean>(false);
+
 /** The event the popover/editor is currently open for. */
 export const selectedEventAtom = atom<{
   objectId: string;

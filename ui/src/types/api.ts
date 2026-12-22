@@ -1340,6 +1340,42 @@ export interface InvitationCountResponse {
   count: number;
 }
 
+export type EventSearchField = "title" | "place" | "notes" | "guest" | "organizer";
+
+/** One event found by GET /calendar/events/search, at the occurrence shown:
+ * a series' next one, or its last once it has ended. */
+export interface EventSearchHit {
+  object_id: string;
+  recurrence_id: string | null;
+  calendar_id: string;
+  uid: string;
+  summary: string;
+  dtstart: string;
+  dtend: string;
+  tz: string | null;
+  all_day: boolean;
+  location: string | null;
+  status: string;
+  rrule: string | null;
+  is_recurring: boolean;
+  organizer: { email: string; cn: string | null } | null;
+  partstat: Partstat | null;
+  /** Not over yet. */
+  upcoming: boolean;
+  calendar_hidden: boolean;
+  /** Where it matched: the title or place itself, the notes around the
+   * match, or "Name <address>" of a guest or the organizer. */
+  match: { field: EventSearchField; text: string };
+}
+
+export interface EventSearchResponse {
+  /** Upcoming first, nearest first; then past, newest first. */
+  hits: EventSearchHit[];
+  next_cursor: string | null;
+  /** The server's time ran out before every event was read. */
+  truncated: boolean;
+}
+
 export interface CalendarLinkRow {
   identity_id: string;
   identity_address: string;

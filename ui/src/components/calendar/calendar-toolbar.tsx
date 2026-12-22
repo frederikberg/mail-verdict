@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { EventEditor } from "@/components/calendar/event-editor";
+import { EventSearchField } from "@/components/calendar/event-search";
 import { InvitationsPanel } from "@/components/calendar/invitations-panel";
 import { MonthYearPicker } from "@/components/calendar/month-year-picker";
 import {
@@ -107,6 +108,7 @@ export function CalendarToolbar() {
       )}
 
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        <EventSearchField className="w-40 sm:w-56" />
         <InvitationsPanel compact={isMobile === true} />
         <Tabs
           value={effectiveView}
