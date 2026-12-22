@@ -5,12 +5,14 @@ that touches it, regardless of whether anything about the object changed
 between requests, and 85% of a month view's own CPU cost is exactly this
 repeated work over the same handful of recurring series.
 
-Keyed on (dav_objects.id, etag[, window]) rather than invalidated on
-write: a changed object simply gets a different key, so a missed
-invalidation costs memory, never a stale answer. A pending write (etag
-IS NULL -- an insert or move not yet confirmed by the server) has no
-stable identity to key on and is never cached; etag settles within
-milliseconds of the write that produced it.
+Keyed on the object and its body (dav_objects.id and a hash of data,
+[, window]) rather than invalidated on write: a changed body simply gets a
+different key, so a missed invalidation costs memory, never a stale
+answer. Not on the etag: an edit this application writes keeps the row's
+old etag until the server has taken the new body (PostIMAP's contract:
+the write is conditional on the etag the row holds), so the same etag
+names two bodies for as long as that takes -- indefinitely, while the
+server is unreachable.
 
 Two levels, matching what actually costs time:
   - the parsed Calendar plus recurring-ical-events' own query object
@@ -48,7 +50,7 @@ _K = TypeVar("_K")
 _V = TypeVar("_V")
 
 
-class _LruCache(dict[_K, _V]):
+class LruCache(dict[_K, _V]):
     """The stdlib has no bounded ordered dict of its own -- OrderedDict
     plus a max-size eviction on insert is the whole of what LRU means
     here, so this stays over subclassing something heavier."""
@@ -85,10 +87,10 @@ _QueryEntry = tuple[ical.ExpansionQuery, threading.Lock]
 # as the query means an eviction removes both together, so there is never
 # a live query object whose lock has already been evicted out from under
 # it -- a separate parallel dict of locks could not promise that.
-_query_cache: _LruCache[tuple[uuid.UUID, str], _QueryEntry] = _LruCache(_MAX_QUERY_ENTRIES)
-_expansion_cache: _LruCache[
-    tuple[uuid.UUID, str, datetime, datetime], list[ical.ParsedEvent]
-] = _LruCache(_MAX_EXPANSION_ENTRIES)
+_query_cache: LruCache[tuple[uuid.UUID, int], _QueryEntry] = LruCache(_MAX_QUERY_ENTRIES)
+_expansion_cache: LruCache[
+    tuple[uuid.UUID, int, datetime, datetime], list[ical.ParsedEvent]
+] = LruCache(_MAX_EXPANSION_ENTRIES)
 _lock = threading.Lock()
 
 _hits = 0
@@ -96,17 +98,11 @@ _misses = 0
 
 
 def occurrences_for(
-    object_id: uuid.UUID, etag: str | None, data: str,
-    window_start: datetime, window_end: datetime,
+    object_id: uuid.UUID, data: str, window_start: datetime, window_end: datetime,
 ) -> list[ical.ParsedEvent]:
-    """expand_instances(), cached by (object_id, etag[, window]). Falls
-    back to the uncached call for a pending object, which has no etag to
-    key on yet."""
+    """expand_instances(), cached by (object_id, body[, window])."""
     global _hits, _misses
-    if etag is None:
-        return ical.expand_instances(data, window_start, window_end)
-
-    expansion_key = (object_id, etag, window_start, window_end)
+    expansion_key = (object_id, hash(data), window_start, window_end)
     with _lock:
         cached = _expansion_cache.get_hit(expansion_key)
         if cached is not None:
@@ -118,25 +114,31 @@ def occurrences_for(
     if cached is not None:
         return cached
 
-    query_key = (object_id, etag)
+    query, query_lock = query_for(object_id, data)
+
+    # Global _lock is not held here: expand_from_query's own between()
+    # walk is the expensive half of this call, and holding a lock every
+    # other object's request also needs would serialize the 4-worker
+    # pool down to one. query_lock only ever contends with another
+    # request for this exact object and body.
+    with query_lock:
+        result = ical.expand_from_query(query, window_start, window_end)
+    with _lock:
+        _expansion_cache.put(expansion_key, result)
+    return result
+
+
+def query_for(object_id: uuid.UUID, data: str) -> tuple[ical.ExpansionQuery, threading.Lock]:
+    """build_expansion_query(), cached by (object_id, body), with the lock
+    a caller holds while it walks the query's occurrences."""
+    query_key = (object_id, hash(data))
     with _lock:
         entry = _query_cache.get_hit(query_key)
     if entry is None:
         entry = (ical.build_expansion_query(data), threading.Lock())
         with _lock:
             _query_cache.put(query_key, entry)
-    query, query_lock = entry
-
-    # Global _lock is not held here: expand_from_query's own between()
-    # walk is the expensive half of this call, and holding a lock every
-    # other object's request also needs would serialize the 4-worker
-    # pool down to one. query_lock only ever contends with another
-    # request for this exact (object_id, etag).
-    with query_lock:
-        result = ical.expand_from_query(query, window_start, window_end)
-    with _lock:
-        _expansion_cache.put(expansion_key, result)
-    return result
+    return entry
 
 
 def _log_rate(hits: int, misses: int) -> None:

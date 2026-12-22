@@ -1165,14 +1165,30 @@ with it (`X-ABLabel`, `X-ABADR`), and a line whose type changed drops its `X-ABL
 phones would show in place of the type. A new contact is that same edit applied to an empty card.
 
 The contact list is ordered by `(summary, id)` and its cursor names the last row read, so a
-deletion between two pages shifts nothing. The changes feed (`GET /contacts/changes`) rests on two
-PostIMAP facts: `updated_at` is stamped on every write, and a deleted object stays as a tombstone
-until `retention.purge_dav_objects_after_days` purges it. A sync token is the database's clock at
-the moment it was minted plus a digest of the caller's DAV accounts; the feed reads a margin before
-that moment (`_CHANGES_OVERLAP` in `api/contacts.py`), since a write's stamp is its transaction's
-start, and answers `410` (read the list again) for a token older than
-`contacts.changes_max_age_days` — which must stay below PostIMAP's purge age — or one minted over
+deletion between two pages shifts nothing. The two changes feeds (`GET /contacts/changes`, `GET
+/calendar/events/changes`) rest on two PostIMAP facts: `updated_at` is stamped on every write, and a
+deleted object stays as a tombstone until `retention.purge_dav_objects_after_days` purges it. A
+sync token (`api/sync_tokens.py`) is the database's clock at the moment it was minted plus a
+digest of the caller's DAV accounts; a feed reads a margin before that moment (`CHANGES_OVERLAP`),
+since a write's stamp is its transaction's start, and answers `410` (read again) for a token older
+than `dav.changes_max_age_days` — which must stay below PostIMAP's purge age — or one minted over
 other DAV accounts, since an account added, removed or handed over leaves no trace in the rows.
+The event feed names each changed event with the span it occupies (from PostIMAP's parsed
+columns, a series as having none), so a phone re-reads only those days, and lists the calendars
+the event list covers: a deleted calendar's events are not tombstoned (PostIMAP marks the
+collection and purges its objects with it), and a disabled one's leave the list without a write.
+
+Event search (`GET /calendar/events/search`, `calendar/search.py`) cannot ask SQL: a place and
+notes exist only inside the stored body, folded at 75 octets and escaped, and a text match over
+whole bodies also hits time zone names, alarms and parameters. So it runs in two stages. The
+first reads each event's searchable text straight off its lines — folds joined, escapes undone,
+only the title, place, notes and people of each `VEVENT` — and keeps it in process per
+`(object id, updated_at)`, so after the first search of an account only events written since are
+read again; matching is a substring test over those texts. The second parses, with the full
+iCalendar reader, only the series among the matches (whose shown occurrence decides their place
+in the order, and is kept per write until it is over) and the events of the page returned.
+Parsed bodies come from `calendar/expansion_cache.py`, keyed on the body itself: an edit keeps the
+row's etag until the server has taken it, so an etag names two bodies meanwhile.
 
 The month view reads only what its window could contain: `list_in_collections()` filters in SQL to
 a recurring master (any occurrence could fall inside the window) or a non-recurring object whose

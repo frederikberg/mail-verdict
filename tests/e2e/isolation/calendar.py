@@ -8,7 +8,7 @@ from typing import Any
 
 from starlette.testclient import TestClient
 
-from mail_verdict.api.contacts import _sync_token
+from mail_verdict.api.sync_tokens import mint_sync_token
 from mail_verdict.auth.scope import Scope
 from tests.e2e.isolation import RouteCase, ToolCase, World
 from tests.setup.containers import RADICALE_ALIAS, RADICALE_PORT
@@ -90,6 +90,14 @@ ROUTE_CASES: list[RouteCase] = [
         },
     ),
     RouteCase("GET /api/calendar/events", "own", query=_event_window),
+    RouteCase(
+        "GET /api/calendar/events/search", "own", query=lambda world: {"q": "Isolation secret"},
+    ),
+    RouteCase(
+        "GET /api/calendar/events/changes", "own",
+        # The same token as the contact changes case, for the same reason.
+        query=lambda world: {"since": _sync_token_for(world.a_dav_account_id)}, also=(410,),
+    ),
     RouteCase("POST /api/calendar/events", "resource_id", body=_new_event),
     RouteCase("GET /api/calendar/events/{object_id}", "resource_id", params=_event),
     RouteCase(
@@ -168,6 +176,7 @@ TOOL_CASES: list[ToolCase] = [
     ToolCase(
         "search_contacts", "own", arguments=lambda world: {"q": world.b["contact_email"]},
     ),
+    ToolCase("search_events", "own", arguments=lambda world: {"query": "Isolation secret"}),
     ToolCase(
         "get_event", "resource_id", arguments=lambda world: {"event_id": world.b["event_id"]},
     ),
@@ -219,12 +228,12 @@ def _as(token: str) -> dict[str, str]:
 
 
 def _sync_token_for(dav_account_id: str) -> str:
-    """A contact sync token as the server mints it, for a caller holding
-    exactly this DAV account, standing for a minute ago."""
+    """A sync token as the server mints it, for a caller holding exactly
+    this DAV account, standing for a minute ago."""
     scope = Scope(
         user_id=None, is_admin=False, dav_account_ids=frozenset({uuid.UUID(dav_account_id)}),
     )
-    return _sync_token(datetime.now(UTC) - timedelta(minutes=1), scope)
+    return mint_sync_token(datetime.now(UTC) - timedelta(minutes=1), scope)
 
 
 def check_contact_changes_stay_inside_the_callers_books(
@@ -325,6 +334,48 @@ def check_event_lists_never_reach_another_users_calendars(
     assert [e["object_id"] for e in own.json()["events"]] == [world.b["event_id"]]
 
 
+def check_event_search_and_changes_stay_inside_the_callers_calendars(
+    client: TestClient, world: World,
+) -> None:
+    """B finds their own event by its title and by its calendar's events
+    changing; A, searching the same title and reading their own changes
+    feed after B's edit, gets nothing of B's."""
+    a_token = client.get(
+        "/api/calendar/events", headers=_as(world.a_token), params={"month": SAMPLE_EVENT_MONTH},
+    ).json()["sync_token"]
+    b_token = client.get(
+        "/api/calendar/events", headers=_as(world.b_token), params={"month": SAMPLE_EVENT_MONTH},
+    ).json()["sync_token"]
+    own = client.get(
+        "/api/calendar/events/search", headers=_as(world.b_token),
+        params={"q": "isolation SECRET"},
+    )
+    assert own.status_code == 200, own.text
+    assert [h["object_id"] for h in own.json()["hits"]] == [world.b["event_id"]]
+    theirs = client.get(
+        "/api/calendar/events/search", headers=_as(world.a_token),
+        params={"q": "isolation secret"},
+    )
+    assert theirs.status_code == 200 and theirs.json()["hits"] == []
+
+    edited = client.patch(
+        f"/api/calendar/events/{world.b['event_id']}", headers=_as(world.b_token),
+        json={"description": "Edited after the sync"},
+    )
+    assert edited.status_code == 200, edited.text
+    b_changes = client.get(
+        "/api/calendar/events/changes", headers=_as(world.b_token), params={"since": b_token},
+    )
+    assert b_changes.status_code == 200, b_changes.text
+    assert world.b["event_id"] in [c["object_id"] for c in b_changes.json()["changed"]]
+    a_changes = client.get(
+        "/api/calendar/events/changes", headers=_as(world.a_token), params={"since": a_token},
+    )
+    assert a_changes.status_code == 200, a_changes.text
+    assert world.b["event_id"] not in a_changes.text
+    assert world.b["calendar_id"] not in a_changes.text
+
+
 def check_contact_lookups_stay_inside_the_callers_books(
     client: TestClient, world: World,
 ) -> None:
@@ -364,6 +415,7 @@ def check_the_photo_index_refuses_a_foreign_account(client: TestClient, world: W
 CHECKS = [
     check_links_belong_to_their_owner,
     check_event_lists_never_reach_another_users_calendars,
+    check_event_search_and_changes_stay_inside_the_callers_calendars,
     check_contact_lookups_stay_inside_the_callers_books,
     check_contact_changes_stay_inside_the_callers_books,
     check_the_photo_index_refuses_a_foreign_account,

@@ -22,12 +22,10 @@ import asyncio
 import base64
 import binascii
 import concurrent.futures
-import hashlib
 import json
 import logging
 import time
 import uuid
-from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 
@@ -53,11 +51,16 @@ from mail_verdict.api.schemas import (
     RecentContactOut,
     RecentContactsResponse,
 )
+from mail_verdict.api.sync_tokens import (
+    CHANGES_OVERLAP,
+    MAX_CHANGES,
+    mint_sync_token,
+    read_sync_token,
+)
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import vcard
 from mail_verdict.calendar.contact_repository import ContactRepository
 from mail_verdict.calendar.repository import CollectionRepository, DavObjectRepository
-from mail_verdict.config import get_config
 from mail_verdict.correspondents.index import suggest as suggest_correspondents
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import DavCollection, DavObject
@@ -74,15 +77,6 @@ _UNSUPPORTED_DETAIL = (
 )
 
 _DEFAULT_PAGE_SIZE = 50
-
-# A write's updated_at is its transaction's start, so a row committed just
-# after a token was minted can carry an earlier stamp; the changes feed
-# reads this far before the token to catch it.
-_CHANGES_OVERLAP = timedelta(minutes=5)
-
-# More changed rows than this in one answer and the client reads the whole
-# list again instead.
-_MAX_CHANGES = 1000
 
 # Correspondents offered after the address-book hits of one search.
 _RECENT_LIMIT = 8
@@ -123,41 +117,6 @@ def _decode_cursor(cursor: str | None) -> tuple[str, uuid.UUID] | int | None:
         return str(summary), uuid.UUID(contact_id)
     except (ValueError, TypeError, UnicodeDecodeError, binascii.Error) as exc:
         raise HTTPException(status_code=400, detail="Invalid cursor") from exc
-
-
-def _accounts_digest(scope: Scope) -> str:
-    """Which DAV accounts a sync token was minted over."""
-    ids = ",".join(sorted(str(dav_id) for dav_id in scope.dav_account_ids))
-    return hashlib.sha256(ids.encode()).hexdigest()[:16]
-
-
-def _sync_token(moment: datetime, scope: Scope) -> str:
-    """A token for `GET /contacts/changes`: everything written after `moment`."""
-    body = {"at": moment.isoformat(), "accounts": _accounts_digest(scope)}
-    return base64.urlsafe_b64encode(json.dumps(body).encode()).decode()
-
-
-def _read_sync_token(token: str, scope: Scope, now: datetime) -> datetime:
-    """The moment a sync token stands for. 400 for one this server never
-    minted; 410 for one it can no longer answer -- older than the
-    tombstones it relies on, or minted over other DAV accounts than the
-    caller holds now (an account added, removed or handed over leaves no
-    trace in the rows)."""
-    try:
-        body = json.loads(base64.urlsafe_b64decode(token.encode()).decode())
-        moment = datetime.fromisoformat(body["at"])
-        accounts = str(body["accounts"])
-    except (ValueError, TypeError, KeyError, UnicodeDecodeError, binascii.Error) as exc:
-        raise HTTPException(status_code=400, detail="Invalid sync token") from exc
-    if moment.tzinfo is None:
-        raise HTTPException(status_code=400, detail="Invalid sync token")
-    if accounts != _accounts_digest(scope):
-        raise HTTPException(
-            status_code=410, detail="Your accounts changed since this sync; read the list again",
-        )
-    if now - moment > timedelta(days=get_config().contacts.changes_max_age_days):
-        raise HTTPException(status_code=410, detail="This sync is too old; read the list again")
-    return moment
 
 
 def _photo_out(contact_id: uuid.UUID, photo: vcard.ContactPhoto | None) -> ContactPhotoOut | None:
@@ -267,7 +226,7 @@ async def list_contacts(
     repo = ContactRepository(get_db_connection())
     # Minted before anything is read: a change made while the list is
     # paged through is reported again by the changes feed, never lost.
-    sync_token = _sync_token(await repo.now(), scope) if cursor is None else None
+    sync_token = mint_sync_token(await repo.now(), scope) if cursor is None else None
     addressbook_ids = [addressbook_id] if addressbook_id is not None else None
 
     empty = ContactListResponse(
@@ -339,13 +298,13 @@ async def get_contact_changes(
     answer's): the ones still contacts in `changed`, the ones deleted --
     or turned into a group card, which the list never shows -- in
     `removed`. 410 tells the client to read the whole list again: the
-    token is older than `contacts.changes_max_age_days`, the caller's DAV
+    token is older than `dav.changes_max_age_days`, the caller's DAV
     accounts changed since, or more than one answer's worth changed."""
     await _require_support()
     repo = ContactRepository(get_db_connection())
     now = await repo.now()
-    moment = _read_sync_token(since, scope, now)
-    rows = await repo.changed_since(moment - _CHANGES_OVERLAP, scope, limit=_MAX_CHANGES)
+    moment = read_sync_token(since, scope, now)
+    rows = await repo.changed_since(moment - CHANGES_OVERLAP, scope, limit=MAX_CHANGES)
     if rows is None:
         raise HTTPException(
             status_code=410, detail="Too much changed since this sync; read the list again",
@@ -361,7 +320,7 @@ async def get_contact_changes(
             for contact_id, collection_id, parsed in parsed_rows
         ],
         removed=[row.id for row in rows if row.id not in still_contacts],
-        sync_token=_sync_token(now, scope),
+        sync_token=mint_sync_token(now, scope),
     )
 
 

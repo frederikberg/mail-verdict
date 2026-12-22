@@ -69,6 +69,8 @@ ROUTE_SCOPES: dict[str, str] = {
     "GET /api/openapi.json": ANY_KEY,
     "GET /api/calendars": CALENDAR_READ,
     "GET /api/calendar/events": CALENDAR_READ,
+    "GET /api/calendar/events/search": CALENDAR_READ,
+    "GET /api/calendar/events/changes": CALENDAR_READ,
     "GET /api/calendar/events/{object_id}": CALENDAR_READ,
     "POST /api/calendar/events": CALENDAR_WRITE,
     "PATCH /api/calendar/events/{object_id}": CALENDAR_WRITE,
@@ -95,6 +97,7 @@ ROUTE_SCOPES: dict[str, str] = {
 TOOL_SCOPES: dict[str, str] = {
     "list_calendars": CALENDAR_READ,
     "list_events": CALENDAR_READ,
+    "search_events": CALENDAR_READ,
     "get_event": CALENDAR_READ,
     "create_event": CALENDAR_WRITE,
     "update_event": CALENDAR_WRITE,

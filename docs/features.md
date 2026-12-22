@@ -393,6 +393,11 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   contacts are deleted meanwhile and says how many there are, a sync token answers what changed
   and what was removed since, the contacts last mailed with come first on request, and a photo
   says when it changed.
+- Events can be searched in every calendar and every year by their title, place, notes, guests
+  and organizer (hidden calendars too, marked), or listed for one person's addresses: one result
+  per event, a series at its next occurrence or its last, each saying where it matched, upcoming
+  ones first. A phone keeping months of events asks what changed and what was removed since its
+  last sync, and re-reads only the days a change touches.
 - Every user sees only the CalDAV and CardDAV accounts they added: their calendars, events,
   address books and contacts, and an identity-to-calendar mapping of their own. An invitation
   that arrives in someone's mailbox is imported only into that user's calendars.
@@ -464,7 +469,7 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 
 Connect an MCP client at `/mcp` and let it search, read, organise and send mail — including
 replying to or forwarding a message by its id, saved as a draft for you to review and send, with
-attachments — and read, create, edit and delete calendar events and contacts. It wraps a curated
+attachments — and read, search, create, edit and delete calendar events and contacts. It wraps a curated
 subset of the REST API ([api.md](api.md)) as typed tools. Every tool acts for the signed-in
 caller: it lists, searches and changes only that user's own accounts, and a message or account of
 someone else's answers `forbidden`.

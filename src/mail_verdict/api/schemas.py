@@ -1939,6 +1939,98 @@ class EventListResponse(BaseModel):
     # calendar's objects could be walked -- events is then a false empty
     # or partial result, not an honest "nothing this month".
     truncated: bool = False
+    # What `GET /calendar/events/changes` takes to report every change from
+    # the moment this list was read.
+    sync_token: str | None = None
+
+
+EventSearchField = Literal["title", "place", "notes", "guest", "organizer"]
+
+
+class EventSearchMatchOut(BaseModel):
+    """Where a search matched: the field, and the text a result shows for
+    it -- the title or place itself, the notes around the match with "…"
+    where they go on, a guest or the organizer as "Name <address>" (the
+    address alone without a name)."""
+
+    field: EventSearchField
+    text: str
+
+
+class EventSearchHitOut(BaseModel):
+    """One event a search found. A series is one hit: the occurrence shown
+    is its next one not yet over, or its last when none is left (or the
+    occurrence a match was found in, when only that one matched), with its
+    repeat rule and no count of further occurrences. `recurrence_id` names
+    that occurrence for `GET /calendar/events/{object_id}`; null for an
+    event that does not repeat."""
+
+    object_id: uuid.UUID
+    recurrence_id: str | None
+    calendar_id: uuid.UUID
+    uid: str
+    summary: str
+    dtstart: datetime
+    dtend: datetime
+    tz: str | None
+    all_day: bool
+    location: str | None
+    status: EventStatus
+    rrule: str | None
+    is_recurring: bool
+    organizer: EventOrganizerOut | None
+    # The calendar's own address's answer on this occurrence, null when it
+    # is not a guest.
+    partstat: Partstat | None
+    # Not yet over: listed under Upcoming. False: under Past.
+    upcoming: bool
+    # The calendar is hidden (its circle off); its events are still found.
+    calendar_hidden: bool
+    match: EventSearchMatchOut
+
+
+class EventSearchResponse(BaseModel):
+    """Hits in the order a result list shows them: upcoming ones, nearest
+    first, then past ones, newest first. `next_cursor` reads on; null on
+    the last page. `truncated` is true when the search ran out of time
+    before reading every candidate, so a hit may be missing."""
+
+    hits: list[EventSearchHitOut]
+    next_cursor: str | None = None
+    truncated: bool = False
+
+
+class EventChangeOut(BaseModel):
+    """An event added, edited or moved between calendars since a sync
+    token, with the time its occurrences span, so a client re-reads only
+    the days it touches: `start` / `end` for an event that does not repeat
+    (an all-day one's as days, midnight UTC), both null for a series --
+    whose occurrences can fall anywhere -- and for an event whose time is
+    not known yet. A client also re-reads wherever it held the event
+    before."""
+
+    object_id: uuid.UUID
+    calendar_id: uuid.UUID
+    uid: str | None
+    recurring: bool
+    all_day: bool
+    start: datetime | None
+    end: datetime | None
+
+
+class EventChangesResponse(BaseModel):
+    """What changed among events since a sync token, in every calendar the
+    event list covers: `changed`; `removed`, the ids of events deleted or
+    moved to a calendar the list does not cover (a disabled one);
+    `calendar_ids`, every calendar the list covers now -- a client drops
+    what it holds of any other, and reads a calendar it did not hold
+    whole; and the token for the next call. A change near a token's moment
+    can come again in the next answer; applying it twice changes nothing."""
+
+    changed: list[EventChangeOut]
+    removed: list[uuid.UUID]
+    calendar_ids: list[uuid.UUID]
+    sync_token: str
 
 
 class RespondRequest(BaseModel):

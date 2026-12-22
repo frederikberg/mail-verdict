@@ -43,7 +43,7 @@ async def test_budget_exhaustion_keeps_finished_objects() -> None:
     budget = _STEP_SECONDS * 2.5
     with (
         patch("mail_verdict.api.calendar_events._EXPANSION_BUDGET_SECONDS", budget),
-        patch("mail_verdict.calendar.ical.expand_instances", side_effect=_slow),
+        patch("mail_verdict.calendar.expansion_cache.occurrences_for", side_effect=_slow),
     ):
         expanded, truncated = await _expand_all(objects, window_start, window_end)
 
@@ -62,7 +62,7 @@ async def test_finishing_inside_the_budget_is_not_truncated() -> None:
     window_end = datetime(2026, 2, 1, tzinfo=UTC)
     objects = [DavObject(id=uuid.uuid4(), data="x") for _ in range(3)]
 
-    with patch("mail_verdict.calendar.ical.expand_instances", return_value=[]):
+    with patch("mail_verdict.calendar.expansion_cache.occurrences_for", return_value=[]):
         expanded, truncated = await _expand_all(objects, window_start, window_end)
 
     assert truncated is False
