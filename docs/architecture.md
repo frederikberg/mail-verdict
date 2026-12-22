@@ -1137,8 +1137,18 @@ visible calendar on every request. The `COALESCE` matters: PostIMAP only ever wr
 an explicit `DTEND` property, so a `DURATION`-only event or an all-day `DTSTART;VALUE=DATE` with
 neither leaves it `NULL`, and comparing a `NULL` `dtend` directly would silently drop the row under
 SQL's three-valued logic.
-Updating an event with attendees sends a `METHOD:REQUEST`, the same as creating one and the same as
-deleting one sends `METHOD:CANCEL`, whenever the calendar's own identity is the `ORGANIZER`.
+Guests are mailed only for an event the calendar's own identity organizes, and only when the write
+asks for it (`notify`, default true): creating one sends a `METHOD:REQUEST` invitation, deleting one
+a `METHOD:CANCEL`, and an edit or an occurrence's revert a `METHOD:REQUEST` update — but only when
+`ical.changed_for_guests()` finds a difference in what guests see. Reminders, `TRANSP` and
+`SEQUENCE` are the holder's own side, and a move to another calendar leaves the body alone, so a
+change of only those mails nobody and leaves `SEQUENCE` where it was; a scope=this edit compares
+the one occurrence as it read before (the stored exception, or what the series computed) with
+the exception it stores. An edit naming `attendees` replaces the guest list on the master and every
+exception (`ical.set_attendees()`: a guest who stays keeps their own line and answer), and splits
+the mail: an invitation to the added, a cancellation to the removed, an update to the rest. An
+exception cloned from the master for a scope=this edit, a per-occurrence cancel or answer starts at
+its own occurrence's start with the master's length, so an edit naming no time leaves it in place.
 Correcting a wrong password on an already-running `dav_accounts` row force-reconnects it the same
 way a mail account's credential change does — an `is_active` bounce across two committed
 transactions, since a credential rewritten on a running account is not re-read until it restarts.
@@ -1619,8 +1629,8 @@ A grant can also carry a limit on where a key may write: a list of calendars (or
 its writes are confined to, none meaning every one the user can write to. The handlers that write
 events and contacts ask the scope: creating, editing, moving into or deleting outside the limit is
 403 `collection_not_writable`. A scoped key also never causes scheduling mail: creating an event
-with attendees, or editing or deleting one that has attendees anywhere in it (the master or any
-overridden occurrence), is 403 `scope_forbids_scheduling`, since those paths send invitations,
+with attendees, giving one attendees, or editing, reverting or deleting one that has attendees
+anywhere in it (the master or any overridden occurrence), is 403 `scope_forbids_scheduling`, since those paths send invitations,
 updates and cancellations from the user's own address, and a calendar server with its own
 scheduling engine may mail the guests itself. A key may not give a new event the `uid` of one it
 can see in another calendar (409 `uid_in_use`).

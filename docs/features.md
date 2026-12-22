@@ -392,6 +392,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   time in the zone the person's phone or browser last reported.
 - An event can carry a link of its own (a web address), and can be made from a mail, which it then
   names as the mail it came from.
+- Guests are mailed only when asked: the events API saves a new event, a change or a deletion
+  with or without telling them, and never mails anyone for a change of only reminders, Busy/Free
+  or the calendar, which are the person's own side, a guest's own copy included. The organizer
+  can add and remove guests after creation (an invitation to the added, a cancellation to the
+  removed, an update to the rest), one moved occurrence can be put back to follow its series
+  again, and an answer to an invitation can carry the person's own reminders, which never reach
+  the organizer.
 - Dates and times are entered and shown day-first in a 24-hour clock, in an app-owned control
   rather than the browser's own.
 
