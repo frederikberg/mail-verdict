@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Text inside one attribute of a message that reads like another attribute stays part of that
+  attribute's value, with images blocked and with images loaded: blocking, restoring and the style
+  filter work on each start tag's own attributes.
+- A message's style rule naming the reader's own container inside `:is()`, `:where()` or another
+  pseudo-class's argument is dropped, as one naming it directly already was.
 - A reply typed straight after pressing Reply, without clicking into the editor first, replaced
   the quoted original and was sent without it. The reply box now takes focus above the quote.
 - With a reply open, keys pressed while focus was on one of its buttons (Show quoted text, Cc/Bcc,

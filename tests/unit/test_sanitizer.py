@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 import tinycss2
+from selectolax.lexbor import LexborHTMLParser
 
 from mail_verdict.core.image_sanitizer import restore_remote_images
-from mail_verdict.core.sanitizer import ALLOWED_TAGS, sanitize_email_html
+from mail_verdict.core.sanitizer import ALLOWED_ATTRIBUTES, ALLOWED_TAGS, sanitize_email_html
 
 
 class TestRemoteImageBlocking:
@@ -266,6 +267,63 @@ class TestCssRemoteContent:
         out = sanitize_email_html('<div style="color:blue">x</div>')
         assert "color:blue" in out
         assert "data-x-style" not in out
+
+
+def _element_attributes(markup: str) -> list[tuple[str, str]]:
+    """Every element's attribute names, read by an HTML5 parser the way a
+    browser reads the markup."""
+    return [
+        (node.tag, name)
+        for node in LexborHTMLParser(markup).css("*")
+        if node.tag not in ("html", "head", "body")
+        for name in node.attributes
+    ]
+
+
+def _unexpected_attributes(markup: str) -> list[tuple[str, str]]:
+    """Attributes the allowlist never lets through, beyond what the image
+    blocking itself writes."""
+    ours = {"rel", "data-x-src", "data-x-bg", "data-x-style", "data-x-stylesheet"}
+    return [
+        (tag, name) for tag, name in _element_attributes(markup)
+        if name not in ALLOWED_ATTRIBUTES.get(tag, set()) | ALLOWED_ATTRIBUTES["*"] | ours
+    ]
+
+
+class TestAttributeTextStaysInItsAttribute:
+    """Text inside one attribute's value that reads like another attribute,
+    or like a tag, stays text: after sanitising, after blocking images and
+    after restoring them, every element carries only allowed attributes."""
+
+    @pytest.mark.parametrize("source", [
+        '<img alt="style=" title=" src=https://tracker.example/p.gif x=">'
+        '<a href="https://ok.example/">z</a>',
+        "<img alt=\"src='https://a.example/ x' onerror=1 \" src=\"cid:x\">",
+        "<img src=\"https://ok.example/a.png\" "
+        "alt=\"data-x-src='https://a.example/ style=position:fixed;top:0 x='\">",
+        "<img src=\"cid:a\" alt=\"data-x-bg='https://a.example/ onerror=1 x='\">",
+        "<a title=\"data-x-style='color:red' onclick=1 x\" "
+        "style=\"background:url(https://tracker.example/b.gif)\">y</a>",
+    ])
+    def test_every_element_keeps_only_allowed_attributes(self, source: str) -> None:
+        from mail_verdict.core.image_sanitizer import strip_remote_images
+
+        sanitized = sanitize_email_html(source)
+        assert _element_attributes(sanitized), sanitized
+        assert _unexpected_attributes(sanitized) == []
+        assert _unexpected_attributes(strip_remote_images(sanitized)[0]) == []
+        assert _unexpected_attributes(restore_remote_images(sanitized)) == []
+
+    def test_text_reading_like_a_source_loads_nothing(self) -> None:
+        from mail_verdict.core.image_sanitizer import strip_remote_images
+
+        sanitized = sanitize_email_html(
+            '<img alt="style=" title=" src=https://tracker.example/p.gif x=">'
+        )
+        stripped, _ = strip_remote_images(sanitized)
+        images = LexborHTMLParser(stripped).css("img")
+        assert images, stripped
+        assert [i.attributes.get("src") for i in images] == [None]
 
 
 class TestAttributeQuotingCannotBypassBlocking:
@@ -878,6 +936,17 @@ class TestStylesheetPreservation:
         out = sanitize_email_html("<style>body { color: red; margin: 0 }</style>")
         assert "color:red" in out
         assert "margin:0" in out
+
+    @pytest.mark.parametrize("selector", [
+        ":is(:host)", ":where(:host)", "p, :is(.a, :host)", ":is(:is(:root))",
+        ":where(:host-context(.x))",
+    ])
+    def test_a_host_rule_inside_a_pseudo_class_argument_is_refused(self, selector: str) -> None:
+        out = sanitize_email_html(
+            f"<style>{selector} {{ contain: none }} p {{ color: red }}</style>"
+        )
+        assert "contain" not in out
+        assert "color:red" in out
 
     def test_a_host_rule_hidden_behind_an_ordinary_selector_in_a_list_is_still_refused(
         self,
