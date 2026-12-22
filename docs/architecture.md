@@ -1063,8 +1063,9 @@ images are really there); `core/dark_colours.py` holds the colour map.
   wrote reaches the server's stylesheet.
 - **The sender's `<body>`**, which the sanitiser unwraps, becomes a `.mv-body` wrapper carrying its
   class, id, style and legacy colours; `body` and `html` selectors are rewritten to the wrappers.
-- **A body that would cost too much** (the budget at the top of `core/appearance.py`), or that the
-  rewrite trips over, is served as written with `body_appearance: "plain"`. The rewrite runs off the
+- **A body that would cost too much** (the budget at the top of `core/appearance.py`, or longer than
+  `appearance.max_body_chars` in `config/config.yaml`, which spares the parser time a huge body would
+  need), or that the rewrite trips over, is served as written with `body_appearance: "plain"`. The rewrite runs off the
   event loop.
 
 The client sets `--mv-flow: dark` or `light` on the element around the body: the web reader takes

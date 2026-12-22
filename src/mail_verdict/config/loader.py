@@ -382,6 +382,13 @@ class ContactsConfig(BaseModel):
     changes_max_age_days: float
 
 
+class AppearanceConfig(BaseModel):
+    """How a mail body is recoloured for the dark theme (core/appearance.py)
+    -- see config.yaml."""
+
+    max_body_chars: int
+
+
 class GlacierConfig(BaseModel):
     """The automatic sweep and the manual-action caps for the glacier
     (glacier/sweep.py) -- see config.yaml for what each one is for."""
@@ -492,6 +499,7 @@ class InfraConfig(BaseModel):
     push: PushConfig
     alerts: AlertsConfig
     contacts: ContactsConfig
+    appearance: AppearanceConfig
     glacier: GlacierConfig
     webhooks: WebhooksConfig
     extraction: ExtractionConfig
@@ -549,6 +557,7 @@ def get_config() -> InfraConfig:
                 push=PushConfig(**(cfg.get("push") or {})),
                 alerts=AlertsConfig(**(cfg.get("alerts") or {})),
                 contacts=ContactsConfig(**(cfg.get("contacts") or {})),
+                appearance=AppearanceConfig(**(cfg.get("appearance") or {})),
                 glacier=GlacierConfig(**(cfg.get("glacier") or {})),
                 webhooks=WebhooksConfig(**(cfg.get("webhooks") or {})),
                 extraction=ExtractionConfig(**(cfg.get("extraction") or {})),
