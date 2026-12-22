@@ -11,6 +11,10 @@
  * to whom, from which address, the subject, the text with the note -- and
  * offers to record the answer without mailing anyone. An event without an
  * organizer has nobody to tell and is answered at once.
+ *
+ * Accepting or answering tentatively also says which reminder the person
+ * will get, and stores that choice with the answer: the server never adds
+ * one by itself, so an accepted invitation without one never reminds.
  */
 
 import { useState } from "react";
@@ -18,12 +22,20 @@ import { Check, HelpCircle, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import {
+  answerReminderDefault,
+  answerReminders,
+  offsetLabel,
+  presetOffsets,
+  reminderLabel,
+} from "@/lib/event-reminders";
 import { useRespond } from "@/hooks/use-events";
 import { useCalendars } from "@/hooks/use-calendars";
 import { useIdentities } from "@/hooks/use-identities";
-import type { EventInstance, Partstat } from "@/types/api";
+import type { EventInstance, EventReminder, Partstat } from "@/types/api";
 
 type Answer = "accepted" | "tentative" | "declined";
 
@@ -40,6 +52,40 @@ const QUESTION: Record<Answer, string> = {
   declined: "Decline",
 };
 
+/** The reminder row's choices: none, the reminders the event already has
+ * (kept as they are, however many), the calendar's usual one when it is
+ * not a preset, and the presets that fit a timed or an all-day event. */
+function reminderChoices(
+  event: EventInstance, initial: EventReminder[],
+): { key: string; label: string; reminders: EventReminder[] }[] {
+  const choices: { key: string; label: string; reminders: EventReminder[] }[] = [
+    { key: "none", label: "None", reminders: [] },
+  ];
+  const presets = presetOffsets(event.all_day);
+  const single = initial.length === 1 && initial[0].offset_minutes !== null ? initial[0].offset_minutes : null;
+  if (initial.length > 0 && (single === null || !presets.includes(single))) {
+    choices.push({
+      key: "initial",
+      label: initial.map((r) => reminderLabel(r, event.all_day)).join(", "),
+      reminders: initial,
+    });
+  }
+  for (const offset of presets) {
+    choices.push({
+      key: `o${offset}`,
+      label: offsetLabel(offset, event.all_day),
+      reminders: [{ offset_minutes: offset, at: null }],
+    });
+  }
+  return choices;
+}
+
+function initialChoiceKey(initial: EventReminder[], allDay: boolean): string {
+  if (initial.length === 0) return "none";
+  const single = initial.length === 1 ? initial[0].offset_minutes : null;
+  return single !== null && presetOffsets(allDay).includes(single) ? `o${single}` : "initial";
+}
+
 interface RsvpControlProps {
   event: EventInstance;
   /** Told while the confirmation dialog is up -- a host that dismisses
@@ -54,8 +100,13 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
   const { data: identities } = useIdentities();
   const [pending, setPending] = useState<Answer | null>(null);
   const [comment, setComment] = useState("");
+  const [reminderKey, setReminderKey] = useState("none");
 
   const calendar = calendars?.find((c) => c.id === event.calendar_id);
+  const initialReminders = answerReminderDefault(event, calendar?.resolved_default_reminder_minutes);
+  const choices = reminderChoices(event, initialReminders);
+  const chosenReminders = choices.find((c) => c.key === reminderKey)?.reminders ?? [];
+  const offersReminder = pending === "accepted" || pending === "tentative";
   const identity = identities?.find((i) => i.id === calendar?.identity_id);
   const partstat: Partstat | null = event.partstat;
   // The last reply mailed from here speaks for the answer shown only while
@@ -69,7 +120,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
   // The server refuses an answer written into a read-only calendar.
   const readOnly = event.read_only;
 
-  const send = (value: Answer, sendReply: boolean) => {
+  const send = (value: Answer, sendReply: boolean, reminders?: EventReminder[]) => {
     if (!identity || readOnly) return;
     respond.mutate(
       {
@@ -80,6 +131,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
           partstat: value,
           comment: comment.trim() || undefined,
           send_reply: sendReply,
+          reminders,
         },
       },
       { onSuccess: () => setComment("") },
@@ -92,12 +144,19 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
       return;
     }
     setPending(value);
+    setReminderKey(initialChoiceKey(initialReminders, event.all_day));
     onLayerChange?.(true);
   };
 
   const close = () => {
     setPending(null);
     onLayerChange?.(false);
+  };
+
+  const reply = (sendReply: boolean) => {
+    if (!pending) return;
+    send(pending, sendReply, answerReminders(pending, chosenReminders, event));
+    close();
   };
 
   const subject = pending
@@ -201,6 +260,28 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
                   calendar.
                 </p>
               </div>
+              {offersReminder && (
+                <div className="grid gap-1.5">
+                  <Label htmlFor="rsvp-reminder">Your reminder</Label>
+                  <Select value={reminderKey} onValueChange={(v) => v && setReminderKey(v)}>
+                    <SelectTrigger id="rsvp-reminder" className="w-full">
+                      <SelectValue>
+                        {(v: string) => choices.find((c) => c.key === v)?.label ?? "None"}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {choices.map((c) => (
+                        <SelectItem key={c.key} value={c.key}>
+                          {c.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Kept in your own calendar; the organizer is not told.
+                  </p>
+                </div>
+              )}
               <div className="grid gap-1.5">
                 <Label htmlFor="rsvp-note">Note to the organizer (optional)</Label>
                 <Textarea
@@ -217,19 +298,11 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
                 <Button
                   variant="outline"
                   title="Mark your answer in your own calendar; the organizer is not told"
-                  onClick={() => {
-                    send(pending, false);
-                    close();
-                  }}
+                  onClick={() => reply(false)}
                 >
                   Don&apos;t send
                 </Button>
-                <Button
-                  onClick={() => {
-                    send(pending, true);
-                    close();
-                  }}
-                >
+                <Button onClick={() => reply(true)}>
                   Send reply
                 </Button>
               </div>

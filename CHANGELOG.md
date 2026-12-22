@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `features` on `GET /api/me` lists the areas beyond mail the server carries in full
   (`calendar_contacts`), which the phone apps read before showing their calendar and contacts
   screens.
+- Web: accepting an invitation, or answering it tentatively, says which reminder you will get and
+  stores it with the answer: the event's own reminders, else the calendar's usual one for a timed
+  event, else none; the reply confirmation lets you pick another or none.
 
 ### Changed
 

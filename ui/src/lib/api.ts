@@ -45,6 +45,7 @@ import type {
   EventDeleteRequest,
   EventInstance,
   EventListResponse,
+  EventRevertRequest,
   EventUpdateRequest,
   FeedbackResponse,
   FolderCreateRequest,
@@ -1111,6 +1112,14 @@ export const api = {
         method: "POST",
         body: JSON.stringify(data),
       });
+    },
+    /** Drops one occurrence's stored exception, so it follows its series
+     * again; an occurrence without one is answered as it is. */
+    revert(objectId: string, recurrenceId: string, data: EventRevertRequest): Promise<EventInstance> {
+      return request(
+        `/calendar/events/${objectId}/occurrences/${encodeURIComponent(recurrenceId)}/revert`,
+        { method: "POST", body: JSON.stringify(data) },
+      );
     },
   },
 
