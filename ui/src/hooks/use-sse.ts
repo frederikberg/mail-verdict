@@ -53,7 +53,7 @@ import {
   WATCHDOG_INTERVAL_MS,
   streamIsStale,
 } from "@/lib/stream-watchdog";
-import { folderAlertsEnabled } from "@/lib/alert-prefs";
+import { CALENDAR_ALERT_KINDS, folderAlertsEnabled } from "@/lib/alert-prefs";
 import { assistantKeys } from "@/lib/assistant/cache";
 import { alertIsOnScreen, closeResolvedNotifications, showAlertNotification } from "@/lib/live-notifications";
 import {
@@ -407,10 +407,10 @@ export function useSSE(accountId?: string) {
         }
       });
 
-      // A new alert (currently: new mail) -- refresh the bell's own list
-      // and count, and raise a system notification when this browser
-      // has been granted permission and this folder is one of
-      // the ones allowed to alert (see alert-prefs.ts). Not gated on the
+      // A new alert -- refresh the bell's own list and count, and raise a
+      // system notification when this browser has been granted
+      // permission, the alert is not a calendar kind and this folder is
+      // one of the ones allowed to alert (see alert-prefs.ts). Not gated on the
       // tab being focused: an unfocused tab is exactly the case a
       // notification exists for, and a focused one simply gets both the
       // popup and the already-visible bell update.
@@ -420,7 +420,9 @@ export function useSSE(accountId?: string) {
         queryClient.invalidateQueries({ queryKey: alertKeys.count });
         try {
           const data: SSEEvent = JSON.parse(e.data);
-          const allowed = folderAlertsEnabled(enabledFolderIdsRef.current, data.folder_id);
+          const allowed =
+            !CALENDAR_ALERT_KINDS.includes(data.kind ?? "") &&
+            folderAlertsEnabled(enabledFolderIdsRef.current, data.folder_id);
           if (
             allowed &&
             !alertIsOnScreen(data.url) &&
