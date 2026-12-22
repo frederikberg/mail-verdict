@@ -4,7 +4,7 @@ import { userLocalStorage } from "@/lib/user-storage";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
-import { Moon, Sun } from "lucide-react";
+import { Contrast } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/components/theme-provider";
 import type { BodyAppearance } from "@/lib/mail-appearance";
@@ -461,9 +461,12 @@ export function useMessageScheme(messageId: string): {
 }
 
 /** The per-message switch between a mail's original colours and its dark
- * drawing, named for what pressing it does. Offered for adaptive bodies in
- * either theme; a body as written is always drawn on white, and plain text
- * follows the theme. */
+ * drawing, named for what pressing it does. The icon is the same in both
+ * states, so it never reads as the current state or as the app's own theme
+ * switch; the label carries the action. Sized like the reading pane's
+ * toolbar icons, and a finger's width on a touch screen. Offered for
+ * adaptive bodies in either theme; a body as written is always drawn on
+ * white, and plain text follows the theme. */
 export function MessageSchemeToggle({
   scheme,
   onToggle,
@@ -476,7 +479,7 @@ export function MessageSchemeToggle({
     <Button
       variant="ghost"
       size="icon"
-      className="h-6 w-6 text-muted-foreground"
+      className="size-7 text-muted-foreground pointer-coarse:size-10"
       onClick={(e) => {
         e.stopPropagation();
         onToggle();
@@ -484,24 +487,23 @@ export function MessageSchemeToggle({
       title={label}
       aria-label={label}
     >
-      {scheme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+      <Contrast className="size-4" />
     </Button>
   );
 }
 
 /** Where the switch would be, for an HTML mail the server answered as
  * written although the dark drawing was asked for (too costly to adapt):
- * says why this one mail is white in the dark theme. Not a control. */
+ * says in words why this one mail is white in the dark theme. Not a
+ * control. */
 export function MessageSchemeUnavailable() {
-  const label = "Shown in its original colours: this mail cannot be drawn in dark";
   return (
     <span
-      role="img"
-      className="inline-flex h-6 w-6 items-center justify-center text-muted-foreground/50"
-      title={label}
-      aria-label={label}
+      className="inline-flex items-center gap-1 text-muted-foreground"
+      title="This mail is too complex to be drawn in dark, so it keeps its original colours"
     >
-      <Sun className="h-3.5 w-3.5" />
+      <Contrast className="size-3.5 opacity-50" aria-hidden />
+      Can&apos;t be shown in dark
     </span>
   );
 }

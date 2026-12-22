@@ -31,11 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- The per-message switch reads *Show original colours* or *Show in dark*, works in both themes and
-  is shown only for mail the server could adapt; choices made with the earlier switch are not
-  carried over. A mail too costly to adapt says so where the switch would be.
+- The per-message switch is a half-filled circle reading *Show original colours* or *Show in
+  dark*, the same icon in both states, with a finger-sized target on touch screens; it works in
+  both themes and is shown only for mail the server could adapt. Choices made with the earlier
+  switch are not carried over. A mail too costly to adapt says *Can't be shown in dark* where the
+  switch would be.
+- Images in a darkened mail get a faint light halo, so a logo or headline drawn in dark ink on a
+  transparent background stays visible; the rule is part of the adaptive body's own stylesheet.
 - A mail in the light theme now shows its own page background and text colour.
-- A printed mail always has its original colours.
+- Printing prints the open mail alone (subject and messages, across as many pages as it needs) in
+  the light theme's colours, and the mail in its original colours.
+- The find bar in the reader takes its own row above the conversation instead of covering the
+  message header.
 
 ### Fixed
 
@@ -57,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A contact whose street holds two values (vCard 4.0) could not be read.
 - The contact list pages by its last row rather than by a row count, so a contact deleted while
   the list is paged through no longer makes the next page skip one.
+- Enter on a focused button in the reader (the colour switch, a header or toolbar control) presses
+  it, as Space does, instead of being taken by the mail list.
 - CSS nested more than a few dozen levels deep in a message is dropped instead of making the
   message fail to open.
 - With the System theme, the app follows the device's light or dark switch also after the theme was

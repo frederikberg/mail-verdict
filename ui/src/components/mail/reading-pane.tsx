@@ -332,7 +332,7 @@ export function ReadingPane() {
           isMobile ? "flex flex-col items-stretch" : "flex items-start justify-between gap-4",
         )}
       >
-        <h2 className="text-lg font-semibold leading-tight">
+        <h2 data-print className="text-lg font-semibold leading-tight">
           {primary.subject ?? "(no subject)"}
           {primary.pendingSince !== undefined &&
             Date.now() - primary.pendingSince >= PENDING_MARKER_DELAY_MS && (
@@ -706,9 +706,12 @@ export function ReadingPane() {
         }}
       />
 
-      <div className="relative min-h-0 flex-1">
+      {/* The find bar takes its own row above the thread rather than
+          floating over it, so the open message's header and its controls
+          stay reachable while finding. */}
+      <div className="flex min-h-0 flex-1 flex-col">
         {findOpen && (
-          <div className="absolute inset-x-0 top-0 z-10 flex items-center gap-2 border-b bg-background p-2 shadow-sm">
+          <div className="flex shrink-0 items-center gap-2 border-b bg-background p-2">
             <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
             <Input
               ref={findInputRef}
@@ -770,7 +773,8 @@ export function ReadingPane() {
             </Button>
           </div>
         )}
-        <div ref={threadScrollRef} className="h-full overflow-auto">
+        {/* What a print shows, with the subject above (globals.css). */}
+        <div ref={threadScrollRef} data-print className="min-h-0 flex-1 overflow-auto">
           {newestFirst.map((m) => (
             <ThreadMessage
               key={m.id}

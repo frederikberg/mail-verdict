@@ -489,6 +489,8 @@ def _root_background(body: Locator) -> str:
 
 
 _DARK_CANVAS = "rgb(9, 9, 11)"
+# One black pixel: an inline image, which no image block removes.
+_INK_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
 _WHITE = "rgb(255, 255, 255)"
 
 
@@ -606,6 +608,42 @@ class TestMailInDarkTheme:
             context.close()
 
 
+    def test_images_get_a_light_halo_only_on_the_darkened_page(
+        self,
+        browser: Browser,
+        app_server: str,
+        api_client: httpx.Client,
+        dovecot_endpoint: tuple[str, int, int],
+        rendering_account: dict[str, Any],
+        inbox_folder: dict[str, Any],
+    ) -> None:
+        """A dark-ink logo on a transparent background would vanish on the
+        dark page; a kept dark band, and the original colours, need no
+        halo."""
+        target = _deliver_html(
+            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
+            inbox_folder["id"], "UI image halo test",
+            f'<p>Header</p><img alt="Page logo" width="120" height="40" src="{_INK_GIF}">'
+            '<table bgcolor="#1f2937"><tr><td><img alt="Band logo" width="120" height="40"'
+            f' src="{_INK_GIF}"></td></tr></table>',
+        )
+        halo = "(el) => getComputedStyle(el).filter"
+        context = _dark_page(browser)
+        page = context.new_page()
+        try:
+            body = _open_message(page, app_server, rendering_account, target["id"])
+            _expect_button(page, "Show original colours")
+            page_logo = body.locator('img[alt="Page logo"]')
+            band_logo = body.locator('img[alt="Band logo"]')
+            assert "rgba(255, 255, 255" in page_logo.evaluate(halo)
+            assert "rgba(255, 255, 255" not in band_logo.evaluate(halo)
+
+            page.get_by_role("button", name="Show original colours", exact=True).click()
+            _expect_button(page, "Show in dark")
+            assert "rgba(255, 255, 255" not in page_logo.evaluate(halo)
+        finally:
+            context.close()
+
     def test_a_mail_too_costly_to_adapt_says_why_it_stays_white(
         self,
         browser: Browser,
@@ -626,9 +664,9 @@ class TestMailInDarkTheme:
         page = context.new_page()
         try:
             body = _open_message(page, app_server, rendering_account, target["id"])
-            expect(page.get_by_role(
-                "img", name="Shown in its original colours: this mail cannot be drawn in dark",
-            )).to_be_visible(timeout=10_000)
+            expect(page.get_by_text("Can't be shown in dark", exact=True)).to_be_visible(
+                timeout=10_000,
+            )
             switch = page.get_by_role("button", name="Show original colours", exact=True)
             expect(switch).to_have_count(0)
             host = "(el) => getComputedStyle(el.shadowRoot.host).backgroundColor"
@@ -648,7 +686,8 @@ class TestPrinting:
         inbox_folder: dict[str, Any],
     ) -> None:
         """Paper takes no backgrounds: light text from the dark drawing would
-        print on white. A per-message choice of dark does not win either."""
+        print on white. A per-message choice of dark does not win either, and
+        the print holds the mail, not the application around it."""
         target = _deliver_html(
             api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
             inbox_folder["id"], "UI print test", '<p style="color:#222222">On paper</p>',
@@ -663,6 +702,12 @@ class TestPrinting:
             page.emulate_media(media="print")
             expect(body.locator("p")).to_have_css("color", "rgb(34, 34, 34)")
             assert _root_background(body) == _WHITE
+            # The page is the mail alone: subject and message, not the
+            # window around them.
+            expect(page.get_by_role("heading", name="UI print test")).to_be_visible()
+            expect(body).to_be_visible()
+            expect(page.get_by_role("button", name="Reply", exact=True)).to_be_hidden()
+            expect(page.get_by_role("button", name="Find in message", exact=True)).to_be_hidden()
         finally:
             context.close()
 
@@ -713,6 +758,46 @@ class TestPerMessageScheme:
             body = _open_message(page, app_server, rendering_account, target["id"])
             expect(to_dark).to_be_visible(timeout=10_000)
             assert _root_background(body) == _WHITE
+        finally:
+            context.close()
+
+    def test_the_switch_answers_enter_and_space_and_the_find_bar_leaves_it_reachable(
+        self,
+        browser: Browser,
+        app_server: str,
+        api_client: httpx.Client,
+        dovecot_endpoint: tuple[str, int, int],
+        rendering_account: dict[str, Any],
+        inbox_folder: dict[str, Any],
+    ) -> None:
+        """A focused button takes Enter as well as Space, also with a message
+        open (where Enter otherwise opens the focused row); with the find
+        bar open the switch is still there to press."""
+        target = _deliver_html(
+            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
+            inbox_folder["id"], "UI scheme keys test",
+            '<p style="color:#222222">A mail to find a word in</p>',
+        )
+        context = _dark_page(browser)
+        page = context.new_page()
+        try:
+            body = _open_message(page, app_server, rendering_account, target["id"])
+            to_original = page.get_by_role("button", name="Show original colours", exact=True)
+            to_dark = page.get_by_role("button", name="Show in dark", exact=True)
+            expect(to_original).to_be_visible(timeout=10_000)
+
+            to_original.focus()
+            page.keyboard.press("Enter")
+            expect(to_dark).to_be_focused(timeout=10_000)
+            assert _root_background(body) == _WHITE
+            page.keyboard.press("Space")
+            expect(to_original).to_be_focused(timeout=10_000)
+            assert _root_background(body) == _DARK_CANVAS
+
+            page.get_by_role("button", name="Find in message", exact=True).click()
+            page.get_by_role("textbox", name="Find in message").fill("word")
+            to_original.click(timeout=10_000)
+            expect(to_dark).to_be_visible(timeout=10_000)
         finally:
             context.close()
 

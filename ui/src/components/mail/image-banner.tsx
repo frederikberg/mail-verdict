@@ -35,7 +35,7 @@ export function ImageBanner({
         <ImageOff className="h-4 w-4" />
         <span>Remote images blocked for privacy</span>
       </div>
-      <div className="flex flex-wrap gap-1.5">
+      <div data-print-hide className="flex flex-wrap gap-1.5">
         <Button
           variant="outline"
           size="sm"

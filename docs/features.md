@@ -406,10 +406,12 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   cannot show one thing in light and another in dark through its colours. In the light theme a mail
   shows as written, its page background and text colour included. *Dark theme also darkens mail*
   in Settings > Appearance (on by default, per browser) turns this off: every mail then keeps its
-  original colours on white. The sun or moon in a message's header (*Show original colours* /
-  *Show in dark*) switches that one mail in either theme and is remembered for it on that browser.
-  A mail too costly to adapt (hundreds of distinct colours) is shown in its original colours, with a
-  muted sun saying so where the switch would be. A printed mail always has its original colours.
+  original colours on white. The half-filled circle in a message's header (*Show original
+  colours* / *Show in dark*, by click, Enter or Space) switches that one mail in either theme and is
+  remembered for it on that browser. Images in a darkened mail get a faint light halo, so a logo or
+  headline drawn in dark ink stays visible. A mail too costly to adapt (hundreds of distinct
+  colours) is shown in its original colours, with *Can't be shown in dark* where the switch would
+  be. A printed mail always has its original colours.
 - Hovering a link shows where it leads.
 - **What reaches the model provider.** The image block does not extend to the message body itself.
   A newly arrived message's subject, sender and a truncated body go to the configured model

@@ -60,6 +60,12 @@ function isForComposer(target: EventTarget | null): boolean {
   );
 }
 
+/** Native controls only: a mail row carries role="button" from its drag
+ * handle, and Enter on a focused row opens it (below). */
+function activatesOnEnter(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("button, a[href], summary") !== null;
+}
+
 /** Whether an undo keystroke belongs to something other than the mail
  * actions: text being edited, a dialog, or a composer anywhere on the page
  * -- someone who clicked out of a reply to press Ctrl+Z still means its
@@ -202,6 +208,10 @@ export function useKeyboardShortcuts({
           return;
         }
         case "Enter": {
+          // A focused button or link takes Enter as a press, the way it
+          // takes Space -- the message's own colour switch, a header
+          // control, a toolbar button.
+          if (activatesOnEnter(e.target)) return;
           const mail = getCurrentMail();
           if (!mail) return;
           e.preventDefault();
