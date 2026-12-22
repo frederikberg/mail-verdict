@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import uuid
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -719,6 +719,180 @@ def expand_instances(data: str, window_start: datetime, window_end: datetime) ->
     return expand_from_query(build_expansion_query(data), window_start, window_end)
 
 
+def find_occurrence(data: str, recurrence_id: str) -> ParsedEvent | None:
+    """
+    One occurrence of a series as it reads now: the stored exception at
+    recurrence_id, else the occurrence the series itself computes there,
+    else None (no such occurrence, or an id that names no time).
+
+    RECURRENCE-ID is the occurrence's own original DTSTART (RFC 5545), so
+    a one-day window from that moment is where it would be, without
+    expanding the whole series to look for it.
+    """
+    _, exceptions = parse_master_and_exceptions(data)
+    stored = next((e for e in exceptions if e.recurrence_id == recurrence_id), None)
+    if stored is not None:
+        return stored
+    try:
+        target = recurrence_id_to_datetime(recurrence_id)
+        candidates = expand_instances(data, target, target + timedelta(days=1))
+    except (ValueError, TypeError):
+        return None
+    return next((c for c in candidates if c.recurrence_id == recurrence_id), None)
+
+
+def _as_guests_see_it(event: ParsedEvent) -> ParsedEvent:
+    """An event without what is only its holder's own: their reminders,
+    Busy/Free and SEQUENCE (which follows from a change, never is one),
+    and whether the occurrence is stored as an exception."""
+    return replace(
+        event, reminders=[], transparency="opaque", sequence=0, is_exception=False,
+    )
+
+
+def changed_for_guests(before: str, after: str, recurrence_id: str | None = None) -> bool:
+    """
+    Whether an edit changed anything the event's guests see: its time,
+    title, place, notes, repeat rule, link, status or guest list. A change
+    of only reminders or Busy/Free is the holder's own and owes nobody an
+    update; moving the event to another calendar does not touch its body
+    at all.
+
+    recurrence_id names the one occurrence a scope="this" edit touched --
+    compared as it reads before and after, so a first edit of one
+    occurrence (which stores an exception the series did not have) counts
+    only what it actually changed. None compares the master and every
+    stored exception.
+    """
+    if recurrence_id is not None:
+        old = find_occurrence(before, recurrence_id)
+        new = find_occurrence(after, recurrence_id)
+        if old is None or new is None:
+            return old is not new
+        return _as_guests_see_it(old) != _as_guests_see_it(new)
+    old_master, old_exceptions = parse_master_and_exceptions(before)
+    new_master, new_exceptions = parse_master_and_exceptions(after)
+    return _as_guests_see_it(old_master) != _as_guests_see_it(new_master) or (
+        {e.recurrence_id: _as_guests_see_it(e) for e in old_exceptions}
+        != {e.recurrence_id: _as_guests_see_it(e) for e in new_exceptions}
+    )
+
+
+def guest_addresses(data: str) -> list[str]:
+    """The master's attendee addresses, in stored order -- who a mail
+    about the whole event goes to."""
+    master, _ = parse_master_and_exceptions(data)
+    return [a.email for a in master.attendees]
+
+
+def set_attendees(
+    data: str,
+    attendees: list[tuple[str, str | None]],
+    *,
+    organizer_email: str | None,
+    organizer_cn: str | None = None,
+) -> str:
+    """
+    Make the guest list exactly `attendees` ((email, cn) pairs), on the
+    master and on every stored exception. A guest who stays keeps their
+    own line -- answer, role, every parameter -- untouched; an added one
+    gets the line build_new_event() writes (needs-action, RSVP,
+    SCHEDULE-AGENT=CLIENT); a removed one is dropped. Addresses compare
+    case-insensitively.
+
+    An event that gains its first guest gets organizer_email as ORGANIZER;
+    one left with none loses its ORGANIZER, as an event built without
+    guests has none.
+
+    Raises:
+        ValueError: guests are given for an event without an ORGANIZER and
+            organizer_email is None
+    """
+    wanted: dict[str, tuple[str, str | None]] = {}
+    for email, cn in attendees:
+        wanted.setdefault(email.strip().lower(), (email.strip(), cn))
+    cal = _parse_calendar(data)
+    for component in cal.walk():
+        if component.name != "VEVENT":
+            continue
+        kept: list[Any] = []
+        held: set[str] = set()
+        for attendee in _as_list(component.get("ATTENDEE")):
+            key = _addr_email(attendee).lower()
+            if key in wanted and key not in held:
+                kept.append(attendee)
+                held.add(key)
+        for key, (email, cn) in wanted.items():
+            if key in held:
+                continue
+            added = vCalAddress(f"mailto:{email}")
+            added.params["ROLE"] = vText("REQ-PARTICIPANT")
+            added.params["PARTSTAT"] = vText("NEEDS-ACTION")
+            added.params["RSVP"] = vText("TRUE")
+            added.params["SCHEDULE-AGENT"] = vText("CLIENT")
+            if cn:
+                added.params["CN"] = vText(cn)
+            kept.append(added)
+        if "ATTENDEE" in component:
+            del component["ATTENDEE"]
+        for attendee in kept:
+            component.add("ATTENDEE", attendee, encode=False)
+        if not kept:
+            if "ORGANIZER" in component:
+                del component["ORGANIZER"]
+        elif component.get("ORGANIZER") is None:
+            if not organizer_email:
+                raise ValueError("An event with attendees needs an organizer")
+            organizer = vCalAddress(f"mailto:{organizer_email}")
+            if organizer_cn:
+                organizer.params["CN"] = vText(organizer_cn)
+            component["ORGANIZER"] = organizer
+    return _serialize(cal)
+
+
+def advance_sequence(data: str, recurrence_id: str | None = None) -> str:
+    """Advance SEQUENCE on the master, or on the stored exception at
+    recurrence_id -- the organizer's version of what guests were told.
+    See replace_master_fields() for when it may advance at all."""
+    cal = _parse_calendar(data)
+    target = _find_component(cal, recurrence_id)
+    _set(target, "SEQUENCE", int(target.get("SEQUENCE", 0)) + 1)
+    return _serialize(cal)
+
+
+def remove_exception(data: str, recurrence_id: str, *, bump_sequence: bool) -> str:
+    """
+    Drop the stored exception at recurrence_id, so that occurrence follows
+    its series again -- everything the exception held goes with it (a
+    moved time, a title, its own reminders, its own answers, a
+    cancellation).
+
+    With bump_sequence, the master's SEQUENCE moves past both its own and
+    the dropped exception's, so a guest's client takes the series sent
+    afterwards as newer than the exception it holds. See
+    replace_master_fields() for when it may advance at all.
+
+    Raises:
+        ValueError: no exception is stored at recurrence_id
+    """
+    cal = _parse_calendar(data)
+    dropped = next(
+        (
+            c for c in cal.subcomponents
+            if c.name == "VEVENT" and _recurrence_id_value(c) == recurrence_id
+        ),
+        None,
+    )
+    if dropped is None:
+        raise ValueError(f"No VEVENT with RECURRENCE-ID={recurrence_id}")
+    cal.subcomponents = [c for c in cal.subcomponents if c is not dropped]
+    if bump_sequence:
+        master = _find_component(cal, None)
+        highest = max(int(master.get("SEQUENCE", 0)), int(dropped.get("SEQUENCE", 0)))
+        _set(master, "SEQUENCE", highest + 1)
+    return _serialize(cal)
+
+
 def strip_method(data: str) -> str:
     """Remove METHOD -- a calendar object stored on a server must not
     carry it (Nextcloud refuses it with 415; see the contract's "Do not
@@ -1107,10 +1281,12 @@ def _get_or_clone_exception(cal: Calendar, recurrence_id: str) -> Component:
     series has none there yet -- the common case, since a occurrence a
     caller names almost always came from expand_instances() rather than
     from a component actually stored in `data`. Cloned from the master,
-    with RRULE dropped (an exception does not recur its own series) and
-    RECURRENCE-ID set to the occurrence actually named -- never the
-    master's own DTSTART, which is the series' first occurrence and
-    would silently misfile every later one.
+    with RRULE, RDATE and EXDATE dropped (an exception does not recur its
+    own series) and RECURRENCE-ID set to the occurrence actually named --
+    never the master's own DTSTART, which is the series' first occurrence
+    and would silently misfile every later one. DTSTART is that
+    occurrence's start too, and DTEND keeps the master's length, so an
+    edit naming no time leaves the occurrence where it was.
     """
     existing = next(
         (c for c in cal.walk() if c.name == "VEVENT" and _recurrence_id_value(c) == recurrence_id),
@@ -1125,9 +1301,16 @@ def _get_or_clone_exception(cal: Calendar, recurrence_id: str) -> Component:
     if master is None:
         raise ValueError("VCALENDAR has no master VEVENT")
     exception = deepcopy(master)
-    if "RRULE" in exception:
-        del exception["RRULE"]
-    _set(exception, "RECURRENCE-ID", _recurrence_id_property(master, recurrence_id))
+    for name in ("RRULE", "RDATE", "EXDATE"):
+        if name in exception:
+            del exception[name]
+    occurrence_start = _recurrence_id_property(master, recurrence_id)
+    _set(exception, "RECURRENCE-ID", occurrence_start)
+    master_start = master.get("DTSTART")
+    master_end = master.get("DTEND")
+    _set(exception, "DTSTART", occurrence_start)
+    if master_start is not None and master_end is not None:
+        _set(exception, "DTEND", occurrence_start + (master_end.dt - master_start.dt))
     cal.add_component(exception)
     return exception
 

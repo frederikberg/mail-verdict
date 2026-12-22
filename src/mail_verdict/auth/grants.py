@@ -73,6 +73,7 @@ ROUTE_SCOPES: dict[str, str] = {
     "POST /api/calendar/events": CALENDAR_WRITE,
     "PATCH /api/calendar/events/{object_id}": CALENDAR_WRITE,
     "DELETE /api/calendar/events/{object_id}": CALENDAR_WRITE,
+    "POST /api/calendar/events/{object_id}/occurrences/{recurrence_id}/revert": CALENDAR_WRITE,
     "GET /api/addressbooks": CONTACTS_READ,
     "GET /api/contacts": CONTACTS_READ,
     "GET /api/contacts/search": CONTACTS_READ,

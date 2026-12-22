@@ -98,6 +98,11 @@ ROUTE_CASES: list[RouteCase] = [
     ),
     RouteCase("DELETE /api/calendar/events/{object_id}", "resource_id", params=_event),
     RouteCase(
+        "POST /api/calendar/events/{object_id}/occurrences/{recurrence_id}/revert",
+        "resource_id",
+        params=lambda world: {**_event(world), "recurrence_id": "20260911T100000Z"},
+    ),
+    RouteCase(
         "POST /api/calendar/events/{object_id}/respond", "resource_id",
         params=_event,
         body=lambda world: {"identity_id": world.b["identity_id"], "partstat": "accepted"},
