@@ -497,6 +497,31 @@ class TestCssParsingCannotBeSyntaxedAround:
         assert "evil.test" not in out.split("data-x-")[0]
 
 
+class TestDeeplyNestedCssCannotFailTheMessage:
+    """Parsing and filtering CSS recurse once per bracket level, so a value
+    nested hundreds deep would exhaust the stack and turn the whole message
+    into an error that keeps it, and its conversation, from opening."""
+
+    @pytest.mark.parametrize("source", [
+        '<p style="background:' + "a(" * 900 + ")" * 900 + '">x</p>',
+        '<p style="margin:' + "(" * 3000 + ")" * 3000 + '">x</p>',
+        "<style>p{background:" + "a(" * 1100 + ")" * 1100 + "}</style><p>x</p>",
+        "<style>" + "@media screen{" * 1500 + "p{color:red}" + "}" * 1500 + "</style><p>x</p>",
+        "<style>" + ":is(" * 1500 + "p" + ")" * 1500 + "{color:red}</style><p>x</p>",
+    ])
+    def test_the_message_still_renders(self, source: str) -> None:
+        out = sanitize_email_html(source)
+        assert ">x</p>" in out
+        assert "a(a(" not in restore_remote_images(out)
+
+    def test_ordinary_nesting_is_kept(self) -> None:
+        out = sanitize_email_html(
+            "<style>@media screen{@supports (display:grid){p{width:calc(100% - (2 * 8px))}}}"
+            "</style><p>x</p>"
+        )
+        assert "calc(100% - (2 * 8px))" in out
+
+
 class TestMalformedCssCannotBreakOutOfTheAttribute:
     """A style value is spliced back into markup, so whatever the tokenizer
     hands back has to be escaped there.

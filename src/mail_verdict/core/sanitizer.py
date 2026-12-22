@@ -316,8 +316,40 @@ def _is_allowed_position_value(name: str, value: list[Node]) -> bool:
     )
 
 
+# Real styling nests brackets a handful of levels deep (a function inside a
+# function inside @media). Parsing, filtering and serialising all recurse
+# once per level, so a value nested hundreds deep would exhaust the
+# interpreter's stack and fail the whole message; CSS nested past this is
+# dropped before anything parses it.
+MAX_CSS_NESTING = 32
+_OPENING_BRACKETS = "([{"
+_BRACKET_RE = re.compile(r"[()\[\]{}]")
+
+
+def _nests_too_deep(css: str) -> bool:
+    """Whether brackets in this CSS text open deeper than MAX_CSS_NESTING.
+
+    Counted on the text, before a tokenizer sees it, so brackets inside a
+    string count too: a value that only looks deep is dropped as well, which
+    costs nothing an email needs.
+    """
+    if sum(css.count(c) for c in _OPENING_BRACKETS) <= MAX_CSS_NESTING:
+        return False
+    depth = 0
+    for match in _BRACKET_RE.finditer(css):
+        if match.group() in _OPENING_BRACKETS:
+            depth += 1
+            if depth > MAX_CSS_NESTING:
+                return True
+        else:
+            depth = max(0, depth - 1)
+    return False
+
+
 def _parsed_declarations(style: str) -> list[Declaration]:
     """Parse a style attribute's value and filter it -- see _filter_declarations."""
+    if _nests_too_deep(style):
+        return []
     return _filter_declarations(
         tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True)
     )
@@ -676,7 +708,7 @@ def _sanitize_stylesheet(css: str) -> tuple[str, str, bool]:
     targets; anything past a generous size is dropped outright rather than
     parsed, so a pathological stylesheet costs nothing to render.
     """
-    if len(css) > MAX_STYLESHEET_CHARS:
+    if len(css) > MAX_STYLESHEET_CHARS or _nests_too_deep(css):
         return "", "", False
     rules = tinycss2.parse_stylesheet(css, skip_comments=True, skip_whitespace=True)
     safe, preserved, has_remote = _sanitize_rule_list(rules)
@@ -710,7 +742,7 @@ def refilter_stylesheet_css(css: str) -> str:
     content -- the same two guards _sanitize_stylesheet already applies at
     store time, re-applied here rather than trusted to have already held.
     """
-    if len(css) > MAX_STYLESHEET_CHARS:
+    if len(css) > MAX_STYLESHEET_CHARS or _nests_too_deep(css):
         return ""
     rules = tinycss2.parse_stylesheet(css, skip_comments=True, skip_whitespace=True)
     _, preserved, _ = _sanitize_rule_list(rules)
