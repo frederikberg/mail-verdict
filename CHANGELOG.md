@@ -66,8 +66,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A contact whose street holds two values (vCard 4.0) could not be read.
 - The contact list pages by its last row rather than by a row count, so a contact deleted while
   the list is paged through no longer makes the next page skip one.
-- Enter on a focused button in the reader (the colour switch, a header or toolbar control) presses
-  it, as Space does, instead of being taken by the mail list.
 - Enter on a focused button inside the open conversation (the colour switch, a message header's
   controls) presses it, as Space does, instead of being taken by the mail list. Elsewhere, a sidebar
   folder or toolbar button that kept focus after a click included, Enter still opens the focused
