@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - CSS nested more than a few dozen levels deep in a message is dropped instead of making the
   message fail to open.
 - With the System theme, the app follows the device's light or dark switch also after the theme was
-  changed in Settings during the same visit.
+  changed in Settings during the same visit, and a change of theme or of the mail colours setting
+  reaches the browser's other open tabs without a reload.
 - Creating, moving into, deleting or answering an event in a read-only calendar, and creating,
   editing or deleting a contact in a read-only address book, is refused with `400` and writes
   nothing, the way editing an event in one already was. Before, the change was taken and then
