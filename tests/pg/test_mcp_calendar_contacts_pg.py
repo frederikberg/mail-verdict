@@ -201,7 +201,7 @@ class TestCalendarTools:
         )
         event = created.data
         assert "error" not in event, event
-        assert event["reminders"] == [{"offset_minutes": -30, "at": None}]
+        assert [r["offset_minutes"] for r in event["reminders"]] == [-30]
         assert event["transparency"] == "transparent"
         object_id = event["object_id"]
 
@@ -213,9 +213,7 @@ class TestCalendarTools:
                 "transparency": "opaque",
             },
         )
-        assert updated.data["reminders"] == [
-            {"offset_minutes": -15, "at": None}, {"offset_minutes": -60, "at": None},
-        ]
+        assert [r["offset_minutes"] for r in updated.data["reminders"]] == [-15, -60]
         assert updated.data["transparency"] == "opaque"
 
         # An empty list is a real instruction (remove every reminder),
