@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Web: the calendar has a search field: events from every calendar and year, Upcoming then Past,
   each with where it matched (notes, a guest), hidden calendars marked, a line when results may be
   missing; a result opens the event at that occurrence.
+- `DELETE /calendar/events/{id}` answers `200` with `mailed`, the guests its cancellation went
+  to, for one occurrence, a single event and a series alike (it answered `204` with no body); the
+  MCP `delete_event` tool returns the same `mailed`.
 
 ### Changed
 
@@ -60,6 +63,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Web: a birthday stored with the year 1604 (how Apple's contacts write one without a year) reads
   as having no year instead of being born in 1604, and saving the contact unchanged leaves it as
   stored; the birthday fields also reopen on what the last save stored.
+- The contacts of an address book deleted on the server, or deleted here before the server had
+  confirmed it, stayed in the contact list, its total, the recent contacts, search, sender names
+  and avatars until the mirror purged them, and the changes feed never reported them; they
+  leave at once and the feed lists them as removed.
+- A custom label on a contact's phone number, mail address or address ("Ski hut") written here
+  read as "other" in Apple's Contacts and on Android, and one written there did not read here;
+  both sides now use the grouped label form those apps and Nextcloud's Contacts share. A mail
+  address Apple typed as Internet and Work reads as Work.
+- A birthday without a year read as the year 1604, or the year its card names as omitted, when
+  an Apple, Android or Nextcloud card stored it that way; it reads as `--MM-DD`. One set here on a
+  vCard 3.0 card, which has no date without a year, is written the way those apps write it there.
+- A guest's emailed answer was written onto the organizer's event even where it held in a
+  read-only calendar, where the calendar server refused it, or in a deleted one; it is left
+  alone there, and a deleted calendar's events never count as the event an emailed invitation
+  is about.
+- The mail carrying a tentative answer to an invitation read "has tentative the invitation"; it
+  reads "has tentatively accepted the invitation".
 
 ## [10.7.0] - 2026-12-22
 
@@ -92,9 +112,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `features` on `GET /api/me` lists the areas beyond mail the server carries in full
   (`calendar_contacts`), which the phone apps read before showing their calendar and contacts
   screens.
-- `DELETE /calendar/events/{id}` answers `200` with `mailed`, the guests its cancellation went
-  to, for one occurrence, a single event and a series alike (it answered `204` with no body); the
-  MCP `delete_event` tool returns the same `mailed`.
 
 ### Changed
 
@@ -105,23 +122,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - An event edited in MailVerdict read back as it was before the edit, in the month view and the
   reminders, until the calendar server had taken the change -- for as long as it was unreachable.
-- The contacts of an address book deleted on the server, or deleted here before the server had
-  confirmed it, stayed in the contact list, its total, the recent contacts, search, sender names
-  and avatars until the mirror purged them, and the changes feed never reported them; they
-  leave at once and the feed lists them as removed.
-- A custom label on a contact's phone number, mail address or address ("Ski hut") written here
-  read as "other" in Apple's Contacts and on Android, and one written there did not read here;
-  both sides now use the grouped label form those apps and Nextcloud's Contacts share. A mail
-  address Apple typed as Internet and Work reads as Work.
-- A birthday without a year read as the year 1604, or the year its card names as omitted, when
-  an Apple, Android or Nextcloud card stored it that way; it reads as `--MM-DD`. One set here on a
-  vCard 3.0 card, which has no date without a year, is written the way those apps write it there.
-- A guest's emailed answer was written onto the organizer's event even where it held in a
-  read-only calendar, where the calendar server refused it, or in a deleted one; it is left
-  alone there, and a deleted calendar's events never count as the event an emailed invitation
-  is about.
-- The mail carrying a tentative answer to an invitation read "has tentative the invitation"; it
-  reads "has tentatively accepted the invitation".
 
 ## [10.6.1] - 2026-12-22
 
