@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.5.0] - 2026-12-22
+
 ### Added
 
 - Contacts carry a structured name (`name`: given, family, additional, prefix, suffix) and
