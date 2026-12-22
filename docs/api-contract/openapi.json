@@ -2823,6 +2823,10 @@
             "title": "Is Visible",
             "type": "boolean"
           },
+          "notify_reminders": {
+            "title": "Notify Reminders",
+            "type": "boolean"
+          },
           "read_only": {
             "title": "Read Only",
             "type": "boolean"
@@ -2891,7 +2895,8 @@
           "total_count",
           "default_reminder_minutes",
           "reminders_enabled",
-          "resolved_default_reminder_minutes"
+          "resolved_default_reminder_minutes",
+          "notify_reminders"
         ],
         "title": "CalendarResponse",
         "type": "object"
@@ -2980,6 +2985,17 @@
               }
             ],
             "title": "Is Visible"
+          },
+          "notify_reminders": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Reminders"
           },
           "reminders_enabled": {
             "anyOf": [
@@ -5596,6 +5612,18 @@
             ],
             "title": "Rrule"
           },
+          "source_message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Message Id"
+          },
           "summary": {
             "title": "Summary",
             "type": "string"
@@ -5639,6 +5667,19 @@
               }
             ],
             "title": "Uid"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "pattern": "^https?://\\S+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           }
         },
         "required": [
@@ -5809,6 +5850,11 @@
             "title": "Reminders",
             "type": "array"
           },
+          "reminds": {
+            "default": false,
+            "title": "Reminds",
+            "type": "boolean"
+          },
           "rrule": {
             "anyOf": [
               {
@@ -5882,6 +5928,17 @@
           "uid": {
             "title": "Uid",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           }
         },
         "required": [
@@ -5962,7 +6019,7 @@
         "type": "object"
       },
       "EventReminder": {
-        "description": "One DISPLAY alarm -- exactly one of the two is set. offset_minutes\nkeeps iCalendar's own sign convention (negative = before the start,\npositive = after) rather than inventing \"minutes before\"; a positive\noffset is a legitimate after-the-start reminder. The same shape both\nways: a reminder read back is exactly what a client would send to\nrecreate it.",
+        "description": "One DISPLAY alarm -- exactly one of the two is set. offset_minutes\nkeeps iCalendar's own sign convention (negative = before the start,\npositive = after) rather than inventing \"minutes before\"; a positive\noffset is a legitimate after-the-start reminder. The same shape both\nways: a reminder read back is exactly what a client would send to\nrecreate it.\n\nRead back, each also carries the firing this occurrence gives it\n(calendar/reminders.py has the recipe): `id` names one firing --\n`mvr-<32 hex>@YYYYMMDDTHHMMSSZ` -- and changes when the event moves;\n`fires_at` is when, in UTC. Both are null where the reminder does not\nfire on this instance (an absolute reminder on another occurrence of\nits series, or a series' master read as a whole). They are read-only:\nsent back on a write, they are ignored.",
         "properties": {
           "at": {
             "anyOf": [
@@ -5975,6 +6032,29 @@
               }
             ],
             "title": "At"
+          },
+          "fires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fires At"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
           },
           "offset_minutes": {
             "anyOf": [
@@ -6164,6 +6244,19 @@
               }
             ],
             "title": "Tz"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "pattern": "^$|^https?://\\S+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           }
         },
         "title": "EventUpdateRequest",
@@ -18125,16 +18218,23 @@
     },
     "/calendar/events": {
       "get": {
-        "description": "Every instance (recurring series expanded) in one calendar-month\nwindow, across every enabled calendar unless `calendars` narrows it.\nA disabled calendar's instances are never returned; a hidden one's\nare -- is_visible is a client-side view concept, filtered by the\nclient from each instance's own calendar_id, so toggling it never\nchanges what this endpoint returns or invalidates this response's\ncache.\n\ntz (an IANA zone name, e.g. \"Europe/Berlin\") builds the window\nagainst local-month boundaries rather than UTC ones -- see\n_parse_month's own docstring for why that matters. tz must stay the\nlast request parameter here, ahead of the caller's scope:\nmcp_tools.py's list_events calls this positionally and a parameter\ninserted earlier silently reassigns calendar_ids onto it instead.",
+        "description": "Every instance (recurring series expanded) in one calendar-month\nwindow -- or in the days from `start` up to, not including, `end` --\nacross every enabled calendar unless `calendars` narrows it.\nA disabled calendar's instances are never returned; a hidden one's\nare -- is_visible is a client-side view concept, filtered by the\nclient from each instance's own calendar_id, so toggling it never\nchanges what this endpoint returns or invalidates this response's\ncache.\n\ntz (an IANA zone name, e.g. \"Europe/Berlin\") builds the window\nagainst local-month boundaries rather than UTC ones -- see\n_parse_month's own docstring for why that matters. tz must stay the\nlast request parameter here, ahead of the caller's scope:\nmcp_tools.py's list_events calls this positionally and a parameter\ninserted earlier silently reassigns calendar_ids onto it instead;\nstart and end are keyword-only for the same reason.",
         "operationId": "list_events_calendar_events_get",
         "parameters": [
           {
             "in": "query",
             "name": "month",
-            "required": true,
+            "required": false,
             "schema": {
-              "title": "Month",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Month"
             }
           },
           {
@@ -18168,6 +18268,40 @@
               ],
               "title": "Tz"
             }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
           }
         ],
         "responses": {
@@ -18198,7 +18332,7 @@
         ]
       },
       "post": {
-        "description": "Create an event. With attendees, the calendar needs a linked\nidentity -- MailVerdict sends the invitations itself over its outbox\nrather than leaving the server's own scheduling engine to do it.\n\nWith a `uid` the create is idempotent per calendar: an event already\nholding that uid is answered as it is, with 200 instead of 201 and\nnothing sent or changed, so a retry never makes a second one. `response`\nis filled in by FastAPI; a direct call (the MCP tool) leaves it out.",
+        "description": "Create an event. With attendees, the calendar needs a linked\nidentity -- MailVerdict sends the invitations itself over its outbox\nrather than leaving the server's own scheduling engine to do it.\n\nWith a `uid` the create is idempotent per calendar: an event already\nholding that uid is answered as it is, with 200 instead of 201 and\nnothing sent or changed, so a retry never makes a second one. `response`\nis filled in by FastAPI; a direct call (the MCP tool) leaves it out.\n\n`source_message_id` names the mail the event is made from, which must\nbe in one of the caller's mail accounts (404 when no such message\nexists); it is stored with the new event and read back as the event's\nsource. All-day reminder times in the answer use UTC: a create names\nno zone for the person.",
         "operationId": "create_event_calendar_events_post",
         "requestBody": {
           "content": {
@@ -18292,7 +18426,7 @@
         ]
       },
       "get": {
-        "description": "One event instance -- the master, or one named occurrence.",
+        "description": "One event instance -- the master, or one named occurrence. tz (an\nIANA zone name) is the person's zone for all-day reminder times, as on\nthe list; keyword-only, since the assistant's tool calls this\npositionally.",
         "operationId": "get_event_calendar_events__object_id__get",
         "parameters": [
           {
@@ -18319,6 +18453,22 @@
                 }
               ],
               "title": "Recurrence Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tz"
             }
           }
         ],
@@ -18737,7 +18887,7 @@
         ]
       },
       "patch": {
-        "description": "Rename/recolour on the server, or change the local prefs (colour\noverride, visibility, identity link, intake).",
+        "description": "Rename/recolour on the server, or change the local prefs (colour\noverride, visibility, identity link, intake, reminder defaults, and\nwhether its events remind at all).",
         "operationId": "update_calendar_calendars__collection_id__patch",
         "parameters": [
           {

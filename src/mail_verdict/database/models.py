@@ -12,7 +12,8 @@ MailVerdict-owned tables: users, user_identities, access_key_events, sign_ins, a
   dav_account_owners, user_settings, verdicts, mail_tags, settings, image_exceptions,
   account_prefs, folder_prefs, queue_state, circuit_breakers, message_embeddings,
   identities, calendar_prefs, calendar_intake, calendar_replies,
-  calendar_links_revision, pending_sends, pending_send_attachments, alerts,
+  calendar_links_revision, calendar_event_sources, invitation_set_aside, pending_sends,
+  pending_send_attachments, alerts,
   push_subscriptions, vapid_keypair, orders, order_mails, order_facts, order_documents, order_files,
   order_jobs, llm_usage, usage_export_state
   (created by Alembic, fully managed by MailVerdict)
@@ -1494,6 +1495,12 @@ class CalendarPrefs(Base):
     # sentinel for "off" -- 0 is a legitimate at-start-time reminder.
     default_reminder_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reminders_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # "Reminders from this calendar": whether its events remind the person
+    # at all, on every device -- not whether new events start with a
+    # default reminder, which is reminders_enabled above. NULL means nobody
+    # decided; calendar/prefs.py's calendar_notifies() resolves it, and is
+    # the only place that does.
+    notify_reminders: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (Index("idx_calendar_prefs_identity", "identity_id"),)
 
@@ -1570,6 +1577,41 @@ class CalendarReply(Base):
             "idx_calendar_replies_object",
             "object_id", "recurrence_id", "identity_id", created_at.desc(),
         ),
+    )
+
+
+class CalendarEventSource(Base):
+    """The mail an event was made from by hand ("New event from this
+    mail"), one per event. Keyed like calendar_intake on the mail's durable
+    (account_id, msg_key), because a message's id does not survive a folder
+    resync; object_id is the dav_objects row and account_id the mail
+    account, neither FK'd. A link whose mail is gone reads as no source.
+    """
+
+    __tablename__ = "calendar_event_sources"
+
+    object_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    )
+
+
+class InvitationSetAside(Base):
+    """One open invitation item a person set aside ("Not now"): it leaves
+    their count of what waits for them and stays answerable. `item` is
+    `event:<object id>` for an answer owed on an event, or
+    `mail:<account id>:<msg_key>` for an invitation mail (a change, a
+    cancellation, or one that reached no calendar); neither part is FK'd.
+    """
+
+    __tablename__ = "invitation_set_aside"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    item: Mapped[str] = mapped_column(Text, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
     )
 
 

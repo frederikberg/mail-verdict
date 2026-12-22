@@ -290,6 +290,8 @@ class ParsedEvent:
     # than reported as null, the same way a component with no STATUS
     # reports "confirmed" above.
     transparency: Literal["opaque", "transparent"] = "opaque"
+    # The component's URL property as stored, any scheme.
+    url: str | None = None
 
 
 @dataclass
@@ -497,6 +499,7 @@ def _parse_component(
         is_exception=is_exception,
         reminders=_parse_reminders(component),
         transparency=_parse_transparency(component),
+        url=str(component["URL"]) if component.get("URL") else None,
     )
 
 
@@ -818,6 +821,7 @@ def build_new_event(
     reminders: list[Reminder] | None = None,
     transparency: str | None = None,
     uid: str | None = None,
+    url: str | None = None,
 ) -> str:
     """
     Build a fresh VCALENDAR body for an event this application originates.
@@ -844,6 +848,7 @@ def build_new_event(
         transparency: "opaque" or "transparent"; None leaves TRANSP unset,
             which RFC 5545 already defines as OPAQUE
         uid: The event's UID; a fresh one is generated when None
+        url: The event's own link (the URL property), or None for none
 
     Returns:
         A new VCALENDAR body, with the given UID or a freshly generated one
@@ -894,6 +899,8 @@ def build_new_event(
         event.add("RRULE", _parse_rrule_value(rrule))
     if transparency is not None:
         _set_transparency(event, transparency)
+    if url:
+        event.add("URL", url)
     for reminder in reminders or []:
         event.add_component(_build_display_alarm(reminder))
 
@@ -971,11 +978,13 @@ def _apply_field_overrides(
     bump_sequence: bool,
     reminders: list[Reminder] | None = None,
     transparency: str | None = None,
+    url: str | None = None,
 ) -> None:
     """Mutate one VEVENT component in place -- fields left as None are
     unchanged. Shared by replace_master_fields() (scope="all") and
     edit_occurrence() (scope="this"). reminders is a whole-list replace,
-    never a per-alarm patch -- see _replace_display_alarms()."""
+    never a per-alarm patch -- see _replace_display_alarms(). url "" removes
+    the link."""
     if summary is not None:
         _set(component, "SUMMARY", summary)
     if dtstart is not None:
@@ -1022,6 +1031,11 @@ def _apply_field_overrides(
         _replace_display_alarms(component, reminders)
     if transparency is not None:
         _set_transparency(component, transparency)
+    if url is not None:
+        if "URL" in component:
+            del component["URL"]
+        if url:
+            component.add("URL", url)
     if bump_sequence:
         _set(component, "SEQUENCE", int(component.get("SEQUENCE", 0)) + 1)
 
@@ -1039,6 +1053,7 @@ def replace_master_fields(
     bump_sequence: bool = True,
     reminders: list[Reminder] | None = None,
     transparency: str | None = None,
+    url: str | None = None,
 ) -> str:
     """
     Edit the master VEVENT in place -- scope="all" on a recurring series,
@@ -1064,7 +1079,7 @@ def replace_master_fields(
     _apply_field_overrides(
         master, summary=summary, dtstart=dtstart, dtend=dtend, all_day=all_day,
         location=location, description=description, rrule=rrule, bump_sequence=bump_sequence,
-        reminders=reminders, transparency=transparency,
+        reminders=reminders, transparency=transparency, url=url,
     )
     return _serialize(cal)
 
@@ -1130,6 +1145,7 @@ def edit_occurrence(
     bump_sequence: bool = True,
     reminders: list[Reminder] | None = None,
     transparency: str | None = None,
+    url: str | None = None,
 ) -> str:
     """
     scope="this": edit one occurrence of a series without touching the
@@ -1146,7 +1162,7 @@ def edit_occurrence(
     _apply_field_overrides(
         target, summary=summary, dtstart=dtstart, dtend=dtend, all_day=all_day,
         location=location, description=description, rrule=None, bump_sequence=bump_sequence,
-        reminders=reminders, transparency=transparency,
+        reminders=reminders, transparency=transparency, url=url,
     )
     return _serialize(cal)
 

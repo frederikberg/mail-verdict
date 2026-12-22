@@ -29,6 +29,21 @@ def calendar_is_enabled(collection: DavCollection, prefs: CalendarPrefs | None) 
     return collection.supports_vevent
 
 
+def calendar_notifies(collection: DavCollection, prefs: CalendarPrefs | None) -> bool:
+    """Whether this calendar's events remind the person ("Reminders from
+    this calendar", the same on every device): the stored choice when
+    somebody made one, otherwise on for a calendar the person can write to
+    and off for a read-only one -- a subscribed holiday or team calendar
+    would otherwise remind them of other people's events.
+
+    Distinct from reminders_enabled below, which decides whether a new
+    event on this calendar starts with a default reminder.
+    """
+    if prefs is not None and prefs.notify_reminders is not None:
+        return prefs.notify_reminders
+    return not collection.read_only
+
+
 def resolve_default_reminder(
     prefs: CalendarPrefs | None, settings: dict[str, Any],
 ) -> int | None:

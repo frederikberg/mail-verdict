@@ -38,7 +38,11 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.auth.scope import Scope
-from mail_verdict.calendar.prefs import calendar_is_enabled, resolve_default_reminder
+from mail_verdict.calendar.prefs import (
+    calendar_is_enabled,
+    calendar_notifies,
+    resolve_default_reminder,
+)
 from mail_verdict.calendar.repository import (
     CalendarLinksRevisionRepository,
     CalendarPrefsRepository,
@@ -137,6 +141,7 @@ def _to_response(
         default_reminder_minutes=prefs.default_reminder_minutes if prefs else None,
         reminders_enabled=prefs.reminders_enabled if prefs else None,
         resolved_default_reminder_minutes=resolve_default_reminder(prefs, calendar_settings),
+        notify_reminders=calendar_notifies(collection, prefs),
     )
 
 
@@ -182,7 +187,8 @@ async def update_calendar(
     scope: Scope = Depends(current_scope),
 ) -> CalendarResponse:
     """Rename/recolour on the server, or change the local prefs (colour
-    override, visibility, identity link, intake)."""
+    override, visibility, identity link, intake, reminder defaults, and
+    whether its events remind at all)."""
     await _require_support()
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
@@ -215,6 +221,8 @@ async def update_calendar(
         prefs_fields["default_reminder_minutes"] = values["default_reminder_minutes"]
     if "reminders_enabled" in values:
         prefs_fields["reminders_enabled"] = values["reminders_enabled"]
+    if "notify_reminders" in values:
+        prefs_fields["notify_reminders"] = values["notify_reminders"]
     if "intake" in values:
         wants_intake = values["intake"] in ("import", "import_and_link")
         prefs_fields["intake"] = wants_intake

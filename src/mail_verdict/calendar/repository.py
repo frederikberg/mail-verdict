@@ -5,23 +5,26 @@ Everything reading dav_accounts/dav_collections/dav_objects/dav_notifications
 lives here rather than in database/repository.py -- a domain-scoped split,
 the same reasoning spam/ and settings/ already follow. Writes onto those
 PostIMAP-owned tables still go exclusively through postimap/actions.py;
-what's here is SELECT-only for them, and full read/write for the three
+what's here is SELECT-only for them, and full read/write for the
 tables this application owns (calendar_prefs, calendar_intake,
-calendar_replies).
+calendar_event_sources, calendar_replies).
 """
 
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, and_, desc, func, or_, select
+from sqlalchemy import ColumnElement, and_, desc, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.calendar import ical
+from mail_verdict.core.folder_roles import effective_role
 from mail_verdict.database.models import (
+    CalendarEventSource,
     CalendarIntake,
     CalendarLinksRevision,
     CalendarPrefs,
@@ -30,9 +33,14 @@ from mail_verdict.database.models import (
     DavCollection,
     DavNotification,
     DavObject,
+    Folder,
+    FolderPrefs,
+    GlacierMessage,
     Identity,
+    Message,
+    Verdict,
 )
-from mail_verdict.database.msg_key import resolve_by_msg_key
+from mail_verdict.database.msg_key import compute_msg_key, resolve_by_msg_key
 
 if TYPE_CHECKING:
     from mail_verdict.auth.scope import Scope
@@ -666,9 +674,24 @@ class CalendarPrefsRepository:
                 row.intake = False
 
 
+@dataclass(frozen=True)
+class SourceMail:
+    """The mail an event came from, as the caller may see it.
+
+    Attributes:
+        message_id: The id a client opens the mail by (live or in the glacier)
+        from_spam: Whether that mail is in its account's junk folder or its
+            latest verdict calls it spam
+    """
+
+    message_id: uuid.UUID
+    from_spam: bool
+
+
 class CalendarIntakeRepository:
     """calendar_intake -- MailVerdict-owned, the never-classify-twice gate
-    for invitation emails."""
+    for invitation emails -- and calendar_event_sources, the mail an event
+    was made from by hand. Together they say which mail an event came from."""
 
     def __init__(self, db: DatabaseConnection) -> None:
         self._db = db
@@ -724,47 +747,153 @@ class CalendarIntakeRepository:
             for key, value in fields.items():
                 setattr(row, key, value)
 
-    async def source_messages(
+    async def source_mails(
         self, session: AsyncSession, scope: Scope, object_ids: list[uuid.UUID],
-    ) -> dict[uuid.UUID, uuid.UUID]:
+    ) -> dict[uuid.UUID, SourceMail]:
         """
-        The invitation mail each event came from: per object, the newest
-        REQUEST that was imported into it or applied to it as an update,
-        among the caller's own mail accounts, whose message still exists
-        (live or in the glacier). An older invitation stands in when the
-        newest one's mail is gone; an event no mail of the caller's
-        created or changed has no entry.
+        The mail each event came from: per object, the newest of the
+        REQUESTs imported into it or applied to it as an update and the mail
+        it was made from by hand, among the caller's own mail accounts,
+        whose message still exists (live or in the glacier). An older one
+        stands in when the newest one's mail is gone; an event no mail of
+        the caller's created or changed has no entry.
 
         Args:
             session: Active AsyncSession
-            scope: The caller; only its mail accounts' invitations count
+            scope: The caller; only its mail accounts' mail counts
             object_ids: The events asked about
 
         Returns:
-            object id -> the message id a client opens the mail by
+            object id -> its source mail
         """
         if not object_ids:
             return {}
+        invitations = (
+            select(
+                CalendarIntake.object_id, CalendarIntake.account_id, CalendarIntake.msg_key,
+                CalendarIntake.created_at,
+            )
+            .where(
+                CalendarIntake.object_id.in_(object_ids),
+                CalendarIntake.method == "REQUEST",
+                CalendarIntake.status.in_(("imported", "updated")),
+                scope.account_filter(CalendarIntake.account_id),
+            )
+        )
+        made_from = (
+            select(
+                CalendarEventSource.object_id, CalendarEventSource.account_id,
+                CalendarEventSource.msg_key, CalendarEventSource.created_at,
+            )
+            .where(
+                CalendarEventSource.object_id.in_(object_ids),
+                scope.account_filter(CalendarEventSource.account_id),
+            )
+        )
+        candidates = invitations.union_all(made_from).subquery()
         rows = (
             await session.execute(
-                select(CalendarIntake.object_id, CalendarIntake.account_id, CalendarIntake.msg_key)
-                .where(
-                    CalendarIntake.object_id.in_(object_ids),
-                    CalendarIntake.method == "REQUEST",
-                    CalendarIntake.status.in_(("imported", "updated")),
-                    scope.account_filter(CalendarIntake.account_id),
-                )
-                .order_by(desc(CalendarIntake.created_at))
+                select(candidates.c.object_id, candidates.c.account_id, candidates.c.msg_key)
+                .order_by(desc(candidates.c.created_at))
             )
         ).all()
-        found: dict[uuid.UUID, uuid.UUID] = {}
+        resolved: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID, str, uuid.UUID]] = {}
         for object_id, account_id, msg_key in rows:
-            if object_id is None or object_id in found:
+            if object_id is None or object_id in resolved:
                 continue
             message = await resolve_by_msg_key(session, account_id=account_id, msg_key=msg_key)
             if message is not None:
-                found[object_id] = message.id
-        return found
+                resolved[object_id] = (message.id, account_id, msg_key, message.folder_id)
+        if not resolved:
+            return {}
+        junk_folders = set(
+            (
+                await session.execute(
+                    select(Folder.id)
+                    .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
+                    .where(
+                        Folder.id.in_({folder for *_, folder in resolved.values()}),
+                        effective_role() == "junk",
+                    )
+                )
+            ).scalars().all()
+        )
+        keys = {(account_id, msg_key) for _, account_id, msg_key, _ in resolved.values()}
+        verdict_rows = (
+            await session.execute(
+                select(Verdict.account_id, Verdict.msg_key, Verdict.is_spam)
+                .distinct(Verdict.account_id, Verdict.msg_key)
+                .where(tuple_(Verdict.account_id, Verdict.msg_key).in_(keys))
+                .order_by(Verdict.account_id, Verdict.msg_key, desc(Verdict.created_at))
+            )
+        ).all()
+        spam_verdicts = {(a, k) for a, k, is_spam in verdict_rows if is_spam}
+        return {
+            object_id: SourceMail(
+                message_id=message_id,
+                from_spam=folder_id in junk_folders or (account_id, msg_key) in spam_verdicts,
+            )
+            for object_id, (message_id, account_id, msg_key, folder_id) in resolved.items()
+        }
+
+    async def mail_key(
+        self, scope: Scope, message_id: uuid.UUID,
+    ) -> tuple[uuid.UUID, str]:
+        """
+        The durable (account_id, msg_key) of a mail the caller may name as
+        an event's source.
+
+        Args:
+            scope: The caller; the mail must be in one of its accounts
+            message_id: The mail, live or in the glacier
+
+        Returns:
+            (mail account id, msg_key)
+
+        Raises:
+            LookupError: no message has this id
+            ScopeDenied: the message is in a mail account the caller does
+                not own
+        """
+        async with self._db.session() as session:
+            live = (
+                await session.execute(
+                    select(
+                        Message.account_id, Message.message_id, Message.from_addr,
+                        Message.subject, Message.received_at, Message.size_bytes,
+                    ).where(Message.id == message_id, Message.expunged_at.is_(None))
+                )
+            ).one_or_none()
+            glacier = None if live is not None else (
+                await session.execute(
+                    select(GlacierMessage.account_id, GlacierMessage.msg_key).where(
+                        GlacierMessage.id == message_id, GlacierMessage.visible_at.is_not(None),
+                    )
+                )
+            ).one_or_none()
+        if live is not None:
+            account_id = live.account_id
+            msg_key = compute_msg_key(
+                account_id=live.account_id, message_id_hdr=live.message_id,
+                from_addr=live.from_addr, subject=live.subject,
+                received_at=live.received_at, size_bytes=live.size_bytes,
+            )
+        elif glacier is not None:
+            account_id, msg_key = glacier.account_id, glacier.msg_key
+        else:
+            raise LookupError(f"message {message_id} not found")
+        scope.require_account(account_id)
+        return account_id, msg_key
+
+    async def link_source(
+        self, session: AsyncSession, object_id: uuid.UUID, account_id: uuid.UUID, msg_key: str,
+    ) -> None:
+        """Record that an event was made from a mail (mail_key()'s answer),
+        in the session of the create that made the event."""
+        session.add(
+            CalendarEventSource(object_id=object_id, account_id=account_id, msg_key=msg_key),
+        )
+        await session.flush()
 
 
 class CalendarReplyRepository:

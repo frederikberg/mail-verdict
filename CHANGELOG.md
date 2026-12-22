@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /calendar/events` lists a range of days (`start`, `end`) as well as a month, with the same
+  response.
+- Every event instance names each reminder's firing, `fires_at` and an `id` that changes when the
+  event moves, and says whether the occurrence reminds the person at all (`reminds`): not when it
+  is cancelled or declined, not for an unanswered invitation whose mail is in Junk or marked as
+  spam, and not from a calendar whose reminders are off.
+- A calendar's `notify_reminders` ("Reminders from this calendar"), settable on `PATCH
+  /calendars/{id}`: off by default for a read-only calendar, on for every other.
+- An event's own link, `url`, read and written on the events API (web addresses only).
+- A create may name the mail the event is made from (`source_message_id`), which the event then
+  reads back.
+
 ## [10.5.0] - 2026-12-22
 
 ### Added

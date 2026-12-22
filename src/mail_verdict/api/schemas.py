@@ -1659,6 +1659,9 @@ class CalendarResponse(BaseModel):
     # None-means-inherit here, since there is nothing left to inherit
     # from once this is computed.
     resolved_default_reminder_minutes: int | None
+    # "Reminders from this calendar": whether its events remind the person
+    # at all, on every device, calendar_notifies() already applied.
+    notify_reminders: bool
 
 
 class CalendarCreateRequest(BaseModel):
@@ -1676,6 +1679,8 @@ class CalendarUpdateRequest(BaseModel):
     intake: CalendarIntakeState | None = None
     default_reminder_minutes: int | None = None
     reminders_enabled: bool | None = None
+    # null puts the calendar back on its default (on unless read-only).
+    notify_reminders: bool | None = None
 
 
 class AddressbookSummaryResponse(BaseModel):
@@ -1730,10 +1735,20 @@ class EventReminder(BaseModel):
     positive = after) rather than inventing "minutes before"; a positive
     offset is a legitimate after-the-start reminder. The same shape both
     ways: a reminder read back is exactly what a client would send to
-    recreate it."""
+    recreate it.
+
+    Read back, each also carries the firing this occurrence gives it
+    (calendar/reminders.py has the recipe): `id` names one firing --
+    `mvr-<32 hex>@YYYYMMDDTHHMMSSZ` -- and changes when the event moves;
+    `fires_at` is when, in UTC. Both are null where the reminder does not
+    fire on this instance (an absolute reminder on another occurrence of
+    its series, or a series' master read as a whole). They are read-only:
+    sent back on a write, they are ignored."""
 
     offset_minutes: int | None = None
     at: datetime | None = None
+    id: str | None = None
+    fires_at: datetime | None = None
 
     @model_validator(mode="after")
     def _exactly_one_of_offset_or_at(self) -> EventReminder:
@@ -1769,6 +1784,16 @@ class EventInstanceOut(BaseModel):
     read_only: bool
     reminders: list[EventReminder]
     transparency: EventTransparency
+    # The event's own link (the iCalendar URL property), only when it is
+    # an http or https address.
+    url: str | None = None
+    # Whether this occurrence reminds the person at all
+    # (calendar/reminders.py's reminds()).
+    reminds: bool = False
+
+
+# An event's link, written: an http or https address without whitespace.
+_EVENT_URL_PATTERN = r"^https?://\S+$"
 
 
 class EventAttendeeIn(BaseModel):
@@ -1798,6 +1823,10 @@ class EventCreateRequest(BaseModel):
     # unset" reading on a create, unlike the update request below.
     reminders: list[EventReminder] | None = None
     transparency: EventTransparency | None = None
+    url: str | None = Field(default=None, max_length=2048, pattern=_EVENT_URL_PATTERN)
+    # The mail this event is made from (a message id in one of the
+    # caller's mail accounts); read back as source_message_id.
+    source_message_id: uuid.UUID | None = None
 
 
 class EventUpdateRequest(BaseModel):
@@ -1817,6 +1846,8 @@ class EventUpdateRequest(BaseModel):
     # unchanged, an empty list means "remove every reminder".
     reminders: list[EventReminder] | None = None
     transparency: EventTransparency | None = None
+    # None means unchanged, "" removes the link.
+    url: str | None = Field(default=None, max_length=2048, pattern=rf"^$|{_EVENT_URL_PATTERN}")
 
 
 class EventDeleteRequest(BaseModel):

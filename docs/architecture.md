@@ -1140,7 +1140,7 @@ refuses a collection PostIMAP reports `read_only` with `400` before writing anyt
 (`api/calendars.py`'s `require_writable`), and automatic intake leaves such an invitation
 `unlinked`.
 
-Three tables are owned by MailVerdict, migrated alongside `identities`:
+Five tables are owned by MailVerdict, migrated alongside `identities`:
 
 - **`calendar_prefs`** — one row per calendar, linking it to an identity and marking at most one
   calendar per identity as the one that receives its invitations (a partial unique index, the same
@@ -1150,18 +1150,34 @@ Three tables are owned by MailVerdict, migrated alongside `identities`:
   nobody has chosen, so the answer falls back to whether the collection can hold an event at all
   and a to-do-only calendar stays out of the sidebar. Without that third state a row written for
   any other reason answers a question nobody asked it, and every surface that reads it has to
-  re-derive the fallback for itself.
+  re-derive the fallback for itself. `notify_reminders` ("Reminders from this calendar") is
+  nullable the same way, resolved by `calendar/prefs.py`'s `calendar_notifies()`: unset means on,
+  except for a `read_only` calendar.
 - **`calendar_intake`** — the never-classify-twice gate's calendar counterpart, keyed on the same
   `(account_id, msg_key)` identity `verdicts` and `message_embeddings` use. It is also how an
   event names the mail it came from: `source_message_id` is the newest `REQUEST` imported into or
-  applied to the object from one of the caller's own mail accounts, resolved through
-  `resolve_by_msg_key` (`CalendarIntakeRepository.source_messages`), so the same event shows no
-  mail to a user who owns the calendar but not the mailbox the invitation arrived in.
+  applied to the object from one of the caller's own mail accounts, or the mail a create named,
+  resolved through `resolve_by_msg_key` (`CalendarIntakeRepository.source_mails`), so the same
+  event shows no mail to a user who owns the calendar but not the mailbox the invitation arrived
+  in. The same lookup says whether that mail is in Junk or carries a spam verdict.
+- **`calendar_event_sources`** — the mail an event was made from by hand, one row per event, keyed
+  on that mail's `(account_id, msg_key)` like `calendar_intake`.
+- **`invitation_set_aside`** — the open invitation items a person set aside ("Not now"), one row
+  per user and item (`event:<object id>` or `mail:<account id>:<msg_key>`), with a foreign key
+  onto `users`.
 - **`calendar_replies`** — insert-only: every RSVP attempt gets its own row rather than overwriting
   one in place, so a reply that failed to send and was retried keeps its history. `own_reply` on an
   `EventInstance` is the latest row for `(object_id, recurrence_id)`, with its outbox status read
   live by joining `outbox_id` — never copied, since that status changes as PostIMAP processes the
   send.
+
+**Reminders** are worked out once, in `calendar/reminders.py`, and read from there by the events
+API: each stored reminder of an occurrence gets a key (a hash of the object, the occurrence and the
+trigger), a firing time and an id (key `@` firing time), and `reminds()` is the one answer to
+whether an occurrence reminds the person. The module docstring has the recipe and the time rules;
+`tests/fixtures/reminder_ids.json` holds its vectors, since clients store these ids. All-day
+firing times depend on the person's zone, which the events API takes from the request's `tz`
+(UTC without one).
 
 Responding to an invitation (`POST /api/calendar/events/{id}/respond`) updates the held object's
 `PARTSTAT` immediately and sends the `METHOD:REPLY` iTIP message over the identity's own outbox,

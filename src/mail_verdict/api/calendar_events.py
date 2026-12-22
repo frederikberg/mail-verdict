@@ -1,7 +1,7 @@
 """
 Calendar event API endpoints -- dav_objects of kind='calendar'.
 
-GET    /api/calendar/events                  -- instances in a month, expanded
+GET    /api/calendar/events                  -- instances in a month or a range of days, expanded
 GET    /api/calendar/events/:id               -- one instance
 POST   /api/calendar/events                   -- create
 PATCH  /api/calendar/events/:id                -- edit (scope=this|following|all)
@@ -28,9 +28,14 @@ edit keeps whatever zone the event is already bound to and writes its new
 instants against that, so a series does not need tz to stay correct
 across a daylight-saving change.
 
-source_message_id names the invitation mail an event came from
-(CalendarIntakeRepository.source_messages), only ever one in the caller's
-own mail accounts.
+source_message_id names the mail an event came from -- the invitation it
+was imported from, or the mail a create named (CalendarIntakeRepository.
+source_mails) -- only ever one in the caller's own mail accounts.
+
+Every instance carries each reminder's id and firing time and whether the
+occurrence reminds the person at all, from calendar/reminders.py, so a
+client never repeats that arithmetic. An all-day occurrence's firing time
+depends on the person's zone: the request's tz, else UTC.
 
 Every write refuses a read-only calendar up front (require_writable), the
 target of a move included.
@@ -44,7 +49,7 @@ import logging
 import time
 import uuid
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select, text
@@ -65,14 +70,15 @@ from mail_verdict.api.schemas import (
     RespondRequest,
 )
 from mail_verdict.auth.scope import Scope
-from mail_verdict.calendar import expansion_cache, ical
-from mail_verdict.calendar.prefs import calendar_is_enabled
+from mail_verdict.calendar import expansion_cache, ical, reminders
+from mail_verdict.calendar.prefs import calendar_is_enabled, calendar_notifies
 from mail_verdict.calendar.repository import (
     CalendarIntakeRepository,
     CalendarPrefsRepository,
     CalendarReplyRepository,
     CollectionRepository,
     DavObjectRepository,
+    SourceMail,
     get_identity_in_scope,
 )
 from mail_verdict.database.connection import get_db_connection
@@ -148,6 +154,58 @@ def _parse_month(month: str, tz: str | None = None) -> tuple[datetime, datetime]
     return start, end
 
 
+# The widest range one list request may ask for -- a little over three
+# months, which is what a phone's list and agenda views read at once.
+_MAX_RANGE_DAYS = 100
+
+
+def _parse_window(
+    month: str | None, start: date | None, end: date | None, tz: str | None,
+) -> tuple[datetime, datetime]:
+    """
+    [window_start, window_end) as UTC instants for either a month or a
+    range of days -- `start` the first day listed, `end` the first day not
+    listed -- built against local midnights when tz is given, UTC ones
+    otherwise, exactly as _parse_month does for a month.
+
+    Raises:
+        HTTPException: 400 unless exactly one of month or (start and end)
+            is given, end is after start and at most _MAX_RANGE_DAYS later,
+            and tz names a real zone
+    """
+    if month is not None:
+        if start is not None or end is not None:
+            raise HTTPException(status_code=400, detail="give month or start and end, not both")
+        return _parse_month(month, tz)
+    if start is None or end is None:
+        raise HTTPException(status_code=400, detail="give month, or both start and end")
+    if end <= start:
+        raise HTTPException(status_code=400, detail="end must be after start")
+    if (end - start).days > _MAX_RANGE_DAYS:
+        raise HTTPException(
+            status_code=400, detail=f"a range is at most {_MAX_RANGE_DAYS} days long",
+        )
+    zone: tzinfo = timezone.utc
+    if tz is not None:
+        try:
+            zone = ical.resolve_zone(tz)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return (
+        datetime(start.year, start.month, start.day, tzinfo=zone).astimezone(timezone.utc),
+        datetime(end.year, end.month, end.day, tzinfo=zone).astimezone(timezone.utc),
+    )
+
+
+def _reminder_zone(tz: str | None) -> tzinfo:
+    """reminders.zone_for(), with an unknown zone as the 400 every route
+    reports it as."""
+    try:
+        return reminders.zone_for(tz)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 async def resolve_own_reply(
     reply_repo: CalendarReplyRepository, object_id: uuid.UUID, recurrence_id: str | None,
 ) -> OwnReplyOut | None:
@@ -216,10 +274,6 @@ async def _own_replies_for_month(
     return own_replies
 
 
-def _reminders_out(reminders: list[ical.Reminder]) -> list[EventReminder]:
-    return [EventReminder(offset_minutes=r.offset_minutes, at=r.at) for r in reminders]
-
-
 def _reminders_in(reminders: list[EventReminder] | None) -> list[ical.Reminder] | None:
     """None means "leave the stored reminders unchanged" (the same rule
     every other optional field on an update follows); the wire schema and
@@ -229,20 +283,98 @@ def _reminders_in(reminders: list[EventReminder] | None) -> list[ical.Reminder] 
     return [ical.Reminder(offset_minutes=r.offset_minutes, at=r.at) for r in reminders]
 
 
-async def _source_message_id(scope: Scope, object_id: uuid.UUID) -> uuid.UUID | None:
-    """The invitation mail one event came from, for the single-event routes."""
+def _link_out(url: str | None) -> str | None:
+    """An event's link as the API reports it: only an http or https
+    address, so no client opens or renders another scheme a synced or
+    invited event carries."""
+    if url and url.lower().startswith(("http://", "https://")):
+        return url
+    return None
+
+
+async def _source_mail(scope: Scope, object_id: uuid.UUID) -> SourceMail | None:
+    """The mail one event came from, for the single-event routes."""
     db = get_db_connection()
     async with db.session() as session:
-        sources = await CalendarIntakeRepository(db).source_messages(session, scope, [object_id])
+        sources = await CalendarIntakeRepository(db).source_mails(session, scope, [object_id])
     return sources.get(object_id)
+
+
+async def _calendar_of(
+    collection_id: uuid.UUID,
+) -> tuple[DavCollection | None, CalendarPrefs | None]:
+    """One calendar and its prefs, for the single-event routes."""
+    db = get_db_connection()
+    collection = await CollectionRepository(db).get_by_id(collection_id)
+    prefs = await CalendarPrefsRepository(db).get(collection_id)
+    return collection, prefs
+
+
+def _absolute_owners_sync(
+    obj: DavObject, instances: list[ical.ParsedEvent], zone: tzinfo, until: datetime,
+) -> dict[datetime, str | None] | None:
+    """reminders.absolute_owners() for one series, from an expansion that
+    starts a day before its earliest absolute reminder and ends at
+    `until`; None when none of `instances` is a series occurrence carrying
+    an absolute reminder, so there is nothing to work out."""
+    ats = [
+        r.at.astimezone(timezone.utc)
+        for i in instances if i.is_recurring for r in i.reminders if r.at is not None
+    ]
+    if not ats:
+        return None
+    since = min(ats) - timedelta(days=1)
+    if since >= until:
+        return {}
+    occurrences = expansion_cache.occurrences_for(obj.id, obj.etag, obj.data, since, until)
+    return reminders.absolute_owners(occurrences, zone)
+
+
+async def _absolute_owners(
+    batch: list[tuple[DavObject, list[ical.ParsedEvent]]], zone: tzinfo, until: datetime,
+) -> dict[uuid.UUID, dict[datetime, str | None]]:
+    """_absolute_owners_sync() for every object of a batch that needs it,
+    off the event loop on the expansion pool and under its timeout. An
+    object whose expansion fails or runs out of time is left out, so its
+    absolute reminders report no firing time rather than a wrong one."""
+
+    def work() -> dict[uuid.UUID, dict[datetime, str | None]]:
+        owners: dict[uuid.UUID, dict[datetime, str | None]] = {}
+        for obj, instances in batch:
+            try:
+                found = _absolute_owners_sync(obj, instances, zone, until)
+            except Exception:
+                logger.warning("Skipping absolute reminders of %s", obj.id, exc_info=True)
+                continue
+            if found is not None:
+                owners[obj.id] = found
+        return owners
+
+    if not any(
+        r.at is not None for _, instances in batch for i in instances if i.is_recurring
+        for r in i.reminders
+    ):
+        return {}
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_EXPANSION_EXECUTOR, work), timeout=_EXPANSION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning("Absolute reminders exceeded %.0fs", _EXPANSION_TIMEOUT_SECONDS)
+        return {}
 
 
 async def _to_instance(
     parsed: ical.ParsedEvent, obj: DavObject, *,
-    own_identity_email: str | None, read_only: bool, sync_error: str | None,
-    source_message_id: uuid.UUID | None,
+    own_identity_email: str | None,
+    collection: DavCollection | None, prefs: CalendarPrefs | None,
+    sync_error: str | None,
+    source: SourceMail | None,
+    zone: tzinfo,
     reply_repo: CalendarReplyRepository,
     own_replies: Mapping[tuple[uuid.UUID, str | None], OwnReplyOut] | None = None,
+    absolute_owner: Mapping[datetime, str | None] | None = None,
 ) -> EventInstanceOut:
     """
     own_replies, when given, is a precomputed (object_id, recurrence_id)
@@ -251,6 +383,10 @@ async def _to_instance(
     whole month rather than once per invited instance. None (every other
     caller, rendering a single instance) falls back to resolve_own_reply's
     own per-instance query.
+
+    collection and prefs are the event's calendar, which decides read_only
+    and, with the source mail's spam flag, whether the occurrence reminds;
+    zone and absolute_owner go to reminders.firings().
     """
     own_email = own_identity_email.lower() if own_identity_email else None
     own_attendee = next(
@@ -262,6 +398,7 @@ async def _to_instance(
             own_replies.get((obj.id, parsed.recurrence_id)) if own_replies is not None
             else await resolve_own_reply(reply_repo, obj.id, parsed.recurrence_id)
         )
+    own_partstat = own_attendee.partstat if own_attendee else None
 
     return EventInstanceOut(
         object_id=obj.id,
@@ -286,16 +423,29 @@ async def _to_instance(
             EventAttendeeOut(email=a.email, cn=a.cn, partstat=a.partstat, role=a.role)  # type: ignore[arg-type]
             for a in parsed.attendees
         ],
-        partstat=own_attendee.partstat if own_attendee else None,  # type: ignore[arg-type]
+        partstat=own_partstat,  # type: ignore[arg-type]
         is_recurring=parsed.is_recurring,
         is_exception=parsed.is_exception,
         pending=obj.etag is None,
         sync_error=sync_error,
         own_reply=own_reply,
-        source_message_id=source_message_id,
-        read_only=read_only,
-        reminders=_reminders_out(parsed.reminders),
+        source_message_id=source.message_id if source else None,
+        read_only=collection.read_only if collection else False,
+        reminders=[
+            EventReminder(
+                offset_minutes=f.reminder.offset_minutes, at=f.reminder.at,
+                id=f.id, fires_at=f.fires_at,
+            )
+            for f in reminders.firings(obj.id, parsed, zone, absolute_owner)
+        ],
         transparency=parsed.transparency,  # type: ignore[arg-type]
+        url=_link_out(parsed.url),
+        reminds=reminders.reminds(
+            parsed, own_partstat=own_partstat,
+            invitation_from_spam=source.from_spam if source else False,
+            calendar_offered=collection is not None and calendar_is_enabled(collection, prefs),
+            calendar_notifies=collection is not None and calendar_notifies(collection, prefs),
+        ),
     )
 
 
@@ -387,11 +537,13 @@ async def _expand_all(
 
 @router.get("", response_model=EventListResponse)
 async def list_events(
-    month: str, calendars: str | None = None, tz: str | None = None,
+    month: str | None = None, calendars: str | None = None, tz: str | None = None,
     scope: Scope = Depends(current_scope),
+    *, start: date | None = None, end: date | None = None,
 ) -> EventListResponse:
     """Every instance (recurring series expanded) in one calendar-month
-    window, across every enabled calendar unless `calendars` narrows it.
+    window -- or in the days from `start` up to, not including, `end` --
+    across every enabled calendar unless `calendars` narrows it.
     A disabled calendar's instances are never returned; a hidden one's
     are -- is_visible is a client-side view concept, filtered by the
     client from each instance's own calendar_id, so toggling it never
@@ -403,8 +555,10 @@ async def list_events(
     _parse_month's own docstring for why that matters. tz must stay the
     last request parameter here, ahead of the caller's scope:
     mcp_tools.py's list_events calls this positionally and a parameter
-    inserted earlier silently reassigns calendar_ids onto it instead."""
-    window_start, window_end = _parse_month(month, tz)
+    inserted earlier silently reassigns calendar_ids onto it instead;
+    start and end are keyword-only for the same reason."""
+    window_start, window_end = _parse_window(month, start, end, tz)
+    zone = _reminder_zone(tz)
 
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
@@ -484,29 +638,37 @@ async def list_events(
         )
         errors = await object_repo.get_write_errors([o.id for o in objects], session)
         own_replies = await _own_replies_for_month(reply_repo, session, [o.id for o in objects])
-        sources = await CalendarIntakeRepository(db).source_messages(
+        sources = await CalendarIntakeRepository(db).source_mails(
             session, scope, [o.id for o in objects],
         )
         identity_by_collection = {c.id: email for c, email in visible}
-        read_only_by_collection = {c.id: c.read_only for c, _ in visible}
+        calendar_by_id: dict[uuid.UUID, tuple[DavCollection | None, CalendarPrefs | None]] = {
+            c.id: (c, all_prefs.get(c.id)) for c, _ in visible
+        }
 
     expanded, truncated = await _expand_all(objects, window_start, window_end)
+    owners = await _absolute_owners(
+        [(obj, expanded[obj.id]) for obj in objects if obj.id in expanded], zone, window_end,
+    )
 
     events: list[EventInstanceOut] = []
     for obj in objects:
         instances = expanded.get(obj.id)
         if instances is None:
             continue
+        calendar, calendar_prefs = calendar_by_id.get(obj.collection_id, (None, None))
         for parsed in instances:
             events.append(
                 await _to_instance(
                     parsed, obj,
                     own_identity_email=identity_by_collection.get(obj.collection_id),
-                    read_only=read_only_by_collection.get(obj.collection_id, False),
+                    collection=calendar, prefs=calendar_prefs,
                     sync_error=errors.get(obj.id),
-                    source_message_id=sources.get(obj.id),
+                    source=sources.get(obj.id),
+                    zone=zone,
                     reply_repo=reply_repo,
                     own_replies=own_replies,
+                    absolute_owner=owners.get(obj.id),
                 )
             )
     events.sort(key=lambda e: e.dtstart)
@@ -517,8 +679,13 @@ async def list_events(
 async def get_event(
     object_id: uuid.UUID, recurrence_id: str | None = None,
     scope: Scope = Depends(current_scope),
+    *, tz: str | None = None,
 ) -> EventInstanceOut:
-    """One event instance -- the master, or one named occurrence."""
+    """One event instance -- the master, or one named occurrence. tz (an
+    IANA zone name) is the person's zone for all-day reminder times, as on
+    the list; keyword-only, since the assistant's tool calls this
+    positionally."""
+    zone = _reminder_zone(tz)
     await _require_support()
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
@@ -550,9 +717,7 @@ async def get_event(
             raise HTTPException(status_code=404, detail="Occurrence not found")
     assert parsed is not None
 
-    collection_repo = CollectionRepository(db)
-    collection = await collection_repo.get_by_id(obj.collection_id)
-    prefs = await CalendarPrefsRepository(db).get(obj.collection_id)
+    collection, prefs = await _calendar_of(obj.collection_id)
     identity_email = None
     if prefs is not None and prefs.identity_id is not None:
         async with db.session() as session:
@@ -562,12 +727,17 @@ async def get_event(
                 )
             )
     errors = await object_repo.get_write_errors([obj.id])
+    owners = await _absolute_owners(
+        [(obj, [parsed])], zone, reminders.occurrence_start(parsed, zone) + timedelta(seconds=1),
+    )
     return await _to_instance(
         parsed, obj, own_identity_email=identity_email,
-        read_only=collection.read_only if collection else False,
+        collection=collection, prefs=prefs,
         sync_error=errors.get(obj.id),
-        source_message_id=await _source_message_id(scope, obj.id),
+        source=await _source_mail(scope, obj.id),
+        zone=zone,
         reply_repo=CalendarReplyRepository(db),
+        absolute_owner=owners.get(obj.id),
     )
 
 
@@ -584,7 +754,13 @@ async def create_event(
     With a `uid` the create is idempotent per calendar: an event already
     holding that uid is answered as it is, with 200 instead of 201 and
     nothing sent or changed, so a retry never makes a second one. `response`
-    is filled in by FastAPI; a direct call (the MCP tool) leaves it out."""
+    is filled in by FastAPI; a direct call (the MCP tool) leaves it out.
+
+    `source_message_id` names the mail the event is made from, which must
+    be in one of the caller's mail accounts (404 when no such message
+    exists); it is stored with the new event and read back as the event's
+    source. All-day reminder times in the answer use UTC: a create names
+    no zone for the person."""
     await _require_support()
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
@@ -596,11 +772,19 @@ async def create_event(
     require_writable(collection)
     if request.attendees:
         scope.forbid_scheduling()
+    intake_repo = CalendarIntakeRepository(db)
+    source_key: tuple[uuid.UUID, str] | None = None
+    if request.source_message_id is not None:
+        try:
+            source_key = await intake_repo.mail_key(scope, request.source_message_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail="Message not found") from exc
+    zone = _reminder_zone(None)
 
     organizer_email = None
     organizer_identity: Identity | None = None
+    prefs = await CalendarPrefsRepository(db).get(request.calendar_id)
     if request.attendees:
-        prefs = await CalendarPrefsRepository(db).get(request.calendar_id)
         if prefs is None or prefs.identity_id is None:
             raise HTTPException(status_code=409, detail="calendar has no identity")
         organizer_identity = await get_identity_in_scope(db, scope, prefs.identity_id)
@@ -616,7 +800,7 @@ async def create_event(
             organizer_cn=organizer_identity.display_name if organizer_identity else None,
             attendees=[(a.email, a.cn) for a in request.attendees] if request.attendees else None,
             reminders=_reminders_in(request.reminders), transparency=request.transparency,
-            uid=request.uid,
+            uid=request.uid, url=request.url,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -649,19 +833,19 @@ async def create_event(
                 # Read on this session: it holds the uid lock, and a second
                 # connection taken while every waiter holds one of its own
                 # exhausts the pool.
-                sources = await CalendarIntakeRepository(db).source_messages(
-                    session, scope, [existing.id],
-                )
+                sources = await intake_repo.source_mails(session, scope, [existing.id])
                 return await _to_instance(
                     existing_master, existing, own_identity_email=None,
-                    read_only=collection.read_only, sync_error=None,
-                    source_message_id=sources.get(existing.id),
+                    collection=collection, prefs=prefs, sync_error=None,
+                    source=sources.get(existing.id), zone=zone,
                     reply_repo=CalendarReplyRepository(db),
                 )
         obj = await create_object(
             session, dav_account_id=collection.account_id,
             collection_id=request.calendar_id, data=data,
         )
+        if source_key is not None:
+            await intake_repo.link_source(session, obj.id, *source_key)
 
     if request.attendees and organizer_identity is not None:
         await _send_itip(
@@ -672,8 +856,10 @@ async def create_event(
 
     master, _ = ical.parse_master_and_exceptions(data)
     return await _to_instance(
-        master, obj, own_identity_email=organizer_email, read_only=False, sync_error=None,
-        source_message_id=None, reply_repo=CalendarReplyRepository(db),
+        master, obj, own_identity_email=organizer_email,
+        collection=collection, prefs=prefs, sync_error=None,
+        source=await _source_mail(scope, obj.id) if source_key is not None else None,
+        zone=zone, reply_repo=CalendarReplyRepository(db),
     )
 
 
@@ -791,6 +977,7 @@ async def update_event(
                 all_day=request.all_day, location=request.location,
                 description=request.description, bump_sequence=bump_sequence,
                 reminders=_reminders_in(request.reminders), transparency=request.transparency,
+                url=request.url,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -803,6 +990,7 @@ async def update_event(
                 description=request.description, rrule=request.rrule,
                 bump_sequence=bump_sequence,
                 reminders=_reminders_in(request.reminders), transparency=request.transparency,
+                url=request.url,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -832,10 +1020,11 @@ async def update_event(
             subject=f"Updated: {master.summary}",
         )
 
+    now_in, now_in_prefs = await _calendar_of(refreshed.collection_id)
     return await _to_instance(
         parsed, refreshed, own_identity_email=identity_email,
-        read_only=collection.read_only if collection else False, sync_error=None,
-        source_message_id=await _source_message_id(scope, object_id),
+        collection=now_in, prefs=now_in_prefs, sync_error=None,
+        source=await _source_mail(scope, object_id), zone=_reminder_zone(None),
         reply_repo=CalendarReplyRepository(db),
     )
 
@@ -1014,7 +1203,7 @@ async def respond_to_event(
         )
     return await _to_instance(
         parsed, refreshed, own_identity_email=identity.email,
-        read_only=collection.read_only if collection else False, sync_error=None,
-        source_message_id=await _source_message_id(scope, object_id),
+        collection=collection, prefs=await CalendarPrefsRepository(db).get(obj.collection_id),
+        sync_error=None, source=await _source_mail(scope, object_id), zone=_reminder_zone(None),
         reply_repo=CalendarReplyRepository(db),
     )
