@@ -1,0 +1,40 @@
+{
+  "description": "Reminder keys and ids, byte for byte (calendar/reminders.py). key = 'mvr-' + the first 32 lower-case hex characters of SHA-256 over the UTF-8 bytes of input; input = '<object id>|<occurrence>|<trigger>', occurrence the instance's recurrence_id as the events API returns it or '-' for an event that does not repeat, trigger 'o' + offset_minutes or 'a' + the absolute time in UTC as YYYYMMDDTHHMMSSZ. id = key + '@' + fires_at in UTC as YYYYMMDDTHHMMSSZ. Clients store these ids, so a change here is a change of the API contract.",
+  "object_id": "3f2b8c1e-5d4a-4e6f-9a7b-0c1d2e3f4a5b",
+  "keys": [
+    {
+      "recurrence_id": null,
+      "offset_minutes": -15,
+      "input": "3f2b8c1e-5d4a-4e6f-9a7b-0c1d2e3f4a5b|-|o-15",
+      "key": "mvr-dc1940549fe3a6590e14f85ab6b62b35"
+    },
+    {
+      "recurrence_id": "20261228T140000Z",
+      "offset_minutes": -15,
+      "input": "3f2b8c1e-5d4a-4e6f-9a7b-0c1d2e3f4a5b|20261228T140000Z|o-15",
+      "key": "mvr-5617c642f9679b8eed555c9d5c6785a0"
+    },
+    {
+      "recurrence_id": "20261224",
+      "offset_minutes": 540,
+      "input": "3f2b8c1e-5d4a-4e6f-9a7b-0c1d2e3f4a5b|20261224|o540",
+      "key": "mvr-2904302c5290437c1b0e6ddf8230333a"
+    },
+    {
+      "recurrence_id": null,
+      "at": "2026-12-20T17:00:00Z",
+      "input": "3f2b8c1e-5d4a-4e6f-9a7b-0c1d2e3f4a5b|-|a20261220T170000Z",
+      "key": "mvr-d74b7eef44d3e20269e2e834e2ccccbc"
+    }
+  ],
+  "ids": [
+    {
+      "name": "the dentist at 15:00 Berlin time on 21 December, 15 minutes before",
+      "start": "2026-12-21T15:00:00+01:00",
+      "end": "2026-12-21T15:45:00+01:00",
+      "offset_minutes": -15,
+      "fires_at": "2026-12-21T13:45:00Z",
+      "id": "mvr-dc1940549fe3a6590e14f85ab6b62b35@20261221T134500Z"
+    }
+  ]
+}

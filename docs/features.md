@@ -383,6 +383,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   that arrives in someone's mailbox is imported only into that user's calendars.
 - An event can carry any number of reminders and say whether it makes you free or busy. A
   calendar's own default reminder can override or switch off the global one.
+- "Reminders from this calendar" switches a calendar's reminders off for its owner on every
+  device; a calendar shared read-only starts with them off. The events API names each reminder's
+  firing (when, and an id that changes when the event moves) and whether an occurrence reminds at
+  all: not when it is cancelled or declined, not for an unanswered invitation whose mail went to
+  Junk, and not from a calendar with its reminders off.
+- An event can carry a link of its own (a web address), and can be made from a mail, which it then
+  names as the mail it came from.
 - Dates and times are entered and shown day-first in a 24-hour clock, in an app-owned control
   rather than the browser's own.
 
