@@ -171,7 +171,10 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
 
   if (loading || forwardAttachments === null || quoteHtml === null) {
     return (
-      <div className="flex items-center gap-2 border-t p-3 text-sm text-muted-foreground">
+      <div
+        data-slot="compose-preparing"
+        className="flex items-center gap-2 border-t p-3 text-sm text-muted-foreground"
+      >
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
         Preparing...
       </div>
