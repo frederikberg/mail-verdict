@@ -286,7 +286,7 @@ async def semantic_search(
     return kept
 
 
-def _message_scope(scope: _Scope, table: Any, stmt: Any) -> Any:
+def _message_scope[S: Select[*tuple[Any, ...]]](scope: _Scope, table: Any, stmt: S) -> S:
     """Narrow a select over messages or glacier_messages to the search scope.
     The glacier's folder restriction is separate: it names glacier folders."""
     if scope.received_after is not None:
@@ -296,14 +296,16 @@ def _message_scope(scope: _Scope, table: Any, stmt: Any) -> Any:
     return stmt
 
 
-def _live_scope(scope: _Scope, stmt: Any) -> Any:
+def _live_scope[S: Select[*tuple[Any, ...]]](scope: _Scope, stmt: S) -> S:
     stmt = stmt.where(Message.expunged_at.is_(None), Message.account_id.in_(scope.account_ids))
     if scope.folder_ids is not None:
         stmt = stmt.where(Message.folder_id.in_(scope.folder_ids))
     return _message_scope(scope, Message, stmt)
 
 
-def _glacier_scope(scope: _Scope, stmt: Any, glacier_folders: Any) -> Any:
+def _glacier_scope[S: Select[*tuple[Any, ...]]](
+    scope: _Scope, stmt: S, glacier_folders: Any,
+) -> S:
     stmt = stmt.where(
         GlacierMessage.visible_at.is_not(None), GlacierMessage.folder_id.in_(glacier_folders),
     )
@@ -328,7 +330,9 @@ async def _count_in_scope(session: AsyncSession, scope: _Scope, limit: int) -> i
     return int(total)
 
 
-def _exact_statement(scope: _Scope, glacier_folders: Any, k: int) -> Select[Any]:
+def _exact_statement(
+    scope: _Scope, glacier_folders: Any, k: int,
+) -> Select[uuid.UUID, Any]:
     """
     The k eligible messages nearest the query, ranked exactly: the scope's
     messages (live, and glaciered ones through msg_key) joined to their
@@ -355,10 +359,8 @@ def _exact_statement(scope: _Scope, glacier_folders: Any, k: int) -> Select[Any]
         )
         .where(MessageEmbedding.model == scope.model, MessageEmbedding.status == "done"),
     )
-    ranked: Select[Any]
     if not glacier_folders:
-        ranked = live_stmt.order_by(desc(similarity)).limit(k)
-        return ranked
+        return live_stmt.order_by(desc(similarity)).limit(k)
 
     # A glaciered message's embedding hint is NULL by design (design
     # section 4.7 -- see GlacierMessage's own docstring), so it can
@@ -382,8 +384,7 @@ def _exact_statement(scope: _Scope, glacier_folders: Any, k: int) -> Select[Any]
         glacier_folders,
     )
     union = live_stmt.union_all(glacier_stmt).subquery()
-    ranked = select(union.c.id, union.c.similarity).order_by(desc(union.c.similarity)).limit(k)
-    return ranked
+    return select(union.c.id, union.c.similarity).order_by(desc(union.c.similarity)).limit(k)
 
 
 async def _pool_exact(session: AsyncSession, scope: _Scope, k: int) -> Pool:
