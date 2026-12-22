@@ -409,9 +409,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   original colours on white. The half-filled circle in a message's header (*Show original
   colours* / *Show in dark*, by click, Enter or Space) switches that one mail in either theme and is
   remembered for it on that browser. Images in a darkened mail get a faint light halo, so a logo or
-  headline drawn in dark ink stays visible. A mail too costly to adapt (hundreds of distinct
-  colours) is shown in its original colours, with *Can't be shown in dark* where the switch would
-  be. A printed mail always has its original colours.
+  headline drawn in dark ink stays visible. A mail too large or too costly to adapt (a very large
+  newsletter, hundreds of distinct colours) is shown in its original colours, with *Can't be shown
+  in dark* where the switch would be. A printed mail always has its original colours.
 - Hovering a link shows where it leads.
 - **What reaches the model provider.** The image block does not extend to the message body itself.
   A newly arrived message's subject, sender and a truncated body go to the configured model

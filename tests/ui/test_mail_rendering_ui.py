@@ -27,6 +27,7 @@ from tests.setup.dav_helpers import create_addressbook, discover
 from tests.setup.large_mailbox import build_large_mailbox
 from tests.setup.mail_delivery import build_eml, deliver_message
 from tests.ui.helpers import (
+    folder_button,
     mail_row,
     select_account,
     unique_email,
@@ -798,6 +799,44 @@ class TestPerMessageScheme:
             page.get_by_role("textbox", name="Find in message").fill("word")
             to_original.click(timeout=10_000)
             expect(to_dark).to_be_visible(timeout=10_000)
+        finally:
+            context.close()
+
+    def test_enter_opens_the_focused_row_while_a_sidebar_folder_has_focus(
+        self,
+        browser: Browser,
+        app_server: str,
+        api_client: httpx.Client,
+        dovecot_endpoint: tuple[str, int, int],
+        rendering_account: dict[str, Any],
+        inbox_folder: dict[str, Any],
+    ) -> None:
+        """Only a control inside the open conversation takes Enter as a
+        press. A folder clicked a moment ago keeps focus, and Enter still
+        opens the row the list has focused rather than pressing the folder
+        again."""
+        _deliver_html(
+            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
+            inbox_folder["id"], "UI enter after a folder click", "<p>Opened by Enter</p>",
+        )
+        context = _dark_page(browser)
+        page = context.new_page()
+        try:
+            page.goto(app_server)
+            select_account(page, rendering_account)
+            inbox = folder_button(page, inbox_folder["id"])
+            inbox.click()
+            expect(inbox).to_be_focused(timeout=10_000)
+            first = page.locator('[data-testid="mail-row"]').first
+            expect(first).to_be_visible(timeout=15_000)
+            first_id = first.get_attribute("data-mail-id")
+            assert first_id
+
+            page.keyboard.press("j")
+            page.keyboard.press("Enter")
+            expect(
+                page.locator(f'[data-testid="thread-message"][data-message-id="{first_id}"]')
+            ).to_be_visible(timeout=15_000)
         finally:
             context.close()
 

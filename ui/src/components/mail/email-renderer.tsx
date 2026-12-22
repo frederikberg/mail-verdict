@@ -493,14 +493,14 @@ export function MessageSchemeToggle({
 }
 
 /** Where the switch would be, for an HTML mail the server answered as
- * written although the dark drawing was asked for (too costly to adapt):
+ * written although the dark drawing was asked for (too large or too costly to adapt):
  * says in words why this one mail is white in the dark theme. Not a
  * control. */
 export function MessageSchemeUnavailable() {
   return (
     <span
       className="inline-flex items-center gap-1 text-muted-foreground"
-      title="This mail is too complex to be drawn in dark, so it keeps its original colours"
+      title="This mail is too large or too complex to be drawn in dark, so it keeps its original colours"
     >
       <Contrast className="size-3.5 opacity-50" aria-hidden />
       Can&apos;t be shown in dark
