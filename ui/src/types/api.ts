@@ -1286,6 +1286,60 @@ export interface ImportInvitationRequest {
   link?: boolean;
 }
 
+/** An event of the person's shown calendars that takes the same time. */
+export interface EventOverlap {
+  object_id: string;
+  recurrence_id: string | null;
+  summary: string;
+  start: string;
+  end: string;
+  calendar_id: string;
+}
+
+/** One thing that waits for the person, from GET /calendar/invitations:
+ * an event to answer (`needs_answer`), a change or cancellation by mail not
+ * applied yet (`pending_review`), or an invitation in no calendar
+ * (`unfiled`). */
+export interface InvitationItem {
+  /** The key "Not now" stores it under. */
+  item: string;
+  kind: "needs_answer" | "pending_review" | "unfiled";
+  status: "pending_review" | "unlinked" | "failed" | null;
+  /** Set on every mail item; on an answer owed, the mail the event came from. */
+  message_id: string | null;
+  method: "REQUEST" | "CANCEL" | null;
+  uid: string;
+  summary: string;
+  /** An answer owed: its next occurrence needing one. A change: the proposed
+   * time. A cancellation: the time being cancelled. */
+  start: string;
+  end: string;
+  all_day: boolean;
+  /** A change: the time held now. */
+  old_start: string | null;
+  old_end: string | null;
+  organizer: { email: string; cn: string | null } | null;
+  from_addr: string | null;
+  object_id: string | null;
+  recurrence_id: string | null;
+  calendar_id: string | null;
+  rrule: string | null;
+  error: string | null;
+  overlaps: EventOverlap[];
+  set_aside: boolean;
+  from_spam: boolean;
+}
+
+export interface InvitationListResponse {
+  items: InvitationItem[];
+  /** Items neither set aside nor from spam. */
+  count: number;
+}
+
+export interface InvitationCountResponse {
+  count: number;
+}
+
 export interface CalendarLinkRow {
   identity_id: string;
   identity_address: string;

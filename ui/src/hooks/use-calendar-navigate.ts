@@ -24,7 +24,13 @@
 
 import { useCallback } from "react";
 import { useSetAtom, useStore } from "jotai";
-import { calendarDateAtom, calendarViewAtom, type CalendarViewMode } from "@/lib/atoms";
+import {
+  calendarDateAtom,
+  calendarViewAtom,
+  eventPopoverAnchorAtom,
+  selectedEventAtom,
+  type CalendarViewMode,
+} from "@/lib/atoms";
 import { calendarUrl } from "@/lib/calendar-url";
 
 /**
@@ -84,4 +90,22 @@ export function useCalendarUrlWriter() {
       calendarUrl(store.get(calendarViewAtom), store.get(calendarDateAtom)),
     );
   }, [store]);
+}
+
+/** Opens one event where it is: the calendar moves to its occurrence's
+ * day, in the view on screen, and the event's details open centred --
+ * what a chip's click opens, with nothing on screen to anchor to. Used by
+ * the invitations list and event search, which sit outside every view. */
+export function useOpenCalendarEvent() {
+  const navigate = useCalendarNavigate();
+  const setSelectedEvent = useSetAtom(selectedEventAtom);
+  const setAnchor = useSetAtom(eventPopoverAnchorAtom);
+  return useCallback(
+    (target: { objectId: string; recurrenceId: string | null; date: Date }) => {
+      navigate({ date: target.date });
+      setAnchor(null);
+      setSelectedEvent({ objectId: target.objectId, recurrenceId: target.recurrenceId });
+    },
+    [navigate, setSelectedEvent, setAnchor],
+  );
 }

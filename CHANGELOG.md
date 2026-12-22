@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   what it overlaps, and opens where it is answered. A notification whose alert is gone (read,
   answered, over) closes while a MailVerdict page is open, or with the browser's next
   notification; the browser reports its time zone when it changes.
+- Web: the calendar's Invitations button lists everything that waits for an answer -- invitations
+  to answer, changes and cancellations by the organizer, invitations in no calendar -- with
+  "Not now" per item, "Set all aside", and the count beside Calendar in the sidebar; each opens
+  where it is answered.
 
 ### Changed
 

@@ -8,7 +8,6 @@ import {
   Trash2,
   Archive,
   AlertTriangle,
-  CalendarDays,
   Contact,
   FileEdit,
   Folder,
@@ -57,6 +56,7 @@ import { FolderManageDialog } from "@/components/sidebar/folder-manage-dialog";
 import { FolderRowMenu } from "@/components/sidebar/folder-row-menu";
 import { CalendarSidebar } from "@/components/calendar/calendar-sidebar";
 import { AssistantNavItem, AssistantSidebarChats } from "@/components/assistant/sidebar-parts";
+import { CalendarNavItem } from "@/components/calendar/calendar-nav-item";
 import { ClientOnly } from "@/components/client-only";
 import { ComposeDialog } from "@/components/mail/compose-dialog";
 import { NotificationBell } from "@/components/layout/notification-bell";
@@ -668,15 +668,7 @@ export function AppSidebar() {
             </SidebarMenuButton>
           </SidebarMenuItem>
           <AssistantNavItem active={isAssistantRoute} />
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              render={<Link href="/calendar" prefetch={false} />}
-              isActive={pathname.startsWith("/calendar")}
-            >
-              <CalendarDays className="h-4 w-4" />
-              <span>Calendar</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
+          <CalendarNavItem active={pathname.startsWith("/calendar")} />
           <SidebarMenuItem>
             <SidebarMenuButton
               render={<Link href="/contacts" prefetch={false} />}

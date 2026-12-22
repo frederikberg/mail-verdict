@@ -434,7 +434,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   not applied yet, with the old and the new time, and invitations that reached no calendar. Its
   count leaves out what came in as spam and what the person set aside ("Not now", the same on
   every device), and open clients hear when it changes. Each invitation says what it overlaps:
-  the busy, timed events of the calendars shown that the person has not declined.
+  the busy, timed events of the calendars shown that the person has not declined. In the web app
+  it opens from the calendar's Invitations button, its count also beside Calendar in the sidebar:
+  an invitation to answer opens its event, a change, a cancellation and one in no calendar open
+  their mail, whose card applies or files it, and "Set all aside" asks with the number first.
 - Guests are mailed only when asked: the events API saves a new event, a change or a deletion
   with or without telling them, and never mails anyone for a change of only reminders, Busy/Free
   or the calendar, which are the person's own side, a guest's own copy included. The organizer
