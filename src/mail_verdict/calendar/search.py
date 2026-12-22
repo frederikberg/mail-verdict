@@ -313,32 +313,44 @@ def _series_occurrence(
     skipped: Collection[str | None],
 ) -> tuple[ical.ParsedEvent, bool] | None:
     """A series' next occurrence in the window, else its last one there,
-    leaving out cancelled ones and those named in `skipped`."""
+    leaving out cancelled ones and those named in `skipped`.
+
+    A series without an end has a next occurrence, so it is read from now
+    on. One that ends is read once from a year back (or the window's start),
+    which finds its next occurrence or its last one in the same pass; only
+    one that ended longer ago is read again from its start."""
 
     def shown(occurrence: ical.Occurrence) -> bool:
         return occurrence.status != "cancelled" and occurrence.recurrence_id not in skipped
 
     ahead_from = max(now, window_start) if window_start is not None else now
-    if window_end is None or ahead_from < window_end:
-        for read, occurrence in enumerate(ical.occurrences_after(eq, ahead_from)):
-            if read >= _MAX_READ_AHEAD or (
-                window_end is not None and occurrence.start >= window_end
-            ):
-                break
-            if shown(occurrence):
-                return occurrence.read(), True
-
     until = min(now, window_end) if window_end is not None else now
     since = window_start if window_start is not None else earliest
-    for begin in (max(since, until - _RECENT_PAST), since):
+
+    def scan(begin: datetime, limit: int) -> tuple[ical.Occurrence | None, bool]:
+        """The first shown occurrence not over at now from `begin` on, else
+        the last shown one over by then."""
         last: ical.Occurrence | None = None
         for read, occurrence in enumerate(ical.occurrences_after(eq, begin)):
-            if occurrence.start >= until or read >= _MAX_READ_BACK:
+            if read >= limit or (window_end is not None and occurrence.start >= window_end):
                 break
-            if shown(occurrence) and occurrence.end <= now:
+            if not shown(occurrence):
+                continue
+            if occurrence.end > now and occurrence.end > ahead_from:
+                return occurrence, True
+            if occurrence.start < until:
                 last = occurrence
-        if last is not None:
-            return last.read(), False
+        return last, False
+
+    if not ical.series_ends(eq) and (window_end is None or ahead_from < window_end):
+        found, upcoming = scan(ahead_from, _MAX_READ_AHEAD)
+        if found is not None:
+            return found.read(), upcoming
+    recent = max(since, until - _RECENT_PAST)
+    for begin in (recent, since) if recent > since else (since,):
+        found, upcoming = scan(min(begin, ahead_from), _MAX_READ_BACK)
+        if found is not None:
+            return found.read(), upcoming
     return None
 
 
