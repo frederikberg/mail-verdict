@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.6.0] - 2026-12-22
+
 ### Added
 
 - Model prices for `claude-opus-5-6`, and it is the assistant's default model.
