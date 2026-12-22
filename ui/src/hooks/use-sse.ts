@@ -23,6 +23,7 @@ import {
 import { alertKeys } from "@/hooks/use-alerts";
 import { signInKeys } from "@/hooks/use-sign-ins";
 import { useEffectiveAlertFolderIds, useMyPushSubscription } from "@/hooks/use-push";
+import { applyInvitationRefresh } from "@/hooks/use-invitation";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 import { networkRecovered } from "@/lib/intent-drainer";
@@ -55,6 +56,7 @@ import {
 } from "@/lib/stream-watchdog";
 import { folderAlertsEnabled } from "@/lib/alert-prefs";
 import { assistantKeys } from "@/lib/assistant/cache";
+import { invitationRefresh } from "@/lib/invitation-list";
 import {
   alertIsOnScreen,
   alertTags,
@@ -246,6 +248,10 @@ export function useSSE(accountId?: string) {
         }
         for (const month of result) targets.add(month);
       }
+
+      // Whatever changed may change what waits for an answer, and an
+      // answer given in another calendar app is announced no other way.
+      applyInvitationRefresh(queryClient, invitationRefresh("calendar.object"));
 
       if (invalidateAll) {
         queryClient.invalidateQueries({ queryKey: ["calendar-events"], refetchType: "active" });
@@ -578,6 +584,20 @@ export function useSSE(accountId?: string) {
         queryClient.invalidateQueries({ queryKey: ["calendar-event"] });
         queryClient.invalidateQueries({ queryKey: ["invitation"] });
         scheduleCalendarFlush();
+      });
+
+      // What waits for an answer changed through MailVerdict itself (an
+      // answer, "Not now", an import, a new invitation mail): the payload
+      // carries the new count.
+      listen("calendar.invitations", (e: MessageEvent) => {
+        lastEventIdRef.current = e.lastEventId;
+        let payload: { count?: unknown } | null = null;
+        try {
+          payload = JSON.parse(e.data);
+        } catch {
+          // Read again below.
+        }
+        applyInvitationRefresh(queryClient, invitationRefresh("calendar.invitations", payload));
       });
 
       listen("calendar.collection", (e: MessageEvent) => {

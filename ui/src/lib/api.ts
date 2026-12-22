@@ -58,6 +58,8 @@ import type {
   SecretResponse,
   ImportInvitationRequest,
   Invitation,
+  InvitationCountResponse,
+  InvitationListResponse,
   MessageActionRequest,
   MessageActionResponse,
   MessageDetail,
@@ -1132,6 +1134,21 @@ export const api = {
   },
 
   invitations: {
+    /** Everything that waits for an answer, set-aside and spam items
+     * included and flagged. */
+    list(): Promise<InvitationListResponse> {
+      return request("/calendar/invitations");
+    },
+    count(): Promise<InvitationCountResponse> {
+      return request("/calendar/invitations/count");
+    },
+    /** "Not now" (or back), stored per person; answers the new count. */
+    setAside(items: string[], setAside: boolean): Promise<InvitationCountResponse> {
+      return request("/calendar/invitations/set-aside", {
+        method: "POST",
+        body: JSON.stringify({ items, set_aside: setAside }),
+      });
+    },
     get(messageId: string): Promise<Invitation> {
       return request(`/calendar/invitations/${messageId}`);
     },
