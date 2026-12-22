@@ -344,20 +344,29 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - An alert resolves itself once its mail is read anywhere, or deleted or moved away unread with no
   copy left, and a setting keeps new-mail alerts out of the bell's badge so it counts only system
   notifications.
-- Calendar reminders are delivered as alerts at their time, to a phone that switched event
-  reminders on: the event's title, then its date, time and place. One that moves before or after
+- Calendar reminders are delivered as alerts at their time, to a phone or browser that switched
+  event reminders on (a browser under Settings → Notifications, once it has notifications on): the
+  event's title, then its date, time and place. One that moves before or after
   it fired reminds again at its new time and its old banner goes; one declined, cancelled, from a
   calendar with its reminders off or added more than a minute late is not sent, and its banner
-  goes when the event ends. A push that could not reach the phone in time is dropped five minutes
-  after the event's start (an hour for an all-day event). Reminders stay out of the bell.
-- An invitation mail notifies as what it is on a phone that switched invitations on, in place of
-  its new-mail notification there — "Anna Weber invited you", "… changed an event", "… cancelled
+  goes when the event ends. A push that could not reach the device in time is dropped five minutes
+  after the event's start (an hour for an all-day event). Reminders stay out of the bell. In a
+  browser, clicking one opens the event at its occurrence, and one with a video meeting offers
+  Join.
+- An invitation mail notifies as what it is on a phone or browser that switched invitations on, in
+  place of its new-mail notification there — "Anna Weber invited you", "… changed an event", "… cancelled
   an event" — with the event's title and date, what it overlaps, and "not in a calendar yet" for
   one that reached none. Every other device gets the new-mail notification as before. Mail that
   would not notify (in Junk, in a folder a device does not alert for, or muted) notifies nobody,
   and an invitation from spam, a guest's reply or one already set aside notifies as plain mail.
   Its banner goes once it is answered, applied or set aside, once its mail is read, or when a
-  newer change to the same event arrives. Invitations stay out of the bell.
+  newer change to the same event arrives. Invitations stay out of the bell. In a browser, clicking a
+  new invitation in a calendar opens its event, where it is answered; a change, a cancellation and
+  one in no calendar open their mail.
+- A browser has no silent message to withdraw a notification with, so it closes the ones whose
+  alert is gone (read, answered, over) while any MailVerdict page is open, and otherwise when its
+  next notification arrives. A browser's zone is reported when its notifications are turned on and
+  whenever it changes.
 - Everything here is per user: each person sees and dismisses only the alerts of their own
   accounts, their devices are theirs alone, and a phone or browser someone else signs in on moves
   to them. An AI provider outage is an alert for the admins.

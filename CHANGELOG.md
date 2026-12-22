@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   invitations); the toast afterwards names whom the server mailed.
 - Web: a chat opened from a mail offers Add to Calendar and Add to Contacts, which start it with
   that intent; Add to Contacts adds the sender with what the signature says.
+- Web: Settings → Notifications has two switches per browser, "Event reminders" and
+  "Invitations", both off until turned on. A reminder shows the event's time and place and opens
+  the event at its occurrence (Join for a video meeting); an invitation says who, what, when and
+  what it overlaps, and opens where it is answered. A notification whose alert is gone (read,
+  answered, over) closes while a MailVerdict page is open, or with the browser's next
+  notification; the browser reports its time zone when it changes.
 
 ### Changed
 

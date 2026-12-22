@@ -1,7 +1,8 @@
 /**
  * Web Push subscription lifecycle: registering this browser as a device,
  * turning it back off, and reading/writing its own per-device
- * preferences (which folders alert, whether reminders do).
+ * preferences (which folders alert, whether event reminders and
+ * invitations do) and the time zone it reports.
  *
  * `mailverdict:alerts.subscription-id` in localStorage is the one thing
  * kept client-side -- just enough for this browser to find its own row
@@ -11,7 +12,7 @@
  * why that split is deliberate.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -256,15 +257,66 @@ export function useUpdatePushSubscription() {
       data: {
         alert_folder_ids?: string[] | null;
         reminders_enabled?: boolean;
+        invitations_enabled?: boolean;
         muted_channels?: string[];
       };
     }) => api.alerts.updateSubscription(subscriptionId, data),
-    onSuccess: () => {
+    onSuccess: (row) => {
+      // The answer is the row as stored: shown at once, so a switch does
+      // not wait for the list's refetch to move.
+      queryClient.setQueryData<PushSubscriptionResponse[]>(
+        pushSubscriptionKeys.list, (old) => old?.map((s) => (s.id === row.id ? row : s)),
+      );
       queryClient.invalidateQueries({ queryKey: pushSubscriptionKeys.list });
       // A device's folder scope is its badge's scope too (useBellBadge).
       queryClient.invalidateQueries({ queryKey: ["alerts", "count"] });
     },
   });
+}
+
+/** The IANA zone this browser is in now. */
+function currentTimeZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps this browser's registration's time zone current, as the phones
+ * do: checked when the page loads and whenever it comes back into view,
+ * and sent only when it differs from what the server holds -- the zone
+ * places an all-day event's reminder ("on the day at 09:00" is 09:00
+ * where the person is now). Nothing is sent for a browser that is not
+ * registered. */
+export function useReportTimeZone(): void {
+  const { subscription } = useMyPushSubscription();
+  const queryClient = useQueryClient();
+  const sentRef = useRef<string | null>(null);
+  const id = subscription?.id ?? null;
+  const stored = subscription?.time_zone ?? null;
+
+  useEffect(() => {
+    if (!id) return;
+    const report = () => {
+      const zone = currentTimeZone();
+      if (!zone || zone === stored || sentRef.current === `${id}:${zone}`) return;
+      sentRef.current = `${id}:${zone}`;
+      api.alerts
+        .updateSubscription(id, { time_zone: zone })
+        .then(() => queryClient.invalidateQueries({ queryKey: pushSubscriptionKeys.list }))
+        .catch(() => {
+          // Tried again the next time the page comes into view.
+          sentRef.current = null;
+        });
+    };
+    report();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") report();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [id, stored, queryClient]);
 }
 
 /** The folder scope actually in effect for this browser: a subscribed

@@ -849,6 +849,11 @@ export const api = {
     dismissAll(kinds?: string[]): Promise<void> {
       return request(`/alerts/dismiss-all${qs({ kind: kinds })}`, { method: "POST" });
     },
+    /** The caller's alerts among `ids` that still exist, dismissed or not
+     * -- every kind, the calendar kinds the bell never lists included. */
+    lookup(ids: string[]): Promise<AlertResponse[]> {
+      return request("/alerts/lookup", { method: "POST", body: JSON.stringify({ ids }) });
+    },
     vapidPublicKey(): Promise<VapidPublicKeyResponse> {
       return request("/alerts/vapid-public-key");
     },
@@ -872,8 +877,11 @@ export const api = {
       data: {
         alert_folder_ids?: string[] | null;
         reminders_enabled?: boolean;
+        invitations_enabled?: boolean;
         label?: string | null;
         muted_channels?: string[];
+        /** The browser's IANA zone, when it changed. */
+        time_zone?: string;
       },
     ): Promise<PushSubscriptionResponse> {
       return request(`/alerts/subscriptions/${subscriptionId}`, {

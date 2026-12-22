@@ -8,12 +8,17 @@
  * fall back to that navigation -- see public/sw.js. Also answers whether
  * this window already shows a URL, which the worker asks before raising a
  * notification for it.
+ *
+ * Mounted once for the whole app, it is also where this browser keeps its
+ * push registration's time zone current (useReportTimeZone).
  */
 
 import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
 import { useOpenMessage } from "@/hooks/use-open-message";
+import { useReportTimeZone } from "@/hooks/use-push";
+import { CALENDAR_URL_CHANGED } from "@/lib/calendar-url";
 import { alertIsOnScreen } from "@/lib/live-notifications";
 
 export function ServiceWorkerNavigation() {
@@ -22,6 +27,7 @@ export function ServiceWorkerNavigation() {
   // The listener is registered once; it calls whatever is current.
   const openRef = useRef(openMessageById);
   openRef.current = openMessageById;
+  useReportTimeZone();
 
   useEffect(() => {
     if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
@@ -40,7 +46,11 @@ export function ServiceWorkerNavigation() {
 
       const messageId = target.pathname === "/" ? target.searchParams.get("message") : null;
       if (messageId) void openRef.current(messageId);
-      else router.push(`${target.pathname}${target.search}`);
+      else if (target.pathname === "/calendar" && window.location.pathname === "/calendar") {
+        // The calendar on screen reads its URL on mount and Back only.
+        window.history.pushState(null, "", `${target.pathname}${target.search}`);
+        window.dispatchEvent(new Event(CALENDAR_URL_CHANGED));
+      } else router.push(`${target.pathname}${target.search}`);
     };
 
     container.addEventListener("message", onMessage);

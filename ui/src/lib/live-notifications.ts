@@ -1,24 +1,52 @@
 /**
- * Raising a system notification for a mail alert, and reconciling the
- * ones already shown against which alerts are still live -- the latter
- * used by use-sse.ts's alert.dismissed handler to close a notification
- * whose alert just resolved (read elsewhere, archived, dismissed),
- * rather than leaving it sitting there until the reader dismisses it by
- * hand.
+ * Raising a system notification for an alert, and closing the ones already
+ * shown whose alert is no longer live -- the latter used by use-sse.ts's
+ * alert.dismissed handler (read elsewhere, archived, dismissed, a reminder
+ * whose event is over), rather than leaving them until the reader dismisses
+ * them by hand.
  *
  * There is no id on alert.dismissed itself to close a specific
  * notification by (it is a broadcast telling every open page to refresh,
- * see alerts/resolve.py) -- so this reads the *current* undismissed set
- * instead and closes whatever no longer belongs to it. That is also more
- * robust than trusting a per-event id: it self-heals regardless of which
- * event triggered the reconciliation, or how many alerts changed between
- * one and the next.
+ * see alerts/resolve.py) -- so the caller asks the server about every
+ * notification still shown (POST /alerts/lookup, which answers for every
+ * kind, the calendar kinds the bell never lists included) and closes
+ * whatever it reports gone or dismissed. That also self-heals regardless
+ * of which event triggered it, or how many alerts changed in between.
  */
 
-/** Pure and unit-tested directly; the Notification/ServiceWorkerRegistration
- * calls around it are not available outside a real browser. */
-export function idsToClose(shownTags: readonly string[], liveIds: ReadonlySet<string>): string[] {
-  return [...new Set(shownTags)].filter((tag) => !liveIds.has(tag));
+const ALERT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The shown tags that name an alert, once each -- what a lookup asks
+ * about. A tag that is not an alert id was raised by something else and is
+ * left alone. Pure, like everything here the tests reach. */
+export function alertTags(shownTags: readonly string[]): string[] {
+  return [...new Set(shownTags)].filter((tag) => ALERT_ID.test(tag));
+}
+
+/** Which of `asked` to close: every one the lookup did not return, or
+ * returned dismissed. */
+export function tagsToClose(
+  asked: readonly string[],
+  found: readonly { id: string; dismissed_at: string | null }[],
+): string[] {
+  const live = new Set(found.filter((a) => a.dismissed_at === null).map((a) => a.id));
+  return asked.filter((tag) => !live.has(tag));
+}
+
+/** Whether this page raises a notification itself for an `alert.new`.
+ * Never for the calendar kinds: a browser gets those only as a push behind
+ * its own switches (public/sw.js). Never for mail on a browser that takes
+ * invitations either: the server pushes such a browser either the mail
+ * alert or the invitation that stands in for it, and only the push knows
+ * which, so a page raising the mail alert too would show both. */
+export function pageRaisesAlert(alert: {
+  kind: string | null | undefined;
+  folderAllowed: boolean;
+  takesInvitations: boolean;
+}): boolean {
+  if (alert.kind === "reminder" || alert.kind === "invitation") return false;
+  if (alert.takesInvitations && (alert.kind ?? "mail") === "mail") return false;
+  return alert.folderAllowed;
 }
 
 /** In-page Notification() instances created directly (not through the
@@ -123,25 +151,34 @@ export async function showAlertNotification(alert: AlertNotification): Promise<v
   }
 }
 
-/** Closes every currently shown notification -- raised directly by this
- * page, or by the service worker from a push -- whose tag names an alert
- * that is no longer live. Best-effort: a missing Notification API or no
- * active service worker registration just means there is nothing to
- * close via that route. */
-export async function closeResolvedNotifications(liveIds: ReadonlySet<string>): Promise<void> {
-  for (const tag of idsToClose([...pageNotifications.keys()], liveIds)) {
+/** The tags of every notification this browser shows -- raised directly
+ * by this page, or by the service worker from a push. Best-effort: no
+ * Notification API or no registration just means none from that route. */
+export async function shownNotificationTags(): Promise<string[]> {
+  const tags = [...pageNotifications.keys()];
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return tags;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration("/");
+    for (const n of (await registration?.getNotifications()) ?? []) {
+      if (n.tag) tags.push(n.tag);
+    }
+  } catch {
+    // The browser refused -- nothing more to report.
+  }
+  return tags;
+}
+
+/** Closes every shown notification carrying one of `tags`. */
+export async function closeNotifications(tags: ReadonlySet<string>): Promise<void> {
+  for (const tag of tags) {
     pageNotifications.get(tag)?.close();
     pageNotifications.delete(tag);
   }
-
-  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  if (tags.size === 0 || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   try {
-    const registration = await navigator.serviceWorker.ready;
-    const shown = await registration.getNotifications();
-    const shownTags = shown.map((n) => n.tag).filter((tag): tag is string => !!tag);
-    const toClose = new Set(idsToClose(shownTags, liveIds));
-    for (const n of shown) {
-      if (n.tag && toClose.has(n.tag)) n.close();
+    const registration = await navigator.serviceWorker.getRegistration("/");
+    for (const n of (await registration?.getNotifications()) ?? []) {
+      if (n.tag && tags.has(n.tag)) n.close();
     }
   } catch {
     // No active registration, or the browser refused -- nothing else to do.
