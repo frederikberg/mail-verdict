@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import re
 import uuid
+import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, TypeVar
@@ -145,9 +145,13 @@ def _split_unquoted(text: str, separator: str, maxsplit: int = -1) -> list[str]:
     start = 0
     quoted = False
     for index, char in enumerate(text):
+        if maxsplit == len(parts):
+            # The rest is never scanned: after a property's name and
+            # parameters comes its value, which can be a whole photo.
+            break
         if char == '"':
             quoted = not quoted
-        elif char == separator and not quoted and maxsplit != len(parts):
+        elif char == separator and not quoted:
             parts.append(text[start:index])
             start = index + 1
     parts.append(text[start:])
@@ -157,10 +161,16 @@ def _split_unquoted(text: str, separator: str, maxsplit: int = -1) -> list[str]:
 def _split_head(line: str) -> tuple[str | None, str, list[str], str] | None:
     """One unfolded content line as (group, NAME, raw params, raw value),
     or None for a line that is not a property."""
-    split = _split_unquoted(line, ":", maxsplit=1)
-    if len(split) != 2:
+    colon = line.find(":")
+    if colon == -1:
         return None
-    head, value = split
+    if '"' in line[:colon]:
+        split = _split_unquoted(line, ":", maxsplit=1)
+        if len(split) != 2:
+            return None
+        head, value = split
+    else:
+        head, value = line[:colon], line[colon + 1:]
     parts = _split_unquoted(head, ";")
     group, _, name = parts[0].rpartition(".")
     return group or None, name.upper(), parts[1:], value
@@ -278,8 +288,10 @@ def _extract_photo(data: str) -> ContactPhoto | None:
 
 def _photo_version(value: str) -> str:
     """A short digest of a PHOTO value as stored -- different for any
-    other picture, the same however often the card is read."""
-    return hashlib.sha256("".join(value.split()).encode()).hexdigest()[:16]
+    other picture, the same however often the card is read. The photo
+    index computes it for every photo of an address book, so it is a
+    checksum with the length rather than a cryptographic digest."""
+    return f"{len(value):x}-{zlib.crc32(value.encode()):08x}"
 
 
 def detect_photo(data: str) -> ContactPhoto | None:
