@@ -31,7 +31,9 @@ dependencies = [
     # release moves to a Renovate PR whose CI runs its tests before it ships.
     "fastmcp>=4.2.6,<5",
     "nh3>=0.2.0",
-    "tinycss2>=1.4.0",
+    # Legacy colour names are read from a private table (core/dark_colours.py):
+    # a new minor release moves to a Renovate PR whose CI runs the colour tests.
+    "tinycss2>=1.4.0,<1.6",
     "jinja2>=3.1.0",
     "python-multipart>=0.0.20",
     "pgvector>=0.3.6",

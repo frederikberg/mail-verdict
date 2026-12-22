@@ -497,6 +497,23 @@ class TestCssParsingCannotBeSyntaxedAround:
         assert "evil.test" not in out.split("data-x-")[0]
 
 
+class TestAValueCannotAskForTheDevicesScheme:
+    """`if()` can test media features, the colour scheme among them, from
+    inside one value -- out of reach of everything that reads rules."""
+
+    @pytest.mark.parametrize("source", [
+        '<p style="display:if(media(prefers-color-scheme:dark): none; else: block);'
+        'margin:0">x</p>',
+        '<p style="width:calc(if(media(prefers-color-scheme:dark): 0px; else: 9px) * 2);'
+        'margin:0">x</p>',
+        "<style>p{display:IF(media(prefers-color-scheme:dark): none);margin:0}</style><p>x</p>",
+    ])
+    def test_a_value_calling_if_is_dropped(self, source: str) -> None:
+        out = sanitize_email_html(source)
+        assert "margin:0" in out
+        assert "prefers-color-scheme" not in out.lower()
+
+
 class TestDeeplyNestedCssCannotFailTheMessage:
     """Parsing and filtering CSS recurse once per bracket level, so a value
     nested hundreds deep would exhaust the stack and turn the whole message

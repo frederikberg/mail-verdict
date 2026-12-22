@@ -24,8 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and a sender's own dark-mode rules are no longer used. `GET /api/messages/{id}` and `.../thread`
   take `appearance=adaptive` and answer `body_appearance`; the default stays the body as written.
   `docs/api-contract/appearance-fixtures.json` holds invented mails in their adaptive form.
-- A mail body longer than `appearance.max_body_chars` (512 KiB of characters by default) is shown in
-  its original colours in the dark theme, so a huge newsletter opens quickly.
+- A mail whose body or stored source is longer than `appearance.max_body_chars` (512 KiB of
+  characters by default) is shown in its original colours in the dark theme, so a huge newsletter
+  opens quickly.
 - Settings > Appearance: *Dark theme also darkens mail* (on by default); off, every mail keeps its
   original colours on white.
 
@@ -35,12 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   dark*, the same icon in both states, with a finger-sized target on touch screens; it works in
   both themes and is shown only for mail the server could adapt. Choices made with the earlier
   switch are not carried over. A mail too costly to adapt says *Can't be shown in dark* where the
-  switch would be.
+  switch would be, and so does one too large to adapt.
 - Images in a darkened mail get a faint light halo, so a logo or headline drawn in dark ink on a
   transparent background stays visible; the rule is part of the adaptive body's own stylesheet.
 - A mail in the light theme now shows its own page background and text colour.
 - Printing prints the open mail alone (subject and messages, across as many pages as it needs) in
-  the light theme's colours, and the mail in its original colours.
+  the light theme's colours, and the mail in its original colours. A screen with no mail open
+  prints as it is.
 - The find bar in the reader takes its own row above the conversation instead of covering the
   message header.
 
@@ -66,6 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the list is paged through no longer makes the next page skip one.
 - Enter on a focused button in the reader (the colour switch, a header or toolbar control) presses
   it, as Space does, instead of being taken by the mail list.
+- Enter on a focused button inside the open conversation (the colour switch, a message header's
+  controls) presses it, as Space does, instead of being taken by the mail list. Elsewhere, a sidebar
+  folder or toolbar button that kept focus after a click included, Enter still opens the focused
+  row.
+- A message's CSS value calling `if()` is dropped.
 - CSS nested more than a few dozen levels deep in a message is dropped instead of making the
   message fail to open.
 - With the System theme, the app follows the device's light or dark switch also after the theme was
