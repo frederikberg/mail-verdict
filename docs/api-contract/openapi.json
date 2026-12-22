@@ -4489,7 +4489,7 @@
         "type": "object"
       },
       "ContactListResponse": {
-        "description": "One page of the list, ordered by `summary` then id. On the first\npage only (no cursor): `total`, the number of contacts under the same\nfilters (null under a `category:` group), and `sync_token`, what\n`GET /contacts/changes` takes to report every change from the moment\nthis page was read.",
+        "description": "One page of the list, ordered by `summary` then id. On the first\npage only (no cursor): `total`, the number of contacts under the same\nfilters (null under a `category:` group), and `sync_token`, what\n`GET /contacts/changes` takes to report every change from the moment\nthis page was read -- in every address book of the caller's, whatever\nfilters the page was read with.",
         "properties": {
           "contacts": {
             "items": {
