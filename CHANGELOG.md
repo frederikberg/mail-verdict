@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A contact that is only a phone number can be saved, through the API and in the web's contact form; it is shown by its number, which is
+  what other contacts apps show for such a card, until it is given a name.
+
 ## [10.8.0] - 2026-12-22
 
 ### Added
@@ -65,8 +70,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Web: a birthday stored with the year 1604 (how Apple's contacts write one without a year) reads
   as having no year instead of being born in 1604, and saving the contact unchanged leaves it as
   stored; the birthday fields also reopen on what the last save stored.
-- A contact that is only a phone number can be created; it is shown by its number, which is
-  what other contacts apps show for such a card, until it is given a name.
 - The contacts of an address book deleted on the server, or deleted here before the server had
   confirmed it, stayed in the contact list, its total, the recent contacts, search, sender names
   and avatars until the mirror purged them, and the changes feed never reported them; they
