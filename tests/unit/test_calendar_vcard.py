@@ -445,6 +445,158 @@ class TestAnEditLeavesTheRestOfTheCardAsItWas:
         assert edited == card.replace("EMAIL;TYPE=work:anna@example.com\r\n", "")
 
 
+def _card(*lines: str) -> str:
+    """A 3.0 card holding `lines`, written the way Apple writes one."""
+    return "\r\n".join(
+        ["BEGIN:VCARD", "VERSION:3.0", "FN:Erika Testfrau", *lines, "UID:e-1", "END:VCARD", ""],
+    )
+
+
+_HOME = "item1.EMAIL;type=INTERNET;type=HOME;type=pref:erika@example.org"
+_OFFICE = "item2.EMAIL;type=INTERNET:erika.buero@example.com"
+_OFFICE_LABEL = "item2.X-ABLabel:Büro"
+_CELL = "TEL;type=CELL;type=VOICE;type=pref:+49 151 23456789"
+_WORKSHOP = "item3.TEL:+49 241 5550100"
+_WORKSHOP_LABEL = "item3.X-ABLabel:Werkstatt"
+_CLUB = "item4.EMAIL;type=INTERNET:erika@verein.example"
+_CLUB_LABEL = "item4.X-ABLabel:Verein"
+
+
+def _email(address: str, kind: str | None = "INTERNET") -> vcard.ContactEmail:
+    return vcard.ContactEmail(email=address, type=kind)
+
+
+class TestRemovalsAndEditsInOneSave:
+    """A client sends a whole list with no ids, so the writer has to work out
+    which stored line each entry it gets is. Whatever one save removes,
+    edits, adds or reorders, a line that is still there keeps its own type,
+    group and label, and a label whose line is gone goes with it."""
+
+    def test_removing_the_first_email_and_correcting_the_second(self) -> None:
+        card = _card(_HOME, _OFFICE, _OFFICE_LABEL)
+        edited = vcard.apply_contact_fields(
+            card, emails=[_email("erika.buero@example.de")],
+        )
+        assert edited == _card(
+            "item2.EMAIL;type=INTERNET:erika.buero@example.de", _OFFICE_LABEL,
+        )
+
+    def test_removing_the_first_phone_and_correcting_the_second(self) -> None:
+        card = _card(_CELL, _WORKSHOP, _WORKSHOP_LABEL)
+        edited = vcard.apply_contact_fields(
+            card, phones=[vcard.ContactPhone(number="+49 241 5550200")],
+        )
+        assert edited == _card("item3.TEL:+49 241 5550200", _WORKSHOP_LABEL)
+
+    def test_removing_the_middle_entry_takes_its_label_along(self) -> None:
+        card = _card(_HOME, _OFFICE, _OFFICE_LABEL, _CLUB, _CLUB_LABEL)
+        edited = vcard.apply_contact_fields(
+            card, emails=[_email("erika@example.org"), _email("erika@verein.example")],
+        )
+        assert edited == _card(_HOME, _CLUB, _CLUB_LABEL)
+
+    def test_removing_one_entry_and_correcting_the_one_after_it(self) -> None:
+        card = _card(_HOME, _OFFICE, _OFFICE_LABEL, _CLUB, _CLUB_LABEL)
+        edited = vcard.apply_contact_fields(
+            card, emails=[_email("erika@example.org"), _email("erika@verein.example.de")],
+        )
+        assert edited == _card(
+            _HOME, "item4.EMAIL;type=INTERNET:erika@verein.example.de", _CLUB_LABEL,
+        )
+
+    def test_two_entries_corrected_at_once_each_keep_their_own_line(self) -> None:
+        card = _card(_HOME, _OFFICE, _OFFICE_LABEL)
+        edited = vcard.apply_contact_fields(
+            card, emails=[_email("erika@example.net"), _email("erika.buero@example.de")],
+        )
+        assert edited == _card(
+            "item1.EMAIL;type=INTERNET;type=HOME;type=pref:erika@example.net",
+            "item2.EMAIL;type=INTERNET:erika.buero@example.de", _OFFICE_LABEL,
+        )
+
+    def test_swapped_entries_keep_their_lines_whole(self) -> None:
+        card = _card(_HOME, _OFFICE, _OFFICE_LABEL)
+        swapped = [_email("erika.buero@example.com"), _email("erika@example.org")]
+        assert vcard.apply_contact_fields(card, emails=swapped) == _card(
+            _OFFICE, _HOME, _OFFICE_LABEL,
+        )
+        swapped[0] = _email("erika.buero@example.de")
+        assert vcard.apply_contact_fields(card, emails=swapped) == _card(
+            "item2.EMAIL;type=INTERNET:erika.buero@example.de", _HOME, _OFFICE_LABEL,
+        )
+
+    def test_an_entry_added_where_another_was_removed_takes_nothing_of_it(self) -> None:
+        card = _card(_OFFICE, _OFFICE_LABEL, _HOME)
+        edited = vcard.apply_contact_fields(
+            card, emails=[_email("erika@example.org"), _email("tf@firma.example", "WORK")],
+        )
+        assert edited == _card(_HOME, "EMAIL;TYPE=WORK:tf@firma.example")
+
+    def test_of_two_equal_entries_the_one_left_in_place_is_kept(self) -> None:
+        card = _card(_OFFICE, _OFFICE_LABEL, "EMAIL;type=INTERNET:erika.buero@example.com")
+        kept = vcard.apply_contact_fields(card, emails=[_email("erika.buero@example.com")])
+        assert kept == _card(_OFFICE, _OFFICE_LABEL)
+        corrected = vcard.apply_contact_fields(
+            card, emails=[_email("erika@neu.example"), _email("erika.buero@example.com")],
+        )
+        assert corrected == _card(
+            "item2.EMAIL;type=INTERNET:erika@neu.example", _OFFICE_LABEL,
+            "EMAIL;type=INTERNET:erika.buero@example.com",
+        )
+
+    def test_of_one_number_stored_twice_the_correction_takes_its_own_type(self) -> None:
+        card = _card(
+            "TEL;type=HOME:+49 241 123", "item3.TEL;type=WORK:+49 241 123", _WORKSHOP_LABEL,
+        )
+        edited = vcard.apply_contact_fields(
+            card, phones=[vcard.ContactPhone(number="+49 241 124", type="WORK")],
+        )
+        assert edited == _card("item3.TEL;type=WORK:+49 241 124", _WORKSHOP_LABEL)
+
+    def test_clearing_a_list_clears_its_labels(self) -> None:
+        card = _card(_HOME, _OFFICE, _OFFICE_LABEL, _WORKSHOP, _WORKSHOP_LABEL)
+        assert vcard.apply_contact_fields(card, emails=[]) == _card(
+            _WORKSHOP, _WORKSHOP_LABEL,
+        )
+
+    def test_a_changed_type_replaces_the_custom_label_and_keeps_the_address_format(
+        self,
+    ) -> None:
+        """Phones show a custom label in place of the type, so a type chosen
+        here would never show beside it."""
+        card = _card(
+            "item5.ADR:;;Am Hafen 3;Hamburg;;20457;Deutschland", "item5.X-ABADR:de",
+            "item5.X-ABLabel:Ferienwohnung",
+        )
+        edited = vcard.apply_contact_fields(
+            card,
+            addresses=[
+                vcard.ContactAddress(
+                    label="WORK", street="Am Hafen 3", postal_code="20457", city="Hamburg",
+                    region="", country="Deutschland",
+                ),
+            ],
+        )
+        assert edited == _card(
+            "item5.ADR;TYPE=WORK:;;Am Hafen 3;Hamburg;;20457;Deutschland", "item5.X-ABADR:de",
+        )
+
+
+class TestSeveralNotes:
+    """A card may carry more than one NOTE; the API has one notes field."""
+
+    _CARD = _card("NOTE;LANGUAGE=de:Erste Notiz", "TEL:+49 1", "NOTE:Zweite Notiz")
+
+    def test_the_notes_field_reads_every_note(self) -> None:
+        assert vcard.parse_contact(self._CARD).notes == "Erste Notiz\n\nZweite Notiz"
+        assert _resend(self._CARD) == self._CARD
+
+    def test_an_edited_note_replaces_them_all(self) -> None:
+        edited = vcard.apply_contact_fields(self._CARD, notes="Erste Notiz\n\nergänzt")
+        assert edited == _card("NOTE;LANGUAGE=de:Erste Notiz\\n\\nergänzt", "TEL:+49 1")
+        assert vcard.apply_contact_fields(self._CARD, notes="") == _card("TEL:+49 1")
+
+
 class TestStructuredNamesAndAddresses:
     def test_a_one_string_contact_reads_unsplit(self) -> None:
         parsed = vcard.parse_contact(_ONE_STRING_CARD)

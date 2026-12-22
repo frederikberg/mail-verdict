@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import difflib
 import re
 import uuid
 import zlib
@@ -530,7 +531,9 @@ def parse_contact(data: str, *, decode_photo: bool = True) -> ParsedContact:
         birthday = str(bday_value.date() if hasattr(bday_value, "date") else bday_value)
 
     urls = [str(line.value) for line in getattr(card, "url_list", [])]
-    notes = str(card.note.value) if hasattr(card, "note") else None
+    # A card may carry several NOTE lines; the one notes field shows them all.
+    note_lines = getattr(card, "note_list", [])
+    notes = "\n\n".join(str(line.value) for line in note_lines) if note_lines else None
 
     categories: list[str] = []
     if hasattr(card, "categories"):
@@ -687,44 +690,126 @@ def _splice(props: list[_Prop], name: str, items: list[_Prop]) -> list[_Prop]:
 
 _T = TypeVar("_T")
 
+# How alike an entry's value must read to a stored one (difflib's ratio)
+# to count as an edit of it wherever it sits in the list.
+_RESEMBLANCE = 0.7
+
+# Lines that only describe the grouped property beside them: Apple's and
+# DAVx5's custom label and Apple's address format.
+_LABEL = "X-ABLABEL"
+_COMPANIONS = frozenset({_LABEL, "X-ABADR"})
+
+
+def _pair_entries(
+    known: Sequence[_T | None], wanted: Sequence[_T], same: Callable[[_T, _T], bool],
+    text: Callable[[_T], str], kind: Callable[[_T], str | None],
+) -> dict[int, int]:
+    """Which stored entry each wanted one is (wanted index -> stored index);
+    a stored entry no wanted one is has been removed, a wanted one with no
+    stored entry is new.
+
+    A client sends the whole list without ids, so this is decided by what
+    the entries say. First an entry equal to a stored one, then one whose
+    value (`text`) closely resembles a stored one -- the nearest in the
+    list, and of the same type (`kind`), winning a tie -- wherever either
+    moved to. What is left pairs up by position: between the same two
+    entries paired so far, in order, so an entry added where another was
+    removed elsewhere in the list takes nothing of the removed one's."""
+    pairs: dict[int, int] = {}
+    candidates: list[tuple[float, bool, int, int, int]] = []
+    for stored, was in enumerate(known):
+        if was is None:
+            continue
+        for index, entry in enumerate(wanted):
+            if same(was, entry):
+                score = 2.0
+            else:
+                score = difflib.SequenceMatcher(None, text(was), text(entry)).ratio()
+                if score < _RESEMBLANCE:
+                    continue
+            distance = abs(stored - index)
+            candidates.append((-score, kind(was) != kind(entry), distance, stored, index))
+    taken: set[int] = set()
+    for *_, stored, index in sorted(candidates):
+        if stored not in taken and index not in pairs:
+            pairs[index] = stored
+            taken.add(stored)
+
+    def gap(position: int, anchors: list[int]) -> int:
+        """How many paired entries come before `position` on its side."""
+        return sum(anchor < position for anchor in anchors)
+
+    stored_anchors, wanted_anchors = list(pairs.values()), list(pairs)
+    left = [s for s in range(len(known)) if s not in taken]
+    for index in range(len(wanted)):
+        if index in pairs:
+            continue
+        here = gap(index, wanted_anchors)
+        place = next((s for s in left if gap(s, stored_anchors) == here), None)
+        if place is not None:
+            pairs[index] = place
+            left.remove(place)
+    return pairs
+
+
+def _types(prop: _Prop) -> list[str]:
+    """A property's TYPE parameters as written."""
+    return [param for param in prop.params if _param_key(param) == "TYPE"]
+
 
 def _edit_list(
     props: list[_Prop], name: str, current: Sequence[_T], wanted: Sequence[_T],
     same: Callable[[_T, _T], bool], render: Callable[[_T, _Prop | None, _T | None], _Prop],
+    text: Callable[[_T], str], kind: Callable[[_T], str | None],
 ) -> list[_Prop]:
     """Replace a repeated property (EMAIL, TEL, ADR, URL) by `wanted`.
 
-    `current` is what the card's lines of `name` read as, in order. A
-    wanted entry the card already holds keeps its stored line untouched;
-    any other is rendered over the first stored line nobody kept
-    (`render(entry, that line, what it read as)`), or fresh. When the
-    card's lines and `current` do not line up one to one, nothing counts
-    as already held."""
+    `current` is what the card's lines of `name` read as, in order. Each
+    wanted entry is paired with the stored line it is (`_pair_entries`):
+    one the card already holds keeps that line untouched, a changed one
+    is rendered over it (`render(entry, that line, what it read as)`), a
+    new one is rendered fresh. When the card's lines and `current` do not
+    line up one to one, nothing is known of the stored lines and they
+    pair by position alone.
+
+    A label line tied by group to a removed line goes with it, and a
+    custom label goes from a line whose type was changed, since phones
+    show that label in place of the type."""
     existing = [prop for prop in props if prop.name == name]
     known: list[_T | None] = (
         list(current) if len(current) == len(existing) else [None] * len(existing)
     )
-    free = list(range(len(existing)))
-    kept: dict[int, int] = {}
-    for wanted_index, entry in enumerate(wanted):
-        for index in free:
-            was = known[index]
-            if was is not None and same(was, entry):
-                kept[wanted_index] = index
-                free.remove(index)
-                break
-    bases = iter(free)
+    pairs = _pair_entries(known, wanted, same, text, kind)
     items: list[_Prop] = []
-    for wanted_index, entry in enumerate(wanted):
-        if wanted_index in kept:
-            items.append(existing[kept[wanted_index]])
-            continue
-        base_index = next(bases, None)
-        if base_index is None:
+    unlabel: set[str] = set()
+    for index, entry in enumerate(wanted):
+        stored = pairs.get(index)
+        if stored is None:
             items.append(render(entry, None, None))
-        else:
-            items.append(render(entry, existing[base_index], known[base_index]))
-    return _splice(props, name, items)
+            continue
+        base, was = existing[stored], known[stored]
+        if was is not None and same(was, entry):
+            items.append(base)
+            continue
+        item = render(entry, base, was)
+        if base.group and _types(item) != _types(base):
+            unlabel.add(base.group.casefold())
+        items.append(item)
+    edited = _splice(props, name, items)
+    paired = set(pairs.values())
+    used = {prop.group.casefold() for prop in edited if prop.group and prop.name not in _COMPANIONS}
+    removed = {
+        base.group.casefold() for stored, base in enumerate(existing)
+        if base.group and stored not in paired
+    } - used
+
+    def dropped(prop: _Prop) -> bool:
+        group = (prop.group or "").casefold()
+        return (group in removed and prop.name in _COMPANIONS) or (
+            group in unlabel and prop.name == _LABEL
+        )
+
+    return [prop for prop in edited if not dropped(prop)]
 
 
 def _set_single(props: list[_Prop], name: str, value: str) -> list[_Prop]:
@@ -761,6 +846,19 @@ def _same_address(was: ContactAddress, wanted: ContactAddress) -> bool:
             wanted.region or "", wanted.country or "",
         )
     return was.text == wanted.text
+
+
+def _phone_digits(phone: ContactPhone) -> str:
+    """A number's digits, which is what two spellings of it share."""
+    return "".join(char for char in phone.number if char.isdigit()) or phone.number
+
+
+def _address_text(address: ContactAddress) -> str:
+    """An address as one string, the same whether read or sent with parts."""
+    if not address.structured:
+        return address.text
+    parts = (address.street, address.city, address.region, address.postal_code, address.country)
+    return ", ".join(part for part in parts if part)
 
 
 def _address_value(wanted: ContactAddress, base: _Prop | None) -> str:
@@ -871,6 +969,7 @@ def apply_contact_fields(
                 "EMAIL", _escape(wanted.email), base=base, label=wanted.type,
                 keep_type=was is not None and was.type == wanted.type,
             ),
+            lambda entry: entry.email.casefold(), lambda entry: entry.type,
         )
     if organization is not None and organization != (current.organization or ""):
         props = _set_single(props, "ORG", _escape(organization))
@@ -883,6 +982,7 @@ def apply_contact_fields(
                 "TEL", wanted.number, base=base, label=wanted.type,
                 keep_type=was is not None and was.type == wanted.type,
             ),
+            _phone_digits, lambda entry: entry.type,
         )
     if addresses is not None:
         props = _edit_list(
@@ -892,6 +992,7 @@ def apply_contact_fields(
                 keep_type=was is not None and was.label == wanted.label,
                 drop=frozenset({"LABEL"}),
             ),
+            _address_text, lambda entry: entry.label,
         )
     if birthday is not None and birthday != (current.birthday or ""):
         props = _set_single(props, "BDAY", birthday)
@@ -899,9 +1000,14 @@ def apply_contact_fields(
         props = _edit_list(
             props, "URL", current.urls, urls, lambda was, wanted: was == wanted,
             lambda wanted, base, was: _render("URL", wanted, base=base),
+            lambda entry: entry, lambda entry: None,
         )
     if notes is not None and notes != (current.notes or ""):
-        props = _set_single(props, "NOTE", _escape(notes))
+        # `notes` is every NOTE of the card (`parse_contact`), so a change
+        # replaces them all with one, over the first.
+        first = next((prop for prop in props if prop.name == "NOTE"), None)
+        note = [_render("NOTE", _escape(notes), base=first)] if notes else []
+        props = _splice(props, "NOTE", note)
     if categories is not None and categories != current.categories:
         # A card can carry several CATEGORIES lines; a change replaces them all.
         value = ",".join(_escape(category) for category in categories)

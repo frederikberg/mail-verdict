@@ -1100,8 +1100,12 @@ the server's other clients, and serializing a whole card reorders its properties
 parameters and drops what the parser does not model. `apply_contact_fields` works on the card's
 own lines instead — a field or list entry sent back as the card already holds it keeps its line
 byte for byte, a changed one is rendered over the line it replaces (keeping its group, so a label
-another app tied to it by group still names it), and every other line stays as it was. A new
-contact is that same edit applied to an empty card.
+another app tied to it by group still names it), and every other line stays as it was. Clients
+send a list whole and without ids, so `_pair_entries` works out which stored line each entry
+is: an equal one first, then one whose value closely resembles it wherever it moved, then by
+position between the entries already paired. A removed line takes the label lines of its group
+with it (`X-ABLabel`, `X-ABADR`), and a line whose type changed drops its `X-ABLabel`, which
+phones would show in place of the type. A new contact is that same edit applied to an empty card.
 
 The contact list is ordered by `(summary, id)` and its cursor names the last row read, so a
 deletion between two pages shifts nothing. The changes feed (`GET /contacts/changes`) rests on two
