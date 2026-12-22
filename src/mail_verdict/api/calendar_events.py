@@ -1268,7 +1268,7 @@ async def revert_occurrence(
         parsed, current, own_identity_email=identity_email,
         collection=now_in, prefs=now_in_prefs,
         sync_error=(await object_repo.get_write_errors([current.id])).get(current.id),
-        source=await _source_mail(scope, object_id), zone=_reminder_zone(None),
+        source=await _source_mail(scope, object_id), zone=await _reminder_zone(scope, None),
         reply_repo=CalendarReplyRepository(db),
     )
     instance.mailed = mailed
