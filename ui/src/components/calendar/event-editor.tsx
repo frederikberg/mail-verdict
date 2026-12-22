@@ -49,7 +49,7 @@ import {
   reminderLabel,
 } from "@/lib/event-reminders";
 import { addDaysIso, format, toLocalDateValue, toLocalWallClock, wholeDayIso } from "@/lib/dates";
-import { attendeesField, mailedPhrase, planSaveMail } from "@/lib/event-mail";
+import { attendeesField, deleteToast, mailedPhrase, planSaveMail } from "@/lib/event-mail";
 import { lastCreatedCalendarIdAtom } from "@/lib/atoms";
 import type { EventInstance, EventReminder, EventTransparency, RecurrenceScope } from "@/types/api";
 
@@ -597,10 +597,8 @@ export function EventEditor({
         data: { scope, recurrence_id: event.recurrence_id ?? undefined, notify },
       },
       {
-        onSuccess: () => {
-          // DELETE answers with no body, so only a choice not to mail is
-          // known for certain afterwards.
-          pushToast(deleteMail && !notify ? "Event deleted. Guests were not mailed." : "Event deleted", "success");
+        onSuccess: (answer) => {
+          pushToast(deleteToast(answer, !!deleteMail && !notify), "success");
           onOpenChange(false);
           onDeleted?.();
         },

@@ -40,6 +40,7 @@ import {
 } from "@/lib/atoms";
 import { format } from "@/lib/dates";
 import { getInitials } from "@/lib/format";
+import { deleteToast, mailedCount } from "@/lib/event-mail";
 import { findMeetingLink } from "@/lib/links";
 import { describeRrule } from "@/lib/recurrence";
 import type { Partstat, RecurrenceScope } from "@/types/api";
@@ -153,12 +154,15 @@ export function EventPopover() {
     deleteEvent.mutate(
       { objectId: event.object_id, data: { scope, recurrence_id: event.recurrence_id ?? undefined, notify } },
       {
-        onSuccess: () => {
+        onSuccess: (answer) => {
           setConfirmDelete(false);
           setSelected(null);
-          // DELETE answers with no body, so only a choice not to mail is
-          // known for certain afterwards.
-          if (deleteMail && !notify) pushToast("Event deleted. Guests were not mailed.", "success");
+          // Said when it tells more than the event leaving the calendar:
+          // whom the server mailed, or that the guests were not told.
+          const chosenNotToMail = !!deleteMail && !notify;
+          if (mailedCount(answer?.mailed) > 0 || chosenNotToMail) {
+            pushToast(deleteToast(answer, chosenNotToMail), "success");
+          }
         },
         onError: (err) => pushToast(`Could not delete event: ${err.message}`, "error", 0),
       },

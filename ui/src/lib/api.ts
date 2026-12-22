@@ -43,6 +43,7 @@ import type {
   DavAccountUpdateRequest,
   EventCreateRequest,
   EventDeleteRequest,
+  EventDeleteResponse,
   EventInstance,
   EventListResponse,
   EventRevertRequest,
@@ -1112,7 +1113,8 @@ export const api = {
         body: JSON.stringify(data),
       });
     },
-    delete(objectId: string, data?: EventDeleteRequest): Promise<void> {
+    /** `undefined` from a server that answers 204 with no body. */
+    delete(objectId: string, data?: EventDeleteRequest): Promise<EventDeleteResponse | undefined> {
       return request(`/calendar/events/${objectId}`, {
         method: "DELETE",
         body: data ? JSON.stringify(data) : undefined,
