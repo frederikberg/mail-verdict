@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, func, or_, select, tuple_
+from sqlalchemy import ColumnElement, func, or_, select, true, tuple_
 
 from mail_verdict.calendar import vcard
 from mail_verdict.correspondents.index import own_addresses
@@ -204,12 +204,12 @@ class ContactRepository:
                 .group_by(Correspondent.address)
                 .subquery()
             )
-            address = func.unnest(DavObject.emails).table_valued("address").lateral()
+            address = func.unnest(DavObject.emails).table_valued("address").render_derived().lateral()
             last_at = func.max(exchanged.c.last_at)
             ranked = (
                 select(DavObject.id, last_at.label("last_at"))
                 .select_from(DavObject)
-                .join(address, func.true())
+                .join(address, true())
                 .join(exchanged, exchanged.c.address == func.lower(func.trim(address.c.address)))
                 .where(*_live_contacts(scope), exchanged.c.last_at.is_not(None))
                 .group_by(DavObject.id)
