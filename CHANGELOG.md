@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.0] - 2026-12-22
+
 ### Added
 
 - Web: accepting an invitation, or answering it tentatively, says which reminder you will get and
