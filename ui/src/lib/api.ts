@@ -858,6 +858,8 @@ export const api = {
       endpoint: string;
       keys: { p256dh: string; auth: string };
       label?: string | null;
+      /** The browser's IANA zone, for all-day reminder times. */
+      time_zone?: string;
     }): Promise<PushSubscriptionResponse> {
       return request("/alerts/subscriptions", {
         method: "POST",

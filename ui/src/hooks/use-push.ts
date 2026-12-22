@@ -187,6 +187,7 @@ export function useEnablePush() {
         endpoint: json.endpoint,
         keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
         label: guessDeviceLabel(),
+        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       writeStoredSubscriptionId(row.id);
       return { ok: true };

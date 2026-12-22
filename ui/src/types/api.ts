@@ -490,8 +490,11 @@ export interface PushSubscriptionResponse {
   label: string | null;
   alert_folder_ids: string[] | null;
   reminders_enabled: boolean;
+  invitations_enabled: boolean;
   /** Channels this device is not pushed on -- see PUSH_CHANNELS. */
   muted_channels: string[];
+  /** The IANA zone the device last reported. */
+  time_zone: string | null;
   created_at: string;
   last_seen_at: string | null;
   failed_at: string | null;

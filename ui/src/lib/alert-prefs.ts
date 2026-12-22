@@ -35,6 +35,11 @@ export const alertEnabledFolderIdsAtom = userAtomWithStorage<string[] | null>(
 export const PUSH_CHANNELS = ["mail", "system"] as const;
 export type PushChannel = (typeof PUSH_CHANNELS)[number];
 
+/** Calendar alert kinds: the server keeps them out of the bell's list and
+ * count (database/repository.py's _OUT_OF_BELL_KINDS), and a browser has
+ * no switch for them, so an open page raises no notification for them. */
+export const CALENDAR_ALERT_KINDS: readonly string[] = ["reminder", "invitation"];
+
 export function isArrivalFolder(specialUse: string | null | undefined): boolean {
   return specialUse == null || specialUse === "inbox";
 }
