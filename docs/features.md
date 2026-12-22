@@ -388,7 +388,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   device; a calendar shared read-only starts with them off. The events API names each reminder's
   firing (when, and an id that changes when the event moves) and whether an occurrence reminds at
   all: not when it is cancelled or declined, not for an unanswered invitation whose mail went to
-  Junk, and not from a calendar with its reminders off.
+  Junk, and not from a calendar with its reminders off. An all-day event's reminder fires at its
+  time in the zone the person's phone or browser last reported.
 - An event can carry a link of its own (a web address), and can be made from a mail, which it then
   names as the mail it came from.
 - Dates and times are entered and shown day-first in a 24-hour clock, in an app-owned control
