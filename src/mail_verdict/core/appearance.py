@@ -74,6 +74,15 @@ SERVER_STYLESHEET = (
     "border-left-color:light-dark(#d4d4d8,#3f3f46)}"
     ":where(.mv-root) pre{background:light-dark(#f4f4f5,#18181b)}"
     ":where(.mv-root) hr{border-top-color:light-dark(#e4e4e7,#27272a)}"
+    # A logo or a headline drawn in dark ink on a transparent background
+    # would vanish on the darkened page: a light halo that follows the
+    # image's own shape keeps it readable. It resolves to nothing in the
+    # light view and inside kept regions (their scheme is light), draws
+    # nothing around fully transparent spacers, and gives photos a hairline
+    # edge. A sender's own `filter` is removed, so this one always applies.
+    ":where(.mv-root) img{filter:"
+    "drop-shadow(0 0 1px light-dark(transparent,rgba(255,255,255,.85))) "
+    "drop-shadow(0 0 2px light-dark(transparent,rgba(255,255,255,.45)))}"
 )
 
 # A mail with more distinct colours than this is a crafted one or a colour

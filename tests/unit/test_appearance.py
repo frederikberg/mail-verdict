@@ -402,7 +402,7 @@ class TestLegacyAttributes:
         generated = re.compile(
             r':where\((\.mv-root|\.mv-body|\[bgcolor="#[0-9a-f]{6}"\]|'
             r'font\[color="#[0-9a-f]{6}"\]|\[background\](:not\(\[bgcolor\]\))?)\)'
-            r'( (a|blockquote|pre|hr))?'
+            r'( (a|blockquote|pre|hr|img))?'
         )
         for rule in rules:
             assert rule.type == "qualified-rule", server_sheet
