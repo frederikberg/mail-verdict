@@ -43,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Outgoing mail: styling the quote bar and code blocks, writing checklist boxes, dropping images
+  with no source and resolving inline images work on each start tag's own attributes rather than
+  on the whole string, so text inside a quoted message's attribute value stays in that value
+  however the HTML library escapes it. An image whose source was removed is dropped even when its
+  alt text reads like a source.
 - Editing, cancelling or answering one occurrence of a series for the first time no longer moves
   it to the day the series starts when the request names no new time.
 

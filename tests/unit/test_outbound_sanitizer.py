@@ -6,7 +6,19 @@ from __future__ import annotations
 import base64
 import hashlib
 
-from mail_verdict.core.outbound_sanitizer import data_images_to_cid, sanitize_outbound_html
+import pytest
+from selectolax.lexbor import LexborHTMLParser
+
+from mail_verdict.core import outbound_sanitizer
+from mail_verdict.core.image_sanitizer import restore_remote_images
+from mail_verdict.core.outbound_sanitizer import (
+    ALLOWED_ATTRIBUTES,
+    ALLOWED_TAG_ATTRIBUTE_VALUES,
+    data_images_to_cid,
+    drop_unresolved_cid_images,
+    sanitize_outbound_html,
+)
+from mail_verdict.core.sanitizer import sanitize_email_html
 
 
 class TestAllowlist:
@@ -176,3 +188,87 @@ class TestDataImagesToCid:
         assert out.startswith('<img src="cid:pic1">')
         assert f"base64,{other_b64}" in out
         assert "base64,%%%" in out
+
+
+def _unexpected_attributes(markup: str) -> list[tuple[str, str]]:
+    """Every attribute, read by an HTML5 parser the way a recipient's client
+    reads the markup, that the outbound allowlist never lets through. nh3
+    keeps title and lang on every element; the quote bar and the code block
+    get a style this module writes itself."""
+    allowed = {
+        tag: {"title", "lang"}
+        | ALLOWED_ATTRIBUTES.get(tag, set())
+        | set(ALLOWED_TAG_ATTRIBUTE_VALUES.get(tag, {}))
+        | ({"style"} if tag in ("blockquote", "pre") else set())
+        for tag in outbound_sanitizer.ALLOWED_TAGS
+    }
+    return [
+        (node.tag, name)
+        for node in LexborHTMLParser(markup).css("*")
+        if node.tag not in ("html", "head", "body")
+        for name in node.attributes
+        if name not in allowed.get(node.tag, set()) - {"data-checked"}
+    ]
+
+
+# Markup in the form nh3 releases before 0.3.7 write it: `"` and `&` escaped
+# inside an attribute value, `<` and `>` not.
+_UNESCAPED_ANGLE_BRACKETS = [
+    '<blockquote title="x><img src=https://tracker.example/p.gif onerror=alert(1)>">'
+    "q</blockquote>",
+    '<pre title="x><img src=https://tracker.example/p.gif onerror=alert(1)>">'
+    "<code>a</code></pre>",
+    '<p>a</p><img alt="x><img src=https://tracker.example/p.gif onerror=alert(1)>"><p>b</p>',
+]
+
+
+class TestTextInAnAttributeStaysThere:
+    """Text inside one attribute's value stays in that value, however much it
+    reads like another attribute or another tag: what is sent carries only
+    the attributes the allowlist and this module's own styling put there."""
+
+    @pytest.mark.parametrize("source", [
+        '<img alt="style=" title=" src=https://tracker.example/p.gif x=">'
+        '<a href="https://ok.example/">z</a>',
+        "<img alt=\"src='https://a.example/ x' onerror=1 \" src=\"https://ok.example/a.png\">",
+        "<img src=\"https://ok.example/a.png\" "
+        "alt=\"data-x-src='https://a.example/ style=position:fixed;top:0 x='\">",
+        "<blockquote title=\"data-x-style='color:red' onclick=1 x\" "
+        "style=\"background:url(https://tracker.example/b.gif)\">y</blockquote>",
+        '<pre title="&lt;img src=https://tracker.example/p.gif onerror=1&gt;">c</pre>',
+    ])
+    def test_a_quoted_message_keeps_only_allowed_attributes(self, source: str) -> None:
+        """The quote endpoint's chain: the received body sanitised for
+        display, its images restored, then sanitised for sending."""
+        sent = sanitize_outbound_html(restore_remote_images(sanitize_email_html(source)))
+        assert LexborHTMLParser(sent).css("body *"), sent
+        assert _unexpected_attributes(sent) == []
+
+    def test_an_image_without_a_source_goes_even_when_its_alt_reads_like_one(self) -> None:
+        out = sanitize_outbound_html('<p>a</p><img src="cid:x" alt="x src=y"><p>b</p>')
+        assert "a" in out and "b" in out
+        assert LexborHTMLParser(out).css("img") == []
+
+    @pytest.mark.parametrize("cleaned", _UNESCAPED_ANGLE_BRACKETS)
+    def test_the_pass_after_nh3_reads_whole_attribute_values(
+        self, cleaned: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The quote bar, the code block and dropping a source-less image
+        work on the tag nh3 wrote, never on a `>` inside one of its values."""
+        monkeypatch.setattr(outbound_sanitizer.nh3, "clean", lambda *_a, **_k: cleaned)
+        out = sanitize_outbound_html("ignored")
+        parsed = LexborHTMLParser(out)
+        assert parsed.css("body *"), out
+        assert parsed.css("img") == [], out
+        assert _unexpected_attributes(out) == []
+
+    def test_an_unresolved_cid_image_goes_whatever_its_alt_holds(self) -> None:
+        out = drop_unresolved_cid_images('<img alt="a>b" src="cid:gone"><p>t</p>', {"kept"})
+        assert "<img" not in out
+        assert "<p>t</p>" in out
+
+    def test_a_data_image_becomes_cid_whatever_its_alt_holds(self) -> None:
+        own = b"own-bytes"
+        html = f'<img alt="a>b" src="data:image/png;base64,{base64.b64encode(own).decode()}">'
+        out = data_images_to_cid(html, {hashlib.sha256(own).digest(): "pic1"})
+        assert out == '<img alt="a>b" src="cid:pic1">'
