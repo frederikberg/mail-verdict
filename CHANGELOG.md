@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A reply typed straight after pressing Reply, without clicking into the editor first, replaced
+  the quoted original and was sent without it. The reply box now takes focus above the quote.
+- With a reply open, keys pressed while focus was on one of its buttons (Show quoted text, Cc/Bcc,
+  an attachment's remove) ran mail shortcuts: typed letters starred or archived the mail or opened a
+  new message. Show quoted text hands focus back to the editor, and no mail shortcut runs from inside
+  a composer.
 - Creating, moving into, deleting or answering an event in a read-only calendar, and creating,
   editing or deleting a contact in a read-only address book, is refused with `400` and writes
   nothing, the way editing an event in one already was. Before, the change was taken and then
