@@ -39,7 +39,7 @@ export function AppearanceSettings() {
           inline
           label="Dark theme also darkens mail"
           htmlFor="appearance-darkens-mail"
-          help="Off: in the dark theme every mail keeps its original colours, on white. Each mail's sun and moon button switches that one mail either way."
+          help="Off: in the dark theme every mail keeps its original colours, on white. The half-filled circle in each mail's header switches that one mail either way."
         >
           <Switch
             id="appearance-darkens-mail"
