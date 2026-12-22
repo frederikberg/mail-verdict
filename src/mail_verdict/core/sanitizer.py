@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import dataclass
 
 import nh3
 import tinycss2
@@ -95,8 +96,8 @@ ALLOWED_ATTRIBUTES: dict[str, set[str]] = {
 # strictly *after* nh3.clean, so keeping them out of ALLOWED_ATTRIBUTES
 # loses nothing a sender could legitimately write. It closes a sender
 # writing one of these names directly: nh3 would otherwise keep it
-# unfiltered, since none of the regexes above -- which only ever match a
-# plain `style=`/`src=`/`background=` -- run against an attribute already
+# unfiltered, since none of the rewrites below -- which only ever touch a
+# plain `style`/`src`/`background` -- look at an attribute already
 # named data-x-*, and the restoration path in image_sanitizer.py splices
 # whatever it finds there back into the page as markup or raw <style>
 # content. See refilter_style_declarations and refilter_stylesheet_css
@@ -104,16 +105,74 @@ ALLOWED_ATTRIBUTES: dict[str, set[str]] = {
 # filter this module already applies at store time, rather than trusting
 # that a stored value was necessarily produced by it.
 
-_SRC_RE = re.compile(r'\bsrc\s*=\s*"([^"]*)"', re.IGNORECASE)
-_SRC_SINGLE_RE = re.compile(r"\bsrc\s*=\s*'([^']*)'", re.IGNORECASE)
-_BG_RE = re.compile(r'\bbackground\s*=\s*"([^"]*)"', re.IGNORECASE)
+# Start tags as nh3 writes them: a name, then attributes each written
+# name="value" with the value's own `"`, `<`, `>` and `&` escaped. Scanned
+# left to right, a match consumes a whole tag, so text inside an attribute
+# value -- however much it reads like another attribute or another tag -- is
+# never matched on its own. Single-quoted values are read as well, for
+# markup that did not come from nh3.
+_START_TAG_RE = re.compile(
+    r"<([A-Za-z][^\s/>]*)((?:\s+[^\s\"'>/=]+(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'))?)*)\s*/?>"
+)
+_ATTRIBUTE_RE = re.compile(r"\s+([^\s\"'>/=]+)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'))?")
+# Elements whose content is raw text up to their own end tag, never markup.
+_RAWTEXT_ENDS = {
+    name: re.compile(rf"</{name}[\s/>]", re.IGNORECASE) for name in ("style", "script")
+}
 
-# A style attribute can fetch a remote resource through any of several CSS
-# properties -- background-image, background, list-style-image, border-image,
-# content, cursor and more. Matching url() itself rather than the property
-# names is what keeps this from being a list that a new property defeats.
-_STYLE_RE = re.compile(r'\bstyle\s*=\s*"([^"]*)"', re.IGNORECASE)
-_STYLE_SINGLE_RE = re.compile(r"\bstyle\s*=\s*'([^']*)'", re.IGNORECASE)
+# (name, value as written -- still HTML-escaped -- or None, quote used).
+Attribute = tuple[str, str | None, str]
+
+
+@dataclass(frozen=True)
+class StartTag:
+    """One start tag of sanitised markup, as it was written."""
+
+    name: str
+    attributes: list[Attribute]
+    text: str
+
+    def with_attributes(self, attributes: list[Attribute]) -> str:
+        """This tag written again with other attributes."""
+        written = "".join(
+            f" {name}" if value is None else f" {name}={quote}{value}{quote}"
+            for name, value, quote in attributes
+        )
+        return f"<{self.name}{written}>"
+
+
+def split_markup(markup: str) -> list[str | StartTag]:
+    """Markup as a list of start tags and the text between them.
+
+    The content of a `<style>` or `<script>` element is always one text
+    item of its own, right after its start tag (empty if it has none), and
+    is never searched for tags. End tags, character references and
+    anything else stay in the text items exactly as written.
+    """
+    parts: list[str | StartTag] = []
+    pos = 0
+    while (match := _START_TAG_RE.search(markup, pos)) is not None:
+        parts.append(markup[pos:match.start()])
+        attributes: list[Attribute] = []
+        for attribute in _ATTRIBUTE_RE.finditer(match.group(2)):
+            double, single = attribute.group(2), attribute.group(3)
+            if double is not None:
+                attributes.append((attribute.group(1).lower(), double, '"'))
+            elif single is not None:
+                attributes.append((attribute.group(1).lower(), single, "'"))
+            else:
+                attributes.append((attribute.group(1).lower(), None, ""))
+        tag = StartTag(match.group(1).lower(), attributes, match.group(0))
+        parts.append(tag)
+        pos = match.end()
+        if (rawtext_end := _RAWTEXT_ENDS.get(tag.name)) is not None:
+            close = rawtext_end.search(markup, pos)
+            end = close.start() if close is not None else len(markup)
+            parts.append(markup[pos:end])
+            pos = end
+    parts.append(markup[pos:])
+    return parts
+
 
 _LOCAL_URL_PREFIXES = ("cid:", "data:", "about:", "#")
 
@@ -170,30 +229,6 @@ _ESCAPING_PROPERTIES = frozenset({
 
 _VENDOR_PREFIX_RE = re.compile(r"^-[a-z]+-")
 _PLAIN_PROPERTY_NAME_RE = re.compile(r"-{0,2}[A-Za-z_][A-Za-z0-9_-]*")
-
-
-def _rewrite_src(match: re.Match[str]) -> str:
-    """Replace src with data-x-src, preserving local references."""
-    url = match.group(1)
-    if not _is_remote(url):
-        return match.group(0)
-    return f'data-x-src="{url}"'
-
-
-def _rewrite_src_single(match: re.Match[str]) -> str:
-    """Replace single-quoted src with data-x-src, preserving local references."""
-    url = match.group(1)
-    if not _is_remote(url):
-        return match.group(0)
-    return f"data-x-src='{url}'"
-
-
-def _rewrite_bg(match: re.Match[str]) -> str:
-    """Replace background attribute with data-x-bg, preserving local references."""
-    url = match.group(1)
-    if not _is_remote(url):
-        return match.group(0)
-    return f'data-x-bg="{url}"'
 
 
 def _is_remote(url: str) -> bool:
@@ -386,31 +421,31 @@ def _attr_value(text: str, quote: str) -> str:
     return escaped.replace("'", "&#39;")
 
 
-def _rewrite_style(match: re.Match[str], quote: str) -> str:
+def _rewrite_style(written: str, quote: str) -> list[Attribute] | None:
     """Make one style attribute safe, keeping the original for restoration.
 
     Two separate concerns. Declarations that let content escape its box are
     dropped outright and never come back. A remote url() is only neutralised
     -- the declaration stays in place so layout survives, and the original
     goes to data-x-style, which the image-policy layer restores from once a
-    sender is allowed.
+    sender is allowed. None when the attribute stays as written.
     """
     # nh3 has already run and serialises a `"` inside an attribute value as
-    # &quot; -- captured verbatim by _STYLE_RE, that entity text still
+    # &quot; -- taken verbatim from the tag, that entity text still
     # contains the `;` from inside the quote, so a font stack like
     # font-family:"Open Sans", Arial tokenises into garbage unless it is
     # unescaped back to a literal quote before tinycss2 ever sees it.
     # _attr_value below is what escapes the result again on the way out,
     # exactly once.
-    style = html.unescape(match.group(1))
+    style = html.unescape(written)
     declarations = _parsed_declarations(style)
     preserved = _serialize_declarations(declarations)
     has_remote = any(_find_remote_url(decl.value) for decl in declarations)
 
     if not has_remote:
         if preserved == style:
-            return match.group(0)
-        return f"style={quote}{_attr_value(preserved, quote)}{quote}"
+            return None
+        return [("style", _attr_value(preserved, quote), quote)]
 
     # Re-parsed from the already-cleaned text so the mutation below leaves
     # `declarations` -- and the `preserved` string built from it -- alone.
@@ -424,10 +459,10 @@ def _rewrite_style(match: re.Match[str], quote: str) -> str:
     for decl in blocked_declarations:
         _neutralize_remote_urls(decl.value)
     blocked = _serialize_declarations(blocked_declarations)
-    return (
-        f"style={quote}{_attr_value(blocked, quote)}{quote} "
-        f"data-x-style={quote}{_attr_value(preserved, quote)}{quote}"
-    )
+    return [
+        ("style", _attr_value(blocked, quote), quote),
+        ("data-x-style", _attr_value(preserved, quote), quote),
+    ]
 
 
 # A stylesheet block's own at-rules, allowlisted the same way tags and
@@ -519,7 +554,8 @@ def _selector_escapes_containment(prelude: list[Node]) -> bool:
     over the serialized selector. A selector list (``.foo, :host``) is
     one prelude with every branch's tokens present, so scanning the whole
     thing catches a forbidden selector hidden behind an ordinary one
-    rather than only the first.
+    rather than only the first. The arguments of a pseudo-class such as
+    `:is()` or `:where()` are selectors too, and are walked the same way.
     """
     for i, tok in enumerate(prelude):
         if tok.type == "literal" and tok.value == ":" and i + 1 < len(prelude):
@@ -531,6 +567,12 @@ def _selector_escapes_containment(prelude: list[Node]) -> bool:
             )
             if name in _FORBIDDEN_SELECTOR_PSEUDOS:
                 return True
+        if tok.type == "function" and _selector_escapes_containment(tok.arguments):
+            return True
+        if tok.type in ("() block", "[] block", "{} block") and _selector_escapes_containment(
+            tok.content
+        ):
+            return True
     return False
 
 
@@ -677,27 +719,42 @@ def refilter_stylesheet_css(css: str) -> str:
     return preserved
 
 
-_STYLE_TAG_RE = re.compile(r"(<style\b[^>]*>)(.*?)(</style\s*>)", re.IGNORECASE | re.DOTALL)
-
-
-def _rewrite_style_tag(match: re.Match[str]) -> str:
-    """Sanitise one <style> block's content in place, keeping the tag.
+def _rewrite_style_tag(tag: StartTag, content: str) -> str:
+    """Sanitise one <style> block's content, keeping the tag.
 
     nh3 has already parsed and reserialised the surrounding markup by the
     time this runs, this tag's own rawtext content included -- verified to
     be carried through unescaped, exactly as a real browser's parser would,
-    which is what makes matching `</style` on nh3's own output equivalent to
-    matching it on the original message. So the text this function reads
-    is exactly what a browser would treat as the element's content, and the
-    same holds in reverse for what it writes back.
+    which is what makes ending the content at `</style` in nh3's own output
+    equivalent to ending it there in the original message. So the text this
+    function reads is exactly what a browser would treat as the element's
+    content, and the same holds in reverse for what it writes back.
     """
-    open_tag, content, close_tag = match.group(1), match.group(2), match.group(3)
     safe, preserved, has_remote = _sanitize_stylesheet(content)
     if not has_remote:
-        return f"{open_tag}{safe}{close_tag}"
-    quote = '"'
-    attr = f' data-x-stylesheet="{_attr_value(preserved, quote)}"'
-    return f"{open_tag[:-1]}{attr}>{safe}{close_tag}"
+        return f"{tag.text}{safe}"
+    attribute: Attribute = ("data-x-stylesheet", _attr_value(preserved, '"'), '"')
+    return f"{tag.with_attributes([*tag.attributes, attribute])}{safe}"
+
+
+def _block_remote_attributes(tag: StartTag) -> str:
+    """One start tag with its remote src and background moved to data-x-*
+    and its style attribute filtered (see _rewrite_style)."""
+    attributes: list[Attribute] = []
+    changed = False
+    for name, value, quote in tag.attributes:
+        if value is not None and name in ("src", "background") and _is_remote(value):
+            attributes.append(("data-x-src" if name == "src" else "data-x-bg", value, quote))
+            changed = True
+            continue
+        if name == "style" and value is not None:
+            rewritten = _rewrite_style(value, quote or '"')
+            if rewritten is not None:
+                attributes.extend(rewritten)
+                changed = True
+                continue
+        attributes.append((name, value, quote))
+    return tag.with_attributes(attributes) if changed else tag.text
 
 
 def rewrite_remote_images(html: str) -> str:
@@ -706,9 +763,9 @@ def rewrite_remote_images(html: str) -> str:
 
     CID references (inline MIME images) are preserved as-is. Also used by
     the quote endpoint in api/mails.py, on HTML that has already been
-    through sanitize_outbound_html rather than nh3.clean -- outbound's own
-    allowlist keeps src attributes quoted the same way nh3 does, which is
-    the only thing the regexes above rely on.
+    through sanitize_outbound_html rather than nh3.clean. Works on parsed
+    start tags (split_markup), never on the string: text inside one
+    attribute that reads like another stays text.
 
     Args:
         html: Sanitized email HTML
@@ -716,31 +773,21 @@ def rewrite_remote_images(html: str) -> str:
     Returns:
         HTML with remote images blocked
     """
-    # A <style> block's own content is CSS text, not markup, and the
-    # attribute-level rewrites below scan the *whole* string for
-    # `style="..."` / `src="..."` -- so it is sanitised and pulled out
-    # behind a token first, rather than left in place, for two reasons:
-    # CSS text can itself contain those substrings without meaning an
-    # attribute (a font stack's `src:` descriptor reads exactly like one),
-    # and the safe CSS this step just produced must not be handed to those
-    # regexes a second time. NUL bytes cannot appear in HTML nh3 produced,
-    # so a token built from one can never collide with real content.
-    style_blocks: dict[str, str] = {}
-
-    def _extract_style_block(match: re.Match[str]) -> str:
-        token = f"\x00STYLE-BLOCK-{len(style_blocks)}\x00"
-        style_blocks[token] = _rewrite_style_tag(match)
-        return token
-
-    html = _STYLE_TAG_RE.sub(_extract_style_block, html)
-    html = _SRC_RE.sub(_rewrite_src, html)
-    html = _SRC_SINGLE_RE.sub(_rewrite_src_single, html)
-    html = _BG_RE.sub(_rewrite_bg, html)
-    html = _STYLE_RE.sub(lambda m: _rewrite_style(m, '"'), html)
-    html = _STYLE_SINGLE_RE.sub(lambda m: _rewrite_style(m, "'"), html)
-    for token, value in style_blocks.items():
-        html = html.replace(token, value)
-    return html
+    out: list[str] = []
+    style: StartTag | None = None
+    for part in split_markup(html):
+        if isinstance(part, StartTag):
+            if part.name == "style":
+                style = part
+            else:
+                out.append(_block_remote_attributes(part))
+        elif style is not None:
+            # A <style> tag's content is the item right after it.
+            out.append(_rewrite_style_tag(style, part))
+            style = None
+        else:
+            out.append(part)
+    return "".join(out)
 
 
 def sanitize_email_html(html: str) -> str:

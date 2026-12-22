@@ -13,45 +13,39 @@ from __future__ import annotations
 import html
 import re
 
-from mail_verdict.core.sanitizer import refilter_style_declarations, refilter_stylesheet_css
-
-_REMOTE_IMG_RE = re.compile(
-    r"<img\b[^>]*?\bsrc\s*=\s*[\"'](?:https?://)[^\"']*[\"'][^>]*/?>",
-    re.IGNORECASE,
+from mail_verdict.core.sanitizer import (
+    Attribute,
+    StartTag,
+    refilter_style_declarations,
+    refilter_stylesheet_css,
+    split_markup,
 )
 
-_DATA_X_SRC_RE = re.compile(
-    r"<img\b[^>]*?\bdata-x-src\s*=\s*[\"'][^\"']*[\"'][^>]*/?>",
-    re.IGNORECASE,
-)
+# Every tag-level decision below is made on parsed start tags
+# (sanitizer.split_markup), never on the string: text inside one attribute
+# that reads like `data-x-src='...'` stays text, and is never turned into
+# an attribute of its own.
 
-# A style attribute whose remote url() was neutralised at sanitize time.
-# Counted as a blocked image so the banner tells the truth: a tracking
-# pixel in CSS is blocked for the same reason and needs the same consent.
-_DATA_X_STYLE_RE = re.compile(
-    r'\bdata-x-style\s*=\s*["\'][^"\']*["\']',
-    re.IGNORECASE,
-)
+_REMOTE_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 
-# A <style> block whose own remote url() was neutralised at sanitize time --
-# a distinct attribute name from data-x-style above rather than a reused
-# one, because the two carry the value in different shapes: an inline
-# style attribute's preserved original is restored *into an attribute*,
-# while a <style> tag's is restored *into the tag's own text content*, and
-# reusing one name for both would let the wrong restoration path match.
-_DATA_X_STYLESHEET_RE = re.compile(
-    r'\bdata-x-stylesheet\s*=\s*["\'][^"\']*["\']',
-    re.IGNORECASE,
-)
+# Markers of a blocked remote fetch: an inline style's or a <style> block's
+# neutralised url(), and the legacy background= attribute. Counted as a
+# blocked image so the banner tells the truth: a tracking pixel in CSS is
+# blocked for the same reason and needs the same consent. The two style
+# markers are distinct names because they carry the value in different
+# shapes: an inline style's original is restored into an attribute, a
+# <style> tag's into the tag's own text content.
+_BLOCKED_MARKERS = frozenset({"data-x-style", "data-x-stylesheet", "data-x-bg"})
 
-# The legacy background= attribute's own neutralised marker -- counted
-# toward has_remote for the same reason data-x-style is: a table
-# background is a remote fetch exactly like a tracking pixel, and the
-# banner must say so.
-_DATA_X_BG_RE = re.compile(
-    r'\bdata-x-bg\s*=\s*["\'][^"\']*["\']',
-    re.IGNORECASE,
-)
+
+def _is_remote_image(tag: StartTag) -> bool:
+    """An <img> that would fetch from the network, or one already blocked."""
+    return tag.name == "img" and any(
+        name == "data-x-src" or (name == "src" and value is not None and bool(
+            _REMOTE_URL_RE.match(value)
+        ))
+        for name, value, _ in tag.attributes
+    )
 
 
 def strip_remote_images(html: str) -> tuple[str, bool]:
@@ -68,42 +62,36 @@ def strip_remote_images(html: str) -> tuple[str, bool]:
     Returns:
         Tuple of (stripped HTML, whether any remote images were found)
     """
-    has_remote = (
-        bool(_REMOTE_IMG_RE.search(html))
-        or bool(_DATA_X_SRC_RE.search(html))
-        or bool(_DATA_X_STYLE_RE.search(html))
-        or bool(_DATA_X_STYLESHEET_RE.search(html))
-        or bool(_DATA_X_BG_RE.search(html))
-    )
-    stripped = _REMOTE_IMG_RE.sub("", html)
-    stripped = _DATA_X_SRC_RE.sub("", stripped)
-    return stripped, has_remote
+    has_remote = False
+    out: list[str] = []
+    for part in split_markup(html):
+        if isinstance(part, str):
+            out.append(part)
+            continue
+        if any(name in _BLOCKED_MARKERS for name, _, _ in part.attributes):
+            has_remote = True
+        if _is_remote_image(part):
+            has_remote = True
+            continue
+        out.append(part.text)
+    return "".join(out), has_remote
 
 
 _SAFE_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
+_URL_RE = re.compile(r"url\(\s*['\"]?\s*([^'\")]+?)\s*['\"]?\s*\)", re.IGNORECASE)
 
 
-def _restore_if_safe(match: re.Match[str]) -> str:
-    """
-    Restore data-x-src to src only if the URL uses http(s).
-
-    Non-http schemes (javascript:, data:, vbscript:, etc.) are stripped
-    entirely to prevent XSS.
-
-    Args:
-        match: Regex match for a data-x-src attribute with its value
-
-    Returns:
-        Restored src attribute or empty string if unsafe
-    """
-    url = match.group(1)
-    if _SAFE_SCHEME_RE.match(url):
-        return f'src="{url}"'
-    return ""
+def _only_safe_urls(css: str) -> str:
+    """Every url() that is not http(s) replaced by url(about:blank) --
+    allowing a sender's images is not consent to a javascript: or data: url
+    reappearing in a rule."""
+    return _URL_RE.sub(
+        lambda m: m.group(0) if _SAFE_SCHEME_RE.match(m.group(1)) else "url(about:blank)", css,
+    )
 
 
-def _restore_one_style(match: re.Match[str]) -> str:
-    """Put a preserved style back, dropping any url() that is not http(s).
+def _restored_style(preserved: str) -> str:
+    """A preserved style put back, as the attribute value to write.
 
     The stored value re-runs the same escaping/parse-error filter
     sanitizer.py applies at store time (refilter_style_declarations)
@@ -111,92 +99,52 @@ def _restore_one_style(match: re.Match[str]) -> str:
     something a sender can write directly, but a stored value proves
     nothing about how it got there, and this is what stops the two paths
     drifting apart again in the future. Only after that does it get the
-    same scheme check the src path gets -- allowing a sender to load
-    images is not consent to a javascript: or data: url reappearing in a
-    rule.
+    same scheme check the src path gets.
     """
-    original = html.unescape(match.group(1))
-    refiltered = refilter_style_declarations(original)
-    safe = re.sub(
-        r"url\(\s*['\"]?\s*([^'\")]+?)\s*['\"]?\s*\)",
-        lambda m: m.group(0) if _SAFE_SCHEME_RE.match(m.group(1)) else "url(about:blank)",
-        refiltered,
-        flags=re.IGNORECASE,
-    )
-    return f'style="{html.escape(safe, quote=True)}"'
+    refiltered = refilter_style_declarations(html.unescape(preserved))
+    return html.escape(_only_safe_urls(refiltered), quote=True)
 
 
-def _restore_styles(html: str) -> str:
-    """Swap each neutralised style for its preserved original."""
-    html = re.sub(
-        r'\bstyle\s*=\s*["\'][^"\']*["\']\s+(?=data-x-style)', "", html, flags=re.IGNORECASE,
-    )
-    return re.sub(
-        r'\bdata-x-style\s*=\s*["\']([^"\']*)["\']',
-        _restore_one_style,
-        html,
-        flags=re.IGNORECASE,
-    )
-
-
-# Captures a <style ...data-x-stylesheet="...">safe-css</style> block whole,
-# so the replacement can drop the attribute and swap the tag's own content
-# in one step rather than patching each half separately the way the
-# attribute-level restoration above does.
-_STYLE_TAG_WITH_PRESERVED_RE = re.compile(
-    r'(<style\b[^>]*?)\s+data-x-stylesheet\s*=\s*"([^"]*)"([^>]*)>(.*?)(</style\s*>)',
-    re.IGNORECASE | re.DOTALL,
-)
-
-
-def _restore_one_stylesheet(match: re.Match[str]) -> str:
-    """Put a <style> tag's preserved original CSS back as its own content.
+def _restored_stylesheet(preserved: str, safe_content: str) -> str:
+    """A <style> tag's preserved original CSS, as its content.
 
     A <style> tag's content is never entity-decoded by a browser, so the
     preserved value -- HTML-attribute-escaped at sanitize time, since that
     is what it was stored as -- is unescaped before anything else runs on
     it. It is then re-run through the same rule/declaration filter
     sanitizer.py applies at store time (refilter_stylesheet_css) rather
-    than trusted outright: data-x-stylesheet is no longer something a
-    sender can write directly, but a stored value proves nothing about how
-    it got there, and splicing an unfiltered string in as a <style> tag's
-    raw content is exactly the route a sender's own `</style>` once used
-    to break out of the tag entirely. Falling back to the tag's own safe
+    than trusted outright: a stored value proves nothing about how it got
+    there, and splicing an unfiltered string in as a <style> tag's raw
+    content is exactly the route a sender's own `</style>` once used to
+    break out of the tag entirely. Falling back to the tag's own safe
     content -- what rendered by default before any allowlisting -- if
     re-filtering rejects the value outright is safer than rendering
-    nothing. Only once that filter has run does the same scheme check the
-    inline-style path gets still apply to every url() in it: a sender's
-    own consent to fetch their stylesheet's images is not consent to a
-    javascript: or data: url reappearing in a rule.
+    nothing. Only once that filter has run does the scheme check apply.
     """
-    before_attr, preserved_encoded, after_attr, safe_content, close_tag = match.groups()
-    preserved = html.unescape(preserved_encoded)
-    refiltered = refilter_stylesheet_css(preserved)
-    if not refiltered:
-        return f"{before_attr}{after_attr}>{safe_content}{close_tag}"
-    restored = re.sub(
-        r"url\(\s*['\"]?\s*([^'\")]+?)\s*['\"]?\s*\)",
-        lambda m: m.group(0) if _SAFE_SCHEME_RE.match(m.group(1)) else "url(about:blank)",
-        refiltered,
-        flags=re.IGNORECASE,
-    )
-    return f"{before_attr}{after_attr}>{restored}{close_tag}"
+    refiltered = refilter_stylesheet_css(html.unescape(preserved))
+    return _only_safe_urls(refiltered) if refiltered else safe_content
 
 
-def _restore_stylesheets(html: str) -> str:
-    """Swap each <style> block's neutralised content for its preserved original."""
-    return _STYLE_TAG_WITH_PRESERVED_RE.sub(_restore_one_stylesheet, html)
-
-
-def _restore_one_bg(match: re.Match[str]) -> str:
-    """The legacy background= attribute, restored the same way data-x-src
-    is -- sanitizer.py's own comment on why it is kept rewritten rather
-    than stripped outright is exactly this: so an allowlisted sender can
-    get it back."""
-    url = match.group(1)
-    if _SAFE_SCHEME_RE.match(url):
-        return f'background="{url}"'
-    return ""
+def _restore_tag(tag: StartTag) -> str:
+    """One start tag with its data-x-* markers turned back into what they
+    stood for: src and background only for an http(s) URL -- javascript:,
+    vbscript: or data: are dropped -- and the preserved style in place of
+    the neutralised one."""
+    names = {name for name, _, _ in tag.attributes}
+    if not names & {"data-x-src", "data-x-bg", "data-x-style"}:
+        return tag.text
+    attributes: list[Attribute] = []
+    for name, value, quote in tag.attributes:
+        if name in ("data-x-src", "data-x-bg"):
+            if value is not None and _SAFE_SCHEME_RE.match(value):
+                attributes.append(("src" if name == "data-x-src" else "background", value, '"'))
+        elif name == "data-x-style":
+            attributes.append(("style", _restored_style(value or ""), '"'))
+        elif name == "style" and "data-x-style" in names:
+            continue
+        else:
+            attributes.append((name, value, quote))
+    return tag.with_attributes(attributes)
 
 
 def restore_remote_images(html: str) -> str:
@@ -204,7 +152,10 @@ def restore_remote_images(html: str) -> str:
     Restore data-x-src attributes back to src for rendering with images allowed.
 
     Only restores URLs with http:// or https:// schemes. Other schemes
-    (javascript:, vbscript:, data:) are dropped to prevent XSS.
+    (javascript:, vbscript:, data:) are dropped to prevent XSS. The legacy
+    background= attribute is restored the same way (sanitizer.py keeps it
+    rewritten rather than stripped so an allowlisted sender can get it
+    back), and so are a neutralised inline style and <style> block.
 
     Args:
         html: Sanitized email HTML with data-x-src attributes
@@ -212,20 +163,28 @@ def restore_remote_images(html: str) -> str:
     Returns:
         HTML with safe data-x-src converted back to src
     """
-    html = re.sub(
-        r'\bdata-x-src\s*=\s*["\']([^"\']*)["\']',
-        _restore_if_safe,
-        html,
-        flags=re.IGNORECASE,
-    )
-    html = re.sub(
-        r'\bdata-x-bg\s*=\s*["\']([^"\']*)["\']',
-        _restore_one_bg,
-        html,
-        flags=re.IGNORECASE,
-    )
-    html = _restore_styles(html)
-    return _restore_stylesheets(html)
+    out: list[str] = []
+    preserved_stylesheet: str | None = None
+    for part in split_markup(html):
+        if isinstance(part, str):
+            if preserved_stylesheet is not None:
+                # The content right after a <style> tag that kept its original.
+                out.append(_restored_stylesheet(preserved_stylesheet, part))
+                preserved_stylesheet = None
+            else:
+                out.append(part)
+        elif part.name == "style" and any(
+            name == "data-x-stylesheet" for name, _, _ in part.attributes
+        ):
+            preserved_stylesheet = next(
+                value or "" for name, value, _ in part.attributes if name == "data-x-stylesheet"
+            )
+            out.append(part.with_attributes(
+                [a for a in part.attributes if a[0] != "data-x-stylesheet"]
+            ))
+        else:
+            out.append(_restore_tag(part))
+    return "".join(out)
 
 
 def extract_sender_domain(email_addr: str | None) -> str | None:
