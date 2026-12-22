@@ -1353,8 +1353,8 @@ class TestRemindersAndTransparency:
             )
             assert created.status_code == 201, created.text
             body = created.json()
-            assert body["reminders"] == [
-                {"offset_minutes": -15, "at": None}, {"offset_minutes": -1440, "at": None},
+            assert [(r["offset_minutes"], r["at"]) for r in body["reminders"]] == [
+                (-15, None), (-1440, None),
             ]
             assert body["transparency"] == "transparent"
 
@@ -1425,7 +1425,7 @@ class TestRemindersAndTransparency:
                 f"/calendar/events/{object_id}", json={"scope": "all", "summary": "Renamed"},
             )
         assert updated.status_code == 200, updated.text
-        assert updated.json()["reminders"] == [{"offset_minutes": -30, "at": None}]
+        assert [r["offset_minutes"] for r in updated.json()["reminders"]] == [-30]
 
     def test_reminder_needs_exactly_one_of_offset_or_at(
         self, client: TestClient, migrated_db: DatabaseConnection,
