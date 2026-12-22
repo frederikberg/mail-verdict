@@ -38,42 +38,139 @@ import { useDefaultCalendarId, useDefaultEventDurationMinutes } from "@/hooks/us
 import { useCreateEvent, useDeleteEvent, useUpdateEvent } from "@/hooks/use-events";
 import { useIdentities } from "@/hooks/use-identities";
 import { useToast } from "@/hooks/use-toast";
-import { formatFullDate, parseAddressList } from "@/lib/format";
+import { parseAddressList } from "@/lib/format";
+import {
+  allDayOffset,
+  allDayParts,
+  clockTime,
+  nextReminderOffset,
+  offsetLabel,
+  presetOffsets,
+  reminderLabel,
+} from "@/lib/event-reminders";
 import { addDaysIso, toLocalDateValue, toLocalWallClock, wholeDayIso } from "@/lib/dates";
 import { lastCreatedCalendarIdAtom } from "@/lib/atoms";
 import type { EventInstance, EventReminder, EventTransparency, RecurrenceScope } from "@/types/api";
 
-const REMINDER_PRESETS_MINUTES = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080];
-
-function reminderPresetLabel(minutes: number): string {
-  if (minutes === 0) return "At time of event";
-  if (minutes < 60) return `${minutes} minutes before`;
-  if (minutes < 1440) return `${minutes / 60} hour${minutes === 60 ? "" : "s"} before`;
-  if (minutes < 10080) return `${minutes / 1440} day${minutes === 1440 ? "" : "s"} before`;
-  return `${minutes / 10080} week${minutes === 10080 ? "" : "s"} before`;
-}
-
-/** The Select's own item value for a reminder's minutes-before -- "custom"
- * for anything not one of the fixed presets, the same one-more-item-than-
- * the-map pattern the recurrence Select above already uses. */
-function reminderSelectValue(minutesBefore: number): string {
-  return REMINDER_PRESETS_MINUTES.includes(minutesBefore) ? String(minutesBefore) : "custom";
-}
-
-/** The minutes-before a freshly added reminder starts at: 15 (the
- * longstanding default for the first one), or the first preset not
- * already used by a relative reminder on this event once 15 itself is
- * taken -- so "Add reminder", pressed right after the calendar's own
- * default pre-filled one, doesn't add a second, identical one. Falls
- * back to the longest preset once every preset is already in use. */
-function nextReminderPresetMinutes(existing: EventReminder[]): number {
-  const used = new Set(
-    existing.filter((r) => r.offset_minutes !== null).map((r) => -r.offset_minutes!),
+/** One reminder of the form: a preset, or Custom -- minutes before or
+ * after the start of a timed event, days before and a time of day for an
+ * all-day one, whose offsets count from midnight of its first day. An
+ * absolute reminder from another client is shown as its instant and kept
+ * as it is until removed. */
+function ReminderRow({
+  reminder, allDay, disabled, onChange, onRemove,
+}: {
+  reminder: EventReminder;
+  allDay: boolean;
+  disabled: boolean;
+  onChange: (offset: number) => void;
+  onRemove: () => void;
+}) {
+  const [customChosen, setCustomChosen] = useState(false);
+  const remove = (
+    <Button type="button" variant="ghost" size="icon-xs" aria-label="Remove reminder" disabled={disabled} onClick={onRemove}>
+      <X className="h-3.5 w-3.5" />
+    </Button>
   );
-  if (!used.has(15)) return 15;
+  if (reminder.offset_minutes === null) {
+    return (
+      <div className="flex items-center gap-1.5">
+        <div className="flex-1 rounded-md border px-3 py-2 text-sm text-muted-foreground">
+          {reminderLabel(reminder, allDay)}
+        </div>
+        {remove}
+      </div>
+    );
+  }
+  const offset = reminder.offset_minutes;
+  const presets = presetOffsets(allDay);
+  const custom = customChosen || !presets.includes(offset);
+  const parts = allDayParts(offset);
   return (
-    REMINDER_PRESETS_MINUTES.find((m) => !used.has(m)) ??
-    REMINDER_PRESETS_MINUTES[REMINDER_PRESETS_MINUTES.length - 1]
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-1.5">
+        <Select
+          value={custom ? "custom" : String(offset)}
+          disabled={disabled}
+          onValueChange={(v) => {
+            if (!v) return;
+            if (v === "custom") {
+              setCustomChosen(true);
+              return;
+            }
+            setCustomChosen(false);
+            onChange(Number(v));
+          }}
+        >
+          <SelectTrigger className="flex-1">
+            <SelectValue>
+              {(v: string) => (v === "custom" ? `Custom: ${offsetLabel(offset, allDay)}` : offsetLabel(Number(v), allDay))}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {presets.map((o) => (
+              <SelectItem key={o} value={String(o)}>
+                {offsetLabel(o, allDay)}
+              </SelectItem>
+            ))}
+            <SelectItem value="custom">Custom</SelectItem>
+          </SelectContent>
+        </Select>
+        {remove}
+      </div>
+      {custom &&
+        (allDay ? (
+          <div className="flex items-center gap-1.5 text-sm">
+            <Input
+              type="number"
+              min={0}
+              className="w-20"
+              aria-label="Days before"
+              value={Math.max(0, parts.daysBefore)}
+              disabled={disabled}
+              onChange={(e) => onChange(allDayOffset(Math.max(0, Number(e.target.value)), parts.minuteOfDay))}
+            />
+            <span className="text-muted-foreground">days before, at</span>
+            <Input
+              type="time"
+              className="w-28"
+              aria-label="Time of day"
+              value={clockTime(parts.minuteOfDay)}
+              disabled={disabled}
+              onChange={(e) => {
+                const [h, m] = e.target.value.split(":").map(Number);
+                if (Number.isFinite(h) && Number.isFinite(m)) onChange(allDayOffset(Math.max(0, parts.daysBefore), h * 60 + m));
+              }}
+            />
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 text-sm">
+            <Input
+              type="number"
+              min={0}
+              className="w-20"
+              aria-label="Minutes"
+              value={Math.abs(offset)}
+              disabled={disabled}
+              onChange={(e) => {
+                const minutes = Math.max(0, Number(e.target.value));
+                onChange(offset > 0 ? minutes : -minutes);
+              }}
+            />
+            <span className="text-muted-foreground">minutes</span>
+            <select
+              aria-label="Before or after the start"
+              className="h-8 rounded-lg border border-input bg-transparent px-2 text-sm"
+              value={offset > 0 ? "after" : "before"}
+              disabled={disabled}
+              onChange={(e) => onChange(e.target.value === "after" ? Math.abs(offset) : -Math.abs(offset))}
+            >
+              <option value="before">before</option>
+              <option value="after">after the start</option>
+            </select>
+          </div>
+        ))}
+    </div>
   );
 }
 
@@ -307,19 +404,22 @@ export function EventEditor({
   // Pre-fills a *create* form's reminders from the chosen calendar's own
   // resolved default -- seeded from the calendars query the same as
   // calendarId's own catch-up effect above, and re-resolved whenever the
-  // calendar changes, but only while the person has not touched the list
-  // themselves. Never applied server-side at save time: that would put
-  // alarms on events the MCP tools or invitation intake create too.
+  // calendar or All day changes, but only while the person has not touched
+  // the list themselves. The default counts minutes before the start, which
+  // for an all-day event rings the evening before, so an all-day event
+  // starts with none. Never applied server-side at save time: that would
+  // put alarms on events the MCP tools or invitation intake create too.
   useEffect(() => {
     if (!open || mode !== "create" || remindersTouched.current) return;
     const minutes = calendar?.resolved_default_reminder_minutes;
-    const prefilled = typeof minutes === "number" ? [{ offset_minutes: -minutes, at: null }] : [];
+    const prefilled =
+      !allDay && typeof minutes === "number" ? [{ offset_minutes: -minutes, at: null }] : [];
     setReminders(prefilled);
     // Filled in by the calendar, not by the person: closing a form that
     // holds nothing else is not leaving work behind.
     initialSnapshot.current.reminders = JSON.stringify(prefilled);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mode, calendarId, calendars]);
+  }, [open, mode, calendarId, calendars, allDay]);
 
   const attendeeCount = parseAddressList(attendees).length;
   // Organising an event is the ORGANIZER address matching the identity the
@@ -611,103 +711,24 @@ export function EventEditor({
 
             <div className="grid gap-1.5">
               <Label>Reminders</Label>
-              {reminders.map((reminder, index) => {
-                // An absolute trigger (VALUE=DATE-TIME, written by
-                // another client) has no "minutes before" reading at
-                // all -- treating a null offset_minutes as 0 would show
-                // "At time of event" regardless of when it actually
-                // fires, and the Select below has no way to represent
-                // it without collapsing it to a relative one the moment
-                // it is touched. Read-only, showing its real instant,
-                // is what carries it through a save unchanged.
-                if (reminder.offset_minutes === null) {
-                  return (
-                    <div key={index} className="flex items-center gap-1.5">
-                      <div className="flex-1 rounded-md border px-3 py-2 text-sm text-muted-foreground">
-                        At {formatFullDate(reminder.at)}
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label="Remove reminder"
-                        disabled={readOnly}
-                        onClick={() => {
-                          remindersTouched.current = true;
-                          setReminders((rs) => rs.filter((_, i) => i !== index));
-                        }}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  );
-                }
-                const minutesBefore = -reminder.offset_minutes;
-                const selectValue = reminderSelectValue(minutesBefore);
-                return (
-                  <div key={index} className="flex items-center gap-1.5">
-                    <Select
-                      value={selectValue}
-                      disabled={readOnly}
-                      onValueChange={(v) => {
-                        if (v === "custom") return;
-                        remindersTouched.current = true;
-                        const minutes = Number(v);
-                        setReminders((rs) =>
-                          rs.map((r, i) => (i === index ? { offset_minutes: -minutes, at: null } : r)),
-                        );
-                      }}
-                    >
-                      <SelectTrigger className="flex-1">
-                        <SelectValue>
-                          {(v: string) =>
-                            v === "custom"
-                              ? `${minutesBefore} minutes before`
-                              : reminderPresetLabel(Number(v))
-                          }
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {REMINDER_PRESETS_MINUTES.map((minutes) => (
-                          <SelectItem key={minutes} value={String(minutes)}>
-                            {reminderPresetLabel(minutes)}
-                          </SelectItem>
-                        ))}
-                        <SelectItem value="custom">Custom</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {selectValue === "custom" && (
-                      <Input
-                        type="number"
-                        min={0}
-                        className="w-20"
-                        value={minutesBefore}
-                        disabled={readOnly}
-                        onChange={(e) => {
-                          remindersTouched.current = true;
-                          const minutes = Number(e.target.value);
-                          setReminders((rs) =>
-                            rs.map((r, i) => (i === index ? { offset_minutes: -minutes, at: null } : r)),
-                          );
-                        }}
-                      />
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="Remove reminder"
-                      disabled={readOnly}
-                      onClick={() => {
-                        remindersTouched.current = true;
-                        setReminders((rs) => rs.filter((_, i) => i !== index));
-                      }}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                );
-              })}
+              {reminders.map((reminder, index) => (
+                <ReminderRow
+                  key={index}
+                  reminder={reminder}
+                  allDay={allDay}
+                  disabled={readOnly}
+                  onChange={(offset) => {
+                    remindersTouched.current = true;
+                    setReminders((rs) =>
+                      rs.map((r, i) => (i === index ? { offset_minutes: offset, at: null } : r)),
+                    );
+                  }}
+                  onRemove={() => {
+                    remindersTouched.current = true;
+                    setReminders((rs) => rs.filter((_, i) => i !== index));
+                  }}
+                />
+              ))}
               <Button
                 type="button"
                 variant="outline"
@@ -718,7 +739,7 @@ export function EventEditor({
                   remindersTouched.current = true;
                   setReminders((rs) => [
                     ...rs,
-                    { offset_minutes: -nextReminderPresetMinutes(rs), at: null },
+                    { offset_minutes: nextReminderOffset(rs, allDay), at: null },
                   ]);
                 }}
               >

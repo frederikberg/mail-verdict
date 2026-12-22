@@ -402,9 +402,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   address books and contacts, and an identity-to-calendar mapping of their own. An invitation
   that arrives in someone's mailbox is imported only into that user's calendars.
 - An event can carry any number of reminders and say whether it makes you free or busy. A
-  calendar's own default reminder can override or switch off the global one.
-- "Reminders from this calendar" switches a calendar's reminders off for its owner on every
-  device; a calendar shared read-only starts with them off. The events API names each reminder's
+  calendar's own default reminder can override or switch off the global one. A timed event's
+  reminders are minutes, hours, days or weeks before or after its start; an all-day event's are a
+  day and a time (on the day at 09:00, the day before at 18:00, two days or a week before at 09:00,
+  or any day before at any time), and a new all-day event starts without the default reminder.
+- "Reminders from this calendar" (the bell in Manage calendars, struck through while off) switches
+  a calendar's reminders off for its owner on every device; a calendar shared read-only starts with
+  them off. The events API names each reminder's
   firing (when, and an id that changes when the event moves) and whether an occurrence reminds at
   all: not when it is cancelled or declined, not for an unanswered invitation whose mail went to
   Junk, and not from a calendar with its reminders off. An all-day event's reminder fires at its
