@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A checklist with nested items is sent as a nested list with a ballot box on every item at every
+  depth; the outbound sanitiser used to leave a stray `</p>` and keep the child's wrapper elements.
 - Outgoing mail: styling the quote bar and code blocks, writing checklist boxes, dropping images
   with no source and resolving inline images work on each start tag's own attributes rather than
   on the whole string, so text inside a quoted message's attribute value stays in that value

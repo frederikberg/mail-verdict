@@ -226,6 +226,50 @@ class TestOutboxHtmlSanitisation:
         assert "<li>\u2610\u00a0open thing</li>" in stored, stored
         assert "data-checked" not in stored
 
+    def test_a_nested_checklist_keeps_its_nesting_and_every_glyph(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        """An item's nested list sits inside the same div as its paragraph,
+        so unwrapping the item must not pair the paragraph with a later
+        item's end tags: each level arrives as a list item with its glyph
+        and no stray wrapper, however deep."""
+
+        def item(checked: str, text: str, nested: str = "") -> str:
+            return (
+                f'<li data-checked="{checked}" data-type="taskItem">'
+                '<label><input type="checkbox"><span></span></label>'
+                f"<div><p>{text}</p>{nested}</div></li>"
+            )
+
+        def tasks(*items: str) -> str:
+            return '<ul data-type="taskList">' + "".join(items) + "</ul>"
+
+        html = tasks(
+            item("false", "parent", tasks(
+                item("true", "child", tasks(item("false", "grandchild"))),
+                item("false", "second child"),
+            )),
+            item("true", "sibling"),
+        )
+        account_id = client.portal.call(_seed_account, migrated_db)
+        with patch(_OUTBOX_TARGET, return_value=migrated_db):
+            resp = client.post(
+                "/outbox",
+                json={
+                    "account_id": str(account_id), "kind": "draft",
+                    "to": ["them@example.com"], "subject": "hi",
+                    "body_text": "nested", "body_html": html,
+                },
+            )
+        assert resp.status_code == 201, resp.text
+        stored = client.portal.call(_outbox_body_html, migrated_db, uuid.UUID(resp.json()["id"]))
+        assert stored == (
+            "<ul><li>\u2610\u00a0parent"
+            "<ul><li>\u2611\u00a0child<ul><li>\u2610\u00a0grandchild</li></ul></li>"
+            "<li>\u2610\u00a0second child</li></ul></li>"
+            "<li>\u2611\u00a0sibling</li></ul>"
+        )
+
 
 class TestASendNeedsARecipient:
     """A send addressed to nobody cannot leave, and used to be accepted

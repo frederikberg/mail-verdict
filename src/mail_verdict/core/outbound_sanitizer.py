@@ -89,13 +89,13 @@ _BLOCKQUOTE_STYLE = "margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1
 _PRE_STYLE = "font-family:monospace;background:#f4f4f5;padding:8px 12px;border-radius:4px"
 
 # ProseMirror's own list serialisation wraps each item's direct text in a
-# paragraph, so a plain string substitution is safe here rather than a full
-# HTML parse. Word and Gmail both apply their own per-<p> margin, which
+# paragraph. Word and Gmail both apply their own per-<p> margin, which
 # otherwise renders as a blank line per bullet. A checklist item wraps that
-# paragraph in a div as well, which would otherwise put the glyph below on
-# a line of its own.
-_LIST_ITEM_PARAGRAPH_RE = re.compile(r"<li([^>]*)><p>(.*?)</p>", re.DOTALL)
-_LIST_ITEM_DIV_PARAGRAPH_RE = re.compile(r"<li([^>]*)><div><p>(.*?)</p></div>", re.DOTALL)
+# paragraph in a div as well (and a nested list sits inside the same div),
+# which would otherwise put the glyph below on a line of its own.
+# _unwrap_list_items removes both, each together with its own end tag.
+_END_TAG_RE = re.compile(r"(</[a-zA-Z][a-zA-Z0-9]*\s*>)")
+_VOID_TAGS = frozenset({"br", "hr", "img"})
 # What a checklist becomes on the wire: a ballot box, ticked or not. Every
 # client renders a character; none of them renders a form control. The
 # separator is a non-breaking space so the box never ends a line on its own.
@@ -148,9 +148,55 @@ def sanitize_outbound_html(html: str, *, allow_cid: bool = False) -> str:
         # straight through.
         url_relative="deny",
     )
-    cleaned = _LIST_ITEM_DIV_PARAGRAPH_RE.sub(r"<li\1>\2", cleaned)
-    cleaned = _LIST_ITEM_PARAGRAPH_RE.sub(r"<li\1>\2", cleaned)
-    return _rewrite_start_tags(cleaned, _finish_tag)
+    return _rewrite_start_tags(_unwrap_list_items(cleaned), _finish_tag)
+
+
+def _is_bare(part: str | StartTag, name: str) -> bool:
+    """Whether `part` is a start tag `name` without attributes."""
+    return isinstance(part, StartTag) and part.name == name and not part.attributes
+
+
+def _unwrap_list_items(html: str) -> str:
+    """`html` (nh3 output, so well nested) with each list item's leading
+    paragraph, and the div a checklist item puts around it, taken out --
+    start tag and its own end tag alike, wherever that end tag sits, so a
+    nested list inside the div keeps its structure."""
+    parts = split_markup(html)
+    unwrapped: set[int] = set()
+    for i, part in enumerate(parts):
+        if not (isinstance(part, StartTag) and part.name == "li"):
+            continue
+        at = i + 2  # parts[i + 1] is the text between the tags
+        if i + 1 >= len(parts) or parts[i + 1] != "":
+            continue
+        if at < len(parts) and _is_bare(parts[at], "div"):
+            if at + 2 < len(parts) and parts[at + 1] == "" and _is_bare(parts[at + 2], "p"):
+                unwrapped.update((at, at + 2))
+        elif at < len(parts) and _is_bare(parts[at], "p"):
+            unwrapped.add(at)
+    out: list[str] = []
+    open_tags: list[tuple[str, bool]] = []
+    for i, part in enumerate(parts):
+        if isinstance(part, StartTag):
+            if part.name not in _VOID_TAGS:
+                open_tags.append((part.name, i in unwrapped))
+            if i not in unwrapped:
+                out.append(part.text)
+            continue
+        for piece in _END_TAG_RE.split(part):
+            if _END_TAG_RE.fullmatch(piece):
+                name = piece[2:-1].strip().lower()
+                depth = next(
+                    (d for d in range(len(open_tags) - 1, -1, -1) if open_tags[d][0] == name),
+                    None,
+                )
+                if depth is not None:
+                    dropped = open_tags[depth][1]
+                    del open_tags[depth:]
+                    if dropped:
+                        continue
+            out.append(piece)
+    return "".join(out)
 
 
 def _rewrite_start_tags(html: str, rewrite: Callable[[StartTag], str]) -> str:
