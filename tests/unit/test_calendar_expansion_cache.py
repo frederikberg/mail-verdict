@@ -1,5 +1,5 @@
 """
-calendar/expansion_cache.py -- keyed on (object id, etag[, window]) rather
+calendar/expansion_cache.py -- keyed on (object id, body[, window]) rather
 than invalidated on write, so correctness never depends on an eviction
 signal arriving.
 """
@@ -24,53 +24,30 @@ _WINDOW_START = datetime(2026, 9, 1, tzinfo=timezone.utc)
 _WINDOW_END = datetime(2026, 10, 1, tzinfo=timezone.utc)
 
 
-def test_a_second_call_with_the_same_etag_never_reparses() -> None:
+def test_a_second_call_with_the_same_body_never_reparses() -> None:
     object_id = uuid.uuid4()
-    first = expansion_cache.occurrences_for(
-        object_id, "etag-1", _RECURRING, _WINDOW_START, _WINDOW_END,
-    )
+    first = expansion_cache.occurrences_for(object_id, _RECURRING, _WINDOW_START, _WINDOW_END)
     assert len(first) > 0
 
     with patch.object(
         ical, "build_expansion_query", wraps=ical.build_expansion_query,
     ) as build_spy:
         second = expansion_cache.occurrences_for(
-            object_id, "etag-1", _RECURRING, _WINDOW_START, _WINDOW_END,
+            object_id, _RECURRING, _WINDOW_START, _WINDOW_END,
         )
     build_spy.assert_not_called()
     assert [i.dtstart for i in second] == [i.dtstart for i in first]
 
 
-def test_a_different_etag_is_a_different_key_not_a_stale_hit() -> None:
-    """Correctness never depends on invalidation arriving -- a changed
-    object simply gets a different key, so revisiting it after a body
-    change (a new etag) still re-parses rather than returning the old
-    body's occurrences."""
+def test_an_edited_body_is_read_again_though_its_etag_has_not_moved() -> None:
+    """An edit this application writes keeps the row's etag until the
+    server has the new body; the old body's occurrences must not answer
+    for the new one meanwhile."""
     object_id = uuid.uuid4()
-    expansion_cache.occurrences_for(object_id, "etag-1", _RECURRING, _WINDOW_START, _WINDOW_END)
-
+    expansion_cache.occurrences_for(object_id, _RECURRING, _WINDOW_START, _WINDOW_END)
     changed = _RECURRING.replace("SUMMARY:Weekly", "SUMMARY:Weekly (renamed)")
-    with patch.object(
-        ical, "build_expansion_query", wraps=ical.build_expansion_query,
-    ) as build_spy:
-        result = expansion_cache.occurrences_for(
-            object_id, "etag-2", changed, _WINDOW_START, _WINDOW_END,
-        )
-    build_spy.assert_called_once()
+    result = expansion_cache.occurrences_for(object_id, changed, _WINDOW_START, _WINDOW_END)
     assert result[0].summary == "Weekly (renamed)"
-
-
-def test_a_pending_object_with_no_etag_is_never_cached() -> None:
-    """etag IS NULL means the write has not been confirmed yet -- no
-    stable identity to key on, and caching a pending body would risk
-    serving it back after the confirmed body (and its real etag) lands."""
-    object_id = uuid.uuid4()
-    with patch.object(
-        ical, "build_expansion_query", wraps=ical.build_expansion_query,
-    ) as build_spy:
-        expansion_cache.occurrences_for(object_id, None, _RECURRING, _WINDOW_START, _WINDOW_END)
-        expansion_cache.occurrences_for(object_id, None, _RECURRING, _WINDOW_START, _WINDOW_END)
-    assert build_spy.call_count == 2
 
 
 def test_revisiting_the_same_object_in_a_different_window_reuses_the_parse() -> None:
@@ -78,7 +55,7 @@ def test_revisiting_the_same_object_in_a_different_window_reuses_the_parse() -> 
     what a scrolled-to month actually hits -- a new window still needs
     its own between() walk, but never re-parses the body for it."""
     object_id = uuid.uuid4()
-    expansion_cache.occurrences_for(object_id, "etag-1", _RECURRING, _WINDOW_START, _WINDOW_END)
+    expansion_cache.occurrences_for(object_id, _RECURRING, _WINDOW_START, _WINDOW_END)
 
     other_start = datetime(2026, 10, 1, tzinfo=timezone.utc)
     other_end = datetime(2026, 11, 1, tzinfo=timezone.utc)
@@ -88,7 +65,7 @@ def test_revisiting_the_same_object_in_a_different_window_reuses_the_parse() -> 
         ical, "expand_from_query", wraps=ical.expand_from_query,
     ) as expand_spy:
         result = expansion_cache.occurrences_for(
-            object_id, "etag-1", _RECURRING, other_start, other_end,
+            object_id, _RECURRING, other_start, other_end,
         )
     build_spy.assert_not_called()
     expand_spy.assert_called_once()
@@ -106,7 +83,7 @@ def test_concurrent_requests_for_the_same_object_never_call_expand_from_query_at
     object_id = uuid.uuid4()
     # Warm the query cache first so every thread below hits it rather
     # than racing to build it.
-    expansion_cache.occurrences_for(object_id, "etag-1", _RECURRING, _WINDOW_START, _WINDOW_END)
+    expansion_cache.occurrences_for(object_id, _RECURRING, _WINDOW_START, _WINDOW_END)
 
     concurrent = 0
     max_concurrent = 0
@@ -144,7 +121,7 @@ def test_concurrent_requests_for_the_same_object_never_call_expand_from_query_at
         threads = [
             threading.Thread(
                 target=expansion_cache.occurrences_for,
-                args=(object_id, "etag-1", _RECURRING, start, end),
+                args=(object_id, _RECURRING, start, end),
             )
             for start, end in windows
         ]

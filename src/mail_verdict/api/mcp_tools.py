@@ -56,6 +56,9 @@ from mail_verdict.api.calendar_events import (
     respond_to_event as _respond_to_calendar_event,
 )
 from mail_verdict.api.calendar_events import (
+    search_events as _search_calendar_events,
+)
+from mail_verdict.api.calendar_events import (
     update_event as _update_calendar_event,
 )
 from mail_verdict.api.calendars import (
@@ -1534,6 +1537,49 @@ async def list_events(
     except HTTPException as exc:
         return _endpoint_error(exc)
     return [e.model_dump(mode="json") for e in result.events]
+
+
+@mcp.tool(
+    name="search_events",
+    annotations={
+        "title": "Search Calendar Events",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
+)
+async def search_events(
+    query: str | None = None, attendee: str | None = None, limit: int = 25,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    """
+    Search events in every year and every enabled calendar, hidden ones
+    included: text in a title, place, notes, a guest's or the organizer's
+    name or address, and/or an address taking part as a guest or the
+    organizer. One hit per event -- a series as its next occurrence, or its
+    last when it has ended -- upcoming ones nearest first, then past ones
+    newest first, each saying where it matched.
+
+    Args:
+        query: Text to find, case and spacing ignored
+        attendee: An email address that must be a guest or the organizer
+        limit: Hits per page, 1-100
+        cursor: The previous answer's next_cursor, to read on
+
+    Returns:
+        {"hits": [...], "next_cursor": ..., "truncated": ...} (open one hit
+        with get_event and its object_id and recurrence_id), or
+        {"error": ...} without a query or attendee, or on an unsupported server
+    """
+    try:
+        result = await _search_calendar_events(
+            q=query, attendee=[attendee] if attendee else None, from_=None, to=None, tz=None,
+            limit=max(1, min(limit, 100)), cursor=cursor, scope=await current_scope(),
+        )
+    except HTTPException as exc:
+        return _endpoint_error(exc)
+    return result.model_dump(mode="json")
 
 
 @mcp.tool(

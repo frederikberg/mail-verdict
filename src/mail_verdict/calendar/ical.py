@@ -16,6 +16,7 @@ the result to postimap/actions.py.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
@@ -424,9 +425,10 @@ def _set_transparency(component: Component, transparency: str) -> None:
     _set(component, "TRANSP", "TRANSPARENT" if transparency == "transparent" else "OPAQUE")
 
 
-def _parse_component(
-    component: Component, *, is_recurring: bool, is_exception: bool, lenient: bool = False,
-) -> ParsedEvent:
+def _span_values(component: Component, *, lenient: bool = False) -> tuple[Any, Any]:
+    """A component's own DTSTART and end values as icalendar reads them
+    (a date for an all-day one): DTEND, else DTSTART plus DURATION, else a
+    day for an all-day event and no time for a timed one."""
     dtstart_prop = component.get("DTSTART")
     if dtstart_prop is None:
         if not lenient:
@@ -452,6 +454,14 @@ def _parse_component(
             dtend_val = dtstart_val + timedelta(days=1)
         else:
             dtend_val = dtstart_val
+    return dtstart_val, dtend_val
+
+
+def _parse_component(
+    component: Component, *, is_recurring: bool, is_exception: bool, lenient: bool = False,
+) -> ParsedEvent:
+    dtstart_val, dtend_val = _span_values(component, lenient=lenient)
+    all_day = not isinstance(dtstart_val, datetime)
 
     organizer_prop = component.get("ORGANIZER")
     organizer = (
@@ -526,7 +536,16 @@ def get_uid(data: str) -> str:
 def parse_master_and_exceptions(data: str) -> tuple[ParsedEvent, list[ParsedEvent]]:
     """The master component (no RECURRENCE-ID) and every exception
     alongside it, as stored -- never expanded."""
-    components = _components(data)
+    return _master_and_exceptions(_components(data))
+
+
+def stored_components(eq: ExpansionQuery) -> tuple[ParsedEvent, list[ParsedEvent]]:
+    """parse_master_and_exceptions() over a body build_expansion_query()
+    already parsed."""
+    return _master_and_exceptions(eq.vevents)
+
+
+def _master_and_exceptions(components: list[Component]) -> tuple[ParsedEvent, list[ParsedEvent]]:
     if not components:
         raise ValueError("VCALENDAR has no VEVENT component")
     master_component = next((c for c in components if c.get("RECURRENCE-ID") is None), None)
@@ -645,6 +664,46 @@ def expand_from_query(
         if eq.is_recurring
         else eq.query.between(window_start, window_end)
     )
+    return sorted(_finished(eq, occurrences), key=lambda e: e.dtstart)
+
+
+@dataclass(frozen=True)
+class Occurrence:
+    """One generated occurrence before it is read in full: its time, status
+    and identifier, which is what a caller choosing among many compares,
+    and read() for the whole ParsedEvent."""
+
+    start: datetime
+    end: datetime
+    status: str
+    recurrence_id: str | None
+    _eq: ExpansionQuery = field(repr=False, compare=False)
+    _component: Component = field(repr=False, compare=False)
+
+    def read(self) -> ParsedEvent:
+        """This occurrence as expand_from_query() reads one."""
+        return next(_finished(self._eq, [self._component]))
+
+
+def occurrences_after(eq: ExpansionQuery, earliest_end: datetime) -> Iterator[Occurrence]:
+    """Every occurrence not yet ended at earliest_end, by start. Lazy, and
+    cheap per occurrence until one is read: the caller stops when it has
+    what it needs, and bounds how far it reads."""
+    for component in eq.query.after(earliest_end):
+        dtstart_val, dtend_val = _span_values(component)
+        all_day = not isinstance(dtstart_val, datetime)
+        status = str(component.get("STATUS", "CONFIRMED")).lower()
+        yield Occurrence(
+            start=_to_datetime(dtstart_val, all_day), end=_to_datetime(dtend_val, all_day),
+            status=status,
+            recurrence_id=_recurrence_id_value(component) if eq.is_recurring else None,
+            _eq=eq, _component=component,
+        )
+
+
+def _finished(eq: ExpansionQuery, occurrences: Iterable[Any]) -> Iterator[ParsedEvent]:
+    """Generated occurrences as ParsedEvents, each saying whether it is a
+    stored exception and what its series repeats as."""
     # recurring-ical-events stamps a RECURRENCE-ID on every occurrence it
     # generates, naming the occurrence's own start -- so an occurrence
     # carrying one says nothing about whether the stored body overrides
@@ -654,42 +713,40 @@ def expand_from_query(
     exception_ids = {
         _recurrence_id_value(c) for c in eq.vevents if c.get("RECURRENCE-ID") is not None
     }
-    parsed = [
-        _parse_component(
+    # recurring-ical-events does not carry RRULE onto the occurrences it
+    # generates -- each is one instant, not itself a recurring component --
+    # so it is restored from the master's own text, the same fix
+    # parse_master_and_exceptions() makes for a stored exception. Without
+    # it, every expanded occurrence (which is all this application's month
+    # view ever returns) reports no repeat at all despite is_recurring
+    # being true.
+    master_rrule: str | None = None
+    if eq.is_recurring:
+        master_component = next((c for c in eq.vevents if c.get("RECURRENCE-ID") is None), None)
+        if master_component is not None:
+            master_rrule = _parse_component(
+                master_component, is_recurring=True, is_exception=False,
+            ).rrule
+    for occ in occurrences:
+        occurrence = _parse_component(
             occ, is_recurring=eq.is_recurring,
             is_exception=_recurrence_id_value(occ) in exception_ids,
         )
-        for occ in occurrences
-    ]
-    if not eq.is_recurring:
-        # A non-recurring object has no series for its synthetic
-        # RECURRENCE-ID to be naming an occurrence *of* -- get_event's
-        # master-parse path already reports recurrence_id=None and
-        # is_exception=False for this same object, and everything that
-        # stores or looks up an RSVP reply (calendar_replies, own_reply
-        # resolution) keys on exactly that. Left as recurring-ical-events
-        # stamped it, a plain invitation answered from the month view
-        # stores its reply under an occurrence id the single-event view
-        # never asks for, and own_reply never resolves there.
-        for occurrence in parsed:
+        if eq.is_recurring:
+            occurrence.rrule = master_rrule
+        else:
+            # A non-recurring object has no series for its synthetic
+            # RECURRENCE-ID to be naming an occurrence *of* -- get_event's
+            # master-parse path already reports recurrence_id=None and
+            # is_exception=False for this same object, and everything that
+            # stores or looks up an RSVP reply (calendar_replies, own_reply
+            # resolution) keys on exactly that. Left as recurring-ical-events
+            # stamped it, a plain invitation answered from the month view
+            # stores its reply under an occurrence id the single-event view
+            # never asks for, and own_reply never resolves there.
             occurrence.recurrence_id = None
             occurrence.is_exception = False
-    if eq.is_recurring:
-        # recurring-ical-events does not carry RRULE onto the occurrences
-        # it generates -- each is one instant, not itself a recurring
-        # component -- so it is restored here from the master's own text,
-        # the same fix parse_master_and_exceptions() makes for a stored
-        # exception. Without it, every expanded occurrence (which is all
-        # this application's month view ever returns) reports no repeat
-        # at all despite is_recurring being true.
-        master_component = next((c for c in eq.vevents if c.get("RECURRENCE-ID") is None), None)
-        master_rrule = (
-            _parse_component(master_component, is_recurring=True, is_exception=False).rrule
-            if master_component is not None else None
-        )
-        for occurrence in parsed:
-            occurrence.rrule = master_rrule
-    return sorted(parsed, key=lambda e: e.dtstart)
+        yield occurrence
 
 
 def expand_instances(data: str, window_start: datetime, window_end: datetime) -> list[ParsedEvent]:

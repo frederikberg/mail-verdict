@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, and_, delete, desc, func, or_, select, tuple_
+from sqlalchemy import ColumnElement, and_, delete, desc, func, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -173,6 +173,52 @@ class CollectionRepository:
                 select(DavCollection).where(DavCollection.id.in_(collection_ids))
             )
             return {c.id: c for c in result.scalars().all()}
+
+
+def _may_fall_in(
+    window_start: datetime | None, window_end: datetime | None,
+) -> ColumnElement[bool]:
+    """Whether an event row could have an occurrence ending after
+    window_start and starting before window_end (either open when None),
+    by PostIMAP's parsed columns: a series by its start alone, any other
+    event by its own span, and a row not yet parsed always."""
+    effective_dtend = func.coalesce(DavObject.dtend, DavObject.dtstart)
+    before_end = DavObject.dtstart < window_end if window_end is not None else true()
+    after_start = effective_dtend >= window_start if window_start is not None else true()
+    return or_(
+        and_(DavObject.is_recurring.is_(True), before_end),
+        DavObject.dtstart.is_(None),
+        and_(before_end, after_start),
+    )
+
+
+@dataclass(frozen=True)
+class SearchRow:
+    """An event row as a search first reads it: when it was last written,
+    and PostIMAP's parse of its time."""
+
+    id: uuid.UUID
+    collection_id: uuid.UUID
+    written_at: datetime
+    dtstart: datetime | None
+    dtend: datetime | None
+    all_day: bool
+    is_recurring: bool
+
+
+@dataclass(frozen=True)
+class WrittenEvent:
+    """An event row written since a moment, with PostIMAP's parse of its
+    time; `deleted` when it is a tombstone."""
+
+    id: uuid.UUID
+    collection_id: uuid.UUID
+    uid: str | None
+    deleted: bool
+    dtstart: datetime | None
+    dtend: datetime | None
+    all_day: bool
+    is_recurring: bool
 
 
 class DavObjectRepository:
@@ -365,18 +411,99 @@ class DavObjectRepository:
                 scope.dav_account_filter(DavObject.account_id),
             )
             if window_start is not None and window_end is not None:
-                effective_dtend = func.coalesce(DavObject.dtend, DavObject.dtstart)
-                stmt = stmt.where(
-                    or_(
-                        and_(DavObject.is_recurring.is_(True), DavObject.dtstart < window_end),
-                        DavObject.dtstart.is_(None),
-                        and_(
-                            DavObject.dtstart < window_end, effective_dtend >= window_start,
-                        ),
-                    )
-                )
+                stmt = stmt.where(_may_fall_in(window_start, window_end))
             result = await session.execute(stmt)
             return list(result.scalars().all())
+
+    async def search_rows(
+        self, session: AsyncSession, scope: Scope, collection_ids: list[uuid.UUID], *,
+        window_start: datetime | None, window_end: datetime | None,
+    ) -> list[SearchRow]:
+        """
+        Every live event of these calendars that could have an occurrence
+        in the window (either end open when None), without its body -- what
+        a search decides on (calendar/search.py), and orders the single
+        events of by PostIMAP's parsed columns.
+
+        Args:
+            session: Active AsyncSession
+            scope: The caller; only its DAV accounts' events count
+            collection_ids: The calendars searched
+            window_start: The earliest end an occurrence may have, or None
+            window_end: The latest start an occurrence may have, or None
+        """
+        if not collection_ids:
+            return []
+        stmt = select(
+            DavObject.id, DavObject.collection_id, DavObject.updated_at, DavObject.dtstart,
+            DavObject.dtend, DavObject.all_day, DavObject.is_recurring,
+        ).where(
+            DavObject.collection_id.in_(collection_ids),
+            DavObject.kind == "calendar",
+            DavObject.deleted_at.is_(None),
+            or_(DavObject.component.is_(None), DavObject.component == "VEVENT"),
+            scope.dav_account_filter(DavObject.account_id),
+        )
+        if window_start is not None or window_end is not None:
+            stmt = stmt.where(_may_fall_in(window_start, window_end))
+        return [
+            SearchRow(
+                id=row.id, collection_id=row.collection_id, written_at=row.updated_at,
+                dtstart=row.dtstart, dtend=row.dtend, all_day=row.all_day,
+                is_recurring=row.is_recurring,
+            )
+            for row in await session.execute(stmt)
+        ]
+
+    async def bodies(
+        self, session: AsyncSession, object_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, str]:
+        """object id -> body for these rows."""
+        if not object_ids:
+            return {}
+        result = await session.execute(
+            select(DavObject.id, DavObject.data).where(DavObject.id.in_(object_ids))
+        )
+        return {row.id: row.data for row in result}
+
+    async def events_written_since(
+        self, session: AsyncSession, scope: Scope, since: datetime, *, limit: int,
+    ) -> list[WrittenEvent] | None:
+        """
+        Every event row of the caller's written after `since`, live or
+        removed -- PostIMAP stamps `updated_at` on every write and keeps a
+        removed row as a tombstone until retention purges it. A to-do or
+        journal entry is left out.
+
+        Returns:
+            The rows, oldest write first; None when there are more than `limit`
+        """
+        rows = (
+            await session.execute(
+                select(
+                    DavObject.id, DavObject.collection_id, DavObject.uid, DavObject.deleted_at,
+                    DavObject.dtstart, DavObject.dtend, DavObject.all_day, DavObject.is_recurring,
+                )
+                .where(
+                    DavObject.kind == "calendar",
+                    or_(DavObject.component.is_(None), DavObject.component == "VEVENT"),
+                    scope.dav_account_filter(DavObject.account_id),
+                    DavObject.updated_at > since,
+                )
+                .order_by(DavObject.updated_at, DavObject.id)
+                .limit(limit + 1)
+            )
+        ).all()
+        if len(rows) > limit:
+            return None
+        return [
+            WrittenEvent(
+                id=row.id, collection_id=row.collection_id, uid=row.uid,
+                deleted=row.deleted_at is not None, dtstart=row.dtstart, dtend=row.dtend,
+                all_day=row.all_day, is_recurring=row.is_recurring,
+            )
+            for row in rows
+        ]
 
     async def list_invited(
         self, session: AsyncSession, scope: Scope, addresses: Mapping[uuid.UUID, str],

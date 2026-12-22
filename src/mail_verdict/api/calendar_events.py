@@ -58,22 +58,27 @@ which the invitations list and the per-mail invitation read too).
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import concurrent.futures
+import json
 import logging
 import time
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import select, text
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.calendars import require_writable
 from mail_verdict.api.deps import current_scope, get_push_subscription_repo
 from mail_verdict.api.schemas import (
     EventAttendeeOut,
+    EventChangeOut,
+    EventChangesResponse,
     EventCreateRequest,
     EventDeleteRequest,
     EventInstanceOut,
@@ -83,12 +88,21 @@ from mail_verdict.api.schemas import (
     EventOverlapOut,
     EventReminder,
     EventRevertRequest,
+    EventSearchHitOut,
+    EventSearchMatchOut,
+    EventSearchResponse,
     EventUpdateRequest,
     OwnReplyOut,
     RespondRequest,
 )
+from mail_verdict.api.sync_tokens import (
+    CHANGES_OVERLAP,
+    MAX_CHANGES,
+    mint_sync_token,
+    read_sync_token,
+)
 from mail_verdict.auth.scope import Scope
-from mail_verdict.calendar import expansion_cache, ical, overlaps, reminders
+from mail_verdict.calendar import expansion_cache, ical, overlaps, reminders, search
 from mail_verdict.calendar.prefs import calendar_is_enabled, calendar_is_shown, calendar_notifies
 from mail_verdict.calendar.repository import (
     CalendarIntakeRepository,
@@ -97,7 +111,9 @@ from mail_verdict.calendar.repository import (
     CollectionRepository,
     DavObjectRepository,
     InvitationSetAsideRepository,
+    SearchRow,
     SourceMail,
+    WrittenEvent,
     event_item,
     get_identity_in_scope,
 )
@@ -177,6 +193,11 @@ def _parse_month(month: str, tz: str | None = None) -> tuple[datetime, datetime]
 # The widest range one list request may ask for -- a little over three
 # months, which is what a phone's list and agenda views read at once.
 _MAX_RANGE_DAYS = 100
+
+# Hits on one search page: a phone's screen of results, and at most a few
+# screens -- every hit on a page is read in full.
+_DEFAULT_SEARCH_LIMIT = 25
+_MAX_SEARCH_LIMIT = 100
 
 
 def _parse_window(
@@ -350,7 +371,7 @@ def _absolute_owners_sync(
     since = min(ats) - timedelta(days=1)
     if since >= until:
         return {}
-    occurrences = expansion_cache.occurrences_for(obj.id, obj.etag, obj.data, since, until)
+    occurrences = expansion_cache.occurrences_for(obj.id, obj.data, since, until)
     return reminders.absolute_owners(occurrences, zone)
 
 
@@ -519,7 +540,7 @@ def _expand_all_sync(
             break
         try:
             expanded[obj.id] = expansion_cache.occurrences_for(
-                obj.id, obj.etag, obj.data, window_start, window_end,
+                obj.id, obj.data, window_start, window_end,
             )
         except Exception:
             # A single malformed or pathological object (an unparseable
@@ -747,6 +768,9 @@ async def list_events(
     # covers it.
     async with db.session() as session:
         await _require_support(session)
+        # Minted before anything is read: a change made while the list is
+        # read is reported again by the changes feed, never lost.
+        sync_token = mint_sync_token(await _db_now(session), scope)
         pairs = await collection_repo.list_by_kind("calendar", scope, session)
         all_prefs = await prefs_repo.list_owned(scope, session)
 
@@ -860,7 +884,7 @@ async def list_events(
             found = await find_overlaps(scope, [_span_of(e) for e in outside])
             for event, overlapping in zip(outside, found, strict=True):
                 event.overlaps = overlap_out(overlapping)
-    return EventListResponse(events=events, truncated=truncated)
+    return EventListResponse(events=events, truncated=truncated, sync_token=sync_token)
 
 
 def _nobody_mailed() -> EventMailOut:
@@ -879,6 +903,360 @@ def _split_guests(
         [a for a in after if a.lower() not in before_keys],
         [a for a in after if a.lower() in before_keys],
         [a for a in before if a.lower() not in after_keys],
+    )
+
+
+async def _db_now(session: AsyncSession) -> datetime:
+    """The database's clock -- the one `updated_at` is stamped by."""
+    return (await session.execute(select(func.now()))).scalar_one()
+
+
+def _open_window(
+    start: date | None, end: date | None, tz: str | None,
+) -> tuple[datetime | None, datetime | None]:
+    """_parse_window()'s days as UTC instants, either end open when None.
+
+    Raises:
+        HTTPException: 400 for an end not after the start or an unknown tz
+    """
+    if start is not None and end is not None and end <= start:
+        raise HTTPException(status_code=400, detail="to must be after from")
+    zone: tzinfo = timezone.utc
+    if tz is not None:
+        try:
+            zone = ical.resolve_zone(tz)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def instant(day: date | None) -> datetime | None:
+        if day is None:
+            return None
+        return datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(timezone.utc)
+
+    return instant(start), instant(end)
+
+
+async def _covered_calendars(
+    session: AsyncSession, scope: Scope,
+) -> list[tuple[DavCollection, CalendarPrefs | None]]:
+    """The calendars the event list covers without `calendars`: every
+    enabled one that can hold an event."""
+    db = get_db_connection()
+    pairs = await CollectionRepository(db).list_by_kind("calendar", scope, session)
+    all_prefs = await CalendarPrefsRepository(db).list_owned(scope, session)
+    return [
+        (collection, all_prefs.get(collection.id)) for collection, _ in pairs
+        if collection.supports_vevent
+        and calendar_is_enabled(collection, all_prefs.get(collection.id))
+    ]
+
+
+# A search orders upcoming hits by start, nearest first, then past ones by
+# start, newest first: (0 or 1, signed start in seconds, object id).
+_SearchKey = tuple[int, float, str]
+
+
+def _search_key(upcoming: bool, start: datetime, object_id: uuid.UUID) -> _SearchKey:
+    seconds = start.timestamp()
+    return (0, seconds, str(object_id)) if upcoming else (1, -seconds, str(object_id))
+
+
+def _encode_search_cursor(key: _SearchKey) -> str:
+    return base64.urlsafe_b64encode(json.dumps(list(key)).encode()).decode()
+
+
+def _decode_search_cursor(cursor: str | None) -> _SearchKey | None:
+    if not cursor:
+        return None
+    try:
+        section, seconds, object_id = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        return int(section), float(seconds), str(uuid.UUID(object_id))
+    except (ValueError, TypeError, binascii.Error) as exc:
+        raise HTTPException(status_code=400, detail="Invalid cursor") from exc
+
+
+def _column_key(row: SearchRow, now: datetime) -> _SearchKey | None:
+    """A single event's place in the order, from PostIMAP's parsed columns;
+    None for a series or a row not parsed yet, which have to be read."""
+    if row.is_recurring or row.dtstart is None:
+        return None
+    end = row.dtend or (row.dtstart + timedelta(days=1) if row.all_day else row.dtstart)
+    return _search_key(end > now, row.dtstart, row.id)
+
+
+def _search_texts_sync(
+    stale: list[tuple[SearchRow, str]], deadline: float,
+) -> tuple[dict[uuid.UUID, search.SearchText], bool]:
+    """Read and keep the searchable text of every row in `stale`, until
+    `deadline`; True when it ran out of time."""
+    texts: dict[uuid.UUID, search.SearchText] = {}
+    for row, data in stale:
+        if time.monotonic() > deadline:
+            return texts, True
+        texts[row.id] = search.search_text(data)
+        search.remember(row.id, row.written_at, texts[row.id])
+    return texts, False
+
+
+def _read_hits_sync(
+    rows: list[tuple[SearchRow, str]], query: str | None, addresses: frozenset[str],
+    now: datetime, window: tuple[datetime | None, datetime | None], deadline: float,
+) -> tuple[dict[uuid.UUID, search.Hit | None], bool]:
+    """search.find_hit() for each row, until `deadline`; True when it ran
+    out of time. A body that cannot be read is no hit."""
+    hits: dict[uuid.UUID, search.Hit | None] = {}
+    for row, data in rows:
+        if time.monotonic() > deadline:
+            return hits, True
+        try:
+            eq, lock = expansion_cache.query_for(row.id, data)
+            with lock:
+                hits[row.id] = search.find_hit(
+                    eq, query, addresses, now=now, window_start=window[0],
+                    window_end=window[1], written=(row.id, row.written_at),
+                )
+        except Exception:
+            logger.warning("Skipping calendar object %s in a search", row.id, exc_info=True)
+            hits[row.id] = None
+    return hits, False
+
+
+async def _off_loop[T](work: Callable[[], T]) -> T | None:
+    """`work` on the expansion pool, under its timeout; None past it."""
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_EXPANSION_EXECUTOR, work), timeout=_EXPANSION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning("A calendar search exceeded %.0fs", _EXPANSION_TIMEOUT_SECONDS)
+        return None
+
+
+@router.get("/search", response_model=EventSearchResponse)
+async def search_events(
+    q: str | None = Query(default=None, max_length=200),
+    attendee: list[str] | None = Query(default=None),
+    from_: date | None = Query(default=None, alias="from"),
+    to: date | None = None,
+    tz: str | None = None,
+    limit: int = Query(default=_DEFAULT_SEARCH_LIMIT, ge=1, le=_MAX_SEARCH_LIMIT),
+    cursor: str | None = None,
+    scope: Scope = Depends(current_scope),
+) -> EventSearchResponse:
+    """
+    Events of every calendar the event list covers, hidden ones included
+    and marked, in every year: `q` in a title, place, notes, a guest's or
+    the organizer's name or address -- matched on the stored text with its
+    folded lines joined and its escapes undone, case and runs of
+    whitespace ignored -- and, given `attendee` (repeatable), one of those
+    addresses as a guest or the organizer; at least one of the two. `from`
+    and `to` (days, read in `tz` as the list reads them) bound which
+    occurrences count. One hit per event (EventSearchHitOut), ordered as
+    EventSearchResponse says; `cursor` is the previous page's
+    `next_cursor`.
+
+    Each event's searchable text is read once per write and kept
+    (calendar/search.py), so a search scans short texts; only the series
+    among the matches, and the events of the page shown, are read in full.
+    """
+    needle = search.needle_of(q) if q and q.strip() else None
+    addresses = frozenset(a.strip().lower() for a in attendee or [] if a.strip())
+    if needle is None and not addresses:
+        raise HTTPException(status_code=400, detail="give q, attendee, or both")
+    window = _open_window(from_, to, tz)
+    after = _decode_search_cursor(cursor)
+    now = datetime.now(timezone.utc)
+    deadline = time.monotonic() + _EXPANSION_BUDGET_SECONDS
+
+    db = get_db_connection()
+    object_repo = DavObjectRepository(db)
+    async with db.session() as session:
+        await _require_support(session)
+        calendars = await _covered_calendars(session, scope)
+        own_email = await linked_addresses(session, scope, (p for _, p in calendars))
+        rows = await object_repo.search_rows(
+            session, scope, [c.id for c, _ in calendars],
+            window_start=window[0], window_end=window[1],
+        )
+        texts = search.cached_texts((row.id, row.written_at) for row in rows)
+        stale = [row for row in rows if row.id not in texts]
+        stale_bodies = await object_repo.bodies(session, [row.id for row in stale])
+    query = q if needle is not None else None
+    hidden = {c.id for c, prefs in calendars if not calendar_is_shown(c, prefs)}
+    answering = {
+        c.id: own_email.get(prefs.identity_id)
+        for c, prefs in calendars if prefs is not None and prefs.identity_id is not None
+    }
+    truncated = False
+    if stale:
+        work = [(row, stale_bodies[row.id]) for row in stale if row.id in stale_bodies]
+        read = await _off_loop(lambda: _search_texts_sync(work, deadline))
+        truncated = read is None or read[1]
+        texts.update(read[0] if read is not None else {})
+    candidates = [
+        row for row in rows
+        if row.id in texts and search.text_matches(texts[row.id], needle, addresses)
+    ]
+
+    found: dict[uuid.UUID, search.Hit | None] = {}
+
+    async def read_hits(batch: list[SearchRow]) -> None:
+        """find_hit() for the rows of `batch` not read yet, into `found`."""
+        nonlocal truncated
+        batch = [row for row in batch if row.id not in found]
+        if not batch:
+            return
+        async with db.session() as session:
+            bodies = await object_repo.bodies(session, [row.id for row in batch])
+        work = [(row, bodies[row.id]) for row in batch if row.id in bodies]
+        read = await _off_loop(
+            lambda: _read_hits_sync(work, query, addresses, now, window, deadline),
+        )
+        truncated = truncated or read is None or read[1]
+        found.update(read[0] if read is not None else {})
+
+    # A series' place in the order is its shown occurrence, so every series
+    # among the matches is read; a single event's comes from its columns.
+    await read_hits([row for row in candidates if _column_key(row, now) is None])
+    ordered: list[tuple[_SearchKey, SearchRow]] = []
+    for row in candidates:
+        key = _column_key(row, now)
+        hit = found.get(row.id)
+        if key is None and hit is not None:
+            key = _search_key(hit.upcoming, hit.occurrence.dtstart, row.id)
+        if key is not None and (after is None or key > after):
+            ordered.append((key, row))
+    ordered.sort(key=lambda entry: entry[0])
+
+    hits: list[EventSearchHitOut] = []
+    last_key: _SearchKey | None = None
+    position = 0
+    while len(hits) < limit and position < len(ordered):
+        batch = ordered[position:position + limit - len(hits)]
+        position += len(batch)
+        await read_hits([row for _, row in batch])
+        for key, row in batch:
+            hit = found.get(row.id)
+            if hit is None:
+                continue
+            hits.append(_hit_out(
+                hit, row, upcoming=key[0] == 0,
+                hidden=row.collection_id in hidden,
+                own_email=answering.get(row.collection_id),
+            ))
+            last_key = key
+    more = position < len(ordered)
+    return EventSearchResponse(
+        hits=hits,
+        next_cursor=_encode_search_cursor(last_key) if more and last_key is not None else None,
+        truncated=truncated,
+    )
+
+
+def _change_sync(row: WrittenEvent, data: str) -> EventChangeOut:
+    """A changed event its columns cannot place, read from its body; one
+    that cannot be read is reported without a span."""
+    recurring, all_day = row.is_recurring, row.all_day
+    start: datetime | None = None
+    end: datetime | None = None
+    try:
+        master, _ = ical.parse_master_and_exceptions(data)
+    except Exception:
+        logger.warning("Calendar object %s could not be read for its span", row.id, exc_info=True)
+    else:
+        recurring, all_day = master.is_recurring, master.all_day
+        if not recurring:
+            start, end = master.dtstart, master.dtend
+    return EventChangeOut(
+        object_id=row.id, calendar_id=row.collection_id, uid=row.uid,
+        recurring=recurring, all_day=all_day, start=start, end=end,
+    )
+
+
+@router.get("/changes", response_model=EventChangesResponse)
+async def get_event_changes(
+    since: str = Query(min_length=1), scope: Scope = Depends(current_scope),
+) -> EventChangesResponse:
+    """Every event of the caller's written since the moment `since` stands
+    for (any list answer's `sync_token`, or the previous answer's): those
+    in a calendar the list covers in `changed` with the span their
+    occurrences fall in, the ones deleted -- or moved to a calendar the
+    list does not cover -- in `removed`, and the calendars the list covers
+    now (EventChangesResponse). 410 tells the client to read again what it
+    holds: the token is older than `dav.changes_max_age_days`, the caller's
+    DAV accounts changed since, or more than one answer's worth changed.
+
+    The span comes from PostIMAP's parsed columns; only an event whose end
+    they cannot give (a DURATION, or a write not parsed yet) is read."""
+    db = get_db_connection()
+    async with db.session() as session:
+        await _require_support(session)
+        now = await _db_now(session)
+        moment = read_sync_token(since, scope, now)
+        calendars = await _covered_calendars(session, scope)
+        written = await DavObjectRepository(db).events_written_since(
+            session, scope, moment - CHANGES_OVERLAP, limit=MAX_CHANGES,
+        )
+        if written is None:
+            raise HTTPException(
+                status_code=410, detail="Too much changed since this sync; read everything again",
+            )
+        covered = {c.id for c, _ in calendars}
+        live = [row for row in written if not row.deleted and row.collection_id in covered]
+        # The columns give a single event's span unless its end is a
+        # DURATION or its write has not been parsed yet.
+        unplaced = [
+            row for row in live
+            if not row.is_recurring
+            and (row.dtstart is None or (row.dtend is None and not row.all_day))
+        ]
+        bodies = await DavObjectRepository(db).bodies(session, [row.id for row in unplaced])
+
+    read: dict[uuid.UUID, EventChangeOut] = {}
+    work = [(row, bodies[row.id]) for row in unplaced if row.id in bodies]
+    if work:
+        read = await _off_loop(
+            lambda: {row.id: _change_sync(row, data) for row, data in work},
+        ) or {}
+    changed = [
+        read.get(row.id) or EventChangeOut(
+            object_id=row.id, calendar_id=row.collection_id, uid=row.uid,
+            recurring=row.is_recurring, all_day=row.all_day,
+            start=None if row.is_recurring else row.dtstart,
+            end=None if row.is_recurring or row.dtstart is None
+            else row.dtend or row.dtstart + timedelta(days=1),
+        )
+        for row in live
+    ]
+    live_ids = {row.id for row in live}
+    return EventChangesResponse(
+        changed=changed,
+        removed=[row.id for row in written if row.id not in live_ids],
+        calendar_ids=sorted(covered, key=str),
+        sync_token=mint_sync_token(now, scope),
+    )
+
+
+def _hit_out(
+    hit: search.Hit, row: SearchRow, *, upcoming: bool, hidden: bool, own_email: str | None,
+) -> EventSearchHitOut:
+    """One search hit as the API reports it."""
+    occurrence = hit.occurrence
+    return EventSearchHitOut(
+        object_id=row.id, recurrence_id=occurrence.recurrence_id,
+        calendar_id=row.collection_id, uid=occurrence.uid, summary=occurrence.summary,
+        dtstart=occurrence.dtstart, dtend=occurrence.dtend, tz=occurrence.tz,
+        all_day=occurrence.all_day, location=occurrence.location,
+        status=occurrence.status,  # type: ignore[arg-type]
+        rrule=occurrence.rrule, is_recurring=occurrence.is_recurring,
+        organizer=(
+            EventOrganizerOut(email=occurrence.organizer.email, cn=occurrence.organizer.cn)
+            if occurrence.organizer else None
+        ),
+        partstat=answer_of(occurrence, own_email),  # type: ignore[arg-type]
+        upcoming=upcoming, calendar_hidden=hidden,
+        match=EventSearchMatchOut(field=hit.match.field, text=hit.match.text),
     )
 
 

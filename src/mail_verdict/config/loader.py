@@ -381,9 +381,9 @@ class AlertsConfig(BaseModel):
     reminder_lead_days: int = Field(ge=0, le=90)
 
 
-class ContactsConfig(BaseModel):
-    """How far back the contact changes feed answers (api/contacts.py) --
-    see config.yaml."""
+class DavConfig(BaseModel):
+    """How far back the contact and event changes feeds answer
+    (api/sync_tokens.py) -- see config.yaml."""
 
     changes_max_age_days: float
 
@@ -504,7 +504,7 @@ class InfraConfig(BaseModel):
     search: SearchConfig
     push: PushConfig
     alerts: AlertsConfig
-    contacts: ContactsConfig
+    dav: DavConfig
     appearance: AppearanceConfig
     glacier: GlacierConfig
     webhooks: WebhooksConfig
@@ -562,7 +562,7 @@ def get_config() -> InfraConfig:
                 search=SearchConfig(**(cfg.get("search") or {})),
                 push=PushConfig(**(cfg.get("push") or {})),
                 alerts=AlertsConfig(**(cfg.get("alerts") or {})),
-                contacts=ContactsConfig(**(cfg.get("contacts") or {})),
+                dav=DavConfig(**(cfg.get("dav") or {})),
                 appearance=AppearanceConfig(**(cfg.get("appearance") or {})),
                 glacier=GlacierConfig(**(cfg.get("glacier") or {})),
                 webhooks=WebhooksConfig(**(cfg.get("webhooks") or {})),

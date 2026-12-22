@@ -5529,6 +5529,115 @@
         "title": "EventAttendeeOut",
         "type": "object"
       },
+      "EventChangeOut": {
+        "description": "An event added, edited or moved between calendars since a sync\ntoken, with the time its occurrences span, so a client re-reads only\nthe days it touches: `start` / `end` for an event that does not repeat\n(an all-day one's as days, midnight UTC), both null for a series --\nwhose occurrences can fall anywhere -- and for an event whose time is\nnot known yet. A client also re-reads wherever it held the event\nbefore.",
+        "properties": {
+          "all_day": {
+            "title": "All Day",
+            "type": "boolean"
+          },
+          "calendar_id": {
+            "format": "uuid",
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "object_id": {
+            "format": "uuid",
+            "title": "Object Id",
+            "type": "string"
+          },
+          "recurring": {
+            "title": "Recurring",
+            "type": "boolean"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uid"
+          }
+        },
+        "required": [
+          "object_id",
+          "calendar_id",
+          "uid",
+          "recurring",
+          "all_day",
+          "start",
+          "end"
+        ],
+        "title": "EventChangeOut",
+        "type": "object"
+      },
+      "EventChangesResponse": {
+        "description": "What changed among events since a sync token, in every calendar the\nevent list covers: `changed`; `removed`, the ids of events deleted or\nmoved to a calendar the list does not cover (a disabled one);\n`calendar_ids`, every calendar the list covers now -- a client drops\nwhat it holds of any other, and reads a calendar it did not hold\nwhole; and the token for the next call. A change near a token's moment\ncan come again in the next answer; applying it twice changes nothing.",
+        "properties": {
+          "calendar_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Calendar Ids",
+            "type": "array"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/components/schemas/EventChangeOut"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "sync_token": {
+            "title": "Sync Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "changed",
+          "removed",
+          "calendar_ids",
+          "sync_token"
+        ],
+        "title": "EventChangesResponse",
+        "type": "object"
+      },
       "EventCreateRequest": {
         "properties": {
           "all_day": {
@@ -6015,6 +6124,17 @@
             "title": "Events",
             "type": "array"
           },
+          "sync_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sync Token"
+          },
           "truncated": {
             "default": false,
             "title": "Truncated",
@@ -6197,6 +6317,219 @@
           }
         },
         "title": "EventRevertRequest",
+        "type": "object"
+      },
+      "EventSearchHitOut": {
+        "description": "One event a search found. A series is one hit: the occurrence shown\nis its next one not yet over, or its last when none is left (or the\noccurrence a match was found in, when only that one matched), with its\nrepeat rule and no count of further occurrences. `recurrence_id` names\nthat occurrence for `GET /calendar/events/{object_id}`; null for an\nevent that does not repeat.",
+        "properties": {
+          "all_day": {
+            "title": "All Day",
+            "type": "boolean"
+          },
+          "calendar_hidden": {
+            "title": "Calendar Hidden",
+            "type": "boolean"
+          },
+          "calendar_id": {
+            "format": "uuid",
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "dtend": {
+            "format": "date-time",
+            "title": "Dtend",
+            "type": "string"
+          },
+          "dtstart": {
+            "format": "date-time",
+            "title": "Dtstart",
+            "type": "string"
+          },
+          "is_recurring": {
+            "title": "Is Recurring",
+            "type": "boolean"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "match": {
+            "$ref": "#/components/schemas/EventSearchMatchOut"
+          },
+          "object_id": {
+            "format": "uuid",
+            "title": "Object Id",
+            "type": "string"
+          },
+          "organizer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventOrganizerOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "partstat": {
+            "anyOf": [
+              {
+                "enum": [
+                  "needs-action",
+                  "accepted",
+                  "declined",
+                  "tentative"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partstat"
+          },
+          "recurrence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurrence Id"
+          },
+          "rrule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rrule"
+          },
+          "status": {
+            "enum": [
+              "confirmed",
+              "tentative",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "tz": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tz"
+          },
+          "uid": {
+            "title": "Uid",
+            "type": "string"
+          },
+          "upcoming": {
+            "title": "Upcoming",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "object_id",
+          "recurrence_id",
+          "calendar_id",
+          "uid",
+          "summary",
+          "dtstart",
+          "dtend",
+          "tz",
+          "all_day",
+          "location",
+          "status",
+          "rrule",
+          "is_recurring",
+          "organizer",
+          "partstat",
+          "upcoming",
+          "calendar_hidden",
+          "match"
+        ],
+        "title": "EventSearchHitOut",
+        "type": "object"
+      },
+      "EventSearchMatchOut": {
+        "description": "Where a search matched: the field, and the text a result shows for\nit -- the title or place itself, the notes around the match with \"…\"\nwhere they go on, a guest or the organizer as \"Name <address>\" (the\naddress alone without a name).",
+        "properties": {
+          "field": {
+            "enum": [
+              "title",
+              "place",
+              "notes",
+              "guest",
+              "organizer"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "text"
+        ],
+        "title": "EventSearchMatchOut",
+        "type": "object"
+      },
+      "EventSearchResponse": {
+        "description": "Hits in the order a result list shows them: upcoming ones, nearest\nfirst, then past ones, newest first. `next_cursor` reads on; null on\nthe last page. `truncated` is true when the search ran out of time\nbefore reading every candidate, so a hit may be missing.",
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/EventSearchHitOut"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hits"
+        ],
+        "title": "EventSearchResponse",
         "type": "object"
       },
       "EventUpdateRequest": {
@@ -18892,6 +19225,198 @@
         ]
       }
     },
+    "/calendar/events/changes": {
+      "get": {
+        "description": "Every event of the caller's written since the moment `since` stands\nfor (any list answer's `sync_token`, or the previous answer's): those\nin a calendar the list covers in `changed` with the span their\noccurrences fall in, the ones deleted -- or moved to a calendar the\nlist does not cover -- in `removed`, and the calendars the list covers\nnow (EventChangesResponse). 410 tells the client to read again what it\nholds: the token is older than `dav.changes_max_age_days`, the caller's\nDAV accounts changed since, or more than one answer's worth changed.\n\nThe span comes from PostIMAP's parsed columns; only an event whose end\nthey cannot give (a DURATION, or a write not parsed yet) is read.",
+        "operationId": "get_event_changes_calendar_events_changes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Since",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventChangesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Event Changes",
+        "tags": [
+          "calendar"
+        ]
+      }
+    },
+    "/calendar/events/search": {
+      "get": {
+        "description": "Events of every calendar the event list covers, hidden ones included\nand marked, in every year: `q` in a title, place, notes, a guest's or\nthe organizer's name or address -- matched on the stored text with its\nfolded lines joined and its escapes undone, case and runs of\nwhitespace ignored -- and, given `attendee` (repeatable), one of those\naddresses as a guest or the organizer; at least one of the two. `from`\nand `to` (days, read in `tz` as the list reads them) bound which\noccurrences count. One hit per event (EventSearchHitOut), ordered as\nEventSearchResponse says; `cursor` is the previous page's\n`next_cursor`.\n\nEach event's searchable text is read once per write and kept\n(calendar/search.py), so a search scans short texts; only the series\namong the matches, and the events of the page shown, are read in full.",
+        "operationId": "search_events_calendar_events_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attendee",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attendee"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tz"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventSearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Events",
+        "tags": [
+          "calendar"
+        ]
+      }
+    },
     "/calendar/events/{object_id}": {
       "delete": {
         "description": "Delete an event. scope=\"all\" (or no scope, non-recurring) removes it\nfrom the calendar; scope=\"this\" marks that one occurrence cancelled\ninstead, since the event still exists for every other occurrence.\nAn event this identity organizes with attendees sends CANCEL first,\nunless `notify` is false.",
@@ -19768,7 +20293,7 @@
     },
     "/contacts/changes": {
       "get": {
-        "description": "Every contact of the caller's written since the moment `since`\nstands for (the first list page's `sync_token`, or the previous\nanswer's): the ones still contacts in `changed`, the ones deleted --\nor turned into a group card, which the list never shows -- in\n`removed`. 410 tells the client to read the whole list again: the\ntoken is older than `contacts.changes_max_age_days`, the caller's DAV\naccounts changed since, or more than one answer's worth changed.",
+        "description": "Every contact of the caller's written since the moment `since`\nstands for (the first list page's `sync_token`, or the previous\nanswer's): the ones still contacts in `changed`, the ones deleted --\nor turned into a group card, which the list never shows -- in\n`removed`. 410 tells the client to read the whole list again: the\ntoken is older than `dav.changes_max_age_days`, the caller's DAV\naccounts changed since, or more than one answer's worth changed.",
         "operationId": "get_contact_changes_contacts_changes_get",
         "parameters": [
           {

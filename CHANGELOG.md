@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /calendar/events/search` searches events in every calendar and every year by title,
+  place, notes, guests and organizer, folded and escaped notes included, and `attendee` lists
+  the events a person takes part in as guest or organizer: one hit per event (a series at its
+  next occurrence, or its last), each saying where it matched, upcoming first. The MCP server
+  offers it as `search_events`.
+- `GET /calendar/events/changes?since=` answers which events changed and which were removed since
+  a sync token, with the days each change touches and the calendars the list covers; every event
+  list carries a `sync_token`.
 - `GET /calendar/invitations` lists everything that waits for the person: events to answer (once
   per event, a series at its next unanswered occurrence, within the next twelve months), changes
   and cancellations by mail not applied yet, and invitations that reached no calendar, with a
@@ -28,6 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `features` on `GET /api/me` lists the areas beyond mail the server carries in full
   (`calendar_contacts`), which the phone apps read before showing their calendar and contacts
   screens.
+
+### Changed
+
+- `contacts.changes_max_age_days` is `dav.changes_max_age_days` and bounds both changes feeds; a
+  configuration still setting the old key gets the default (14 days).
+
+### Fixed
+
+- An event edited in MailVerdict read back as it was before the edit, in the month view and the
+  reminders, until the calendar server had taken the change -- for as long as it was unreachable.
 
 ## [10.6.1] - 2026-12-22
 

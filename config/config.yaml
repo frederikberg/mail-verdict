@@ -381,10 +381,11 @@ alerts:
   # reminder is a week before.
   reminder_lead_days: 14
 
-# The contact changes feed (GET /api/contacts/changes).
-contacts:
-  # The oldest sync token the feed still answers; an older one is told to
-  # read the whole list again. A removed contact is found through the
+# The changes feeds of contacts and events (GET /api/contacts/changes,
+# GET /api/calendar/events/changes; api/sync_tokens.py).
+dav:
+  # The oldest sync token a feed still answers; an older one is told to read
+  # everything again. A removed contact or event is found through the
   # tombstone PostIMAP keeps until its retention.purge_dav_objects_after_days
   # (30 by default) purges it, so this must stay below that.
   changes_max_age_days: 14

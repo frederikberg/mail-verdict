@@ -93,6 +93,8 @@ open is refused with 403 `scope_required`.
 | `GET /api/auth/config` | full access only |
 | `GET /api/calendar/events` | `calendar:read`, `calendar:write` |
 | `POST /api/calendar/events` | `calendar:write` |
+| `GET /api/calendar/events/changes` | `calendar:read`, `calendar:write` |
+| `GET /api/calendar/events/search` | `calendar:read`, `calendar:write` |
 | `DELETE /api/calendar/events/{object_id}` | `calendar:write` |
 | `GET /api/calendar/events/{object_id}` | `calendar:read`, `calendar:write` |
 | `PATCH /api/calendar/events/{object_id}` | `calendar:write` |
@@ -254,6 +256,7 @@ open is refused with 403 `scope_required`.
 | `reply_mail` | full access only |
 | `respond_to_event` | full access only |
 | `search_contacts` | `contacts:read`, `contacts:write` |
+| `search_events` | `calendar:read`, `calendar:write` |
 | `search_mail` | full access only |
 | `semantic_search_mail` | full access only |
 | `send_mail` | full access only |
