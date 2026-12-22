@@ -428,6 +428,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   removed, an update to the rest), one moved occurrence can be put back to follow its series
   again, and an answer to an invitation can carry the person's own reminders, which never reach
   the organizer.
+- In the web app, guests of an event you organize can be added and removed after it was created
+  (only the organizer can; a calendar without an address to send from cannot invite). A save,
+  move or delete that would mail guests asks once: which events of a series it applies to, who
+  gets an invitation, a cancellation or an update, and whether to tell them at all; a change of
+  only your own side asks nothing about mail. The toast after a save names whom the server
+  actually mailed. Undo after a drag puts a moved occurrence back on its series, or restores the
+  earlier times of one that already differed, without mail; a move that told guests has no Undo.
 - Accepting an invitation, or answering it tentatively, shows the reminder you will get and stores
   it with the answer: the event's own reminders when it has any, else the calendar's usual one for
   a timed event, else none (minutes before the start would ring an all-day event the evening

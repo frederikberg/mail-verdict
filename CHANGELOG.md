@@ -44,14 +44,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Web: a calendar's reminder settings have the switch "Reminders from this calendar" (off: its
   events never remind you, on any device), apart from the default reminder for new events; the
   bell in Manage calendars is struck through while it is off.
-
+- Web: guests can be added to and removed from an existing event you organize. Every save,
+  move or delete that would mail guests asks once -- which events of a series, and whether the
+  guests are told -- and can be done without mail ("Save without sending" for a new event's
+  invitations); the toast afterwards names whom the server mailed.
 ### Changed
 
 - Web: an all-day event offers reminders on the day at 09:00, the day before at 18:00, two days
   before at 09:00, a week before at 09:00 and a custom day and time, instead of minutes before
   its start; a new all-day event starts without the calendar's default reminder. A guest's
   tentative answer reads "Tentative" rather than "Maybe".
-
+- Web: Undo of a moved occurrence puts it back on its series when it followed the series before
+  the move, and otherwise restores its earlier times without mail; a move that mailed guests
+  offers no Undo.
 ### Fixed
 
 - Web: a reminder after an event's start reads as "after the start" in the event form instead of

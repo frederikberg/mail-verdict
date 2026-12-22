@@ -128,6 +128,17 @@ def _put_hour_event(
     return summary
 
 
+def _recipients(message: dict[str, Any]) -> set[str]:
+    """The lower-cased To addresses of a Mailpit message summary."""
+    return {to["Address"].lower() for to in message["To"]}
+
+
+def _mailpit_subjects(mailpit_http_url: str) -> list[str]:
+    resp = httpx.get(f"{mailpit_http_url}/api/v1/messages", params={"limit": 1000}, timeout=5.0)
+    assert resp.status_code == 200, resp.text
+    return [m["Subject"] for m in resp.json()["messages"]]
+
+
 def _wait_for_summary_in_month(
     api_client: httpx.Client, calendar_collection: dict[str, Any], month: str, summary: str,
 ) -> dict[str, Any]:
@@ -371,7 +382,7 @@ class TestCalendarUi:
         drag_by_pixels(page, start_x, start_y, start_x, start_y + 3 * _HOUR_HEIGHT_PX)
 
         expect(page.get_by_text("Change recurring event")).to_be_visible(timeout=10_000)
-        page.get_by_role("button", name="This event", exact=True).click()
+        page.get_by_role("button", name=re.compile(r"^Only this event")).click()
         expect(page.get_by_text("Event moved")).to_be_visible(timeout=10_000)
 
         def _dragged_occurrence_moved() -> dict[str, Any] | None:
@@ -685,7 +696,7 @@ class TestCalendarUi:
         expect(page.get_by_label("Title")).to_be_visible(timeout=15_000)
 
         page.get_by_role("button", name="Choose a date").first.click()
-        expect(page.get_by_label("Attendees")).to_be_visible(timeout=10_000)
+        expect(page.get_by_label("Guests")).to_be_visible(timeout=10_000)
 
     def test_typing_unparseable_text_into_starts_disables_save_without_crashing(
         self, page: Page, app_server: str, calendar_collection: dict[str, Any],
@@ -1087,15 +1098,15 @@ class TestCalendarUi:
         chip.click()
 
         page.get_by_role("button", name="Delete", exact=True).click()
-        expect(
-            page.get_by_text(
-                "A cancellation will be sent to 1 guest. This cannot be undone.", exact=True,
-            )
-        ).to_be_visible(timeout=10_000)
-        page.get_by_role("button", name="Delete permanently", exact=True).click()
+        dialog = page.get_by_test_id("event-change-dialog")
+        expect(dialog.get_by_text("guest@example.com gets a cancellation", exact=True)).to_be_visible(
+            timeout=10_000,
+        )
+        dialog.get_by_role("button", name="Delete and mail 1 guest", exact=True).click()
 
         expect(chip).to_be_hidden(timeout=10_000)
-        wait_for_mailpit_message(mailpit_http_url, f"Cancelled: {summary}")
+        message = wait_for_mailpit_message(mailpit_http_url, f"Cancelled: {summary}")
+        assert _recipients(message) == {"guest@example.com"}
 
     def test_choosing_a_dropdown_option_in_the_editor_leaves_it_open(
         self,
@@ -1234,23 +1245,23 @@ class TestCalendarUi:
         # Delete first, then back out of it -- the confirmation has to name
         # the guest the cancellation actually goes to.
         sheet.get_by_role("button", name="Delete", exact=True).click()
-        expect(
-            page.get_by_text(
-                "A cancellation will be sent to 1 guest. This cannot be undone.", exact=True,
-            )
-        ).to_be_visible(timeout=10_000)
-        page.locator('[data-slot="dialog-content"]').get_by_role(
-            "button", name="Cancel", exact=True,
-        ).click()
+        dialog = page.get_by_test_id("event-change-dialog")
+        expect(dialog.get_by_text("guest@example.com gets a cancellation", exact=True)).to_be_visible(
+            timeout=10_000,
+        )
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
 
         title_input = page.get_by_label("Title")
         title_input.fill(f"{summary} revised")
         page.get_by_role("button", name="Save", exact=True).click()
-        expect(
-            page.get_by_text("An update will be mailed to guest@example.com.", exact=True)
-        ).to_be_visible(timeout=10_000)
-        page.get_by_role("button", name="Save and notify", exact=True).click()
-        expect(page.get_by_text("Event updated")).to_be_visible(timeout=10_000)
+        expect(dialog.get_by_text("guest@example.com gets an update", exact=True)).to_be_visible(
+            timeout=10_000,
+        )
+        dialog.get_by_role("button", name="Save and mail 1 guest", exact=True).click()
+        # The toast reports the server's answer, naming who it mailed.
+        expect(page.get_by_text("Event updated. Update sent to guest@example.com.")).to_be_visible(
+            timeout=10_000,
+        )
 
     def test_a_grid_drag_does_not_open_the_popover_it_would_fill_with_stale_values(
         self,
@@ -1882,6 +1893,323 @@ class TestCalendarUi:
         prev_button.click()
         expect(chip_1).to_be_visible(timeout=15_000)
         expect(chip_2).not_to_be_visible(timeout=10_000)
+
+    # --- Mail to guests only when asked; Undo of a move -----------------
+
+    def _open_editor(self, page: Page, app_server: str, object_id: str) -> Any:
+        page.goto(f"{app_server}/calendar")
+        page.get_by_role("tab", name="Agenda", exact=True).click()
+        chip = event_chip(page, object_id)
+        expect(chip).to_be_visible(timeout=15_000)
+        chip.click()
+        page.get_by_role("button", name="Edit", exact=True).click()
+        sheet = page.locator('[data-slot="sheet-content"]')
+        expect(sheet).to_be_visible(timeout=15_000)
+        return sheet
+
+    def _organised_event(
+        self, api_client: httpx.Client, calendar_collection: dict[str, Any],
+        summary: str, guests: list[str], days_ahead: int,
+    ) -> dict[str, Any]:
+        """An event the calendar's identity organizes, created without
+        mailing anyone, so the only mail a test sees is what it causes."""
+        resp = api_client.post(
+            "/api/calendar/events",
+            json={
+                "calendar_id": calendar_collection["id"],
+                "summary": summary,
+                **_agenda_event_times(days_ahead),
+                "attendees": [{"email": g} for g in guests],
+                "notify": False,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        created = wait_for_event_synced(api_client, resp.json()["object_id"])
+        assert created["organizer"] is not None
+        return created
+
+    def test_changing_the_guest_list_mails_each_guest_what_concerns_them(
+        self,
+        page: Page,
+        app_server: str,
+        api_client: httpx.Client,
+        mailpit_http_url: str,
+        calendar_collection: dict[str, Any],
+        organizer_identity: dict[str, Any],
+    ) -> None:
+        """Guests of an existing event the person organizes can be added
+        and removed in the editor; saving with mail invites the added,
+        cancels for the removed and updates the one who stays -- each
+        mail to exactly its own guest."""
+        tag = uuid.uuid4().hex[:8]
+        stays, leaves, joins = (f"{who}-{tag}@example.com" for who in ("stays", "leaves", "joins"))
+        summary = f"Guest list {tag}"
+        created = self._organised_event(api_client, calendar_collection, summary, [stays, leaves], 5)
+
+        sheet = self._open_editor(page, app_server, created["object_id"])
+        guests = sheet.get_by_label("Guests")
+        expect(guests).to_be_enabled()
+        guests.fill(f"{stays}, {joins}")
+        sheet.get_by_role("button", name="Save", exact=True).click()
+
+        dialog = page.get_by_test_id("event-change-dialog")
+        expect(dialog.get_by_text(f"{joins} gets an invitation", exact=True)).to_be_visible(timeout=10_000)
+        expect(dialog.get_by_text(f"{leaves} gets a cancellation", exact=True)).to_be_visible()
+        expect(dialog.get_by_text(f"{stays} gets an update", exact=True)).to_be_visible()
+        dialog.get_by_role("button", name="Save and mail 3 guests", exact=True).click()
+        expect(page.get_by_text(re.compile(r"^Event updated\. Mailed 3 guests"))).to_be_visible(timeout=10_000)
+
+        assert _recipients(wait_for_mailpit_message(mailpit_http_url, f"Invitation: {summary}")) == {joins}
+        assert _recipients(wait_for_mailpit_message(mailpit_http_url, f"Cancelled: {summary}")) == {leaves}
+        assert _recipients(wait_for_mailpit_message(mailpit_http_url, f"Updated: {summary}")) == {stays}
+
+        after = api_client.get(f"/api/calendar/events/{created['object_id']}").json()
+        assert {a["email"].lower() for a in after["attendees"]} == {stays, joins}
+
+    def test_a_change_saved_without_mailing_mails_nobody(
+        self,
+        page: Page,
+        app_server: str,
+        api_client: httpx.Client,
+        mailpit_http_url: str,
+        calendar_collection: dict[str, Any],
+        organizer_identity: dict[str, Any],
+    ) -> None:
+        """Turning "Tell the guest by mail" off saves the change and sends
+        nothing. The same change saved with mail afterwards arrives, so the
+        missing first mail is silence, not a slow outbox."""
+        tag = uuid.uuid4().hex[:8]
+        guest = f"quiet-{tag}@example.com"
+        created = self._organised_event(api_client, calendar_collection, f"Quiet {tag}", [guest], 6)
+
+        silent_title = f"Quiet {tag} moved room"
+        sheet = self._open_editor(page, app_server, created["object_id"])
+        sheet.get_by_label("Title").fill(silent_title)
+        sheet.get_by_role("button", name="Save", exact=True).click()
+        dialog = page.get_by_test_id("event-change-dialog")
+        dialog.get_by_label("Tell the guest by mail").click()
+        dialog.get_by_role("button", name="Save without mailing", exact=True).click()
+        # The answer mailed nobody, so the toast names nobody.
+        expect(page.get_by_text("Event updated", exact=True)).to_be_visible(timeout=10_000)
+        wait_for(
+            lambda: api_client.get(f"/api/calendar/events/{created['object_id']}").json()["summary"]
+            == silent_title or None,
+            description="Silent rename saved",
+        )
+
+        told_title = f"Quiet {tag} told"
+        sheet = self._open_editor(page, app_server, created["object_id"])
+        sheet.get_by_label("Title").fill(told_title)
+        sheet.get_by_role("button", name="Save", exact=True).click()
+        page.get_by_test_id("event-change-dialog").get_by_role(
+            "button", name="Save and mail 1 guest", exact=True,
+        ).click()
+        assert _recipients(wait_for_mailpit_message(mailpit_http_url, f"Updated: {told_title}")) == {guest}
+        assert f"Updated: {silent_title}" not in _mailpit_subjects(mailpit_http_url)
+
+    def test_deleting_without_mailing_sends_no_cancellation(
+        self,
+        page: Page,
+        app_server: str,
+        api_client: httpx.Client,
+        mailpit_http_url: str,
+        calendar_collection: dict[str, Any],
+        organizer_identity: dict[str, Any],
+    ) -> None:
+        tag = uuid.uuid4().hex[:8]
+        guest = f"kept-out-{tag}@example.com"
+        quiet = self._organised_event(api_client, calendar_collection, f"Quiet delete {tag}", [guest], 7)
+        told = self._organised_event(api_client, calendar_collection, f"Told delete {tag}", [guest], 7)
+
+        for event, mail in ((quiet, False), (told, True)):
+            page.goto(f"{app_server}/calendar")
+            page.get_by_role("tab", name="Agenda", exact=True).click()
+            chip = event_chip(page, event["object_id"])
+            expect(chip).to_be_visible(timeout=15_000)
+            chip.click()
+            page.get_by_role("button", name="Delete", exact=True).click()
+            dialog = page.get_by_test_id("event-change-dialog")
+            if not mail:
+                dialog.get_by_label("Tell the guest by mail").click()
+                dialog.get_by_role("button", name="Delete without mailing", exact=True).click()
+                expect(page.get_by_text("Event deleted. Guests were not mailed.")).to_be_visible(timeout=10_000)
+            else:
+                dialog.get_by_role("button", name="Delete and mail 1 guest", exact=True).click()
+            expect(chip).to_be_hidden(timeout=10_000)
+
+        assert _recipients(wait_for_mailpit_message(mailpit_http_url, f"Cancelled: Told delete {tag}")) == {guest}
+        assert f"Cancelled: Quiet delete {tag}" not in _mailpit_subjects(mailpit_http_url)
+
+    def _series_today(
+        self, api_client: httpx.Client, calendar_collection: dict[str, Any], hour: int, label: str,
+    ) -> tuple[str, dict[str, Any], str]:
+        """A weekly series of three starting today at `hour`, returning its
+        object id, its first occurrence and its summary."""
+        summary = f"{label} {uuid.uuid4()}"
+        dtstart = datetime.now(timezone.utc).replace(hour=hour, minute=0, second=0, microsecond=0)
+        month = dtstart.strftime("%Y-%m")
+        resp = api_client.post(
+            "/api/calendar/events",
+            json={
+                "calendar_id": calendar_collection["id"],
+                "summary": summary,
+                "dtstart": dtstart.isoformat(),
+                "dtend": (dtstart + timedelta(minutes=30)).isoformat(),
+                "rrule": "FREQ=WEEKLY;COUNT=3",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        object_id = resp.json()["object_id"]
+        wait_for_event_synced(api_client, object_id)
+        first = wait_for(
+            lambda: next(
+                (e for e in api_client.get(
+                    "/api/calendar/events", params={"month": month, "calendars": calendar_collection["id"]},
+                ).json()["events"] if e["object_id"] == object_id and e["dtstart"].startswith(dtstart.strftime("%Y-%m-%d"))),
+                None,
+            ),
+            description="First occurrence listed",
+        )
+        return object_id, first, summary
+
+    def _drag_down_two_hours(self, page: Page, chip: Any) -> None:
+        expect(chip).to_be_visible(timeout=15_000)
+        center_in_grid_viewport(page, chip)
+        box = chip.bounding_box()
+        assert box is not None
+        x = box["x"] + box["width"] / 2
+        y = box["y"] + box["height"] / 2
+        drag_by_pixels(page, x, y, x, y + 2 * _HOUR_HEIGHT_PX)
+
+    def _occurrence(
+        self, api_client: httpx.Client, object_id: str, recurrence_id: str,
+    ) -> dict[str, Any]:
+        resp = api_client.get(f"/api/calendar/events/{object_id}", params={"recurrence_id": recurrence_id})
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    def test_undo_of_a_moved_occurrence_puts_it_back_on_its_series(
+        self, page: Page, app_server: str, api_client: httpx.Client, calendar_collection: dict[str, Any],
+    ) -> None:
+        """An occurrence that followed its series before the move goes back
+        by revert: after Undo it is no longer an exception at all, not an
+        exception that happens to sit at the old time."""
+        object_id, first, _summary = self._series_today(api_client, calendar_collection, 14, "Undo revert")
+
+        page.goto(f"{app_server}/calendar")
+        self._drag_down_two_hours(page, event_occurrence_chip(page, object_id, first["recurrence_id"]))
+        page.get_by_role("button", name=re.compile(r"^Only this event")).click()
+        expect(page.get_by_text("Event moved", exact=True)).to_be_visible(timeout=10_000)
+        wait_for(
+            lambda: self._occurrence(api_client, object_id, first["recurrence_id"])["is_exception"] or None,
+            description="Move stored as an exception",
+        )
+
+        page.get_by_role("button", name="Undo", exact=True).click()
+
+        def _back() -> dict[str, Any] | None:
+            now = self._occurrence(api_client, object_id, first["recurrence_id"])
+            return now if not now["is_exception"] and not now["pending"] else None
+
+        back = wait_for(_back, description="Occurrence reverted to its series")
+        assert back["dtstart"] == first["dtstart"]
+
+    def test_undo_of_a_moved_exception_keeps_its_earlier_change(
+        self, page: Page, app_server: str, api_client: httpx.Client, calendar_collection: dict[str, Any],
+    ) -> None:
+        """An occurrence that already differed from its series (renamed
+        here) gets only its times back: revert would also drop the
+        rename."""
+        object_id, first, summary = self._series_today(api_client, calendar_collection, 17, "Undo times")
+        renamed = f"{summary} renamed"
+        resp = api_client.patch(
+            f"/api/calendar/events/{object_id}",
+            json={"summary": renamed, "scope": "this", "recurrence_id": first["recurrence_id"]},
+        )
+        assert resp.status_code == 200, resp.text
+        wait_for(
+            lambda: (lambda o: o if o["is_exception"] and not o["pending"] else None)(
+                self._occurrence(api_client, object_id, first["recurrence_id"]),
+            ),
+            description="Rename stored",
+        )
+
+        page.goto(f"{app_server}/calendar")
+        self._drag_down_two_hours(page, event_occurrence_chip(page, object_id, first["recurrence_id"]))
+        page.get_by_role("button", name=re.compile(r"^Only this event")).click()
+        expect(page.get_by_text("Event moved", exact=True)).to_be_visible(timeout=10_000)
+        wait_for(
+            lambda: self._occurrence(api_client, object_id, first["recurrence_id"])["dtstart"] != first["dtstart"] or None,
+            description="Move stored",
+        )
+
+        page.get_by_role("button", name="Undo", exact=True).click()
+
+        def _back() -> dict[str, Any] | None:
+            now = self._occurrence(api_client, object_id, first["recurrence_id"])
+            return now if now["dtstart"] == first["dtstart"] and not now["pending"] else None
+
+        back = wait_for(_back, description="Earlier times back")
+        assert back["is_exception"] is True
+        assert back["summary"] == renamed
+
+    def test_a_move_that_mailed_the_guests_offers_no_undo(
+        self,
+        page: Page,
+        app_server: str,
+        api_client: httpx.Client,
+        mailpit_http_url: str,
+        calendar_collection: dict[str, Any],
+        organizer_identity: dict[str, Any],
+    ) -> None:
+        tag = uuid.uuid4().hex[:8]
+        guest = f"moved-{tag}@example.com"
+        summary = f"Moved and told {tag}"
+        dtstart = datetime.now(timezone.utc).replace(hour=11, minute=0, second=0, microsecond=0)
+        resp = api_client.post(
+            "/api/calendar/events",
+            json={
+                "calendar_id": calendar_collection["id"],
+                "summary": summary,
+                "dtstart": dtstart.isoformat(),
+                "dtend": (dtstart + timedelta(minutes=30)).isoformat(),
+                "attendees": [{"email": guest}],
+                "notify": False,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        created = wait_for_event_synced(api_client, resp.json()["object_id"])
+
+        page.goto(f"{app_server}/calendar")
+        self._drag_down_two_hours(page, event_chip(page, created["object_id"]))
+        dialog = page.get_by_test_id("event-change-dialog")
+        expect(dialog.get_by_text(f"{guest} gets an update", exact=True)).to_be_visible(timeout=10_000)
+        dialog.get_by_role("button", name="Move and mail 1 guest", exact=True).click()
+
+        expect(page.get_by_text(f"Event moved. Update sent to {guest}.")).to_be_visible(timeout=10_000)
+        expect(page.get_by_role("button", name="Undo", exact=True)).to_have_count(0)
+        assert _recipients(wait_for_mailpit_message(mailpit_http_url, f"Updated: {summary}")) == {guest}
+
+    def test_a_calendars_reminders_can_be_switched_off_for_every_device(
+        self, page: Page, app_server: str, api_client: httpx.Client, calendar_collection: dict[str, Any],
+    ) -> None:
+        page.goto(f"{app_server}/calendar")
+        page.get_by_role("button", name="Manage calendars", exact=True).click()
+        page.get_by_role("button", name="Reminder settings for Work", exact=True).click()
+        switch = page.get_by_role("switch", name="Reminders from this calendar")
+        expect(switch).to_be_checked(timeout=10_000)
+        expect(page.get_by_text("Off: its events never remind you, on any device.")).to_be_visible()
+        try:
+            switch.click()
+
+            def _off() -> bool | None:
+                listed = api_client.get("/api/calendars").json()
+                cal = next(c for c in listed if c["id"] == calendar_collection["id"])
+                return True if cal["notify_reminders"] is False else None
+
+            wait_for(_off, description="notify_reminders stored off")
+        finally:
+            api_client.patch(f"/api/calendars/{calendar_collection['id']}", json={"notify_reminders": None})
 
 
 class TestCalendarNavigation:

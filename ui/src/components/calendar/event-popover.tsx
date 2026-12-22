@@ -18,18 +18,17 @@ import {
 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { RecurrenceScopeDialog } from "@/components/calendar/recurrence-scope-dialog";
+import { EventChangeDialog } from "@/components/calendar/event-change-dialog";
 import { EventEditor } from "@/components/calendar/event-editor";
 import { RsvpControl } from "@/components/calendar/rsvp-control";
 import { LinkedText } from "@/components/common/linked-text";
 import { useCalendars } from "@/hooks/use-calendars";
 import { useDeleteEvent, useEventDetail } from "@/hooks/use-events";
+import { useToast } from "@/hooks/use-toast";
 import { resolveCalendarColor } from "@/components/calendar/colors";
 import {
   allDayInstant,
   deriveEventLook,
-  eventDeletionNotice,
   isEventOrganizedBySelf,
 } from "@/components/calendar/layout";
 import { useIdentities } from "@/hooks/use-identities";
@@ -64,7 +63,6 @@ export function EventPopover() {
   const [deleteRequest, setDeleteRequest] = useAtom(eventDeleteRequestAtom);
   const ref = useRef<HTMLDivElement>(null);
   const [editorOpen, setEditorOpen] = useState(false);
-  const [scopeOpen, setScopeOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [rsvpLayer, setRsvpLayer] = useState(false);
 
@@ -75,18 +73,17 @@ export function EventPopover() {
   const { data: calendars } = useCalendars();
   const { data: identities } = useIdentities();
   const deleteEvent = useDeleteEvent();
+  const { push: pushToast } = useToast();
   const calendar = calendars?.find((c) => c.id === event?.calendar_id);
   const calendarIdentityEmail = identities?.find((i) => i.id === calendar?.identity_id)?.address;
   const isRecurring = event?.is_recurring ?? false;
-  const cancellationGuestCount =
+  // A delete cancels for every guest of an event the person organizes.
+  const deleteMail =
     event && isEventOrganizedBySelf(event.organizer, calendarIdentityEmail) && event.attendees.length > 0
-      ? event.attendees.length
+      ? { invite: [], cancel: [], update: event.attendees.map((a) => a.email) }
       : undefined;
 
-  const requestDelete = useCallback(() => {
-    if (isRecurring) setScopeOpen(true);
-    else setConfirmDelete(true);
-  }, [isRecurring]);
+  const requestDelete = useCallback(() => setConfirmDelete(true), []);
 
   // The editor Sheet and the two confirmation dialogs are layers this
   // popover puts on top of itself, and every one of them -- along with
@@ -96,7 +93,7 @@ export function EventPopover() {
   // any press inside the layer would otherwise read as an outside press
   // and unmount the popover, taking the layer down with it before its own
   // click ever completes. Each layer dismisses itself.
-  const hasLayerAbove = editorOpen || scopeOpen || confirmDelete || rsvpLayer;
+  const hasLayerAbove = editorOpen || confirmDelete || rsvpLayer;
 
   useEffect(() => {
     if (hasLayerAbove) return;
@@ -151,11 +148,20 @@ export function EventPopover() {
     : null;
   const organizerIsSelf = event ? isEventOrganizedBySelf(event.organizer, calendarIdentityEmail) : false;
 
-  const doDelete = (scope?: RecurrenceScope) => {
+  const doDelete = (scope: RecurrenceScope | undefined, notify: boolean) => {
     if (!event) return;
     deleteEvent.mutate(
-      { objectId: event.object_id, data: { scope, recurrence_id: event.recurrence_id ?? undefined } },
-      { onSuccess: () => setSelected(null) },
+      { objectId: event.object_id, data: { scope, recurrence_id: event.recurrence_id ?? undefined, notify } },
+      {
+        onSuccess: () => {
+          setConfirmDelete(false);
+          setSelected(null);
+          // DELETE answers with no body, so only a choice not to mail is
+          // known for certain afterwards.
+          if (deleteMail && !notify) pushToast("Event deleted. Guests were not mailed.", "success");
+        },
+        onError: (err) => pushToast(`Could not delete event: ${err.message}`, "error", 0),
+      },
     );
   };
 
@@ -345,27 +351,19 @@ export function EventPopover() {
         />
       )}
 
-      <RecurrenceScopeDialog
-        open={scopeOpen}
-        onOpenChange={setScopeOpen}
-        guestNotice={
-          cancellationGuestCount !== undefined
-            ? { action: "cancellation", count: cancellationGuestCount }
-            : undefined
-        }
-        onConfirm={(scope) => {
-          setScopeOpen(false);
-          doDelete(scope);
-        }}
-      />
-
-      <ConfirmDialog
+      <EventChangeDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title="Delete this event?"
-        description={eventDeletionNotice(cancellationGuestCount)}
+        action="delete"
+        occurrenceDay={
+          event && isRecurring
+            ? format(event.all_day ? allDayInstant(event.dtstart) : new Date(event.dtstart), "EEE d MMM")
+            : undefined
+        }
+        mail={deleteMail}
+        from={calendarIdentityEmail}
         isConfirming={deleteEvent.isPending}
-        onConfirm={() => doDelete()}
+        onConfirm={doDelete}
       />
     </>
   );

@@ -27,6 +27,7 @@ import type {
   EventDeleteRequest,
   EventInstance,
   EventListResponse,
+  EventRevertRequest,
   EventUpdateRequest,
   RespondRequest,
 } from "@/types/api";
@@ -287,6 +288,27 @@ export function useDeleteEvent() {
     mutationFn: ({ objectId, data }: { objectId: string; data?: EventDeleteRequest }) =>
       api.events.delete(objectId, data),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["calendar-events"] });
+      qc.invalidateQueries({ queryKey: ["calendar-event"] });
+    },
+  });
+}
+
+/** Puts one occurrence back to following its series, dropping the
+ * exception stored for it. */
+export function useRevertOccurrence() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      objectId,
+      recurrenceId,
+      data,
+    }: {
+      objectId: string;
+      recurrenceId: string;
+      data: EventRevertRequest;
+    }) => api.events.revert(objectId, recurrenceId, data),
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ["calendar-events"] });
       qc.invalidateQueries({ queryKey: ["calendar-event"] });
     },
