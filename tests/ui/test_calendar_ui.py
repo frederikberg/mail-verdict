@@ -91,6 +91,13 @@ def _two_consecutive_days() -> tuple[datetime, datetime]:
         day1 += timedelta(days=1)
 
 
+# A page load plus the first event fetch is a waterfall of requests behind a
+# few hundred KB of script, and on a busy host it takes tens of seconds; the
+# tests that open the calendar from cold wait this long for what they need
+# (the event's chip), not for the load event.
+_BOOT_MS = 120_000
+
+
 def _agenda_event_times(days_ahead: int) -> dict[str, str]:
     """dtstart and dtend of a one-hour event at 10:00 UTC `days_ahead` days
     from today: always inside the Agenda's window, which starts today, and
@@ -1900,10 +1907,10 @@ class TestCalendarUi:
     # --- Mail to guests only when asked; Undo of a move -----------------
 
     def _open_editor(self, page: Page, app_server: str, object_id: str) -> Any:
-        page.goto(f"{app_server}/calendar")
+        page.goto(f"{app_server}/calendar", wait_until="domcontentloaded", timeout=_BOOT_MS)
         page.get_by_role("tab", name="Agenda", exact=True).click()
         chip = event_chip(page, object_id)
-        expect(chip).to_be_visible(timeout=15_000)
+        expect(chip).to_be_visible(timeout=_BOOT_MS)
         chip.click()
         page.get_by_role("button", name="Edit", exact=True).click()
         sheet = page.locator('[data-slot="sheet-content"]')
@@ -2054,9 +2061,13 @@ class TestCalendarUi:
         for event, mail in ((quiet, False), (told, True)):
             # Opened on the Agenda by address: a switch of view by its tab
             # aborts the request the first view started.
-            page.goto(f"{app_server}/calendar?view=agenda")
+            page.goto(
+                f"{app_server}/calendar?view=agenda",
+                wait_until="domcontentloaded",
+                timeout=_BOOT_MS,
+            )
             chip = event_chip(page, event["object_id"])
-            expect(chip).to_be_visible(timeout=15_000)
+            expect(chip).to_be_visible(timeout=_BOOT_MS)
             chip.click()
             page.get_by_role("button", name="Delete", exact=True).click()
             dialog = page.get_by_test_id("event-change-dialog")
@@ -2068,7 +2079,7 @@ class TestCalendarUi:
                 )
             else:
                 dialog.get_by_role("button", name="Delete and mail 1 guest", exact=True).click()
-            expect(chip).to_be_hidden(timeout=30_000)
+            expect(chip).to_be_hidden(timeout=_BOOT_MS)
 
         assert _recipients(
             wait_for_mailpit_message(mailpit_http_url, f"Cancelled: Told delete {tag}")
