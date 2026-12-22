@@ -83,17 +83,29 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    applyTheme((localStorage.getItem(THEME_KEY) as Theme | null) ?? "system");
-    const original = localStorage.getItem(MAIL_COLOURS_KEY) === "original";
-    setDarkensMailState(!original);
-    document.documentElement.classList.toggle("mail-original", original);
+    // On load, and when another tab of this browser changes either
+    // preference (a `storage` event reaches only the other tabs).
+    const applyStored = () => {
+      applyTheme((localStorage.getItem(THEME_KEY) as Theme | null) ?? "system");
+      const original = localStorage.getItem(MAIL_COLOURS_KEY) === "original";
+      setDarkensMailState(!original);
+      document.documentElement.classList.toggle("mail-original", original);
+    };
+    applyStored();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === THEME_KEY || e.key === MAIL_COLOURS_KEY) applyStored();
+    };
+    window.addEventListener("storage", onStorage);
 
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const handler = () => {
       if (themeRef.current === "system") applyTheme("system");
     };
     mq.addEventListener("change", handler);
-    return () => mq.removeEventListener("change", handler);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      mq.removeEventListener("change", handler);
+    };
   }, [applyTheme]);
 
   return (
