@@ -23,6 +23,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 
+from mail_verdict.alerts.calendar_reminders import get_reminder_producer_if_ready
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.events import get_event_ring
 from mail_verdict.api.schemas import (
@@ -247,6 +248,11 @@ async def update_calendar(
                 collection.account_id, "calendar.collection",
                 {"dav_account_id": str(collection.account_id), "calendar_id": str(collection_id)},
             )
+        # Whether this calendar reminds may have changed: the person's
+        # reminder alerts follow now rather than on the producer's next sweep.
+        producer = get_reminder_producer_if_ready()
+        if producer is not None and scope.user_id is not None:
+            producer.note_user(scope.user_id)
     else:
         prefs = await prefs_repo.get(collection_id)
 
