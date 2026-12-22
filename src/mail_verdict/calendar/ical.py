@@ -667,6 +667,16 @@ def expand_from_query(
     return sorted(_finished(eq, occurrences), key=lambda e: e.dtstart)
 
 
+def series_ends(eq: ExpansionQuery) -> bool:
+    """Whether a series has a last occurrence: its master repeats by RDATE
+    alone, or every RRULE it carries has a COUNT or an UNTIL."""
+    master = next((c for c in eq.vevents if c.get("RECURRENCE-ID") is None), None)
+    if master is None:
+        return True
+    rules = [r.to_ical().decode("utf-8").upper() for r in _as_list(master.get("RRULE"))]
+    return all("COUNT=" in rule or "UNTIL=" in rule for rule in rules)
+
+
 @dataclass(frozen=True)
 class Occurrence:
     """One generated occurrence before it is read in full: its time, status
