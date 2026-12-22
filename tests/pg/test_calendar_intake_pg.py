@@ -1402,6 +1402,74 @@ class TestReadOnlyIntakeCalendar:
         assert object_count == 0
 
 
+class TestReplyToAnEventOutOfReach:
+    """A guest's answer is written onto the organizer's copy only where a
+    write can land: never into a read-only calendar, which the server
+    refuses, nor into a deleted one, whose events stay mirrored until
+    they are purged."""
+
+    async def _reply_to_held_event(
+        self, db: DatabaseConnection, change: str,
+    ) -> tuple[uuid.UUID, uuid.UUID, str]:
+        uid = _new_uid()
+        async with db.session() as session:
+            account_id, folder_id, identity_id = await _seed_mail_account_folder_and_identity(
+                session, email="freddy@work.example",
+            )
+            assert identity_id is not None
+            dav_account_id, collection_id = await _seed_dav_calendar(session)
+            await _link_intake_calendar(
+                session, collection_id=collection_id, identity_id=identity_id,
+            )
+            object_id = await _seed_existing_object(
+                session, dav_account_id=dav_account_id, collection_id=collection_id,
+                uid=uid, data=_stored_event_data(uid),
+            )
+            await session.execute(text(change), {"id": collection_id})
+            mail_id = await _seed_message_with_ics(
+                session, account_id=account_id, folder_id=folder_id,
+                data=_reply_ics(uid, attendee="freddy@work.example", partstat="ACCEPTED"),
+                message_id_hdr=f"<{uid}@example.com>", from_addr="freddy@work.example",
+            )
+        await _handler(db).handle_message_event(_insert_event(mail_id, account_id))
+        return account_id, object_id, _stored_event_data(uid)
+
+    async def _outcome(
+        self, db: DatabaseConnection, account_id: uuid.UUID, object_id: uuid.UUID,
+    ) -> tuple[str, str]:
+        async with db.session() as session:
+            status = (await session.execute(
+                text("SELECT status FROM calendar_intake WHERE account_id = :a"),
+                {"a": account_id},
+            )).scalar_one()
+            data = (await session.execute(
+                text("SELECT data FROM dav_objects WHERE id = :id"), {"id": object_id},
+            )).scalar_one()
+        return status, data
+
+    @pytest.mark.asyncio
+    async def test_a_reply_to_an_event_in_a_read_only_calendar_is_not_applied(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        account_id, object_id, before = await self._reply_to_held_event(
+            migrated_db, "UPDATE dav_collections SET read_only = true WHERE id = :id",
+        )
+        status, data = await self._outcome(migrated_db, account_id, object_id)
+        assert status == "ignored"
+        assert data == before
+
+    @pytest.mark.asyncio
+    async def test_a_reply_to_an_event_in_a_deleted_calendar_is_not_applied(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        account_id, object_id, before = await self._reply_to_held_event(
+            migrated_db, "UPDATE dav_collections SET deleted_at = now() WHERE id = :id",
+        )
+        status, data = await self._outcome(migrated_db, account_id, object_id)
+        assert status == "ignored"
+        assert data == before
+
+
 class TestFindCalendarAttachment:
     """A Google-shaped invitation carries both a bare
     text/calendar part and an application/ics one -- picking between them

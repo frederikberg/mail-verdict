@@ -347,7 +347,8 @@ class DavObjectRepository:
         uses -- that scoping only matters where nothing but the UID is
         under this application's control. `scope` is the mail account's
         owner: an object in a DAV account that owner does not own never
-        matches, whatever the identity links say."""
+        matches, whatever the identity links say. An object of a deleted
+        calendar, still mirrored until it is purged, never matches."""
         async with self._db.session() as session:
             reachable_dav_accounts = (
                 select(DavCollection.account_id)
@@ -360,6 +361,9 @@ class DavObjectRepository:
                 .where(
                     DavObject.uid == uid,
                     DavObject.deleted_at.is_(None),
+                    DavObject.collection_id.in_(
+                        select(DavCollection.id).where(DavCollection.deleted_at.is_(None))
+                    ),
                     DavObject.account_id.in_(reachable_dav_accounts),
                     scope.dav_account_filter(DavObject.account_id),
                 )

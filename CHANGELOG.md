@@ -116,6 +116,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A birthday without a year read as the year 1604, or the year its card names as omitted, when
   an Apple, Android or Nextcloud card stored it that way; it reads as `--MM-DD`. One set here on a
   vCard 3.0 card, which has no date without a year, is written the way those apps write it there.
+- A guest's emailed answer was written onto the organizer's event even where it held in a
+  read-only calendar, where the calendar server refused it, or in a deleted one; it is left
+  alone there, and a deleted calendar's events never count as the event an emailed invitation
+  is about.
 - The mail carrying a tentative answer to an invitation read "has tentative the invitation"; it
   reads "has tentatively accepted the invitation".
 
