@@ -1220,6 +1220,12 @@ export interface EventDeleteRequest {
   notify?: boolean;
 }
 
+/** The answer of DELETE /calendar/events/{id}: whom the delete mailed. A
+ * server that predates it answers 204 with no body. */
+export interface EventDeleteResponse {
+  mailed?: EventMailed | null;
+}
+
 export interface EventRevertRequest {
   /** false reverts without mailing the guests an update. */
   notify?: boolean;

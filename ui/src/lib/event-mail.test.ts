@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { attendeesField, guestDiff, mailedPhrase, moveUndo, planSaveMail } = await import("./event-mail.ts");
+const { attendeesField, deleteToast, guestDiff, mailedPhrase, moveUndo, planSaveMail } = await import("./event-mail.ts");
 
 const none = { invited: [], updated: [], cancelled: [] };
 
@@ -84,4 +84,19 @@ test("the toast says nothing about mail when nobody was mailed, and names who wa
     mailedPhrase({ invited: ["c@example.com"], updated: ["a@example.com"], cancelled: ["b@example.com"] }) ?? "",
     /3 guests/,
   );
+});
+
+test("a delete's toast names whom the server says it told", () => {
+  const told = deleteToast({ mailed: { ...none, cancelled: ["ana@example.com"] } }, false);
+  assert.match(told, /^Event deleted\. /);
+  assert.ok(told.includes("ana@example.com"), told);
+  // The server's answer wins over what the person chose.
+  assert.ok(deleteToast({ mailed: { ...none, cancelled: ["a@x", "b@x"] } }, true).includes("2 guests"));
+});
+
+test("a delete nobody was told of, or an older server's empty answer, says only what is certain", () => {
+  assert.equal(deleteToast({ mailed: none }, false), "Event deleted");
+  assert.equal(deleteToast({ mailed: none }, true), "Event deleted. Guests were not mailed.");
+  assert.equal(deleteToast(undefined, true), "Event deleted. Guests were not mailed.");
+  assert.equal(deleteToast(undefined, false), "Event deleted");
 });

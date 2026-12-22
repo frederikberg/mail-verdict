@@ -97,6 +97,21 @@ export function mailedPhrase(mailed: EventMailed | null | undefined): string | n
   return `Mailed ${guests(mailedCount(mailed))}: ${parts.join(", ")}`;
 }
 
+/** The toast after a delete. A server that says whom it mailed answers
+ * with `mailed`, and the toast names them; an older one answers 204 with
+ * no body, and then only a choice not to mail is known for certain. */
+export function deleteToast(
+  answer: { mailed?: EventMailed | null } | undefined,
+  chosenNotToMail: boolean,
+): string {
+  const notMailed = "Event deleted. Guests were not mailed.";
+  if (answer?.mailed) {
+    const phrase = mailedPhrase(answer.mailed);
+    if (phrase) return `Event deleted. ${phrase}.`;
+  }
+  return chosenNotToMail ? notMailed : "Event deleted";
+}
+
 /** How a moved event's Undo puts it back, or null when it offers none.
  * A move that mailed anyone cannot be taken back by Undo: the guests were
  * told. One occurrence of a series that followed its series before the
