@@ -11,7 +11,7 @@ import type { DraftStarter } from "@/lib/assistant/starters";
 
 export type AssistantView = { kind: "chat"; chatId: string } | { kind: "draft"; draft: DraftStarter } | { kind: "none" };
 
-const INTENTS: readonly MailIntent[] = ["ask", "summarise", "draft_reply", "add_to_calendar"];
+const INTENTS: readonly MailIntent[] = ["ask", "summarise", "draft_reply", "add_to_calendar", "add_to_contacts"];
 
 export function assistantHref(view: AssistantView): string {
   if (view.kind === "chat") return `/assistant?chat=${encodeURIComponent(view.chatId)}`;

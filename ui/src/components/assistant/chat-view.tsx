@@ -24,7 +24,7 @@ import { messageDeclinesWaiting, workingLine } from "@/lib/assistant/items";
 import { deviceTimezone, draftChatRequest, newClientId, type DraftStarter } from "@/lib/assistant/starters";
 import { sendRefusalWords, unavailableWords } from "@/lib/assistant/words";
 import type { AssistantView } from "@/lib/assistant/url";
-import type { ChatDetail } from "@/types/assistant";
+import type { ChatDetail, MailIntent } from "@/types/assistant";
 
 const STARTER_LINES = [
   "What needs my answer?",
@@ -32,6 +32,13 @@ const STARTER_LINES = [
   "What is on this week?",
   "Add an event",
   "Tidy my inbox",
+];
+
+/** What a chat opened from a mail can start as in one click: the mail's
+ * intent, and the first message the person sends with it. */
+const MAIL_ACTIONS: { label: string; intent: MailIntent; text: string }[] = [
+  { label: "Add to Calendar", intent: "add_to_calendar", text: "Add this to my calendar." },
+  { label: "Add to Contacts", intent: "add_to_contacts", text: "Add the sender to my contacts." },
 ];
 
 const SETUP_KINDS = new Set(["setup_mail", "setup_dav", "fix_account"]);
@@ -88,6 +95,7 @@ export function ChatView({
   const { rename, remove } = useChatActions();
   const composerRef = useRef<ComposerHandle>(null);
   const clientIdRef = useRef<string | null>(null);
+  const startingRef = useRef(false);
 
   // What the chat was opened on shows beside it from the start.
   const originShownRef = useRef(false);
@@ -109,12 +117,15 @@ export function ChatView({
     if (view.kind === "draft") composerRef.current?.focus();
   }, []);
 
+  /** `intent` starts a chat opened from a mail as something other than a
+   * question about it (one of MAIL_ACTIONS). */
   const send = useCallback(
-    async (text: string, attachmentIds: string[]): Promise<string | null> => {
+    async (text: string, attachmentIds: string[], intent?: MailIntent): Promise<string | null> => {
       clientIdRef.current ??= newClientId();
       try {
         if (draft) {
-          const created = await api.assistant.createChat(draftChatRequest(draft, text, clientIdRef.current));
+          const starter = intent && draft.kind === "mail" ? { ...draft, intent } : draft;
+          const created = await api.assistant.createChat(draftChatRequest(starter, text, clientIdRef.current));
           clientIdRef.current = null;
           qc.setQueryData<ChatDetail>(assistantKeys.chat(created.id), created);
           qc.invalidateQueries({ queryKey: assistantKeys.chatLists });
@@ -220,6 +231,31 @@ export function ChatView({
                       onClick={() => composerRef.current?.offer(line)}
                     >
                       {line}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : draft?.kind === "mail" && draft.intent === "ask" ? (
+              <div className="mx-auto flex max-w-md flex-col items-center gap-2 py-10">
+                <p className="text-center text-sm text-muted-foreground">{draftIntro(draft)}</p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {MAIL_ACTIONS.map((action) => (
+                    <button
+                      key={action.intent}
+                      type="button"
+                      className="rounded-full border px-3 py-1 text-sm hover:bg-accent"
+                      onClick={() => {
+                        // One start per draft: a second click before the chat
+                        // exists would ask for a second one.
+                        if (startingRef.current) return;
+                        startingRef.current = true;
+                        void send(action.text, [], action.intent).then((refusal) => {
+                          startingRef.current = false;
+                          if (refusal) push(refusal, "error");
+                        });
+                      }}
+                    >
+                      {action.label}
                     </button>
                   ))}
                 </div>

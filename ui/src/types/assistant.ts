@@ -313,7 +313,7 @@ export interface UnknownChatItem extends ItemBase {
 export type ChatItem = KnownChatItem | UnknownChatItem;
 
 export type StarterKind = "blank" | "mail" | "rule" | "setup_mail" | "setup_dav" | "fix_account";
-export type MailIntent = "ask" | "summarise" | "draft_reply" | "add_to_calendar";
+export type MailIntent = "ask" | "summarise" | "draft_reply" | "add_to_calendar" | "add_to_contacts";
 export type ChatStatus = "idle" | "running" | "waiting" | "failed";
 
 export interface ChatStarter {
