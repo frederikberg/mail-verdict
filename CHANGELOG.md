@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   devices reported, before the request's `tz`. The web app sends the browser's zone when it turns
   notifications on.
 - `invitations_enabled` on a push subscription, the switch for the coming `invitation` alerts.
+- `notify` on creating, editing and deleting an event: `false` saves it without mailing the
+  guests. The answer of a create or an edit names who was mailed what (`mailed`).
+- The organizer can change the guest list of an existing event (`attendees` on `PATCH`): the added
+  get an invitation, the removed a cancellation, the rest an update.
+- `POST /calendar/events/{id}/occurrences/{recurrence_id}/revert` puts one changed occurrence back
+  to following its series.
+- An answer to an invitation can carry the person's own reminders (`reminders` on `respond`),
+  stored on their copy and never sent to the organizer.
 
 ### Changed
 
@@ -21,6 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   reminders and invitations off until its app turns them on. Reminder and invitation alerts stay
   out of the bell's list, badge and counts, and out of "dismiss all"; the alert lookup still
   answers for them.
+- A change of only an event's reminders, Busy/Free or calendar no longer mails its guests an
+  update, and no longer advances the event's version.
+
+### Fixed
+
+- Editing, cancelling or answering one occurrence of a series for the first time no longer moves
+  it to the day the series starts when the request names no new time.
 
 ## [10.6.0] - 2026-12-22
 
@@ -38,24 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An event's own link, `url`, read and written on the events API (web addresses only).
 - A create may name the mail the event is made from (`source_message_id`), which the event then
   reads back.
-- `notify` on creating, editing and deleting an event: `false` saves it without mailing the
-  guests. The answer of a create or an edit names who was mailed what (`mailed`).
-- The organizer can change the guest list of an existing event (`attendees` on `PATCH`): the added
-  get an invitation, the removed a cancellation, the rest an update.
-- `POST /calendar/events/{id}/occurrences/{recurrence_id}/revert` puts one changed occurrence back
-  to following its series.
-- An answer to an invitation can carry the person's own reminders (`reminders` on `respond`),
-  stored on their copy and never sent to the organizer.
-
-### Changed
-
-- A change of only an event's reminders, Busy/Free or calendar no longer mails its guests an
-  update, and no longer advances the event's version.
-
-### Fixed
-
-- Editing, cancelling or answering one occurrence of a series for the first time no longer moves
-  it to the day the series starts when the request names no new time.
 
 ### Fixed
 

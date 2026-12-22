@@ -5587,6 +5587,11 @@
             ],
             "title": "Location"
           },
+          "notify": {
+            "default": true,
+            "title": "Notify",
+            "type": "boolean"
+          },
           "reminders": {
             "anyOf": [
               {
@@ -5693,6 +5698,11 @@
       },
       "EventDeleteRequest": {
         "properties": {
+          "notify": {
+            "default": true,
+            "title": "Notify",
+            "type": "boolean"
+          },
           "recurrence_id": {
             "anyOf": [
               {
@@ -5781,6 +5791,16 @@
               }
             ],
             "title": "Location"
+          },
+          "mailed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventMailOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "object_id": {
             "format": "uuid",
@@ -5993,6 +6013,39 @@
         "title": "EventListResponse",
         "type": "object"
       },
+      "EventMailOut": {
+        "description": "Who a write mailed, by kind of mail, as addresses. Empty lists when\nit mailed nobody: notify was false, there were no guests, or the\nchange was only the person's own (reminders, Busy/Free, calendar).",
+        "properties": {
+          "cancelled": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Cancelled",
+            "type": "array"
+          },
+          "invited": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Invited",
+            "type": "array"
+          },
+          "updated": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Updated",
+            "type": "array"
+          }
+        },
+        "required": [
+          "invited",
+          "updated",
+          "cancelled"
+        ],
+        "title": "EventMailOut",
+        "type": "object"
+      },
       "EventOrganizerOut": {
         "properties": {
           "cn": {
@@ -6069,6 +6122,17 @@
           }
         },
         "title": "EventReminder",
+        "type": "object"
+      },
+      "EventRevertRequest": {
+        "properties": {
+          "notify": {
+            "default": true,
+            "title": "Notify",
+            "type": "boolean"
+          }
+        },
+        "title": "EventRevertRequest",
         "type": "object"
       },
       "EventUpdateRequest": {
@@ -6155,6 +6219,11 @@
               }
             ],
             "title": "Location"
+          },
+          "notify": {
+            "default": true,
+            "title": "Notify",
+            "type": "boolean"
           },
           "recurrence_id": {
             "anyOf": [
@@ -11311,6 +11380,20 @@
               }
             ],
             "title": "Recurrence Id"
+          },
+          "reminders": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EventReminder"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reminders"
           },
           "send_reply": {
             "default": true,
@@ -18400,7 +18483,7 @@
         ]
       },
       "post": {
-        "description": "Create an event. With attendees, the calendar needs a linked\nidentity -- MailVerdict sends the invitations itself over its outbox\nrather than leaving the server's own scheduling engine to do it.\n\nWith a `uid` the create is idempotent per calendar: an event already\nholding that uid is answered as it is, with 200 instead of 201 and\nnothing sent or changed, so a retry never makes a second one. `response`\nis filled in by FastAPI; a direct call (the MCP tool) leaves it out.\n\n`source_message_id` names the mail the event is made from, which must\nbe in one of the caller's mail accounts (404 when no such message\nexists); it is stored with the new event and read back as the event's\nsource. All-day reminder times in the answer use the zone the caller's\ndevices reported, else UTC: a create names no zone of its own.",
+        "description": "Create an event. With attendees, the calendar needs a linked\nidentity -- MailVerdict sends the invitations itself over its outbox\nrather than leaving the server's own scheduling engine to do it --\nunless `notify` is false, which stores the guests and mails nobody.\n\nWith a `uid` the create is idempotent per calendar: an event already\nholding that uid is answered as it is, with 200 instead of 201 and\nnothing sent or changed, so a retry never makes a second one. `response`\nis filled in by FastAPI; a direct call (the MCP tool) leaves it out.\n\n`source_message_id` names the mail the event is made from, which must\nbe in one of the caller's mail accounts (404 when no such message\nexists); it is stored with the new event and read back as the event's\nsource. All-day reminder times in the answer use the zone the caller's\ndevices reported, else UTC: a create names no zone of its own.",
         "operationId": "create_event_calendar_events_post",
         "requestBody": {
           "content": {
@@ -18442,7 +18525,7 @@
     },
     "/calendar/events/{object_id}": {
       "delete": {
-        "description": "Delete an event. scope=\"all\" (or no scope, non-recurring) removes it\nfrom the calendar; scope=\"this\" marks that one occurrence cancelled\ninstead, since the event still exists for every other occurrence.\nAn event this identity organizes with attendees sends CANCEL first.",
+        "description": "Delete an event. scope=\"all\" (or no scope, non-recurring) removes it\nfrom the calendar; scope=\"this\" marks that one occurrence cancelled\ninstead, since the event still exists for every other occurrence.\nAn event this identity organizes with attendees sends CANCEL first,\nunless `notify` is false.",
         "operationId": "delete_event_calendar_events__object_id__delete",
         "parameters": [
           {
@@ -18568,7 +18651,7 @@
         ]
       },
       "patch": {
-        "description": "Edit an event. scope=\"all\" edits the whole series (or the only edit\npath for a non-recurring event); scope=\"this\" edits one occurrence\nwithout touching the others; scope=\"following\" is not implemented.\nattendees and tz are refused outright (422) rather than accepted and\nsilently dropped -- neither is applied by this endpoint.",
+        "description": "Edit an event. scope=\"all\" edits the whole series (or the only edit\npath for a non-recurring event); scope=\"this\" edits one occurrence\nwithout touching the others; scope=\"following\" is not implemented.\ntz is refused outright (422) rather than accepted and silently\ndropped -- it is not applied by this endpoint.\n\n`attendees` replaces the guest list of the whole series (422 with\nscope=\"this\"), and only on an event this calendar's identity\norganizes or that has no organizer yet, which it then gets (409\notherwise). An edit that changes what guests see mails the added an\ninvitation, the removed a cancellation and the rest an update, unless\n`notify` is false; `mailed` in the answer names who got what.",
         "operationId": "update_event_calendar_events__object_id__patch",
         "parameters": [
           {
@@ -18620,9 +18703,79 @@
         ]
       }
     },
+    "/calendar/events/{object_id}/occurrences/{recurrence_id}/revert": {
+      "post": {
+        "description": "Drop the stored exception of one occurrence, so it follows its series\nagain -- everything the exception held goes with it, which is why a\nclient undoing a move uses this only when the occurrence was no\nexception before. An occurrence that already follows its series is\nanswered as it is, with nothing written or mailed. On an event this\ncalendar's identity organizes, the guests who see a difference are\nmailed an update unless `notify` is false.",
+        "operationId": "revert_occurrence_calendar_events__object_id__occurrences__recurrence_id__revert_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "object_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Object Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "recurrence_id",
+            "required": true,
+            "schema": {
+              "title": "Recurrence Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EventRevertRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventInstanceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revert Occurrence",
+        "tags": [
+          "calendar"
+        ]
+      }
+    },
     "/calendar/events/{object_id}/respond": {
       "post": {
-        "description": "Accept, decline or tentatively accept an invitation: updates PARTSTAT\non the stored object immediately, and sends the REPLY over the\nidentity's own outbox unless `send_reply` is false. The note travels\nboth as the REPLY's COMMENT and in the mail's text, which is what a\nperson reading the reply sees. A failing send does not roll the\nPARTSTAT back -- calling respond again inserts a fresh outbox row,\nmatching how a failed send already behaves everywhere else in this\napplication.",
+        "description": "Accept, decline or tentatively accept an invitation: updates PARTSTAT\non the stored object immediately, and sends the REPLY over the\nidentity's own outbox unless `send_reply` is false. `reminders`, when\ngiven, replace the person's own reminders on what they answered (the\noccurrence, or the series); they are stored on their copy only and\nnever reach the reply, which carries nothing but the answer. The note travels\nboth as the REPLY's COMMENT and in the mail's text, which is what a\nperson reading the reply sees. A failing send does not roll the\nPARTSTAT back -- calling respond again inserts a fresh outbox row,\nmatching how a failed send already behaves everywhere else in this\napplication.",
         "operationId": "respond_to_event_calendar_events__object_id__respond_post",
         "parameters": [
           {
