@@ -232,11 +232,22 @@ def reminds(
     return calendar_offered and calendar_notifies
 
 
-def zone_for(requested: str | None) -> tzinfo:
-    """The person's zone for all-day firing times: the zone the request
-    names, else UTC -- the same fallback the reminder producer uses.
+def zone_for(requested: str | None, stored: str | None = None) -> tzinfo:
+    """The person's zone for all-day firing times: the zone their devices
+    reported (`stored`, PushSubscriptionRepository.latest_time_zone), else
+    the zone the request names, else UTC -- so the events API and the
+    reminder producer, which has no request, name the same instant.
 
     Raises:
-        ValueError: `requested` is not a recognised IANA zone name
+        ValueError: `requested` is not a recognised IANA zone name, whether
+            or not a stored zone takes precedence
     """
-    return ical.resolve_zone(requested) if requested else timezone.utc
+    requested_zone = ical.resolve_zone(requested) if requested else None
+    if stored:
+        try:
+            return ical.resolve_zone(stored)
+        except ValueError:
+            # Accepted when reported, unknown to this server's zone data
+            # now: the request's zone still describes the person.
+            pass
+    return requested_zone or timezone.utc

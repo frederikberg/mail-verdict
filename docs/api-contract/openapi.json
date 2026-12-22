@@ -8314,7 +8314,7 @@
         "type": "object"
       },
       "NativeSubscriptionCreate": {
-        "description": "A native app registering, or refreshing, itself: the ticket its\npush relay issued for the device and the key the device decrypts\nnotifications with, generated on the device. Both are stored encrypted\nand never returned. label and muted_channels of null leave an already\nregistered device's own values alone.",
+        "description": "A native app registering, or refreshing, itself: the ticket its\npush relay issued for the device and the key the device decrypts\nnotifications with, generated on the device. Both are stored encrypted\nand never returned. label, muted_channels and time_zone of null leave\nan already registered device's own values alone.",
         "properties": {
           "content_key": {
             "description": "Standard base64 of exactly 32 random bytes",
@@ -8367,6 +8367,19 @@
             "minLength": 1,
             "title": "Ticket",
             "type": "string"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device's IANA time zone (e.g. Europe/Berlin); null or omitted leaves the stored zone alone. The zone a user's devices reported most recently as a change places all-day reminder times.",
+            "title": "Time Zone"
           }
         },
         "required": [
@@ -10549,7 +10562,7 @@
         "type": "object"
       },
       "PushSubscriptionCreate": {
-        "description": "What a browser's `PushSubscription.toJSON()` provides, plus a\nlabel this application adds -- never the alert/reminder preferences,\nwhich start at their column defaults (every folder, reminders on) and\nare changed afterward through PATCH.",
+        "description": "What a browser's `PushSubscription.toJSON()` provides, plus a\nlabel and the device's zone this application adds -- never the alert\npreferences, which start at their column defaults (every arrival\nfolder, reminders and invitations off) and are changed afterward\nthrough PATCH.",
         "properties": {
           "endpoint": {
             "title": "Endpoint",
@@ -10574,6 +10587,19 @@
             "description": "True from an app that handles the silent `read-sync` message (`{\"type\": \"read-sync\", \"resolved\": [alert ids]}`); a browser leaves it false and is never sent one.",
             "title": "Read Sync",
             "type": "boolean"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device's IANA time zone (e.g. Europe/Berlin); null or omitted leaves the stored zone alone. The zone a user's devices reported most recently as a change places all-day reminder times.",
+            "title": "Time Zone"
           }
         },
         "required": [
@@ -10642,6 +10668,11 @@
             "title": "Id",
             "type": "string"
           },
+          "invitations_enabled": {
+            "default": false,
+            "title": "Invitations Enabled",
+            "type": "boolean"
+          },
           "label": {
             "anyOf": [
               {
@@ -10675,6 +10706,17 @@
           "reminders_enabled": {
             "title": "Reminders Enabled",
             "type": "boolean"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Zone"
           },
           "transport": {
             "enum": [
@@ -10717,6 +10759,18 @@
             ],
             "title": "Alert Folder Ids"
           },
+          "invitations_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether this device is pushed `invitation` alerts, which stand in for the mail alert of an invitation mail",
+            "title": "Invitations Enabled"
+          },
           "label": {
             "anyOf": [
               {
@@ -10755,7 +10809,21 @@
                 "type": "null"
               }
             ],
+            "description": "Whether this device is pushed `reminder` alerts",
             "title": "Reminders Enabled"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device's IANA time zone (e.g. Europe/Berlin); null or omitted leaves the stored zone alone. The zone a user's devices reported most recently as a change places all-day reminder times.",
+            "title": "Time Zone"
           }
         },
         "title": "PushSubscriptionUpdate",
@@ -18332,7 +18400,7 @@
         ]
       },
       "post": {
-        "description": "Create an event. With attendees, the calendar needs a linked\nidentity -- MailVerdict sends the invitations itself over its outbox\nrather than leaving the server's own scheduling engine to do it.\n\nWith a `uid` the create is idempotent per calendar: an event already\nholding that uid is answered as it is, with 200 instead of 201 and\nnothing sent or changed, so a retry never makes a second one. `response`\nis filled in by FastAPI; a direct call (the MCP tool) leaves it out.\n\n`source_message_id` names the mail the event is made from, which must\nbe in one of the caller's mail accounts (404 when no such message\nexists); it is stored with the new event and read back as the event's\nsource. All-day reminder times in the answer use UTC: a create names\nno zone for the person.",
+        "description": "Create an event. With attendees, the calendar needs a linked\nidentity -- MailVerdict sends the invitations itself over its outbox\nrather than leaving the server's own scheduling engine to do it.\n\nWith a `uid` the create is idempotent per calendar: an event already\nholding that uid is answered as it is, with 200 instead of 201 and\nnothing sent or changed, so a retry never makes a second one. `response`\nis filled in by FastAPI; a direct call (the MCP tool) leaves it out.\n\n`source_message_id` names the mail the event is made from, which must\nbe in one of the caller's mail accounts (404 when no such message\nexists); it is stored with the new event and read back as the event's\nsource. All-day reminder times in the answer use the zone the caller's\ndevices reported, else UTC: a create names no zone of its own.",
         "operationId": "create_event_calendar_events_post",
         "requestBody": {
           "content": {

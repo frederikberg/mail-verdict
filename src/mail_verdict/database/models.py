@@ -2075,10 +2075,18 @@ class PushSubscription(Base):
     to the folders mail actually arrives in (see
     PushSubscriptionRepository.list_for_alert), not to every folder, so a
     freshly-registered device isn't pushed its own Sent, Drafts, Trash
-    and Junk. reminders_enabled carries a real default (true)
-    instead: receiving push at all is the ordinary case for a device that
-    just registered, not a third undecided state the way a per-calendar
-    preference is.
+    and Junk.
+
+    reminders_enabled and invitations_enabled are the device's opt-in to
+    the "reminder" and "invitation" alert kinds, false until the app turns
+    them on: nothing here knows a device's app version, registration never
+    writes either column, and an app that predates the two kinds would show
+    them as unknown system alerts. They are not channels (push/channels.py).
+
+    time_zone is the IANA zone the device last reported;
+    time_zone_changed_at is when that value last changed, which decides
+    whose zone is the user's when their devices disagree
+    (PushSubscriptionRepository.latest_time_zone).
     """
 
     __tablename__ = "push_subscriptions"
@@ -2101,7 +2109,16 @@ class PushSubscription(Base):
     alert_folder_ids: Mapped[list[uuid.UUID] | None] = mapped_column(
         ARRAY(Uuid), nullable=True,
     )
-    reminders_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    reminders_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+    )
+    invitations_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+    )
+    time_zone: Mapped[str | None] = mapped_column(Text, nullable=True)
+    time_zone_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
     # A webpush device that handles the silent `read-sync` message (the
     # Android helper-app path); a browser registers without it and is never
     # sent one, since it would show a notice for a push that raises nothing.

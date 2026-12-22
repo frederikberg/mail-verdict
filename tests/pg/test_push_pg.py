@@ -297,6 +297,7 @@ class TestPushSubscriptionRepository:
             _OWNER, endpoint=f"https://push.example/{uuid.uuid4()}",
             p256dh="p", auth="a", label="d",
         )
+        await repo.update_prefs(enabled.id, reminders_enabled=True)
         await repo.update_prefs(disabled.id, reminders_enabled=False)
 
         matched = await repo.list_for_alert(_OWNER_DEVICES, kind="reminder", folder_id=None)

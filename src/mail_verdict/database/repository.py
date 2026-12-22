@@ -1769,6 +1769,14 @@ class TagRepository:
             return list(result.scalars().all())
 
 
+# Calendar alert kinds, which live in the calendar and the invitations list
+# rather than the bell: never listed or counted there (list_recent,
+# unseen_counts_by_kind and the badge built on it, dismiss_all), while
+# lookup keeps answering for them -- a phone withdraws every shown
+# notification lookup does not report as live.
+_OUT_OF_BELL_KINDS = ("reminder", "invitation")
+
+
 class AlertRepository:
     """Repository for the alerts table -- both the durable in-app list and,
     for a mail alert, the fires-exactly-once dedup gate (see Alert's own
@@ -2031,10 +2039,10 @@ class AlertRepository:
         unseen_only: bool = False,
     ) -> list[Alert]:
         """
-        The durable alert list, newest first -- delivered_at rather than
-        deliver_at, since a future-dated reminder alert (not built by this
-        block) has not happened yet and does not belong in this list until
-        it has.
+        The bell's durable alert list, newest first -- delivered_at rather
+        than deliver_at, since a row delivered later has not happened yet
+        and does not belong in this list until it has. Calendar kinds are
+        never listed (_OUT_OF_BELL_KINDS).
 
         Args:
             scope: Whose alerts (alerts/audience.py's alert_visible_to)
@@ -2057,7 +2065,10 @@ class AlertRepository:
             Alerts ordered (delivered_at DESC, id DESC), delivered only
         """
         async with self._db.session() as session:
-            stmt = select(Alert).where(Alert.delivered_at.is_not(None), alert_visible_to(scope))
+            stmt = select(Alert).where(
+                Alert.delivered_at.is_not(None), Alert.kind.not_in(_OUT_OF_BELL_KINDS),
+                alert_visible_to(scope),
+            )
             if unseen_only:
                 stmt = stmt.where(Alert.dismissed_at.is_(None))
             if folder_ids is not None:
@@ -2083,14 +2094,15 @@ class AlertRepository:
         -- what a push subscription with no alert_folder_ids of its own is
         pushed for (PushSubscriptionRepository.list_for_alert), so a device
         badge counts what that device was notified about. A row with no
-        folder_id always passes either filter.
+        folder_id always passes either filter. Calendar kinds are never
+        counted (_OUT_OF_BELL_KINDS).
         """
         async with self._db.session() as session:
             stmt = (
                 select(Alert.kind, func.count(Alert.id))
                 .where(
                     Alert.delivered_at.is_not(None), Alert.dismissed_at.is_(None),
-                    alert_visible_to(scope),
+                    Alert.kind.not_in(_OUT_OF_BELL_KINDS), alert_visible_to(scope),
                 )
                 .group_by(Alert.kind)
             )
@@ -2120,13 +2132,14 @@ class AlertRepository:
         """
         The scope's alerts dismissed or resolved within the given window
         whose banner a device withdraws -- mail read elsewhere, a chat no
-        longer waiting -- newest first, as a push carries them.
+        longer waiting, a reminder or invitation that stopped mattering --
+        newest first, as a push carries them.
         """
         async with self._db.session() as session:
             stmt = (
                 select(Alert.id)
                 .where(
-                    Alert.kind.in_(("mail", "assistant_waiting")),
+                    Alert.kind.in_(("mail", "assistant_waiting", *_OUT_OF_BELL_KINDS)),
                     Alert.dismissed_at > func.now() - within,
                     alert_visible_to(scope),
                 )
@@ -2170,7 +2183,9 @@ class AlertRepository:
 
         Args:
             scope: Whose alerts
-            kinds: Only alerts of these kinds; None dismisses every kind
+            kinds: Only alerts of these kinds; None dismisses every kind the
+                bell lists, never a calendar kind (_OUT_OF_BELL_KINDS),
+                whose banner clearing the bell must not withdraw
 
         Returns:
             The ids of the alerts this call dismissed
@@ -2187,6 +2202,8 @@ class AlertRepository:
             )
             if kinds is not None:
                 stmt = stmt.where(Alert.kind.in_(kinds))
+            else:
+                stmt = stmt.where(Alert.kind.not_in(_OUT_OF_BELL_KINDS))
             result = await session.execute(stmt)
             return list(result.scalars().all())
 
@@ -2216,6 +2233,20 @@ def _subscribers_of(audience: str) -> ColumnElement[bool]:
     return PushSubscription.user_id == uuid.UUID(audience)
 
 
+def _reported_time_zone(time_zone: str) -> dict[str, Any]:
+    """The columns a device reporting its zone writes on its existing row:
+    the zone, and the moment it changed -- only when it differs from the
+    stored one, so a device that keeps reporting the same zone does not
+    take the user's zone back from one that reported a new zone since."""
+    return {
+        "time_zone": time_zone,
+        "time_zone_changed_at": case(
+            (PushSubscription.time_zone.is_distinct_from(time_zone), func.now()),
+            else_=PushSubscription.time_zone_changed_at,
+        ),
+    }
+
+
 class PushSubscriptionRepository:
     """Repository for push_subscriptions -- one device's push registration,
     browser or native app, and the per-device preferences that ride along
@@ -2235,6 +2266,7 @@ class PushSubscriptionRepository:
         label: str | None,
         sign_in_id: uuid.UUID | None = None,
         read_sync: bool = False,
+        time_zone: str | None = None,
     ) -> PushSubscription:
         """
         Register a subscription, or refresh one already registered at
@@ -2244,30 +2276,32 @@ class PushSubscriptionRepository:
         second device appearing. A browser someone else signs in on
         becomes theirs. `sign_in_id` is the sign-in registering it
         (auth/sign_ins.py), recorded on every refresh; so is `read_sync`.
+        A `time_zone` of None leaves the stored zone alone.
 
         Returns:
             The subscription row, existing or newly inserted
         """
+        refreshed: dict[str, Any] = {
+            "p256dh": p256dh,
+            "auth": auth,
+            "failed_at": None,
+            "last_seen_at": func.now(),
+            "user_id": user_id,
+            "sign_in_id": sign_in_id,
+            "read_sync": read_sync,
+        }
+        if time_zone is not None:
+            refreshed |= _reported_time_zone(time_zone)
         async with self._db.session() as session:
             stmt = (
                 pg_insert(PushSubscription)
                 .values(
                     endpoint=endpoint, p256dh=p256dh, auth=auth, label=label,
                     last_seen_at=func.now(), user_id=user_id, sign_in_id=sign_in_id,
-                    read_sync=read_sync,
+                    read_sync=read_sync, time_zone=time_zone,
+                    time_zone_changed_at=func.now() if time_zone is not None else None,
                 )
-                .on_conflict_do_update(
-                    index_elements=["endpoint"],
-                    set_={
-                        "p256dh": p256dh,
-                        "auth": auth,
-                        "failed_at": None,
-                        "last_seen_at": func.now(),
-                        "user_id": user_id,
-                        "sign_in_id": sign_in_id,
-                        "read_sync": read_sync,
-                    },
-                )
+                .on_conflict_do_update(index_elements=["endpoint"], set_=refreshed)
                 .returning(PushSubscription)
             )
             result = await session.execute(stmt)
@@ -2284,6 +2318,7 @@ class PushSubscriptionRepository:
         label: str | None,
         muted_channels: list[str] | None,
         sign_in_id: uuid.UUID | None = None,
+        time_zone: str | None = None,
     ) -> PushSubscription:
         """
         Register a native device, or refresh the one already registered
@@ -2293,9 +2328,10 @@ class PushSubscriptionRepository:
         registering it (auth/sign_ins.py), recorded on every refresh.
 
         The relay address, ticket and key always take the new values. A
-        label or muted_channels of None leaves a registered device's own
-        value alone (a new device starts with no label and nothing muted),
-        so a refresh never undoes a change made from another client.
+        label, muted_channels or time_zone of None leaves a registered
+        device's own value alone (a new device starts with no label,
+        nothing muted and no zone), so a refresh never undoes a change made
+        from another client.
 
         Returns:
             The subscription row, existing or newly inserted
@@ -2313,6 +2349,8 @@ class PushSubscriptionRepository:
             refreshed["label"] = label
         if muted_channels is not None:
             refreshed["muted_channels"] = muted_channels
+        if time_zone is not None:
+            refreshed |= _reported_time_zone(time_zone)
         async with self._db.session() as session:
             stmt = (
                 pg_insert(PushSubscription)
@@ -2321,7 +2359,8 @@ class PushSubscriptionRepository:
                     encrypted_relay_ticket=encrypted_relay_ticket,
                     encrypted_content_key=encrypted_content_key, label=label,
                     muted_channels=muted_channels or [], last_seen_at=func.now(),
-                    user_id=user_id, sign_in_id=sign_in_id,
+                    user_id=user_id, sign_in_id=sign_in_id, time_zone=time_zone,
+                    time_zone_changed_at=func.now() if time_zone is not None else None,
                 )
                 .on_conflict_do_update(
                     index_elements=["installation_id"],
@@ -2379,6 +2418,8 @@ class PushSubscriptionRepository:
         reminders_enabled: bool | None = None,
         label: str | None | Literal["unset"] = "unset",
         muted_channels: list[str] | None = None,
+        invitations_enabled: bool | None = None,
+        time_zone: str | None = None,
     ) -> PushSubscription | None:
         """
         Update one device's own preferences. Every argument defaults to
@@ -2395,10 +2436,14 @@ class PushSubscriptionRepository:
             values["alert_folder_ids"] = alert_folder_ids
         if reminders_enabled is not None:
             values["reminders_enabled"] = reminders_enabled
+        if invitations_enabled is not None:
+            values["invitations_enabled"] = invitations_enabled
         if label != "unset":
             values["label"] = label
         if muted_channels is not None:
             values["muted_channels"] = muted_channels
+        if time_zone is not None:
+            values |= _reported_time_zone(time_zone)
         if not values:
             return await self.get(subscription_id)
         async with self._db.session() as session:
@@ -2410,6 +2455,25 @@ class PushSubscriptionRepository:
             )
             result = await session.execute(stmt)
             return result.scalar_one_or_none()
+
+    async def latest_time_zone(self, user_id: uuid.UUID) -> str | None:
+        """The user's zone: the one their devices reported most recently
+        as a change (the model's time_zone_changed_at), None when no
+        device has reported one."""
+        async with self._db.session() as session:
+            stmt = (
+                select(PushSubscription.time_zone)
+                .where(
+                    PushSubscription.user_id == user_id,
+                    PushSubscription.time_zone.is_not(None),
+                )
+                .order_by(
+                    PushSubscription.time_zone_changed_at.desc().nulls_last(),
+                    desc(PushSubscription.id),
+                )
+                .limit(1)
+            )
+            return (await session.execute(stmt)).scalar_one_or_none()
 
     async def delete(self, subscription_id: uuid.UUID) -> bool:
         """
@@ -2457,10 +2521,13 @@ class PushSubscriptionRepository:
 
         Args:
             audience: Who the alert is for (alerts/audience.py)
-            kind: "mail" or "reminder"
-            folder_id: The mail alert's folder, for the alert_folder_ids
-                filter. Ignored for "reminder", which has no folder to
-                filter on. A subscription with no explicit alert_folder_ids
+            kind: The alert's kind. "reminder" and "invitation" reach only
+                a device that opted in (reminders_enabled,
+                invitations_enabled); "invitation" stands in for the mail
+                alert of its message and takes the same folder filter.
+            folder_id: The mail or invitation alert's folder, for the
+                alert_folder_ids filter. Ignored for every other kind.
+                A subscription with no explicit alert_folder_ids
                 only matches an arrival folder (special_use effectively
                 unset or "inbox") -- the same default the client resolves
                 to for a browser with no subscription yet (see
@@ -2474,14 +2541,20 @@ class PushSubscriptionRepository:
                 folder is an arrival folder.
 
         A device that muted the alert's channel (push/channels.py) is left
-        out whatever the kind.
+        out, for every kind that has one.
         """
         async with self._db.session() as session:
-            stmt = select(PushSubscription).where(
-                _subscribers_of(audience),
-                not_(PushSubscription.muted_channels.any(channel_for_kind(kind))),  # type: ignore[arg-type]
-            )
-            if kind == "mail":
+            stmt = select(PushSubscription).where(_subscribers_of(audience))
+            channel = channel_for_kind(kind)
+            if channel is not None:
+                stmt = stmt.where(
+                    not_(PushSubscription.muted_channels.any(channel)),  # type: ignore[arg-type]
+                )
+            if kind == "reminder":
+                stmt = stmt.where(PushSubscription.reminders_enabled.is_(True))
+            elif kind == "invitation":
+                stmt = stmt.where(PushSubscription.invitations_enabled.is_(True))
+            if kind in ("mail", "invitation"):
                 if folder_id is not None:
                     stmt = stmt.where(
                         or_(
@@ -2494,7 +2567,5 @@ class PushSubscriptionRepository:
                     )
                 else:
                     stmt = stmt.where(PushSubscription.alert_folder_ids.is_(None))
-            elif kind == "reminder":
-                stmt = stmt.where(PushSubscription.reminders_enabled.is_(True))
             result = await session.execute(stmt)
             return list(result.scalars().all())
