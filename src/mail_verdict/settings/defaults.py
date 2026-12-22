@@ -88,7 +88,7 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # no web search (assistant/compatible.py); "fake" answers without a
         # key, for local use. `reasoning_effort` is the provider's own effort level.
         "provider": "anthropic",
-        "model": "claude-opus-5-5",
+        "model": "claude-opus-5-6",
         "reasoning_effort": "medium",
         # Output tokens of one model call, thinking included.
         "max_tokens": 16000,

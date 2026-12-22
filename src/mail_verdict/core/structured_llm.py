@@ -347,6 +347,11 @@ async def call_anthropic_structured(
         if response.stop_reason == "refusal":
             details = getattr(response, "stop_details", None)
             raise ModelRefused(getattr(details, "category", None))
+        if response.stop_reason == "schema_enforcement_failed":
+            # The model ended without output that matches the schema (HTTP 200,
+            # output missing or unfinished): a failed attempt like malformed
+            # JSON, retried by the caller's backoff.
+            raise ValueError("the model's output did not match the schema")
         return "".join(block.text for block in response.content if block.type == "text")
 
     return await retry_structured_call(
