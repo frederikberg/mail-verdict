@@ -252,7 +252,8 @@ class TestPush:
         instance = _instance()
         reminder = instance.reminders[0]
         alert = Alert(
-            id=uuid.UUID(_FIXTURE["alert_id"]), kind="reminder", url=cr.reminder_url(instance, _BERLIN),
+            id=uuid.UUID(_FIXTURE["alert_id"]), kind="reminder",
+            url=cr.reminder_url(instance, _BERLIN),
         )
         alert.title, alert.body = cr.fallback_text(instance, _BERLIN, _at("13:45"))
 

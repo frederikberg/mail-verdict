@@ -83,7 +83,9 @@ async def test_a_push_service_that_never_answers_is_a_failed_send_after_the_time
     sub = _subscription(f"http://127.0.0.1:{silent_push_service}/push")
 
     started = time.monotonic()
-    outcome = await send._send_webpush(_Vapid(), alert, sub, send.PushContent())  # type: ignore[arg-type]
+    outcome = await send._send_webpush(
+        _Vapid(), alert, sub, send.PushContent(),  # type: ignore[arg-type]
+    )
 
     assert outcome is RelayOutcome.FAILED
     assert time.monotonic() - started < 5

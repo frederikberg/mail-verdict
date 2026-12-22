@@ -1,0 +1,446 @@
+"""
+Calendar reminders as alerts against a real database and a real PostIMAP:
+the rows follow what the events API says each occurrence's reminders are, a
+due row is delivered once at its time, and a row is withdrawn when its event
+moves, is declined or ends. Every clock is fixed and passed in.
+
+Every test acts for a person of its own: the database is shared across the
+run. The delivery pass claims every due reminder row in the table, so each
+test reads only the deliveries of its own person's rows.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from sqlalchemy import select, text
+
+from mail_verdict.alerts import calendar_reminders as cr
+from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Alert, DavObject, Identity
+from mail_verdict.database.repository import PushSubscriptionRepository
+from mail_verdict.postimap.actions import delete_object, replace_object_data
+from mail_verdict.push.send import PushContent
+from tests.helpers.pipeline_pg import insert_user, own_account
+
+_LEAD_DAYS = 14
+
+
+@dataclass
+class _Person:
+    user_id: uuid.UUID
+    dav_account_id: uuid.UUID
+    calendar_id: uuid.UUID
+
+
+@pytest.fixture()
+def delivered() -> Iterator[AsyncMock]:
+    """What the delivery pass hands to the existing delivery, recorded
+    instead of sent."""
+    with patch.object(cr, "deliver_alert", AsyncMock()) as deliver:
+        yield deliver
+
+
+async def _person(
+    db: DatabaseConnection, *, zone: str | None = None, reminder_device: bool = True,
+) -> _Person:
+    """A person owning one calendar, with a device that takes reminders."""
+    user_id = await insert_user(db)
+    dav_account_id, calendar_id = uuid.uuid4(), uuid.uuid4()
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO dav_accounts (id, name, url, username, password) "
+                "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
+                "'\\x00' || convert_to('pw', 'UTF8'))"
+            ),
+            {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+        )
+        await session.execute(
+            text("INSERT INTO dav_account_owners (dav_account_id, user_id) VALUES (:d, :u)"),
+            {"d": dav_account_id, "u": user_id},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
+                "VALUES (:id, :account_id, 'calendar', 'home', 'Home')"
+            ),
+            {"id": calendar_id, "account_id": dav_account_id},
+        )
+    repo = PushSubscriptionRepository(db)
+    device = await repo.upsert(
+        user_id, endpoint=f"https://push.example/{uuid.uuid4()}", p256dh="p", auth="a",
+        label=None, time_zone=zone,
+    )
+    if reminder_device:
+        await repo.update_prefs(device.id, reminders_enabled=True)
+    return _Person(user_id, dav_account_id, calendar_id)
+
+
+def _ics(
+    *, uid: str, start: str, end: str, trigger: str = "-PT15M", extra: str = "",
+) -> str:
+    """An event as a DAV server hands it over. `start`/`end` are iCalendar
+    property tails (`:20261221T140000Z`, `;TZID=Europe/Berlin:...`,
+    `;VALUE=DATE:20261224`)."""
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        f"UID:{uid}\r\nDTSTAMP:20261201T000000Z\r\nDTSTART{start}\r\nDTEND{end}\r\n"
+        f"SUMMARY:Dentist\r\nLOCATION:Praxis Dr. Weber\r\n{extra}"
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\n"
+        f"TRIGGER:{trigger}\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+
+async def _store(
+    db: DatabaseConnection, person: _Person, data: str, object_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    async with db.session() as session:
+        obj = DavObject(
+            id=object_id or uuid.uuid4(), account_id=person.dav_account_id,
+            collection_id=person.calendar_id, data=data,
+        )
+        session.add(obj)
+        await session.flush()
+        return obj.id
+
+
+async def _replace(db: DatabaseConnection, object_id: uuid.UUID, data: str) -> None:
+    async with db.session() as session:
+        assert await replace_object_data(session, object_id, data) == 1
+
+
+async def _rows(db: DatabaseConnection, person: _Person) -> list[Alert]:
+    async with db.session() as session:
+        stmt = (
+            select(Alert)
+            .where(Alert.kind == "reminder", Alert.user_id == person.user_id)
+            .order_by(Alert.deliver_at)
+        )
+        return list((await session.execute(stmt)).scalars().all())
+
+
+async def _sync(db: DatabaseConnection, person: _Person, now: datetime) -> cr.SyncResult:
+    result = await cr.sync_user(db, person.user_id, now, lead_days=_LEAD_DAYS)
+    assert result is not None, "the events could not be read"
+    return result
+
+
+async def _deliver(
+    db: DatabaseConnection, person: _Person, now: datetime, delivered: AsyncMock,
+) -> list[tuple[Alert, PushContent]]:
+    """Run one delivery pass; the person's own deliveries of it."""
+    delivered.reset_mock()
+    await cr.deliver_due_once(db, None, None, now)
+    calls = [(c.args[3], c.args[4]) for c in delivered.await_args_list]
+    return [(alert, content) for alert, content in calls if alert.user_id == person.user_id]
+
+
+def _utc(text_value: str) -> datetime:
+    return datetime.fromisoformat(text_value).astimezone(UTC)
+
+
+pytestmark = pytest.mark.asyncio
+
+
+class TestRowsFollowTheCalendar:
+    async def test_a_row_is_named_by_the_reminder_id_every_client_reads(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """The dentist of tests/fixtures/reminder_ids.json, at its object id."""
+        person = await _person(migrated_db)
+        await _store(
+            migrated_db, person,
+            _ics(uid="dentist-fixture", start=":20261221T140000Z", end=":20261221T144500Z"),
+            object_id=uuid.UUID("3f2b8c1e-5d4a-4e6f-9a7b-0c1d2e3f4a5b"),
+        )
+
+        await _sync(migrated_db, person, _utc("2026-12-21T12:00:00+00:00"))
+
+        [row] = await _rows(migrated_db, person)
+        assert row.dedupe_key == "reminder:mvr-dc1940549fe3a6590e14f85ab6b62b35@20261221T134500Z"
+        assert row.deliver_at == _utc("2026-12-21T13:45:00+00:00")
+        assert row.delivered_at is None
+
+    async def test_a_series_over_the_change_to_summer_time_reminds_at_each_local_time(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        person = await _person(migrated_db)
+        await _store(
+            migrated_db, person,
+            _ics(
+                uid=f"standup-{uuid.uuid4()}", start=";TZID=Europe/Berlin:20270322T090000",
+                end=";TZID=Europe/Berlin:20270322T093000", extra="RRULE:FREQ=WEEKLY;COUNT=3\r\n",
+            ),
+        )
+
+        await _sync(migrated_db, person, _utc("2027-03-21T09:00:00+00:00"))
+        winter = [r.deliver_at for r in await _rows(migrated_db, person)]
+        await _sync(migrated_db, person, _utc("2027-03-28T09:00:00+00:00"))
+        summer = [r.deliver_at for r in await _rows(migrated_db, person)]
+
+        # 08:45 Berlin time on both Mondays, an hour apart in UTC.
+        assert winter == [_utc("2027-03-22T07:45:00+00:00")]
+        assert summer == [_utc("2027-03-29T06:45:00+00:00")]
+
+    async def test_an_all_day_reminder_fires_on_the_day_in_the_zone_the_phone_reported(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        person = await _person(migrated_db, zone="Europe/Berlin")
+        await _store(
+            migrated_db, person,
+            _ics(
+                uid=f"eve-{uuid.uuid4()}", start=";VALUE=DATE:20261224",
+                end=";VALUE=DATE:20261225", trigger="PT9H",
+            ),
+        )
+
+        await _sync(migrated_db, person, _utc("2026-12-23T10:00:00+00:00"))
+
+        [row] = await _rows(migrated_db, person)
+        assert row.deliver_at == _utc("2026-12-24T08:00:00+00:00")
+        assert row.body == "Thu 24 Dec, all day · Praxis Dr. Weber"
+
+    async def test_a_moved_event_reminds_again_after_its_old_reminder_fired(
+        self, migrated_db: DatabaseConnection, delivered: AsyncMock,
+    ) -> None:
+        """Dentist 15:00 Berlin reminded at 14:45; at 14:50 it moves to 17:00."""
+        person = await _person(migrated_db)
+        uid = f"dentist-{uuid.uuid4()}"
+        object_id = await _store(
+            migrated_db, person, _ics(uid=uid, start=":20261221T140000Z", end=":20261221T144500Z"),
+        )
+        await _sync(migrated_db, person, _utc("2026-12-21T13:30:00+00:00"))
+        [(fired, _content)] = await _deliver(
+            migrated_db, person, _utc("2026-12-21T13:45:05+00:00"), delivered,
+        )
+
+        await _replace(
+            migrated_db, object_id,
+            _ics(uid=uid, start=":20261221T160000Z", end=":20261221T164500Z"),
+        )
+        result = await _sync(migrated_db, person, _utc("2026-12-21T13:50:00+00:00"))
+
+        old, new = await _rows(migrated_db, person)
+        assert result.dismissed == [fired.id]
+        assert (old.id, old.dismissed_at is not None) == (fired.id, True)
+        assert new.deliver_at == _utc("2026-12-21T15:45:00+00:00")
+        assert new.dedupe_key.endswith("@20261221T154500Z")
+        assert new.dismissed_at is None
+        assert result.touched_changed is False  # no change was named by a caller
+
+    async def test_declined_the_reminder_goes_and_accepted_it_comes_back(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        person = await _person(migrated_db)
+        await _link_identity(migrated_db, person, "sam@example.com")
+        uid = f"kickoff-{uuid.uuid4()}"
+
+        def invitation(partstat: str) -> str:
+            return _ics(
+                uid=uid, start=":20261221T140000Z", end=":20261221T150000Z",
+                extra=(
+                    "ORGANIZER:mailto:anna@example.com\r\n"
+                    f"ATTENDEE;PARTSTAT={partstat}:mailto:sam@example.com\r\n"
+                ),
+            )
+
+        object_id = await _store(migrated_db, person, invitation("ACCEPTED"))
+        now = _utc("2026-12-21T10:00:00+00:00")
+        await _sync(migrated_db, person, now)
+        [before] = await _rows(migrated_db, person)
+
+        await _replace(migrated_db, object_id, invitation("DECLINED"))
+        await _sync(migrated_db, person, now)
+        declined = await _rows(migrated_db, person)
+
+        await _replace(migrated_db, object_id, invitation("ACCEPTED"))
+        await _sync(migrated_db, person, now)
+        [after] = await _rows(migrated_db, person)
+
+        assert declined == []
+        assert after.dedupe_key == before.dedupe_key
+
+    @pytest.mark.parametrize(
+        ("added", "has_row"),
+        [("13:44:30", True), ("13:45:30", True), ("13:46:30", False)],
+        ids=["half-a-minute-before", "half-a-minute-after", "a-minute-and-a-half-after"],
+    )
+    async def test_a_reminder_added_late_is_sent_only_within_a_minute_of_its_time(
+        self, migrated_db: DatabaseConnection, added: str, has_row: bool,
+    ) -> None:
+        person = await _person(migrated_db)
+        await _store(
+            migrated_db, person,
+            _ics(uid=f"late-{uuid.uuid4()}", start=":20261221T140000Z", end=":20261221T144500Z"),
+        )
+
+        await _sync(migrated_db, person, _utc(f"2026-12-21T{added}+00:00"))
+
+        assert bool(await _rows(migrated_db, person)) is has_row
+
+    async def test_a_deleted_event_takes_its_pending_reminder_with_it(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        person = await _person(migrated_db)
+        object_id = await _store(
+            migrated_db, person,
+            _ics(uid=f"gone-{uuid.uuid4()}", start=":20261221T140000Z", end=":20261221T144500Z"),
+        )
+        now = _utc("2026-12-21T10:00:00+00:00")
+        await _sync(migrated_db, person, now)
+        [pending] = await _rows(migrated_db, person)
+        async with migrated_db.session() as session:
+            await delete_object(session, object_id)
+
+        result = await cr.sync_user(
+            migrated_db, person.user_id, now, lead_days=_LEAD_DAYS,
+            changed_objects=frozenset({object_id}),
+        )
+
+        assert result is not None
+        assert result.deleted == [pending.id]
+        assert result.touched_changed is True
+        assert await _rows(migrated_db, person) == []
+
+    async def test_a_person_without_a_device_for_reminders_gets_no_rows(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        person = await _person(migrated_db, reminder_device=False)
+        await _store(
+            migrated_db, person,
+            _ics(uid=f"quiet-{uuid.uuid4()}", start=":20261221T140000Z", end=":20261221T144500Z"),
+        )
+
+        await _sync(migrated_db, person, _utc("2026-12-21T10:00:00+00:00"))
+
+        assert await _rows(migrated_db, person) == []
+
+
+class TestDelivery:
+    async def test_a_due_reminder_leaves_once_with_the_events_keys_under_two_workers(
+        self, migrated_db: DatabaseConnection, delivered: AsyncMock,
+    ) -> None:
+        person = await _person(migrated_db, zone="Europe/Berlin")
+        await _store(
+            migrated_db, person,
+            _ics(uid=f"once-{uuid.uuid4()}", start=":20261221T140000Z", end=":20261221T144500Z"),
+        )
+        await _sync(migrated_db, person, _utc("2026-12-21T13:00:00+00:00"))
+        now = _utc("2026-12-21T13:45:04+00:00")
+
+        await asyncio.gather(
+            cr.deliver_due_once(migrated_db, None, None, now),
+            cr.deliver_due_once(migrated_db, None, None, now),
+        )
+
+        mine = [c for c in delivered.await_args_list if c.args[3].user_id == person.user_id]
+        assert len(mine) == 1
+        alert, content = mine[0].args[3], mine[0].args[4]
+        assert alert.delivered_at == now
+        assert alert.body == "Mon 21 Dec, 15:00 - 15:45 · Praxis Dr. Weber"
+        assert content.ttl_seconds == 1196
+        assert content.fields["reminder_id"] == alert.dedupe_key.removeprefix("reminder:")
+        assert content.fields["fires_at"] == "2026-12-21T13:45:00Z"
+        assert content.fields["place"] == "Praxis Dr. Weber"
+        assert await _deliver(migrated_db, person, now + timedelta(seconds=10), delivered) == []
+
+    async def test_after_a_restart_an_overdue_reminder_leaves_while_its_push_would_live(
+        self, migrated_db: DatabaseConnection, delivered: AsyncMock,
+    ) -> None:
+        """Due 15 minutes before the start, a push lives until 5 minutes after
+        it. The server was down over the reminder's time and comes back 3
+        minutes after one event's start and 6 minutes after the other's."""
+        early, late = await _person(migrated_db), await _person(migrated_db)
+        for person, hour in ((early, "14"), (late, "16")):
+            await _store(
+                migrated_db, person,
+                _ics(
+                    uid=f"down-{uuid.uuid4()}", start=f":20261221T{hour}0000Z",
+                    end=f":20261221T{hour}4500Z",
+                ),
+            )
+            await _sync(migrated_db, person, _utc("2026-12-21T13:00:00+00:00"))
+
+        sent_early = await _deliver(
+            migrated_db, early, _utc("2026-12-21T14:03:00+00:00"), delivered,
+        )
+        sent_late = await _deliver(
+            migrated_db, late, _utc("2026-12-21T16:06:00+00:00"), delivered,
+        )
+
+        assert [content.ttl_seconds for _alert, content in sent_early] == [300]
+        assert sent_late == []
+        assert await _rows(migrated_db, late) == []
+
+    async def test_a_reminder_switched_off_since_its_row_was_written_is_not_sent(
+        self, migrated_db: DatabaseConnection, delivered: AsyncMock,
+    ) -> None:
+        person = await _person(migrated_db)
+        await _store(
+            migrated_db, person,
+            _ics(uid=f"off-{uuid.uuid4()}", start=":20261221T140000Z", end=":20261221T144500Z"),
+        )
+        await _sync(migrated_db, person, _utc("2026-12-21T13:00:00+00:00"))
+        async with migrated_db.session() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO calendar_prefs (collection_id, notify_reminders) "
+                    "VALUES (:c, false)"
+                ),
+                {"c": person.calendar_id},
+            )
+
+        sent = await _deliver(migrated_db, person, _utc("2026-12-21T13:45:02+00:00"), delivered)
+
+        assert sent == []
+        assert await _rows(migrated_db, person) == []
+
+    async def test_a_delivered_reminder_is_withdrawn_when_its_event_ends(
+        self, migrated_db: DatabaseConnection, delivered: AsyncMock,
+    ) -> None:
+        person = await _person(migrated_db)
+        await _store(
+            migrated_db, person,
+            _ics(uid=f"ends-{uuid.uuid4()}", start=":20261221T140000Z", end=":20261221T144500Z"),
+        )
+        await _sync(migrated_db, person, _utc("2026-12-21T13:00:00+00:00"))
+        [(alert, _content)] = await _deliver(
+            migrated_db, person, _utc("2026-12-21T13:45:01+00:00"), delivered,
+        )
+
+        before_end = await _sync(migrated_db, person, _utc("2026-12-21T14:44:00+00:00"))
+        at_end = await _sync(migrated_db, person, _utc("2026-12-21T14:45:30+00:00"))
+
+        assert before_end.dismissed == []
+        assert at_end.dismissed == [alert.id]
+        [row] = await _rows(migrated_db, person)
+        assert row.dismissed_at is not None
+
+
+async def _link_identity(db: DatabaseConnection, person: _Person, email: str) -> None:
+    """Give the person a mail identity and link their calendar to it, so
+    the events API knows their own answer."""
+    account_id, identity_id = uuid.uuid4(), uuid.uuid4()
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
+                "is_active) VALUES (:id, :name, 'imap.example.com', 993, :email, "
+                "'\\x00' || convert_to('pw', 'UTF8'), false)"
+            ),
+            {"id": account_id, "name": f"acct-{account_id}", "email": email},
+        )
+        session.add(Identity(id=identity_id, account_id=account_id, email=email))
+        await session.flush()
+        await session.execute(
+            text("INSERT INTO calendar_prefs (collection_id, identity_id) VALUES (:c, :i)"),
+            {"c": person.calendar_id, "i": identity_id},
+        )
+    await own_account(db, account_id, person.user_id)
