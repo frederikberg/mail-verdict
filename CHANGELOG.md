@@ -57,10 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Web: Undo of a moved occurrence puts it back on its series when it followed the series before
   the move, and otherwise restores its earlier times without mail; a move that mailed guests
   offers no Undo.
+- Web: the contact form has first and last name and a postal address in five fields (street,
+  postal code, city, region, country), written as the card's own parts; a contact whose name is
+  stored as one string opens split at its last space and is written in parts when saved. A
+  contact needs a name, a company or an email address, no longer a name and an email.
 ### Fixed
 
 - Web: a reminder after an event's start reads as "after the start" in the event form instead of
   a negative number of minutes before, and Custom in a reminder's menu opens its own fields.
+- Web: editing a contact a second time opens on what the last save stored, not on what the form
+  held when it was first opened.
 
 ### Changed
 
