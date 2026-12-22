@@ -2,8 +2,9 @@
 
 /**
  * Notifications: whether this device is told of new mail even with no
- * MailVerdict page open (Web Push), which folders raise one, how the bell
- * counts, and every other device that has turned push on. Permission is
+ * MailVerdict page open (Web Push), whether it is also told of event
+ * reminders and invitations, which folders raise one, how the bell counts,
+ * and every other device that has turned push on. Permission is
  * requested only on an explicit click -- never automatically on page load,
  * which every browser would refuse silently or ignore anyway (a permission
  * prompt not triggered by a user gesture).
@@ -15,6 +16,8 @@ import { Bell, BellOff, FolderOpen, Loader2, Monitor, MoreVertical, Smartphone }
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   DropdownMenu,
@@ -147,12 +150,60 @@ function ThisDeviceCard() {
           </span>
         )}
       </div>
+      {mySubscription && <CalendarSwitches subscription={mySubscription} />}
       {enableResult && !enableResult.ok && enableResult.reason === "server-unavailable" && (
         <div className="text-xs text-destructive">
           This server has no push notifications configured yet.
         </div>
       )}
     </SectionCard>
+  );
+}
+
+/** The two calendar kinds this browser is pushed only once its own switch
+ * is on: both start off, on the server, for every device. */
+const CALENDAR_SWITCHES = [
+  {
+    field: "reminders_enabled",
+    label: "Event reminders",
+    help: "A notification at each reminder's time, with the event's time and place.",
+  },
+  {
+    field: "invitations_enabled",
+    label: "Invitations",
+    help: "A new invitation, a change or a cancellation says who, what, when and what it overlaps. Off: an invitation notifies like any other mail.",
+  },
+] as const;
+
+function CalendarSwitches({ subscription }: { subscription: PushSubscriptionResponse }) {
+  const updatePrefs = useUpdatePushSubscription();
+  return (
+    <div className="flex flex-col gap-3 border-t pt-3">
+      {CALENDAR_SWITCHES.map(({ field, label, help }) => {
+        const id = `push-${field}`;
+        return (
+          <div key={field} className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-0.5">
+              <Label htmlFor={id}>{label}</Label>
+              <p className="text-xs text-muted-foreground">{help}</p>
+            </div>
+            <Switch
+              id={id}
+              checked={subscription[field]}
+              disabled={updatePrefs.isPending}
+              onCheckedChange={(checked) =>
+                updatePrefs.mutate({ subscriptionId: subscription.id, data: { [field]: checked } })
+              }
+            />
+          </div>
+        );
+      })}
+      {updatePrefs.isError && (
+        <p role="alert" className="text-xs text-destructive">
+          Could not save: {updatePrefs.error.message}
+        </p>
+      )}
+    </div>
   );
 }
 

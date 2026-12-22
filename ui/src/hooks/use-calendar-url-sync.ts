@@ -22,14 +22,33 @@
  * echoes apart from a real navigation reliably. `popstate` is the one
  * URL change that is not ours. An in-app link to `/calendar` with its
  * own params while this page is already mounted would therefore not be
- * applied -- every in-app calendar navigation goes through navigate().
+ * applied -- every in-app calendar navigation goes through navigate();
+ * the one exception, a notification opened while the calendar is on
+ * screen, writes the URL and fires CALENDAR_URL_CHANGED, read like
+ * `popstate`.
+ *
+ * A URL naming an event (`event`, `occurrence`: a notification's) opens it
+ * centred, the way a click on its chip does, and the two parameters are
+ * then dropped from the address, so a reload or Back shows the calendar
+ * rather than reopening the event.
  */
 
 import { useCallback, useEffect, useRef } from "react";
 import { useSetAtom, useStore } from "jotai";
 import { useSearchParams } from "next/navigation";
-import { calendarDateAtom, calendarViewAtom, type CalendarViewMode } from "@/lib/atoms";
-import { calendarUrl, parseCalendarDate } from "@/lib/calendar-url";
+import {
+  calendarDateAtom,
+  calendarViewAtom,
+  eventPopoverAnchorAtom,
+  selectedEventAtom,
+  type CalendarViewMode,
+} from "@/lib/atoms";
+import {
+  CALENDAR_URL_CHANGED,
+  calendarUrl,
+  parseCalendarDate,
+  parseCalendarEvent,
+} from "@/lib/calendar-url";
 
 const VALID_VIEWS: CalendarViewMode[] = ["day", "week", "month", "agenda"];
 
@@ -41,6 +60,8 @@ export function useCalendarUrlSync(): void {
   const store = useStore();
   const setView = useSetAtom(calendarViewAtom);
   const setDate = useSetAtom(calendarDateAtom);
+  const setSelectedEvent = useSetAtom(selectedEventAtom);
+  const setAnchor = useSetAtom(eventPopoverAnchorAtom);
   const readRef = useRef(false);
 
   const apply = useCallback((params: URLSearchParams) => {
@@ -55,7 +76,15 @@ export function useCalendarUrlSync(): void {
     if (paramDate && paramDate.getTime() !== store.get(calendarDateAtom).getTime()) {
       setDate(paramDate);
     }
-  }, [store, setView, setDate]);
+    const event = parseCalendarEvent(params);
+    if (event) {
+      setAnchor(null);
+      setSelectedEvent(event);
+      window.history.replaceState(
+        window.history.state, "", calendarUrl(store.get(calendarViewAtom), store.get(calendarDateAtom)),
+      );
+    }
+  }, [store, setView, setDate, setSelectedEvent, setAnchor]);
 
   // The mount read, once. Keyed on searchParams rather than run bare so it
   // sees the real URL's parameters and not the static export's empty
@@ -79,6 +108,10 @@ export function useCalendarUrlSync(): void {
       apply(new URLSearchParams(window.location.search));
     }
     window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    window.addEventListener(CALENDAR_URL_CHANGED, onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener(CALENDAR_URL_CHANGED, onPopState);
+    };
   }, [apply]);
 }

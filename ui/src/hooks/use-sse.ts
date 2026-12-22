@@ -22,7 +22,7 @@ import {
 } from "@/hooks/use-mails";
 import { alertKeys } from "@/hooks/use-alerts";
 import { signInKeys } from "@/hooks/use-sign-ins";
-import { useEffectiveAlertFolderIds } from "@/hooks/use-push";
+import { useEffectiveAlertFolderIds, useMyPushSubscription } from "@/hooks/use-push";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 import { networkRecovered } from "@/lib/intent-drainer";
@@ -53,9 +53,17 @@ import {
   WATCHDOG_INTERVAL_MS,
   streamIsStale,
 } from "@/lib/stream-watchdog";
-import { CALENDAR_ALERT_KINDS, folderAlertsEnabled } from "@/lib/alert-prefs";
+import { folderAlertsEnabled } from "@/lib/alert-prefs";
 import { assistantKeys } from "@/lib/assistant/cache";
-import { alertIsOnScreen, closeResolvedNotifications, showAlertNotification } from "@/lib/live-notifications";
+import {
+  alertIsOnScreen,
+  alertTags,
+  closeNotifications,
+  pageRaisesAlert,
+  shownNotificationTags,
+  showAlertNotification,
+  tagsToClose,
+} from "@/lib/live-notifications";
 import {
   type CalendarObjectPayload,
   resolveCalendarInvalidationTargets,
@@ -120,6 +128,9 @@ export function useSSE(accountId?: string) {
   // effects below depend on it explicitly for that reason.
   const enabledFolderIdsRef = useRef(enabledFolderIds);
   enabledFolderIdsRef.current = enabledFolderIds;
+  const { subscription: pushDevice } = useMyPushSubscription();
+  const takesInvitationsRef = useRef(false);
+  takesInvitationsRef.current = pushDevice?.invitations_enabled === true;
   const lastEventIdRef = useRef<string | null>(null);
   const reconnectDelayRef = useRef(RECONNECT_DELAY_MS);
   const sourceRef = useRef<EventSource | null>(null);
@@ -409,8 +420,9 @@ export function useSSE(accountId?: string) {
 
       // A new alert -- refresh the bell's own list and count, and raise a
       // system notification when this browser has been granted
-      // permission, the alert is not a calendar kind and this folder is
-      // one of the ones allowed to alert (see alert-prefs.ts). Not gated on the
+      // permission and pageRaisesAlert says the page is the one to raise
+      // it (never the calendar kinds; a folder allowed to alert, see
+      // alert-prefs.ts). Not gated on the
       // tab being focused: an unfocused tab is exactly the case a
       // notification exists for, and a focused one simply gets both the
       // popup and the already-visible bell update.
@@ -420,9 +432,11 @@ export function useSSE(accountId?: string) {
         queryClient.invalidateQueries({ queryKey: alertKeys.count });
         try {
           const data: SSEEvent = JSON.parse(e.data);
-          const allowed =
-            !CALENDAR_ALERT_KINDS.includes(data.kind ?? "") &&
-            folderAlertsEnabled(enabledFolderIdsRef.current, data.folder_id);
+          const allowed = pageRaisesAlert({
+            kind: data.kind,
+            folderAllowed: folderAlertsEnabled(enabledFolderIdsRef.current, data.folder_id),
+            takesInvitations: takesInvitationsRef.current,
+          });
           if (
             allowed &&
             !alertIsOnScreen(data.url) &&
@@ -444,26 +458,25 @@ export function useSSE(accountId?: string) {
 
       // Withdraws an alert everywhere it is still showing -- dismissed on
       // one browser or device, cleared on every other open one too. The
-      // event itself carries no id (see alerts/resolve.py), so a system
-      // notification already displayed is closed by reading back which
-      // alerts are still undismissed and closing whatever no longer
-      // belongs to that set, rather than trying to parse one out of here.
+      // event itself carries no id (see alerts/resolve.py), so every
+      // notification still shown is looked up and the ones whose alert is
+      // gone or dismissed are closed. The lookup answers for every kind; the
+      // bell's own list leaves out reminders and invitations, so reading it
+      // instead would close those the moment anything else was dismissed.
       listen("alert.dismissed", (e: MessageEvent) => {
         lastEventIdRef.current = e.lastEventId;
         queryClient.invalidateQueries({ queryKey: alertKeys.list });
         queryClient.invalidateQueries({ queryKey: alertKeys.count });
-        api.alerts
-          .list(200, null, false)
-          .then((alerts) => {
-            const liveIds = new Set(
-              alerts.filter((a) => a.dismissed_at === null).map((a) => a.id),
-            );
-            void closeResolvedNotifications(liveIds);
+        void shownNotificationTags()
+          .then(async (shown) => {
+            const asked = alertTags(shown).slice(0, 200);
+            if (asked.length === 0) return;
+            const found = await api.alerts.lookup(asked);
+            await closeNotifications(new Set(tagsToClose(asked, found)));
           })
           .catch(() => {
-            // The list refetch above (via the invalidate) is what the bell
-            // itself depends on; a displayed notification simply stays
-            // until the reader dismisses it by hand this time.
+            // A displayed notification simply stays until the reader
+            // dismisses it by hand this time.
           });
       });
 
