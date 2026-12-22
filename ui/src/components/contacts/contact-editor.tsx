@@ -1,7 +1,9 @@
 "use client";
 
-/** The contact edit form, in a Sheet. Sends the structured fields back;
- * the server rewrites the vCard `data`. */
+/** The contact edit form, in a Sheet. Sends the structured fields back,
+ * first and last name and each address in parts; the server edits only the
+ * vCard lines whose value changed. A contact whose name is stored as one
+ * string opens split at its last space (`lib/contact-form.ts`). */
 
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Plus, Upload, X } from "lucide-react";
@@ -20,6 +22,16 @@ import {
 import { useAddressbooks, useCreateContact, useUpdateContact } from "@/hooks/use-contacts";
 import { useToast } from "@/hooks/use-toast";
 import { getInitials, parseContactBirthday } from "@/lib/format";
+import {
+  EMPTY_ADDRESS,
+  addressFields,
+  addressesForSave,
+  nameFields,
+  nameForSave,
+  nameRequest,
+  type AddressFields,
+  type NameFields,
+} from "@/lib/contact-form";
 import type { Contact, ContactEmail } from "@/types/api";
 
 const MONTH_NAMES = [
@@ -53,7 +65,10 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
   const isEditing = !!contact;
   const writableAddressbooks = (addressbooks ?? []).filter((a) => !a.read_only);
 
-  const [summary, setSummary] = useState(contact?.summary ?? "");
+  const [name, setName] = useState<NameFields>(() => nameFields(contact));
+  // What the name fields opened with: a name the person did not touch keeps
+  // the name shown exactly as it is.
+  const openedName = useRef<NameFields>(nameFields(contact));
   const [emails, setEmails] = useState<ContactEmail[]>(
     contact?.emails ?? [{ email: "", type: null }],
   );
@@ -65,8 +80,8 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
   const [phones, setPhones] = useState(
     contact?.phones.map((p) => ({ number: p.number, type: p.type ?? "" })) ?? [],
   );
-  const [addresses, setAddresses] = useState(
-    contact?.addresses.map((a) => ({ label: a.label ?? "", text: a.text })) ?? [],
+  const [addresses, setAddresses] = useState<AddressFields[]>(
+    contact?.addresses.map(addressFields) ?? [],
   );
   const [urls, setUrls] = useState<string[]>(contact?.urls ?? []);
   const [categoriesInput, setCategoriesInput] = useState(contact?.categories.join(", ") ?? "");
@@ -100,6 +115,26 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isEditing, addressbooks]);
 
+  // An edit opens on the contact as it is now: the form stays mounted
+  // between openings, and fields seeded once at mount would show (and save
+  // back) what the contact held before the last save.
+  useEffect(() => {
+    if (!open || !contact) return;
+    const opened = nameFields(contact);
+    openedName.current = opened;
+    setName(opened);
+    setEmails(contact.emails.length ? contact.emails : [{ email: "", type: null }]);
+    setOrganization(contact.organization ?? "");
+    setTitle(contact.title ?? "");
+    setNotes(contact.notes ?? "");
+    setPhones(contact.phones.map((p) => ({ number: p.number, type: p.type ?? "" })));
+    setAddresses(contact.addresses.map(addressFields));
+    setUrls(contact.urls);
+    setCategoriesInput(contact.categories.join(", "));
+    setPhotoDataUrl(undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, contact?.id]);
+
   const isPending = createContact.isPending || updateContact.isPending;
 
   const handlePhotoChosen = async (file: File) => {
@@ -110,18 +145,18 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
     }
   };
 
+  const shownName = `${name.given} ${name.family}`.trim();
+
   const handleSave = () => {
     const cleanEmails = emails.filter((e) => e.email.trim());
-    if (!summary.trim() || cleanEmails.length === 0) {
-      pushToast("Add a name and at least one email", "warning");
+    if (!shownName && !organization.trim() && cleanEmails.length === 0) {
+      pushToast("Add a name, a company or an email address", "warning");
       return;
     }
     const cleanPhones = phones
       .filter((p) => p.number.trim())
       .map((p) => ({ number: p.number.trim(), type: p.type.trim() || undefined }));
-    const cleanAddresses = addresses
-      .filter((a) => a.text.trim())
-      .map((a) => ({ label: a.label.trim() || undefined, text: a.text.trim() }));
+    const cleanAddresses = addressesForSave(addresses);
     const cleanUrls = urls.map((u) => u.trim()).filter(Boolean);
     const categories = categoriesInput.split(",").map((c) => c.trim()).filter(Boolean);
     const birthday = birthdayHasYear
@@ -135,7 +170,12 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
         {
           id: contact.id,
           data: {
-            summary,
+            ...nameRequest({
+              fields: name,
+              opened: openedName.current,
+              contact,
+              fallback: organization.trim() || cleanEmails[0]?.email || "",
+            }),
             emails: cleanEmails,
             organization: organization || undefined,
             title: title || undefined,
@@ -159,7 +199,9 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
       createContact.mutate(
         {
           addressbook_id: addressbookId,
-          summary,
+          // The name shown is built by the server: from the name, else the
+          // company, else the first address.
+          name: shownName ? nameForSave(name, undefined) : undefined,
           emails: cleanEmails,
           organization: organization || undefined,
           title: title || undefined,
@@ -189,7 +231,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
           <div className="flex items-center gap-3">
             <Avatar size="lg">
               {photoPreview && <AvatarImage src={photoPreview} />}
-              <AvatarFallback>{getInitials(summary || "?")}</AvatarFallback>
+              <AvatarFallback>{getInitials(shownName || organization || "?")}</AvatarFallback>
             </Avatar>
             <div className="flex flex-col gap-1">
               <input
@@ -232,14 +274,30 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
             </div>
           </div>
 
-          <div className="grid gap-1.5">
-            <Label htmlFor="contact-name">Name</Label>
-            <Input
-              id="contact-name"
-              value={summary}
-              onChange={(e) => setSummary(e.target.value)}
-              autoFocus
-            />
+          <div className="grid grid-cols-2 gap-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="contact-given">First name</Label>
+              <Input
+                id="contact-given"
+                value={name.given}
+                onChange={(e) => {
+                  const given = e.target.value;
+                  setName((n) => ({ ...n, given }));
+                }}
+                autoFocus
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="contact-family">Last name</Label>
+              <Input
+                id="contact-family"
+                value={name.family}
+                onChange={(e) => {
+                  const family = e.target.value;
+                  setName((n) => ({ ...n, family }));
+                }}
+              />
+            </div>
           </div>
 
           <div className="grid gap-1.5">
@@ -334,43 +392,60 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
 
           <div className="grid gap-1.5">
             <Label>Address</Label>
-            {addresses.map((a, i) => (
-              <div key={i} className="flex flex-col gap-1 rounded-md border p-2">
-                <div className="flex items-center gap-1">
-                  <Input
-                    value={a.label}
-                    placeholder="Type (e.g. home, work)"
-                    onChange={(ev) =>
-                      setAddresses((prev) =>
-                        prev.map((row, idx) => (idx === i ? { ...row, label: ev.target.value } : row)),
-                      )
-                    }
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={() => setAddresses((prev) => prev.filter((_, idx) => idx !== i))}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </Button>
+            {addresses.map((a, i) => {
+              const set = (field: keyof AddressFields) => (ev: React.ChangeEvent<HTMLInputElement>) => {
+                const value = ev.target.value;
+                setAddresses((prev) => prev.map((row, idx) => (idx === i ? { ...row, [field]: value } : row)));
+              };
+              const id = (field: string) => `contact-address-${i}-${field}`;
+              return (
+                <div key={i} className="flex flex-col gap-1.5 rounded-md border p-2">
+                  <div className="flex items-center gap-1">
+                    <Input
+                      value={a.label}
+                      aria-label="Address type"
+                      placeholder="Type (e.g. home, work)"
+                      onChange={set("label")}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Remove address"
+                      onClick={() => setAddresses((prev) => prev.filter((_, idx) => idx !== i))}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <div className="grid gap-1">
+                    <Label htmlFor={id("street")} className="text-xs text-muted-foreground">Street</Label>
+                    <Input id={id("street")} value={a.street} placeholder="Street and number" onChange={set("street")} />
+                  </div>
+                  <div className="grid grid-cols-[2fr_3fr] gap-2">
+                    <div className="grid gap-1">
+                      <Label htmlFor={id("postal")} className="text-xs text-muted-foreground">Postal code</Label>
+                      <Input id={id("postal")} value={a.postal_code} onChange={set("postal_code")} />
+                    </div>
+                    <div className="grid gap-1">
+                      <Label htmlFor={id("city")} className="text-xs text-muted-foreground">City</Label>
+                      <Input id={id("city")} value={a.city} onChange={set("city")} />
+                    </div>
+                  </div>
+                  <div className="grid gap-1">
+                    <Label htmlFor={id("region")} className="text-xs text-muted-foreground">Region</Label>
+                    <Input id={id("region")} value={a.region} placeholder="State or province" onChange={set("region")} />
+                  </div>
+                  <div className="grid gap-1">
+                    <Label htmlFor={id("country")} className="text-xs text-muted-foreground">Country</Label>
+                    <Input id={id("country")} value={a.country} onChange={set("country")} />
+                  </div>
                 </div>
-                <Textarea
-                  value={a.text}
-                  rows={2}
-                  placeholder="Street, city, region, postal code, country"
-                  onChange={(ev) =>
-                    setAddresses((prev) =>
-                      prev.map((row, idx) => (idx === i ? { ...row, text: ev.target.value } : row)),
-                    )
-                  }
-                />
-              </div>
-            ))}
+              );
+            })}
             <Button
               variant="outline"
               size="sm"
               className="w-fit"
-              onClick={() => setAddresses((prev) => [...prev, { label: "", text: "" }])}
+              onClick={() => setAddresses((prev) => [...prev, EMPTY_ADDRESS])}
             >
               <Plus className="mr-1 h-3.5 w-3.5" />
               Add address

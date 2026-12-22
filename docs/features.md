@@ -389,6 +389,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   another app stored on the card -- its labels, grouped properties, fields this app does not
   show -- stays as that app wrote it, and an entry removed from a list takes its label along.
   A card holding several notes shows them as one, and an edit of it leaves one note.
+  The web form shows the name as first and last name and each address in its five parts; a card
+  whose name another app stored as one string opens split at its last space and is written in
+  parts only when saved. A contact needs a name, a company or an email address.
 - For a phone keeping the whole address book: the list pages without skipping anyone when
   contacts are deleted meanwhile and says how many there are, a sync token answers what changed
   and what was removed since, the contacts last mailed with come first on request, and a photo
