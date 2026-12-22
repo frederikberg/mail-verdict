@@ -16,14 +16,20 @@ that is not, or cannot be reached at all, is a failed send like any other.
 A phone app ("native") is sent an envelope sealed with its own content key
 (push/envelope.py) through its push relay (push/relay.py), carrying its
 user's badge (alerts/badge.py) and that user's alerts recently resolved
-(mail read elsewhere, a chat no longer waiting), so the phone can withdraw
+(mail read elsewhere, a chat no longer waiting, a reminder that stopped
+mattering, the last also by its reminder id), so the phone can withdraw
 those banners. Each transport's credential is fetched
 only when a row of that transport is about to be sent to.
 
+A push lives _TTL_SECONDS unless its producer hands over PushContent: the
+keys of its kind beside the common ones, and a life of its own (a calendar
+reminder's, alerts/calendar_reminders.py). A browser's or UnifiedPush
+device's message carries the alert's kind and the same keys.
+
 Read-sync: a UnifiedPush helper-app device (a webpush row registered with
 `read_sync`, never a browser) is sent `{"type": "read-sync", "resolved": [alert
-ids]}` over Web Push (send_read_sync_webpush), the ids being the tags of the
-notifications it should withdraw.
+ids, then reminder ids]}` over Web Push (send_read_sync_webpush), the ids being
+the tags of the notifications it should withdraw.
 """
 
 from __future__ import annotations
@@ -32,6 +38,8 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -44,7 +52,12 @@ from mail_verdict.config import get_config
 from mail_verdict.core.encryption import EncryptionError
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.push.endpoint_guard import PublicOnlyConnector
-from mail_verdict.push.envelope import MAX_RESOLVED_IDS, alert_payload, seal_payload
+from mail_verdict.push.envelope import (
+    MAX_RESOLVED_IDS,
+    MAX_RESOLVED_REMINDER_IDS,
+    alert_payload,
+    seal_payload,
+)
 from mail_verdict.push.relay import RelayOutcome
 from mail_verdict.push.vapid import VapidUnavailableError
 from mail_verdict.settings.service import get_settings_service
@@ -72,6 +85,20 @@ _TTL_SECONDS = 300
 _RESOLVED_WITHIN = timedelta(hours=24)
 
 
+@dataclass(frozen=True)
+class PushContent:
+    """What an alert's push carries beyond the alert row itself.
+
+    Attributes:
+        fields: Keys of the alert's kind, added to the sealed payload and
+            to the Web Push message
+        ttl_seconds: How long a push service or relay may hold it
+    """
+
+    fields: Mapping[str, Any] = field(default_factory=dict)
+    ttl_seconds: int = _TTL_SECONDS
+
+
 class PushUnavailableError(Exception):
     """A subscription's transport cannot send from this server: no
     ENCRYPTION_KEY, native push disabled, or its relay no longer allowed."""
@@ -85,6 +112,7 @@ async def dispatch_push_for_alert(
     *,
     folder_id: uuid.UUID | None,
     relay: RelayClient | None,
+    content: PushContent | None = None,
 ) -> None:
     """
     Push `alert` to every subscription of its audience eligible for it.
@@ -103,6 +131,7 @@ async def dispatch_push_for_alert(
             re-queried, for a "mail" alert's per-subscription folder
             filter. Ignored for other kinds.
         relay: The relay client for native rows; None skips them
+        content: The keys and life of the alert's kind, if it has any
     """
     repo = PushSubscriptionRepository(db)
     subscriptions = await repo.list_for_alert(audience, kind=alert.kind, folder_id=folder_id)
@@ -110,7 +139,10 @@ async def dispatch_push_for_alert(
         return
 
     results = await asyncio.gather(
-        *(send_to_subscription(db, vapid_repo, relay, alert, sub) for sub in subscriptions),
+        *(
+            send_to_subscription(db, vapid_repo, relay, alert, sub, content)
+            for sub in subscriptions
+        ),
         return_exceptions=True,
     )
     for result in results:
@@ -126,6 +158,7 @@ async def send_to_subscription(
     relay: RelayClient | None,
     alert: Alert,
     sub: PushSubscription,
+    content: PushContent | None = None,
 ) -> RelayOutcome:
     """
     Send one alert to one subscription and record the outcome on its row.
@@ -136,6 +169,8 @@ async def send_to_subscription(
         relay: The relay client, for a native row
         alert: What to send -- need not be a stored row
         sub: The subscription
+        content: The keys and life of the alert's kind; None for the
+            common ones and _TTL_SECONDS
 
     Returns:
         The outcome, already applied to the row
@@ -144,10 +179,11 @@ async def send_to_subscription(
         PushUnavailableError: This row's transport cannot send from here
     """
     repo = PushSubscriptionRepository(db)
+    content = content or PushContent()
     if sub.transport == "native":
-        outcome = await _send_native(db, relay, alert, sub)
+        outcome = await _send_native(db, relay, alert, sub, content)
     else:
-        outcome = await _send_webpush(vapid_repo, alert, sub)
+        outcome = await _send_webpush(vapid_repo, alert, sub, content)
 
     if outcome is RelayOutcome.DELIVERED:
         await repo.mark_seen(sub.id)
@@ -159,21 +195,24 @@ async def send_to_subscription(
 
 
 async def _send_webpush(
-    vapid_repo: VapidKeyRepository, alert: Alert, sub: PushSubscription,
+    vapid_repo: VapidKeyRepository, alert: Alert, sub: PushSubscription, content: PushContent,
 ) -> RelayOutcome:
-    return await _post_webpush(
-        vapid_repo, sub,
-        {
-            "title": alert.title or "MailVerdict", "body": alert.body, "url": alert.url,
-            # The same id the SSE-driven in-app notification tags itself
-            # with (see live-notifications.ts) -- a page open and
-            # subscribed at once gets one OS notification, not two,
-            # because same-tag notifications from the same origin
-            # replace one another and that page raises its own through
-            # this service worker for exactly that reason.
-            "tag": str(alert.id),
-        },
-    )
+    message: dict[str, Any] = {
+        "title": alert.title or "MailVerdict", "body": alert.body, "url": alert.url,
+        # The same id the SSE-driven in-app notification tags itself
+        # with (see live-notifications.ts) -- a page open and
+        # subscribed at once gets one OS notification, not two,
+        # because same-tag notifications from the same origin
+        # replace one another and that page raises its own through
+        # this service worker for exactly that reason.
+        "tag": str(alert.id),
+        "kind": alert.kind,
+    }
+    for key, value in content.fields.items():
+        if key in message or key == "type":
+            raise ValueError(f"{key!r} is a key every Web Push message carries")
+        message[key] = value
+    return await _post_webpush(vapid_repo, sub, message, ttl_seconds=content.ttl_seconds)
 
 
 async def send_read_sync_webpush(
@@ -190,21 +229,24 @@ async def send_read_sync_webpush(
     if not rows:
         return
     alerts = AlertRepository(db)
-    resolved_by_user: dict[uuid.UUID | None, list[uuid.UUID]] = {}
+    resolved_by_user: dict[uuid.UUID | None, list[str]] = {}
     for sub in rows:
         if sub.user_id not in resolved_by_user:
             scope = (
                 await Scope.for_user(db, sub.user_id)
                 if sub.user_id is not None else Scope.system()
             )
-            resolved_by_user[sub.user_id] = await alerts.recently_resolved(
+            alert_ids = await alerts.recently_resolved(
                 scope, limit=MAX_RESOLVED_IDS, within=_RESOLVED_WITHIN,
             )
+            reminder_ids = await alerts.recently_resolved_reminder_ids(
+                scope, limit=MAX_RESOLVED_REMINDER_IDS, within=_RESOLVED_WITHIN,
+            )
+            resolved_by_user[sub.user_id] = [*(str(a) for a in alert_ids), *reminder_ids]
     outcomes = await asyncio.gather(
         *(
             _post_webpush(
-                vapid_repo, sub,
-                {"type": "read-sync", "resolved": [str(a) for a in resolved_by_user[sub.user_id]]},
+                vapid_repo, sub, {"type": "read-sync", "resolved": resolved_by_user[sub.user_id]},
             )
             for sub in rows
         ),
@@ -225,6 +267,7 @@ async def send_read_sync_webpush(
 
 async def _post_webpush(
     vapid_repo: VapidKeyRepository, sub: PushSubscription, message: dict[str, Any],
+    *, ttl_seconds: int = _TTL_SECONDS,
 ) -> RelayOutcome:
     try:
         vapid = await vapid_repo.get_or_create()
@@ -242,7 +285,7 @@ async def _post_webpush(
                 data=payload,
                 vapid_private_key=vapid,
                 vapid_claims={"sub": _VAPID_SUBJECT},
-                ttl=_TTL_SECONDS,
+                ttl=ttl_seconds,
                 timeout=get_config().push.webpush_timeout_seconds,
                 aiohttp_session=session,
             )
@@ -259,6 +302,7 @@ async def _send_native(
     relay: RelayClient | None,
     alert: Alert,
     sub: PushSubscription,
+    content: PushContent,
 ) -> RelayOutcome:
     if relay is None or not relay.allows(sub.relay_url):
         raise PushUnavailableError("native push is unavailable for this subscription")
@@ -279,12 +323,19 @@ async def _send_native(
         await Scope.for_user(db, sub.user_id) if sub.user_id is not None else Scope.system()
     )
     badge = await badge_count(db, get_settings_service(), scope, subscription=sub)
-    resolved = await AlertRepository(db).recently_resolved(
+    alerts = AlertRepository(db)
+    resolved = await alerts.recently_resolved(
         scope, limit=MAX_RESOLVED_IDS, within=_RESOLVED_WITHIN,
     )
-    blob = seal_payload(
-        alert_payload(alert, badge=badge, resolved=resolved), key, sub.installation_id,
+    resolved_reminders = await alerts.recently_resolved_reminder_ids(
+        scope, limit=MAX_RESOLVED_REMINDER_IDS, within=_RESOLVED_WITHIN,
     )
+    payload = alert_payload(
+        alert, badge=badge, resolved=resolved, resolved_reminders=resolved_reminders,
+        details=content.fields,
+    )
+    blob = seal_payload(payload, key, sub.installation_id)
     return await relay.send_alert(
-        sub, ticket=ticket, blob=blob, collapse_id=str(alert.id), ttl_seconds=_TTL_SECONDS,
+        sub, ticket=ticket, blob=blob, collapse_id=str(alert.id),
+        ttl_seconds=content.ttl_seconds,
     )

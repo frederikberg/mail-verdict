@@ -82,6 +82,8 @@ _pending_send_timer: Any | None = None
 _stalled_outbox_timer: Any | None = None
 _provider_alert_timer: Any | None = None
 _ownerless_alert_timer: Any | None = None
+_reminder_producer: Any | None = None
+_reminder_delivery_timer: Any | None = None
 _usage_exporter: Any | None = None
 _action_submission_pruner: Any | None = None
 _mail_alert_finalizer: Any | None = None
@@ -162,7 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global _order_auto_closer
     global _order_file_pruner
     global _stalled_outbox_timer, _action_submission_pruner, _provider_alert_timer
-    global _ownerless_alert_timer
+    global _ownerless_alert_timer, _reminder_producer, _reminder_delivery_timer
     global _usage_exporter
     global _assistant_runner, _assistant_setup_timers
 
@@ -349,6 +351,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _ownerless_alert_timer = build_ownerless_alert_timer(db, event_ring, vapid_repo)
     await _ownerless_alert_timer.start()
 
+    from mail_verdict.alerts.calendar_reminders import (
+        ReminderProducer,
+        build_reminder_delivery_timer,
+        init_reminder_producer,
+    )
+
+    _reminder_producer = ReminderProducer(
+        db, event_ring,
+        sweep_interval_seconds=config.alerts.reminder_sweep_interval_seconds,
+        lead_days=config.alerts.reminder_lead_days,
+    )
+    init_reminder_producer(_reminder_producer)
+    await _reminder_producer.start()
+    _reminder_delivery_timer = build_reminder_delivery_timer(
+        db, event_ring, vapid_repo, config.alerts.reminder_delivery_interval_seconds,
+    )
+    await _reminder_delivery_timer.start()
+
     from mail_verdict.alerts.encryption_key import check_encryption_key_once
 
     try:
@@ -511,6 +531,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await event_ring.add(
                 account_uuid, "calendar.account", {"dav_account_id": event.account_id},
             )
+            await _note_reminder_change(account_uuid)
 
         elif event.type == "dav_collection":
             kind = await _dav_collection_kind(db, event.id)
@@ -518,6 +539,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             payload: dict[str, Any] = {"dav_account_id": event.account_id}
             payload["addressbook_id" if kind == "addressbook" else "calendar_id"] = event.id
             await event_ring.add(account_uuid, sse_type, payload)
+            if kind != "addressbook":
+                await _note_reminder_change(account_uuid)
 
         elif event.type == "dav_object":
             context = await _dav_object_event_context(db, event)
@@ -530,6 +553,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 payload["dtend"] = context.dtend.isoformat() if context.dtend else None
                 payload["is_recurring"] = context.is_recurring
             await event_ring.add(account_uuid, sse_type, payload)
+            if context.kind != "addressbook":
+                await _note_reminder_change(account_uuid, event.id)
             if event.op == "delete" or ("deleted_at" in event.changed and context.removed):
                 _spawn_background(_mark_deleted_dav_chips(db, account_uuid, context.kind, event.id))
 
@@ -542,10 +567,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 },
             )
 
+    async def _note_reminder_change(
+        dav_account_id: uuid.UUID, object_id: str | None = None,
+    ) -> None:
+        """An event, calendar or account changed on the DAV side: its
+        owner's reminder alerts follow (alerts/calendar_reminders.py)."""
+        if _reminder_producer is None:
+            return
+        try:
+            changed = uuid.UUID(object_id) if object_id else None
+        except ValueError:
+            changed = None
+        try:
+            await _reminder_producer.note_dav_account(dav_account_id, changed)
+        except Exception:
+            logger.exception("Could not note a calendar change for reminders")
+
     async def _on_postimap_reconnect() -> None:
         from mail_verdict.api.events import broadcast_resync
 
         await broadcast_resync(db, event_ring)
+        if _reminder_producer is not None:
+            _reminder_producer.request_sweep()
 
     _postimap_listener = PostimapListener(dsn)
     _postimap_listener.add_handler(_on_postimap_event)
@@ -573,6 +616,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await _provider_alert_timer.stop()
     if _ownerless_alert_timer:
         await _ownerless_alert_timer.stop()
+    if _reminder_producer:
+        from mail_verdict.alerts.calendar_reminders import reset_reminder_producer
+
+        await _reminder_producer.stop()
+        reset_reminder_producer()
+    if _reminder_delivery_timer:
+        await _reminder_delivery_timer.stop()
     if _usage_exporter:
         await _usage_exporter.stop()
     if _action_submission_pruner:
@@ -616,6 +666,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _stalled_outbox_timer = None
     _provider_alert_timer = None
     _ownerless_alert_timer = None
+    _reminder_producer = None
+    _reminder_delivery_timer = None
     _usage_exporter = None
     _action_submission_pruner = None
     _mail_alert_finalizer = None

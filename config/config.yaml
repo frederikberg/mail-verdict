@@ -368,6 +368,18 @@ alerts:
   # destination, each on its own folder's sync; resolving between the two
   # would withdraw the alert of mail that is still unread.
   no_live_copy_grace_seconds: 600
+  # Calendar reminders (alerts/calendar_reminders.py). A due reminder is
+  # pushed at most this many seconds after its time.
+  reminder_delivery_interval_seconds: 10
+  # How often every person's reminder alerts are brought in line with their
+  # calendars, besides the change of an event, a calendar or a device that
+  # does so at once. A spam verdict or a moved invitation mail, a calendar's
+  # reminder switch and the end of an event are noticed on this sweep.
+  reminder_sweep_interval_seconds: 60
+  # How long before its event a reminder may fire and still be found: events
+  # are read up to this many days beyond the next 48 hours. The web's longest
+  # reminder is a week before.
+  reminder_lead_days: 14
 
 # The contact changes feed (GET /api/contacts/changes).
 contacts:

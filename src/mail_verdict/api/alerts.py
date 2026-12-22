@@ -41,6 +41,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from mail_verdict.alerts.badge import badge_count
+from mail_verdict.alerts.calendar_reminders import get_reminder_producer_if_ready
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
 from mail_verdict.api.deps import current_scope, get_alert_repo, get_push_subscription_repo
 from mail_verdict.api.events import get_event_ring
@@ -124,6 +125,14 @@ async def _announce_alerts_changed(alert_ids: list[uuid.UUID]) -> None:
     """Dismissing on one device or browser drops the same alert everywhere
     else it is still showing, cheaply, since SSE already reaches them all."""
     await announce_alerts_dismissed(get_db_connection(), get_event_ring(), alert_ids)
+
+
+def _reminders_follow(user_id: uuid.UUID) -> None:
+    """A device of this person's turned reminders on or reported a new zone:
+    their reminder alerts follow (alerts/calendar_reminders.py)."""
+    producer = get_reminder_producer_if_ready()
+    if producer is not None:
+        producer.note_user(user_id)
 
 
 async def _own_subscription(scope: Scope, subscription_id: uuid.UUID) -> PushSubscription:
@@ -210,6 +219,8 @@ async def register_push_subscription(
         label=body.label, sign_in_id=_caller_sign_in(), read_sync=body.read_sync,
         time_zone=body.time_zone,
     )
+    if body.time_zone is not None:
+        _reminders_follow(row.user_id)
     return PushSubscriptionResponse.model_validate(row)
 
 
@@ -236,6 +247,8 @@ async def update_push_subscription(
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Subscription not found")
+    if body.reminders_enabled is not None or body.time_zone is not None:
+        _reminders_follow(updated.user_id)
     return PushSubscriptionResponse.model_validate(updated)
 
 
@@ -294,6 +307,8 @@ async def register_native_subscription(
         muted_channels=list(body.muted_channels) if body.muted_channels is not None else None,
         sign_in_id=_caller_sign_in(), time_zone=body.time_zone,
     )
+    if body.time_zone is not None:
+        _reminders_follow(row.user_id)
     return PushSubscriptionResponse.model_validate(row)
 
 

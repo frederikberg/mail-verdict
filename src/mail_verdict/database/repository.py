@@ -1776,6 +1776,10 @@ class TagRepository:
 # notification lookup does not report as live.
 _OUT_OF_BELL_KINDS = ("reminder", "invitation")
 
+# A reminder alert's dedupe_key is this prefix plus the reminder id it
+# announces (alerts/calendar_reminders.py).
+REMINDER_DEDUPE_PREFIX = "reminder:"
+
 
 class AlertRepository:
     """Repository for the alerts table -- both the durable in-app list and,
@@ -2148,6 +2152,29 @@ class AlertRepository:
             )
             return list((await session.execute(stmt)).scalars().all())
 
+    async def recently_resolved_reminder_ids(
+        self, scope: Scope, *, limit: int, within: timedelta,
+    ) -> list[str]:
+        """
+        The reminder ids (calendar/reminders.py) of the scope's reminder
+        alerts dismissed within the given window, newest first: what a
+        push's `resolved` carries after the alert ids, so a phone also
+        withdraws its own copy of exactly that firing.
+        """
+        async with self._db.session() as session:
+            stmt = (
+                select(Alert.dedupe_key)
+                .where(
+                    Alert.kind == "reminder",
+                    Alert.dismissed_at > func.now() - within,
+                    alert_visible_to(scope),
+                )
+                .order_by(desc(Alert.dismissed_at), desc(Alert.id))
+                .limit(limit)
+            )
+            keys = (await session.execute(stmt)).scalars().all()
+        return [key.removeprefix(REMINDER_DEDUPE_PREFIX) for key in keys]
+
     async def unseen_count(
         self, scope: Scope, *, folder_ids: list[uuid.UUID] | None = None,
     ) -> int:
@@ -2474,6 +2501,17 @@ class PushSubscriptionRepository:
                 .limit(1)
             )
             return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def reminder_user_ids(self) -> set[uuid.UUID]:
+        """The users with at least one device that takes reminder alerts --
+        the people the reminder producer writes rows for."""
+        async with self._db.session() as session:
+            stmt = (
+                select(PushSubscription.user_id)
+                .where(PushSubscription.reminders_enabled.is_(True))
+                .distinct()
+            )
+            return set((await session.execute(stmt)).scalars().all())
 
     async def delete(self, subscription_id: uuid.UUID) -> bool:
         """

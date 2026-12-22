@@ -370,9 +370,15 @@ class MailActionsConfig(BaseModel):
 
 
 class AlertsConfig(BaseModel):
-    """How mail alerts resolve (alerts/resolve.py) -- see config.yaml."""
+    """How mail alerts resolve (alerts/resolve.py) and calendar reminders
+    are produced and delivered (alerts/calendar_reminders.py) -- see
+    config.yaml."""
 
     no_live_copy_grace_seconds: float
+    reminder_delivery_interval_seconds: float = Field(gt=0)
+    reminder_sweep_interval_seconds: float = Field(gt=0)
+    # The events read for reminders span at most the events API's 100 days.
+    reminder_lead_days: int = Field(ge=0, le=90)
 
 
 class ContactsConfig(BaseModel):
