@@ -354,6 +354,68 @@ class TestReplyQuoting:
         )
         assert quoted_heading == "Original heading"
 
+    def test_typing_straight_into_a_new_reply_sends_it_with_the_quote(
+        self,
+        page: Page,
+        app_server: str,
+        mailpit_http_url: str,
+        editor_account: dict[str, Any],
+        original_message: dict[str, Any],
+    ) -> None:
+        """The reply box takes focus when it opens; whatever is typed first,
+        without clicking anywhere, goes above the quote and leaves it in
+        the message that is sent."""
+        subject = f"Reply typed at once {uuid.uuid4()}"
+
+        _open_thread(page, app_server, editor_account, original_message)
+        page.get_by_role("button", name="Reply", exact=True).click()
+        expect(page.locator(".quoted-message-attribution")).to_be_visible(timeout=10_000)
+        page.keyboard.type("Typed before anything else.")
+
+        body = page.get_by_test_id("mail-editor-body")
+        expect(body).to_contain_text("Typed before anything else.")
+        expect(page.locator(".quoted-message-attribution")).to_be_visible()
+        page.get_by_role("textbox", name="Subject", exact=True).fill(subject)
+        page.get_by_role("button", name="Send", exact=True).click()
+        expect(page.get_by_role("button", name="Undo", exact=True)).to_be_visible(timeout=10_000)
+
+        sent = wait_for_mailpit_message(mailpit_http_url, subject)
+        raw = httpx.get(f"{mailpit_http_url}/api/v1/message/{sent['ID']}/raw", timeout=10.0)
+        assert raw.status_code == 200, raw.text
+        assert "Typed before anything else." in raw.text
+        assert "Original heading" in raw.text, f"the quote is missing from:\n{raw.text}"
+
+    def test_after_show_quoted_text_typing_goes_into_the_reply_not_to_mail_shortcuts(
+        self,
+        page: Page,
+        app_server: str,
+        api_client: httpx.Client,
+        editor_account: dict[str, Any],
+        original_message: dict[str, Any],
+    ) -> None:
+        """A button inside the composer keeps the keyboard for the composer:
+        letters typed after opening the quote are text, and a mail shortcut
+        pressed on any of its buttons acts on nothing -- `s` would star the
+        mail being answered, `c` open a new message, `e` archive it."""
+        _open_thread(page, app_server, editor_account, original_message)
+        page.get_by_role("button", name="Reply", exact=True).click()
+        toggle = page.locator(".quoted-message-toggle")
+        expect(toggle).to_have_text("Show quoted text", timeout=10_000)
+        toggle.click()
+        expect(toggle).to_have_text("Hide quoted text")
+        page.keyboard.type("Got the code, thanks.")
+
+        expect(page.get_by_test_id("mail-editor-body")).to_contain_text("Got the code, thanks.")
+
+        page.get_by_role("button", name="Save draft", exact=True).focus()
+        page.keyboard.press("s")
+        page.keyboard.press("c")
+        with pytest.raises(AssertionError):
+            expect(page.get_by_role("dialog")).to_be_visible(timeout=3_000)
+        message = api_client.get(f"/api/messages/{original_message['id']}").json()
+        assert message["is_flagged"] is False
+        assert message["folder_id"] == original_message["folder_id"]
+
     def test_editing_a_replys_subject_keeps_threading_intact(
         self,
         page: Page,

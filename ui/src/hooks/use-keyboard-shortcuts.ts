@@ -1,7 +1,7 @@
 /**
  * Keyboard shortcuts for mail navigation and actions.
  *
- * Web-only; disabled when an input/textarea is focused.
+ * Web-only; disabled while focus is in a text field, a dialog or a composer.
  */
 
 "use client";
@@ -44,6 +44,10 @@ function isInsideDialog(target: EventTarget | null): boolean {
     target instanceof Element &&
     target.closest('[role="dialog"], [role="alertdialog"]') !== null
   );
+}
+
+function isInsideComposer(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[data-slot="compose-form"]') !== null;
 }
 
 /** Whether an undo keystroke belongs to something other than the mail
@@ -137,6 +141,11 @@ export function useKeyboardShortcuts({
       // `e` or Delete with Accept focused would archive or trash the mail
       // the dialog is about, and Enter would be swallowed.
       if (isInsideDialog(e.target)) return;
+      // The same for a composer outside a dialog (the reply box, the draft
+      // editor): with focus on one of its buttons -- Show quoted text,
+      // Cc/Bcc, an attachment's remove -- a typed sentence would otherwise
+      // archive, star or trash the mail being answered.
+      if (isInsideComposer(e.target)) return;
       // Moving between messages carries the reading pane with it whenever
       // one is open, so arrow keys walk the list the way the reader
       // already reads it.

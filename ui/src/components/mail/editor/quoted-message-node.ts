@@ -178,7 +178,7 @@ export const QuotedMessage = Node.create({
   },
 
   addNodeView() {
-    return ({ node }) => {
+    return ({ node, editor }) => {
       const dom = document.createElement("div");
       dom.className = "quoted-message-node";
       dom.contentEditable = "false";
@@ -212,6 +212,10 @@ export const QuotedMessage = Node.create({
       toggle.addEventListener("click", () => {
         collapsed = !collapsed;
         applyCollapsed();
+        // Back to where the reader was typing: left on this button, the
+        // next keys would type nothing. Without scrolling, so the quote
+        // just opened stays in view.
+        editor.commands.focus(null, { scrollIntoView: false });
       });
 
       dom.append(attribution, toggle, host);

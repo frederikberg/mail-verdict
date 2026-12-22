@@ -120,7 +120,11 @@ export function MailEditor({
 
   const editor = useEditor({
     immediatelyRender: false,
-    autofocus: autoFocus ? "end" : false,
+    // The start, not the end: a reply opens as an empty paragraph above the
+    // quoted original, and the end of that document is the quote node
+    // itself, which focus there selects -- and the first key typed then
+    // replaces the whole quote.
+    autofocus: autoFocus ? "start" : false,
     extensions: [
       StarterKit.configure({
         link: false,
