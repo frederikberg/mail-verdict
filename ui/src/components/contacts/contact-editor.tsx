@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/sheet";
 import { useAddressbooks, useCreateContact, useUpdateContact } from "@/hooks/use-contacts";
 import { useToast } from "@/hooks/use-toast";
-import { getInitials, parseContactBirthday } from "@/lib/format";
+import { contactBirthdayValue, getInitials, parseContactBirthday } from "@/lib/format";
 import {
   EMPTY_ADDRESS,
   addressFields,
@@ -87,13 +87,13 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
   const [categoriesInput, setCategoriesInput] = useState(contact?.categories.join(", ") ?? "");
 
   const initialBirthday = contact?.birthday ? parseContactBirthday(contact.birthday) : null;
+  // What the form holds for the birthday the card opened with: saved back
+  // unchanged, it is left out, so the card keeps the value as written
+  // (Apple's year-less 1604 form included).
+  const openedBirthday = initialBirthday ? contactBirthdayValue(initialBirthday) : undefined;
   const [birthdayHasYear, setBirthdayHasYear] = useState(initialBirthday?.year !== null);
   const [birthdayDate, setBirthdayDate] = useState(
-    initialBirthday?.year != null
-      ? `${String(initialBirthday.year).padStart(4, "0")}-`
-        + `${String(initialBirthday.month).padStart(2, "0")}-`
-        + `${String(initialBirthday.day).padStart(2, "0")}`
-      : "",
+    initialBirthday?.year != null ? contactBirthdayValue(initialBirthday) : "",
   );
   const [birthdayMonth, setBirthdayMonth] = useState(
     initialBirthday && initialBirthday.year === null ? String(initialBirthday.month) : "",
@@ -131,6 +131,11 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
     setAddresses(contact.addresses.map(addressFields));
     setUrls(contact.urls);
     setCategoriesInput(contact.categories.join(", "));
+    const birthday = contact.birthday ? parseContactBirthday(contact.birthday) : null;
+    setBirthdayHasYear(birthday?.year !== null);
+    setBirthdayDate(birthday?.year != null ? contactBirthdayValue(birthday) : "");
+    setBirthdayMonth(birthday && birthday.year === null ? String(birthday.month) : "");
+    setBirthdayDay(birthday && birthday.year === null ? String(birthday.day) : "");
     setPhotoDataUrl(undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, contact?.id]);
@@ -181,7 +186,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
             title: title || undefined,
             phones: cleanPhones,
             addresses: cleanAddresses,
-            birthday,
+            birthday: birthday === openedBirthday ? undefined : birthday,
             urls: cleanUrls,
             notes: notes || undefined,
             categories,

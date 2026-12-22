@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   a negative number of minutes before, and Custom in a reminder's menu opens its own fields.
 - Web: editing a contact a second time opens on what the last save stored, not on what the form
   held when it was first opened.
+- Web: a birthday stored with the year 1604 (how Apple's contacts write one without a year) reads
+  as having no year instead of being born in 1604, and saving the contact unchanged leaves it as
+  stored; the birthday fields also reopen on what the last save stored.
 
 ## [10.7.0] - 2026-12-22
 

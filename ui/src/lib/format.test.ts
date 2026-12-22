@@ -1,13 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  contactBirthdayValue,
   distinctEnvelopeSender,
+  formatContactBirthday,
   formatCount,
   formatInZone,
   formatFullDate,
   formatRecipientList,
   formatRelativeAgo,
   formatRelativeDate,
+  parseContactBirthday,
 } from "./format.ts";
 
 /** "Now" for every test below: a Thursday, well clear of midnight so the
@@ -129,4 +132,21 @@ test("formatCount: short forms past a thousand", () => {
   assert.equal(formatCount(1000), "1k");
   assert.equal(formatCount(1240), "1.2k");
   assert.equal(formatCount(12_400), "12k");
+});
+
+test("a birthday in the year 1604 is Apple's way of writing no year", () => {
+  for (const raw of ["1604-03-12", "16040312"]) {
+    assert.deepEqual(parseContactBirthday(raw), { year: null, month: 3, day: 12 }, raw);
+    assert.equal(formatContactBirthday(raw), formatContactBirthday("--03-12"), raw);
+  }
+  // A real year next to it stays one.
+  assert.deepEqual(parseContactBirthday("1964-03-12"), { year: 1964, month: 3, day: 12 });
+});
+
+test("the form's value for an unchanged birthday is the one it opened with", () => {
+  // The editor leaves an unchanged birthday out of a save by comparing
+  // these, so a year-less card is never rewritten into another shape.
+  const opened = parseContactBirthday("1604-03-12")!;
+  assert.equal(contactBirthdayValue(opened), "--03-12");
+  assert.equal(contactBirthdayValue(parseContactBirthday("1964-03-02")!), "1964-03-02");
 });

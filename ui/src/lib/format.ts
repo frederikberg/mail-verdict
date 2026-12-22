@@ -178,10 +178,14 @@ export interface ContactBirthdayParts {
   day: number;
 }
 
+/** The year Apple's contacts write for a birthday whose year is not
+ * known (`1604-03-12`, `16040312`): read as no year, never as a real one. */
+const NO_YEAR = 1604;
+
 /** A vCard BDAY value carries whatever shape the sending app chose to
  * write, verbatim -- a full `YYYY-MM-DD`, RFC 6350's year-less `--MM-DD` /
- * `--MMDD` (common: "we know the birthday, not the birth year"), or free
- * text. `new Date(raw)` throws on the year-less forms and on anything
+ * `--MMDD` (common: "we know the birthday, not the birth year"), Apple's
+ * year-less 1604 form, or free text. `new Date(raw)` throws on the year-less forms and on anything
  * date-fns' `format()` then can't format, which is the "invalid time
  * value" crash a malformed or partial birthday produced. Returns `null`
  * for whatever it cannot confidently parse. */
@@ -202,10 +206,18 @@ export function parseContactBirthday(raw: string): ContactBirthdayParts | null {
     const month = Number(m[2]);
     const day = Number(m[3]);
     const date = new Date(year, month - 1, day);
-    return isValidCalendarDate(date, month, day, year) ? { year, month, day } : null;
+    if (!isValidCalendarDate(date, month, day, year)) return null;
+    return { year: year === NO_YEAR ? null : year, month, day };
   }
 
   return null;
+}
+
+/** The BDAY value a form writes for these parts: `YYYY-MM-DD`, or `--MM-DD`
+ * without a year. */
+export function contactBirthdayValue(parts: ContactBirthdayParts): string {
+  const mmdd = `${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
+  return parts.year === null ? `--${mmdd}` : `${String(parts.year).padStart(4, "0")}-${mmdd}`;
 }
 
 /** For display: `null` for anything that cannot be confidently parsed, so
