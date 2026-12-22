@@ -218,7 +218,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - **One assistant, in chats kept on the server.** The Assistant page (`Ctrl+Alt+A`, `n` for a new
   chat) lists chats beside Mail; the open chat sits in the middle and whatever it points at --
   a mail, an event, a contact, a ticket -- opens beside it. A chat can also start from an open mail
-  ("Ask the assistant about this mail"), from Add rule, or from adding an account. The work runs
+  ("Ask the assistant about this mail", which also offers Add to Calendar and Add to Contacts,
+  the latter adding the sender with what the signature says), from Add rule, or from adding an
+  account. The work runs
   on the server, so a chat continues on any device, and an answer is there when the phone is
   unlocked again.
 - **Docked beside the mail.** On a wide screen (1024 px and up) the Assistant button in the header

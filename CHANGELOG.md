@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   move or delete that would mail guests asks once -- which events of a series, and whether the
   guests are told -- and can be done without mail ("Save without sending" for a new event's
   invitations); the toast afterwards names whom the server mailed.
+- Web: a chat opened from a mail offers Add to Calendar and Add to Contacts, which start it with
+  that intent; Add to Contacts adds the sender with what the signature says.
 
 ### Changed
 
