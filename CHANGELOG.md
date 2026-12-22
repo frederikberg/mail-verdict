@@ -7,37 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [10.7.0] - 2026-12-22
-
 ### Added
 
-- `GET /calendar/events/search` searches events in every calendar and every year by title,
-  place, notes, guests and organizer, folded and escaped notes included, and `attendee` lists
-  the events a person takes part in as guest or organizer: one hit per event (a series at its
-  next occurrence, or its last), each saying where it matched, upcoming first. The MCP server
-  offers it as `search_events`.
-- `GET /calendar/events/changes?since=` answers which events changed and which were removed since
-  a sync token, with the days each change touches and the calendars the list covers; every event
-  list carries a `sync_token`.
-- `GET /calendar/invitations` lists everything that waits for the person: events to answer (once
-  per event, a series at its next unanswered occurrence, within the next twelve months), changes
-  and cancellations by mail not applied yet, and invitations that reached no calendar, with a
-  `count` that leaves out what is set aside or came in as spam. `GET /calendar/invitations/count`
-  gives the count alone, `POST /calendar/invitations/set-aside` sets items aside ("Not now") or
-  brings them back for the person on every device, and `calendar.invitations` tells open clients
-  the new count.
-- What an invitation overlaps (`overlaps`: busy, timed events of shown calendars the person has
-  not declined, the first three) on the invitations list, on every event instance the person has
-  not answered or answered tentatively, and on the per-mail invitation.
-- Invitation mails notify as `invitation` alerts on a device that turned `invitations_enabled`
-  on, in place of their new-mail alert there: a new invitation, a change or a cancellation, with
-  who it is from, the event's title and dated time, what it overlaps and, for one that reached no
-  calendar, that it is in none. Every other device gets the new-mail alert as before. The alert is
-  withdrawn once the invitation is answered, applied or set aside, once its mail is read, or when a
-  newer change to the same event arrives.
-- `features` on `GET /api/me` lists the areas beyond mail the server carries in full
-  (`calendar_contacts`), which the phone apps read before showing their calendar and contacts
-  screens.
 - Web: accepting an invitation, or answering it tentatively, says which reminder you will get and
   stores it with the answer: the event's own reminders, else the calendar's usual one for a timed
   event, else none; the reply confirmation lets you pick another or none.
@@ -71,6 +42,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   a negative number of minutes before, and Custom in a reminder's menu opens its own fields.
 - Web: editing a contact a second time opens on what the last save stored, not on what the form
   held when it was first opened.
+
+## [10.7.0] - 2026-12-22
+
+### Added
+
+- `GET /calendar/events/search` searches events in every calendar and every year by title,
+  place, notes, guests and organizer, folded and escaped notes included, and `attendee` lists
+  the events a person takes part in as guest or organizer: one hit per event (a series at its
+  next occurrence, or its last), each saying where it matched, upcoming first. The MCP server
+  offers it as `search_events`.
+- `GET /calendar/events/changes?since=` answers which events changed and which were removed since
+  a sync token, with the days each change touches and the calendars the list covers; every event
+  list carries a `sync_token`.
+- `GET /calendar/invitations` lists everything that waits for the person: events to answer (once
+  per event, a series at its next unanswered occurrence, within the next twelve months), changes
+  and cancellations by mail not applied yet, and invitations that reached no calendar, with a
+  `count` that leaves out what is set aside or came in as spam. `GET /calendar/invitations/count`
+  gives the count alone, `POST /calendar/invitations/set-aside` sets items aside ("Not now") or
+  brings them back for the person on every device, and `calendar.invitations` tells open clients
+  the new count.
+- What an invitation overlaps (`overlaps`: busy, timed events of shown calendars the person has
+  not declined, the first three) on the invitations list, on every event instance the person has
+  not answered or answered tentatively, and on the per-mail invitation.
+- Invitation mails notify as `invitation` alerts on a device that turned `invitations_enabled`
+  on, in place of their new-mail alert there: a new invitation, a change or a cancellation, with
+  who it is from, the event's title and dated time, what it overlaps and, for one that reached no
+  calendar, that it is in none. Every other device gets the new-mail alert as before. The alert is
+  withdrawn once the invitation is answered, applied or set aside, once its mail is read, or when a
+  newer change to the same event arrives.
+- `features` on `GET /api/me` lists the areas beyond mail the server carries in full
+  (`calendar_contacts`), which the phone apps read before showing their calendar and contacts
+  screens.
 
 ### Changed
 
