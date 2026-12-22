@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Model prices for `claude-opus-5-6`, and it is the assistant's default model.
 - `GET /calendar/events` lists a range of days (`start`, `end`) as well as a month, with the same
   response.
 - Every event instance names each reminder's firing, `fires_at` and an `id` that changes when the
@@ -23,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A structured model call that ends with the `schema_enforcement_failed` stop reason is retried
+  like any other output that does not match the schema.
 - A contact save that removes one email, phone, address or website and corrects another keeps
   the corrected one's own type and label instead of handing it the removed one's; a removed
   entry's custom label goes with it, and a type changed on a custom-labelled entry replaces that

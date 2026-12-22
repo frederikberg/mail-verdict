@@ -84,6 +84,7 @@ _ACCOUNT = uuid.uuid5(_NAMESPACE, "account")
 # Per million tokens: (input, output, cache read), from the providers' price
 # pages. Anthropic in USD, Infomaniak in CHF.
 PRICES: dict[str, tuple[float, float, float]] = {
+    "anthropic:claude-opus-5-6": (4.0, 20.0, 0.4),
     "anthropic:claude-opus-5-5": (4.0, 20.0, 0.4),
     "anthropic:claude-sonnet-5-5": (2.0, 10.0, 0.2),
     "anthropic:claude-haiku-5-5": (0.1, 0.5, 0.01),

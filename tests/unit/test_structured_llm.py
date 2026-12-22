@@ -367,6 +367,23 @@ class TestCallAnthropicStructured:
         assert client.messages.create.await_count == 1
 
 
+    @pytest.mark.asyncio
+    async def test_a_schema_enforcement_failure_is_retried(self) -> None:
+        # Output that parses but came with the failure stop reason is not used.
+        failed = _anthropic_client(text='{"a": 2}', stop_reason="schema_enforcement_failed")
+        good = _anthropic_client()
+        client = MagicMock()
+        client.messages.create = AsyncMock(side_effect=[
+            failed.messages.create.return_value, good.messages.create.return_value,
+        ])
+        result = await call_anthropic_structured(
+            client, "claude-opus-5-6", "medium", 4000, "s", "u", {"type": "object"},
+            _fast_retry(max_retries=1),
+        )
+        assert result == {"a": 1}
+        assert client.messages.create.await_count == 2
+
+
 class TestExhaustionIsNeverRetried:
     """No retry inside the loop can top up a balance or reset an allowance."""
 
