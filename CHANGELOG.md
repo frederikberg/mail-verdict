@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.7.0] - 2026-12-22
+
 ### Added
 
 - `GET /calendar/events/search` searches events in every calendar and every year by title,
