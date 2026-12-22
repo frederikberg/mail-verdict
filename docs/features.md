@@ -341,7 +341,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   app ([README](../README.md#on-a-phone) has what each path reveals to whom).
 - An alert resolves itself once its mail is read anywhere, or deleted or moved away unread with no
   copy left, and a setting keeps new-mail alerts out of the bell's badge so it counts only system
-  notifications. Calendar reminders are not delivered as alerts.
+  notifications.
+- Calendar reminders are delivered as alerts at their time, to a phone that switched event
+  reminders on: the event's title, then its date, time and place. One that moves before or after
+  it fired reminds again at its new time and its old banner goes; one declined, cancelled, from a
+  calendar with its reminders off or added more than a minute late is not sent, and its banner
+  goes when the event ends. A push that could not reach the phone in time is dropped five minutes
+  after the event's start (an hour for an all-day event). Reminders stay out of the bell.
 - Everything here is per user: each person sees and dismisses only the alerts of their own
   accounts, their devices are theirs alone, and a phone or browser someone else signs in on moves
   to them. An AI provider outage is an alert for the admins.

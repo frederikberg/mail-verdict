@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   to following its series.
 - An answer to an invitation can carry the person's own reminders (`reminders` on `respond`),
   stored on their copy and never sent to the organizer.
+- Calendar reminders are pushed as `reminder` alerts at their time to a device that turned
+  reminders on. The alerts follow the calendar: an event that moves reminds again at its new time
+  and its old banner is withdrawn; a declined or cancelled one, or one from a calendar with its
+  reminders off, is not sent; a reminder added more than a minute late is not sent; the banner is
+  withdrawn when the event ends. A reminder push carries the event's keys (object, occurrence,
+  uid, reminder id, firing time, start, end, all day, place, meeting link) and lives until five
+  minutes after the event's start, within five minutes and an hour; its title and body carry the
+  date. A push's `resolved` lists the reminder ids of withdrawn reminders after the alert ids, and
+  a Web Push message carries the alert's `kind`.
 
 ### Changed
 
