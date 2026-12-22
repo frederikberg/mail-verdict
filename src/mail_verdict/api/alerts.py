@@ -17,7 +17,10 @@ POST   /api/alerts/lookup                   -- which of these alerts still exist
 GET    /api/alerts/badge                    -- the notification badge for a device
 
 An alert is something that interrupts the reader on their device -- new
-mail today, a calendar reminder in a later feature. Every alert and every
+mail, a stuck send, a chat waiting for an answer. The calendar kinds
+(reminder, invitation) are pushed only to a device that opted in to each and
+never listed or counted by the bell's routes here, while /lookup still
+answers for them (database/repository.py's _OUT_OF_BELL_KINDS). Every alert and every
 device here is one user's (alerts/audience.py): each route reads, dismisses
 and registers only the caller's own, and a device or alert of someone
 else's named by id is refused (403). It reaches an open
@@ -205,6 +208,7 @@ async def register_push_subscription(
     row = await repo.upsert(
         scope.require_user(), endpoint=body.endpoint, p256dh=body.keys.p256dh, auth=body.keys.auth,
         label=body.label, sign_in_id=_caller_sign_in(), read_sync=body.read_sync,
+        time_zone=body.time_zone,
     )
     return PushSubscriptionResponse.model_validate(row)
 
@@ -227,6 +231,8 @@ async def update_push_subscription(
         reminders_enabled=body.reminders_enabled,
         label=body.label if "label" in fields else "unset",
         muted_channels=list(body.muted_channels) if body.muted_channels is not None else None,
+        invitations_enabled=body.invitations_enabled,
+        time_zone=body.time_zone,
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Subscription not found")
@@ -286,7 +292,7 @@ async def register_native_subscription(
         encrypted_relay_ticket=encrypted_ticket, encrypted_content_key=encrypted_key,
         label=body.label,
         muted_channels=list(body.muted_channels) if body.muted_channels is not None else None,
-        sign_in_id=_caller_sign_in(),
+        sign_in_id=_caller_sign_in(), time_zone=body.time_zone,
     )
     return PushSubscriptionResponse.model_validate(row)
 

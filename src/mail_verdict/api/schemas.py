@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from mail_verdict.calendar import ical
 from mail_verdict.core.folder_roles import NO_ROLE, ROLES
 from mail_verdict.push.channels import PushChannel
 from mail_verdict.push.envelope import CONTENT_KEY_BYTES
@@ -851,11 +852,26 @@ class PushSubscriptionKeys(BaseModel):
     auth: str
 
 
+def _known_zone(value: str | None) -> str | None:
+    """Refuse a time zone this server cannot resolve."""
+    if value is not None:
+        ical.resolve_zone(value)
+    return value
+
+
+_TIME_ZONE_DESCRIPTION = (
+    "The device's IANA time zone (e.g. Europe/Berlin); null or omitted leaves the stored zone "
+    "alone. The zone a user's devices reported most recently as a change places all-day "
+    "reminder times."
+)
+
+
 class PushSubscriptionCreate(BaseModel):
     """What a browser's `PushSubscription.toJSON()` provides, plus a
-    label this application adds -- never the alert/reminder preferences,
-    which start at their column defaults (every folder, reminders on) and
-    are changed afterward through PATCH."""
+    label and the device's zone this application adds -- never the alert
+    preferences, which start at their column defaults (every arrival
+    folder, reminders and invitations off) and are changed afterward
+    through PATCH."""
 
     endpoint: str
     keys: PushSubscriptionKeys
@@ -868,6 +884,9 @@ class PushSubscriptionCreate(BaseModel):
             "and is never sent one."
         ),
     )
+    time_zone: str | None = Field(default=None, max_length=64, description=_TIME_ZONE_DESCRIPTION)
+
+    _time_zone_is_known = field_validator("time_zone")(_known_zone)
 
 
 class PushSubscriptionUpdate(BaseModel):
@@ -879,10 +898,22 @@ class PushSubscriptionUpdate(BaseModel):
     PushSubscriptionRepository.update_prefs's own sentinel default."""
 
     alert_folder_ids: list[uuid.UUID] | None = None
-    reminders_enabled: bool | None = None
+    reminders_enabled: bool | None = Field(
+        default=None, description="Whether this device is pushed `reminder` alerts",
+    )
+    invitations_enabled: bool | None = Field(
+        default=None,
+        description=(
+            "Whether this device is pushed `invitation` alerts, which stand in for the mail "
+            "alert of an invitation mail"
+        ),
+    )
     label: str | None = None
     # null or omitted leaves them untouched; [] unmutes every channel.
     muted_channels: list[PushChannel] | None = None
+    time_zone: str | None = Field(default=None, max_length=64, description=_TIME_ZONE_DESCRIPTION)
+
+    _time_zone_is_known = field_validator("time_zone")(_known_zone)
 
 
 class PushSubscriptionResponse(BaseModel):
@@ -897,7 +928,11 @@ class PushSubscriptionResponse(BaseModel):
     label: str | None
     alert_folder_ids: list[uuid.UUID] | None
     reminders_enabled: bool
+    # Always filled; optional in the contract, so clients that predate it
+    # keep decoding.
+    invitations_enabled: bool = False
     muted_channels: list[str]
+    time_zone: str | None = None
     created_at: datetime
     last_seen_at: datetime | None
     failed_at: datetime | None
@@ -918,8 +953,8 @@ class NativeSubscriptionCreate(BaseModel):
     """A native app registering, or refreshing, itself: the ticket its
     push relay issued for the device and the key the device decrypts
     notifications with, generated on the device. Both are stored encrypted
-    and never returned. label and muted_channels of null leave an already
-    registered device's own values alone."""
+    and never returned. label, muted_channels and time_zone of null leave
+    an already registered device's own values alone."""
 
     installation_id: uuid.UUID
     relay_url: str = Field(min_length=1, max_length=2048)
@@ -927,6 +962,9 @@ class NativeSubscriptionCreate(BaseModel):
     content_key: str = Field(description="Standard base64 of exactly 32 random bytes")
     label: str | None = Field(default=None, max_length=200)
     muted_channels: list[PushChannel] | None = None
+    time_zone: str | None = Field(default=None, max_length=64, description=_TIME_ZONE_DESCRIPTION)
+
+    _time_zone_is_known = field_validator("time_zone")(_known_zone)
 
     @field_validator("content_key")
     @classmethod

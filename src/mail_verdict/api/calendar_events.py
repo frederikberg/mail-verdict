@@ -35,7 +35,8 @@ source_mails) -- only ever one in the caller's own mail accounts.
 Every instance carries each reminder's id and firing time and whether the
 occurrence reminds the person at all, from calendar/reminders.py, so a
 client never repeats that arithmetic. An all-day occurrence's firing time
-depends on the person's zone: the request's tz, else UTC.
+depends on the person's zone: the one their devices reported, else the
+request's tz, else UTC.
 
 Every write refuses a read-only calendar up front (require_writable), the
 target of a move included.
@@ -56,7 +57,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.calendars import require_writable
-from mail_verdict.api.deps import current_scope
+from mail_verdict.api.deps import current_scope, get_push_subscription_repo
 from mail_verdict.api.schemas import (
     EventAttendeeOut,
     EventCreateRequest,
@@ -197,11 +198,15 @@ def _parse_window(
     )
 
 
-def _reminder_zone(tz: str | None) -> tzinfo:
-    """reminders.zone_for(), with an unknown zone as the 400 every route
-    reports it as."""
+async def _reminder_zone(scope: Scope, tz: str | None) -> tzinfo:
+    """reminders.zone_for() with the zone the caller's devices reported,
+    and an unknown tz as the 400 every route reports it as."""
+    stored = (
+        await get_push_subscription_repo().latest_time_zone(scope.user_id)
+        if scope.user_id is not None else None
+    )
     try:
-        return reminders.zone_for(tz)
+        return reminders.zone_for(tz, stored)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -558,7 +563,7 @@ async def list_events(
     inserted earlier silently reassigns calendar_ids onto it instead;
     start and end are keyword-only for the same reason."""
     window_start, window_end = _parse_window(month, start, end, tz)
-    zone = _reminder_zone(tz)
+    zone = await _reminder_zone(scope, tz)
 
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
@@ -685,7 +690,7 @@ async def get_event(
     IANA zone name) is the person's zone for all-day reminder times, as on
     the list; keyword-only, since the assistant's tool calls this
     positionally."""
-    zone = _reminder_zone(tz)
+    zone = await _reminder_zone(scope, tz)
     await _require_support()
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
@@ -759,8 +764,8 @@ async def create_event(
     `source_message_id` names the mail the event is made from, which must
     be in one of the caller's mail accounts (404 when no such message
     exists); it is stored with the new event and read back as the event's
-    source. All-day reminder times in the answer use UTC: a create names
-    no zone for the person."""
+    source. All-day reminder times in the answer use the zone the caller's
+    devices reported, else UTC: a create names no zone of its own."""
     await _require_support()
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
@@ -779,7 +784,7 @@ async def create_event(
             source_key = await intake_repo.mail_key(scope, request.source_message_id)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="Message not found") from exc
-    zone = _reminder_zone(None)
+    zone = await _reminder_zone(scope, None)
 
     organizer_email = None
     organizer_identity: Identity | None = None
@@ -1024,7 +1029,7 @@ async def update_event(
     return await _to_instance(
         parsed, refreshed, own_identity_email=identity_email,
         collection=now_in, prefs=now_in_prefs, sync_error=None,
-        source=await _source_mail(scope, object_id), zone=_reminder_zone(None),
+        source=await _source_mail(scope, object_id), zone=await _reminder_zone(scope, None),
         reply_repo=CalendarReplyRepository(db),
     )
 
@@ -1204,6 +1209,6 @@ async def respond_to_event(
     return await _to_instance(
         parsed, refreshed, own_identity_email=identity.email,
         collection=collection, prefs=await CalendarPrefsRepository(db).get(obj.collection_id),
-        sync_error=None, source=await _source_mail(scope, object_id), zone=_reminder_zone(None),
-        reply_repo=CalendarReplyRepository(db),
+        sync_error=None, source=await _source_mail(scope, object_id),
+        zone=await _reminder_zone(scope, None), reply_repo=CalendarReplyRepository(db),
     )
