@@ -1780,6 +1780,11 @@ _OUT_OF_BELL_KINDS = ("reminder", "invitation")
 # announces (alerts/calendar_reminders.py).
 REMINDER_DEDUPE_PREFIX = "reminder:"
 
+# An invitation alert's dedupe_key is this prefix plus the account id and
+# msg_key of its mail, the same pair its mail alert's key names
+# (alerts/calendar_invitations.py).
+INVITATION_DEDUPE_PREFIX = "invitation:"
+
 
 class AlertRepository:
     """Repository for the alerts table -- both the durable in-app list and,
@@ -1854,6 +1859,62 @@ class AlertRepository:
                     user_id=account_owner_of(account_id),
                     message_id=message_id,
                     folder_id=folder_id,
+                )
+                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .returning(Alert)
+            )
+            result = await session.execute(stmt)
+            return result.scalar_one_or_none()
+
+    async def create_invitation_alert(
+        self,
+        *,
+        mail_alert: Alert,
+        msg_key: str,
+        title: str,
+        body: str,
+        object_id: uuid.UUID | None,
+        recurrence_id: str | None,
+    ) -> Alert | None:
+        """
+        Insert a delivered "invitation" alert beside the mail alert of the
+        same message -- see alerts/calendar_invitations.py.
+
+        Its message, account, folder, owner and url are the mail alert's, so
+        the folder filter, the read-state resolution and a tap on the web
+        treat it as that mail. ON CONFLICT DO NOTHING on dedupe_key makes it
+        fire once per mail, as its mail alert does.
+
+        Args:
+            mail_alert: The delivered mail alert it stands in for
+            msg_key: The mail's durable key, the one its mail alert's
+                dedupe_key names
+            title, body: The words of the push for a phone that cannot
+                open it
+            object_id, recurrence_id: The event it is about, None when the
+                invitation reached no calendar
+
+        Returns:
+            The inserted Alert, or None if this mail already raised one
+        """
+        now = func.now()
+        async with self._db.session() as session:
+            stmt = (
+                pg_insert(Alert)
+                .values(
+                    kind="invitation",
+                    deliver_at=now,
+                    delivered_at=now,
+                    title=title,
+                    body=body,
+                    url=mail_alert.url,
+                    dedupe_key=f"{INVITATION_DEDUPE_PREFIX}{mail_alert.account_id}:{msg_key}",
+                    account_id=mail_alert.account_id,
+                    user_id=mail_alert.user_id,
+                    message_id=mail_alert.message_id,
+                    folder_id=mail_alert.folder_id,
+                    object_id=object_id,
+                    recurrence_id=recurrence_id,
                 )
                 .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
                 .returning(Alert)
@@ -2502,6 +2563,20 @@ class PushSubscriptionRepository:
             )
             return (await session.execute(stmt)).scalar_one_or_none()
 
+    async def takes_invitations(self, user_id: uuid.UUID) -> bool:
+        """Whether the user has at least one device that takes invitation
+        alerts -- the people an invitation mail raises one for."""
+        async with self._db.session() as session:
+            stmt = select(
+                select(PushSubscription.id)
+                .where(
+                    PushSubscription.user_id == user_id,
+                    PushSubscription.invitations_enabled.is_(True),
+                )
+                .exists()
+            )
+            return bool(await session.scalar(stmt))
+
     async def reminder_user_ids(self) -> set[uuid.UUID]:
         """The users with at least one device that takes reminder alerts --
         the people the reminder producer writes rows for."""
@@ -2550,6 +2625,7 @@ class PushSubscriptionRepository:
 
     async def list_for_alert(
         self, audience: str, *, kind: str, folder_id: uuid.UUID | None,
+        invitation_raised: bool = False,
     ) -> list[PushSubscription]:
         """
         The audience's subscriptions eligible to receive a given alert --
@@ -2577,6 +2653,9 @@ class PushSubscriptionRepository:
                 subscription cannot confirm a folder it was never told,
                 and neither can a null-scoped one confirm an unknown
                 folder is an arrival folder.
+            invitation_raised: For a "mail" alert, that its message
+                raised an invitation alert: a device that takes invitations
+                gets that one instead and is left out here.
 
         A device that muted the alert's channel (push/channels.py) is left
         out, for every kind that has one.
@@ -2592,6 +2671,8 @@ class PushSubscriptionRepository:
                 stmt = stmt.where(PushSubscription.reminders_enabled.is_(True))
             elif kind == "invitation":
                 stmt = stmt.where(PushSubscription.invitations_enabled.is_(True))
+            elif kind == "mail" and invitation_raised:
+                stmt = stmt.where(PushSubscription.invitations_enabled.is_not(True))
             if kind in ("mail", "invitation"):
                 if folder_id is not None:
                     stmt = stmt.where(

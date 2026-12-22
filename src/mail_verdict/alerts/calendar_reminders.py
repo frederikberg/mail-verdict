@@ -35,7 +35,9 @@ which also notices what changes without an event of its own: a calendar's
 reminder switch, a spam verdict, the end of an event. Each pass runs under
 _PRODUCER_LOCK_KEY. When a change touches an event with a reminder row, or a
 pending reminder goes, the person's phones get the silent wake
-(relay.schedule_read_sync) that makes them rebuild their own copies.
+(relay.schedule_read_sync) that makes them rebuild their own copies. The same
+passes settle the person's invitation alerts (alerts/calendar_invitations.py
+settle_user), which follow the calendar the same way.
 
 The delivery timer (_DELIVERY_LOCK_KEY, config
 alerts.reminder_delivery_interval_seconds) claims rows whose deliver_at has
@@ -65,10 +67,11 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from mail_verdict.alerts import calendar_invitations
+from mail_verdict.alerts.calendar_text import person_zone, span_text
 from mail_verdict.alerts.dispatch import deliver_alert
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
 from mail_verdict.auth.scope import Scope
-from mail_verdict.calendar import reminders
 from mail_verdict.database.models import Alert, DavAccountOwner
 from mail_verdict.database.repository import REMINDER_DEDUPE_PREFIX, PushSubscriptionRepository
 from mail_verdict.push.relay import get_relay_client_if_ready
@@ -134,10 +137,6 @@ _MEETING_HOSTS = (
     re.compile(r"(^|\.)whereby\.com$"),
 )
 
-# Fixed English names: the server's own locale must not decide a banner's
-# words.
-_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 # ---------------------------------------------------------------- the pure rules
@@ -279,34 +278,9 @@ def meeting_link(*texts: str | None) -> str | None:
     return None
 
 
-def _day_text(day: date, today: date) -> str:
-    """`Mon 21 Dec`, with the year when it is not this year's."""
-    text = f"{_WEEKDAYS[day.weekday()]} {day.day} {_MONTHS[day.month - 1]}"
-    return text if day.year == today.year else f"{text} {day.year}"
-
-
 def when_text(instance: EventInstanceOut, zone: tzinfo, now: datetime) -> str:
-    """When an occurrence takes place, always with its date and never with
-    a word like "today" that turns false while the banner is still shown:
-    `Mon 21 Dec, 15:00 - 15:45`, `Wed 23 Dec, 22:00 - Thu 24 Dec, 02:00`,
-    `Thu 24 Dec, all day`, `Thu 24 - Sat 26 Dec`; 24-hour, in `zone`."""
-    today = now.astimezone(zone).date()
-    if instance.all_day:
-        first = instance.dtstart.astimezone(UTC).date()
-        last = instance.dtend.astimezone(UTC).date() - timedelta(days=1)
-        if last <= first:
-            return f"{_day_text(first, today)}, all day"
-        if (first.year, first.month) == (last.year, last.month) and first.year == today.year:
-            return f"{_WEEKDAYS[first.weekday()]} {first.day} - {_day_text(last, today)}"
-        return f"{_day_text(first, today)} - {_day_text(last, today)}"
-    start = instance.dtstart.astimezone(zone)
-    end = instance.dtend.astimezone(zone)
-    begins = f"{_day_text(start.date(), today)}, {start:%H:%M}"
-    if end <= start:
-        return begins
-    if end.date() == start.date():
-        return f"{begins} - {end:%H:%M}"
-    return f"{begins} - {_day_text(end.date(), today)}, {end:%H:%M}"
+    """When an occurrence takes place (alerts/calendar_text.py), in `zone`."""
+    return span_text(instance.dtstart, instance.dtend, instance.all_day, zone, now)
 
 
 def fallback_text(instance: EventInstanceOut, zone: tzinfo, now: datetime) -> tuple[str, str]:
@@ -360,12 +334,6 @@ def _events_window(now: datetime, lead_days: int) -> tuple[date, date]:
     return first, last + timedelta(days=1)
 
 
-async def _person_zone(db: DatabaseConnection, user_id: uuid.UUID) -> tzinfo:
-    """The zone the events API places a person's all-day reminders in."""
-    stored = await PushSubscriptionRepository(db).latest_time_zone(user_id)
-    return reminders.zone_for(None, stored)
-
-
 @dataclass
 class SyncResult:
     """What one sync_user pass wrote."""
@@ -412,7 +380,7 @@ async def sync_user(
             extra={"user_id": str(user_id), "status": exc.status_code},
         )
         return None
-    zone = await _person_zone(db, user_id)
+    zone = await person_zone(db, user_id)
     wanted = wanted_firings(listed.events, zone)
     may_insert = user_id in await PushSubscriptionRepository(db).reminder_user_ids()
 
@@ -551,7 +519,7 @@ async def deliver_due_once(
                 dropped.append(row.id)
                 continue
             assert row.user_id is not None
-            zone = await _person_zone(db, row.user_id)
+            zone = await person_zone(db, row.user_id)
             row.title, row.body = fallback_text(instance, zone, now)
             row.url = reminder_url(instance, zone)
             row.delivered_at = now
@@ -586,7 +554,9 @@ def build_reminder_delivery_timer(
 
 class ReminderProducer:
     """Runs sync_user for whoever needs it: a person named by a change at
-    once (folded over _SETTLE_SECONDS), and everyone on the sweep."""
+    once (folded over _SETTLE_SECONDS), and everyone on the sweep. Each pass
+    also settles the invitation alerts (alerts/calendar_invitations.py) of
+    the people it was named, and on the sweep of everyone with one open."""
 
     def __init__(
         self, db: DatabaseConnection, event_ring: EventRing | None, *,
@@ -641,9 +611,11 @@ class ReminderProducer:
         dirty, self._dirty = self._dirty, {}
         sweep, self._sweep_due = self._sweep_due, False
         people = {user: frozenset(objects) for user, objects in dirty.items()}
+        invited = set(dirty)
         if sweep:
             for user in await self._sweep_people():
                 people.setdefault(user, frozenset())
+            invited |= await calendar_invitations.people_with_open_alerts(self._db)
         for user, objects in people.items():
             try:
                 await sync_user(
@@ -652,6 +624,13 @@ class ReminderProducer:
                 )
             except Exception:
                 logger.exception("Reminder alerts of a person failed", extra={"user_id": str(user)})
+        for user in invited:
+            try:
+                await calendar_invitations.settle_user(self._db, user, event_ring=self._event_ring)
+            except Exception:
+                logger.exception(
+                    "Invitation alerts of a person failed", extra={"user_id": str(user)},
+                )
 
     async def _sweep_people(self) -> set[uuid.UUID]:
         """Everyone with a device that takes reminders, and everyone with a

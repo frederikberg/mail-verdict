@@ -2,8 +2,8 @@
 Sending an alert to every push subscription of its audience that wants it.
 
 Generic over alert kind on purpose -- a mail alert (delivered immediately,
-folder-scoped), a stuck-send alert, and a future reminder alert all end
-here, so there is one place that knows about subscriptions and one cleanup
+folder-scoped), a stuck-send alert, a calendar reminder and an invitation all
+end here, so there is one place that knows about subscriptions and one cleanup
 rule per transport: a subscription its push service or relay says will
 never accept another push is deleted, anything else is stamped failed_at
 and left for the next alert.
@@ -113,6 +113,7 @@ async def dispatch_push_for_alert(
     folder_id: uuid.UUID | None,
     relay: RelayClient | None,
     content: PushContent | None = None,
+    invitation_raised: bool = False,
 ) -> None:
     """
     Push `alert` to every subscription of its audience eligible for it.
@@ -132,9 +133,13 @@ async def dispatch_push_for_alert(
             filter. Ignored for other kinds.
         relay: The relay client for native rows; None skips them
         content: The keys and life of the alert's kind, if it has any
+        invitation_raised: For a "mail" alert, that its message raised an
+            invitation alert, which a device taking invitations gets instead
     """
     repo = PushSubscriptionRepository(db)
-    subscriptions = await repo.list_for_alert(audience, kind=alert.kind, folder_id=folder_id)
+    subscriptions = await repo.list_for_alert(
+        audience, kind=alert.kind, folder_id=folder_id, invitation_raised=invitation_raised,
+    )
     if not subscriptions:
         return
 

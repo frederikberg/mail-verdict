@@ -1,6 +1,8 @@
 """
-A mail alert resolves itself -- dismissed_at stamped, exactly as a click
-on it would -- once the mail it announced is read, by whatever path:
+A mail alert, and the invitation alert standing in for it
+(alerts/calendar_invitations.py), resolves itself -- dismissed_at stamped,
+exactly as a click on it would -- once the mail it announced is read, by
+whatever path:
 opened here, marked read here or in another client, or marked read on
 landing in Archive or Trash (filing/read_state.py); or once no live copy
 of it is left, because it was deleted or moved away unread in another
@@ -82,8 +84,8 @@ _RESOLVED = f"""
 
 
 async def _resolve(session: AsyncSession, scope: str, params: dict[str, Any]) -> list[uuid.UUID]:
-    """Stamp every unresolved mail alert within `scope` whose mail is read or
-    has no live copy left.
+    """Stamp every unresolved mail or invitation alert within `scope` whose
+    mail is read or has no live copy left.
 
     Args:
         session: Active AsyncSession (caller commits)
@@ -105,7 +107,7 @@ async def _resolve(session: AsyncSession, scope: str, params: dict[str, Any]) ->
                 SELECT al.id AS alert_id, o.id, o.account_id, o.message_id
                 FROM alerts al LEFT JOIN messages o ON o.id = al.message_id
             ) origin
-            WHERE a.kind = 'mail'
+            WHERE a.kind IN ('mail', 'invitation')
               AND a.dismissed_at IS NULL
               AND origin.alert_id = a.id
               AND ({scope})

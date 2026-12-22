@@ -2,9 +2,10 @@
 GET /api/me -- who the caller is.
 
 What a client reads once it holds a token: which user it signed in as,
-whether that user is admin (which decides whether admin screens are offered)
-and what the token's own sign-in may do -- everything, or the scopes of an
-access key (auth/grants.py).
+whether that user is admin (which decides whether admin screens are offered),
+what the token's own sign-in may do -- everything, or the scopes of an
+access key (auth/grants.py) -- and which areas beyond mail this server
+carries in full (`features`), which a phone app shows only when listed.
 """
 
 from __future__ import annotations
@@ -20,8 +21,35 @@ from mail_verdict.auth.grants import AccessMode
 from mail_verdict.auth.principal import Principal
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import User
+from mail_verdict.postimap.contract import PostimapVersionInfo, read_postimap_info, supports_dav
 
 router = APIRouter(tags=["auth"])
+
+# A feature a phone shows only against a server that lists it: the calendar
+# and contacts screens, with everything they call (the events, invitations
+# and contacts routes, reminder and invitation alerts, "Add to Contacts").
+CALENDAR_CONTACTS = "calendar_contacts"
+
+# Whether this build carries every route the phones' calendar and contacts
+# screens call. Set in the release that carries the last of them.
+CALENDAR_CONTACTS_COMPLETE = False
+
+
+def server_features(postimap: PostimapVersionInfo | None, *, complete: bool) -> list[str]:
+    """
+    The features this server lists for a phone.
+
+    Args:
+        postimap: The running PostIMAP's version, None when unknown
+        complete: CALENDAR_CONTACTS_COMPLETE
+
+    Returns:
+        CALENDAR_CONTACTS when this build carries the areas and PostIMAP
+        mirrors calendars and contacts; nothing otherwise
+    """
+    if complete and postimap is not None and supports_dav(postimap):
+        return [CALENDAR_CONTACTS]
+    return []
 
 
 class AccessResponse(BaseModel):
@@ -46,6 +74,9 @@ class MeResponse(BaseModel):
     role: Literal["admin", "user"]
     disabled: bool
     access: AccessResponse
+    # The areas beyond mail this server carries in full (server_features);
+    # absent on a server older than the list.
+    features: list[str] = []
 
 
 @router.get("/me", response_model=MeResponse)
@@ -53,6 +84,7 @@ async def get_me(principal: Principal = Depends(require_principal)) -> MeRespons
     """The signed-in user."""
     async with get_db_connection().session() as session:
         user = await session.get(User, principal.user_id)
+        postimap = await read_postimap_info(session)
     grant = principal.grant
     access = (
         AccessResponse(
@@ -77,4 +109,5 @@ async def get_me(principal: Principal = Depends(require_principal)) -> MeRespons
         role="admin" if principal.is_admin else "user",
         disabled=False,
         access=access,
+        features=server_features(postimap, complete=CALENDAR_CONTACTS_COMPLETE),
     )
