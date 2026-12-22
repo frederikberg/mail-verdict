@@ -1058,6 +1058,11 @@ images are really there); `core/dark_colours.py` holds the colour map.
   naming the `--mv-*` properties, `all`, blend modes, `filter`, `-webkit-text-fill-color`, colours
   that cannot be converted to sRGB, the dark half of their own `light-dark()`, and every rule that
   applies only in dark mode. Only an image behind text can still look different in the two schemes.
+- **Images get a light halo in the dark view.** A logo or headline drawn in dark ink on a
+  transparent background would vanish on the darkened page; the server's stylesheet gives every
+  image a `drop-shadow` that follows its shape, in a `light-dark()` colour that is transparent in
+  the light view and in kept regions. Photos show it as a hairline edge; an image baked onto
+  white stays a white box.
 - **Legacy colour attributes** (`bgcolor`, `<font color>`) are written back as the `#rrggbb` they
   parse to and become zero-specificity rules selecting that canonical form; nothing the sender
   wrote reaches the server's stylesheet.
