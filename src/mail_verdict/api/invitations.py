@@ -43,6 +43,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
+from mail_verdict.alerts.calendar_reminders import get_reminder_producer_if_ready
 from mail_verdict.api.calendar_events import (
     OverlapSpan,
     _expand_all,
@@ -459,6 +460,11 @@ async def set_invitations_aside(
 
     db = get_db_connection()
     await InvitationSetAsideRepository(db).set(user_id, keys, request.set_aside)
+    # An invitation set aside stops notifying: its alert is withdrawn now
+    # rather than on the producer's next sweep.
+    producer = get_reminder_producer_if_ready()
+    if producer is not None:
+        producer.note_user(user_id)
     count = waiting_count(await open_invitations(scope, with_overlaps=False))
     event_ring = get_event_ring()
     if event_ring is not None:
