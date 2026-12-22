@@ -376,38 +376,6 @@ class DavObjectRepository:
             result = await session.execute(stmt)
             return list(result.scalars().all())
 
-    async def search_contacts(
-        self, addressbook_ids: list[uuid.UUID] | None, query: str | None, scope: Scope, *,
-        limit: int, offset: int, uid_in: list[str] | None = None,
-    ) -> tuple[list[DavObject], bool]:
-        """Contacts, ILIKE on summary/emails when a query is given.
-        `uid_in` narrows to a group card's own members -- `uid` is a
-        column PostIMAP already parses, so a group-card filter resolves
-        in SQL rather than by reading every card in the book. Returns
-        (page, has_more)."""
-        async with self._db.session() as session:
-            stmt = select(DavObject).where(
-                DavObject.kind == "addressbook", DavObject.deleted_at.is_(None),
-                scope.dav_account_filter(DavObject.account_id),
-            )
-            if addressbook_ids is not None:
-                stmt = stmt.where(DavObject.collection_id.in_(addressbook_ids))
-            if uid_in is not None:
-                stmt = stmt.where(DavObject.uid.in_(uid_in))
-            if query:
-                pattern = f"%{query}%"
-                stmt = stmt.where(
-                    or_(
-                        DavObject.summary.ilike(pattern),
-                        func.array_to_string(DavObject.emails, ",").ilike(pattern),
-                    )
-                )
-            stmt = stmt.order_by(DavObject.summary).limit(limit + 1).offset(offset)
-            result = await session.execute(stmt)
-            rows = list(result.scalars().all())
-            has_more = len(rows) > limit
-            return rows[:limit], has_more
-
     async def search_email_hits(
         self, query: str, scope: Scope, *, limit: int,
     ) -> list[DavObject]:
@@ -466,7 +434,7 @@ class DavObjectRepository:
         self, scope: Scope,
     ) -> list[tuple[uuid.UUID, str, list[str] | None]]:
         """Every non-deleted contact of the caller's own -- id, raw vCard body and addresses --
-        not paged, unlike `search_contacts`. The one caller (the
+        not paged. The one caller (the
         sender-avatar photo index) has to match against the whole address
         book regardless of where alphabetically a contact sits. The
         addresses come from the column PostIMAP parses EMAIL into, so the
