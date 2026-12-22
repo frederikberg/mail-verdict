@@ -228,6 +228,13 @@ class CalendarIntakeHandler:
                     collection_id=existing.collection_id, existing=existing,
                     reason="the sender does not match the attendee this reply is for",
                 )
+            held_in = await self._collection_repo.get_by_id(existing.collection_id)
+            if held_in is not None and held_in.read_only:
+                return IntakeDecision(
+                    status="ignored", dav_account_id=existing.account_id,
+                    collection_id=existing.collection_id, existing=existing,
+                    reason="the event's calendar is read-only",
+                )
             return IntakeDecision(
                 status="updated", dav_account_id=existing.account_id,
                 collection_id=existing.collection_id, existing=existing,
