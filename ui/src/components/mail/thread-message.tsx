@@ -26,8 +26,10 @@ import { AttachmentPreviewDialog } from "@/components/mail/attachment-preview-di
 import {
   EmailRenderer,
   MessageSchemeToggle,
+  MessageSchemeUnavailable,
   useMessageScheme,
 } from "@/components/mail/email-renderer";
+import { requestedAppearance } from "@/lib/mail-appearance";
 import { ImageBanner } from "@/components/mail/image-banner";
 import { TruncatedBanner } from "@/components/mail/truncated-banner";
 import { InvitationCard } from "@/components/mail/invitation-card";
@@ -154,8 +156,15 @@ export function ThreadMessage({
   onMatchCountChange?: (count: number) => void;
 }) {
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentSummary | null>(null);
-  const { scheme, choice, toggleScheme } = useMessageScheme(mail.id);
+  const { scheme, themeScheme, choice, toggleScheme } = useMessageScheme(mail.id);
   const adaptive = Boolean(mail.body_html) && mail.body_appearance === "adaptive";
+  // Answered as written although the dark drawing was asked for. A cached
+  // copy from before the field existed carries no appearance and says
+  // nothing either way.
+  const fellBack =
+    Boolean(mail.body_html) &&
+    mail.body_appearance === "plain" &&
+    requestedAppearance() === "adaptive";
   const { push: pushToast } = useToast();
   const senderName = extractSenderName(mail.from_addr);
   const senderEmail = extractEmail(mail.from_addr);
@@ -273,6 +282,7 @@ export function ThreadMessage({
           {adaptive && !mail.is_truncated && (
             <MessageSchemeToggle scheme={scheme} onToggle={toggleScheme} />
           )}
+          {fellBack && themeScheme === "dark" && <MessageSchemeUnavailable />}
           <span
             data-testid="thread-message-date"
             className="cursor-text"
