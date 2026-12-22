@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.1] - 2026-12-22
+
 ### Fixed
 
 - A contact that is only a phone number can be saved, through the API and in the web's contact form; it is shown by its number, which is
