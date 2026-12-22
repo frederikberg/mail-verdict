@@ -154,13 +154,18 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
 
   const handleSave = () => {
     const cleanEmails = emails.filter((e) => e.email.trim());
-    if (!shownName && !organization.trim() && cleanEmails.length === 0) {
-      pushToast("Add a name, a company or an email address", "warning");
-      return;
-    }
     const cleanPhones = phones
       .filter((p) => p.number.trim())
       .map((p) => ({ number: p.number.trim(), type: p.type.trim() || undefined }));
+    if (
+      !shownName &&
+      !organization.trim() &&
+      cleanEmails.length === 0 &&
+      cleanPhones.length === 0
+    ) {
+      pushToast("Add a name, a company, an email address or a phone number", "warning");
+      return;
+    }
     const cleanAddresses = addressesForSave(addresses);
     const cleanUrls = urls.map((u) => u.trim()).filter(Boolean);
     const categories = categoriesInput.split(",").map((c) => c.trim()).filter(Boolean);
