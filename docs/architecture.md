@@ -811,14 +811,39 @@ browser open show the same number. `ui/src/lib/bell-badge.ts` decides which kind
 under Mail and which under System.
 
 Two alert kinds belong to the calendar: `reminder` (carrying `object_id` and `recurrence_id`)
-and `invitation` (standing in for the mail alert of an invitation mail). Nothing produces either
-yet. Both are kept out of the bell — never listed, counted in the badge or the unseen counts, or
+and `invitation` (standing in for the mail alert of an invitation mail; nothing produces it yet).
+Both are kept out of the bell — never listed, counted in the badge or the unseen counts, or
 cleared by a `dismiss-all` without a kind (`_OUT_OF_BELL_KINDS` in `database/repository.py`) —
 while `POST /api/alerts/lookup` answers for them, because a phone withdraws every notification
 the lookup does not report as live. Each reaches only a device that switched it on
 (`push_subscriptions.reminders_enabled`, `invitations_enabled`): false on every device until its
 app sets it, since the server knows no app version and an app that predates the kinds would show
 them as unknown system alerts.
+
+**Reminder alerts** come from `alerts/calendar_reminders.py`. For each person with a device that
+takes reminders, the producer reads their events of the coming days through the events API itself
+(`list_events` under their scope, so the expansion, `reminds` and the all-day zone are the API's)
+and keeps one row per reminder firing in the next 48 hours: `dedupe_key` is `reminder:` plus the
+reminder id of `calendar/reminders.py`, `deliver_at` its firing time. Because the id carries the
+time, the rows follow the calendar by set difference: an id without a row is inserted (never one
+more than a minute past), an undelivered row whose id no occurrence carries is deleted, a
+delivered one is dismissed, and a delivered row is dismissed once its event is over (never sooner
+than five minutes after it fired). A moved event therefore reminds again, also after the old time
+fired. A person is brought up to date when a DAV object, calendar or account of theirs changes
+(server.py's PostIMAP events), when a device of theirs turns reminders on or reports a zone, and
+on a sweep (`alerts.reminder_sweep_interval_seconds`), which also notices a calendar's reminder
+switch, a spam verdict and an event's end; passes run under one advisory lock. When a change
+touches an event with a reminder row, or a pending reminder goes, the person's phones get the
+silent read-sync wake so they rebuild their own copies. A second timer
+(`alerts.reminder_delivery_interval_seconds`) claims due rows (`idx_alerts_due`, `FOR UPDATE
+SKIP LOCKED`), reads the occurrence again through `get_event` and delivers through the ordinary
+path, or deletes the row unsent when the occurrence no longer carries that id or no longer
+reminds, or when the push would already have expired (a server down over the reminder's time).
+The push carries the occurrence and the firing beside the common keys
+(`tests/fixtures/push_envelope_reminder_v1.json`) and lives until five minutes after the event's
+start, at least five minutes and at most an hour (an hour for an all-day event); its title and
+body are the event's title and its dated time and place in the person's zone, for a client that
+cannot open it.
 
 Reaching a device with no page open at all is Web Push, layered on top of the mail alert path
 rather than replacing it: `push_subscriptions` (one row per browser, or per Android phone that
@@ -865,8 +890,9 @@ this server ──sealed envelope + ticket──► relay ──► APNs or FCM 
 - **Sending.** `push/send.py` branches per row: a browser gets Web Push, a phone gets an envelope
   (`push/envelope.py`) sealed with its content key, posted to its relay by `push/relay.py`. The
   envelope carries the alert, the badge of the device's user and the ids of their mail,
-  `assistant_waiting`, `reminder` and `invitation` alerts resolved in the last day, so the phone
-  withdraws those banners. The relay forwards ciphertext; it never sees subject,
+  `assistant_waiting`, `reminder` and `invitation` alerts resolved in the last day, then the
+  reminder ids of the dismissed reminders among them, so the phone withdraws those banners and
+  its own copies. The relay forwards ciphertext; it never sees subject,
   sender or account. `401`/`410` from the relay delete the row, anything else stamps `failed_at`.
 - **Channels.** `muted_channels` (`mail`, `system`, see `push/channels.py`) is a per-device
   opt-out, filtered in `list_for_alert` alongside the folder scope. An `invitation` rides `mail`
