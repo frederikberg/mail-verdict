@@ -646,10 +646,16 @@ async def create_event(
                 existing_master, _ = ical.parse_master_and_exceptions(existing.data)
                 if response is not None:
                     response.status_code = 200
+                # Read on this session: it holds the uid lock, and a second
+                # connection taken while every waiter holds one of its own
+                # exhausts the pool.
+                sources = await CalendarIntakeRepository(db).source_messages(
+                    session, scope, [existing.id],
+                )
                 return await _to_instance(
                     existing_master, existing, own_identity_email=None,
                     read_only=collection.read_only, sync_error=None,
-                    source_message_id=await _source_message_id(scope, existing.id),
+                    source_message_id=sources.get(existing.id),
                     reply_repo=CalendarReplyRepository(db),
                 )
         obj = await create_object(
