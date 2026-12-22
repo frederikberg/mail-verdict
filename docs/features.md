@@ -446,7 +446,7 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   can add and remove guests after creation (an invitation to the added, a cancellation to the
   removed, an update to the rest), one moved occurrence can be put back to follow its series
   again, and an answer to an invitation can carry the person's own reminders, which never reach
-  the organizer.
+  the organizer. Every save and every deletion answers with who was mailed.
 - In the web app, guests of an event you organize can be added and removed after it was created
   (only the organizer can; a calendar without an address to send from cannot invite). A save,
   move or delete that would mail guests asks once: which events of a series it applies to, who

@@ -418,7 +418,7 @@ class TestChanges:
         assert me.client.patch(
             f"/calendar/events/{series}", json={"summary": "Series renamed"},
         ).status_code == 200
-        assert me.client.delete(f"/calendar/events/{deleted}").status_code == 204
+        assert me.client.delete(f"/calendar/events/{deleted}").status_code == 200
         assert me.client.patch(
             f"/calendar/events/{moved}", json={"calendar_id": str(other)},
         ).status_code == 200

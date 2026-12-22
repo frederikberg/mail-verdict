@@ -1188,7 +1188,7 @@ class TestUpdateAndDelete:
             object_id = created.json()["object_id"]
 
             deleted = client.delete(f"/calendar/events/{object_id}")
-            assert deleted.status_code == 204
+            assert deleted.status_code == 200
 
             gone = client.get(f"/calendar/events/{object_id}")
         assert gone.status_code == 404
@@ -1220,7 +1220,7 @@ class TestUpdateAndDelete:
                 "DELETE", f"/calendar/events/{object_id}",
                 json={"scope": "this", "recurrence_id": second["recurrence_id"]},
             )
-            assert deleted.status_code == 204
+            assert deleted.status_code == 200
 
             relisted = client.get(
                 "/calendar/events", params={"month": "2026-09", "calendars": str(calendar_id)},

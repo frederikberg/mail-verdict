@@ -157,7 +157,9 @@ class TestCalendarTools:
         assert fetched.data["summary"] == "Planning (renamed)"
 
         deleted = await mcp_client.call_tool("delete_event", {"event_id": object_id})
-        assert deleted.data == {"success": True}
+        assert deleted.data == {
+            "success": True, "mailed": {"invited": [], "updated": [], "cancelled": []},
+        }
 
         after_delete = await mcp_client.call_tool("get_event", {"event_id": object_id})
         assert "error" in after_delete.data

@@ -245,38 +245,72 @@ class TestNotify:
         }).json()["events"]
         assert [e["dtstart"] for e in relisted] == [e["dtstart"] for e in listed]
 
-    def test_a_delete_cancels_only_when_asked(
+    def test_a_delete_cancels_only_when_asked_and_says_who_was_told(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
+        """One occurrence, a single event and a whole series: each answer
+        names exactly the guests the cancellation went to, none with
+        notify false."""
         world = client.portal.call(_seed, migrated_db)
         series = _create(
             client, world, summary="Series", rrule="FREQ=WEEKLY;COUNT=4",
-            attendees=_guests("anna@example.com"), notify=False,
+            attendees=_guests("anna@example.com", "carl@example.com"), notify=False,
         )
-        single = _create(
-            client, world, summary="Single", attendees=_guests("ben@example.com"), notify=False,
+        quiet_single = _create(
+            client, world, summary="Quiet", attendees=_guests("ben@example.com"), notify=False,
         )
-        occurrence = [
+        loud_single = _create(
+            client, world, summary="Loud", attendees=_guests("dora@example.com"), notify=False,
+        )
+        occurrences = [
             e for e in client.get("/calendar/events", params={
                 "month": "2026-09", "calendars": str(world["calendar_id"]),
             }).json()["events"] if e["object_id"] == series["object_id"]
-        ][1]
+        ]
+        nobody = {"invited": [], "updated": [], "cancelled": []}
 
         one = client.request("DELETE", f"/calendar/events/{series['object_id']}", json={
-            "scope": "this", "recurrence_id": occurrence["recurrence_id"], "notify": False,
+            "scope": "this", "recurrence_id": occurrences[1]["recurrence_id"], "notify": False,
         })
-        assert one.status_code == 204, one.text
+        assert one.status_code == 200, one.text
+        assert one.json() == {"mailed": nobody}
         whole = client.request(
-            "DELETE", f"/calendar/events/{single['object_id']}", json={"notify": False},
+            "DELETE", f"/calendar/events/{quiet_single['object_id']}", json={"notify": False},
         )
-        assert whole.status_code == 204, whole.text
+        assert whole.status_code == 200, whole.text
+        assert whole.json() == {"mailed": nobody}
         assert _mails_of(client, migrated_db, world) == []
 
-        gone = client.request("DELETE", f"/calendar/events/{series['object_id']}")
-        assert gone.status_code == 204, gone.text
-        assert _mails_of(client, migrated_db, world) == [
-            ("CANCEL", "Cancelled: Series", ["anna@example.com"]),
+        told_one = client.request("DELETE", f"/calendar/events/{series['object_id']}", json={
+            "scope": "this", "recurrence_id": occurrences[2]["recurrence_id"],
+        })
+        assert told_one.status_code == 200, told_one.text
+        assert sorted(told_one.json()["mailed"]["cancelled"]) == [
+            "anna@example.com", "carl@example.com",
         ]
+        told_single = client.delete(f"/calendar/events/{loud_single['object_id']}")
+        assert told_single.status_code == 200, told_single.text
+        assert told_single.json()["mailed"] == {**nobody, "cancelled": ["dora@example.com"]}
+        gone = client.request("DELETE", f"/calendar/events/{series['object_id']}")
+        assert gone.status_code == 200, gone.text
+        assert sorted(gone.json()["mailed"]["cancelled"]) == [
+            "anna@example.com", "carl@example.com",
+        ]
+        assert _mails_of(client, migrated_db, world) == [
+            ("CANCEL", "Cancelled: Loud", ["dora@example.com"]),
+            ("CANCEL", "Cancelled: Series", ["anna@example.com", "carl@example.com"]),
+            ("CANCEL", "Cancelled: Series", ["anna@example.com", "carl@example.com"]),
+        ]
+
+    def test_deleting_an_event_without_guests_mails_nobody(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        world = client.portal.call(_seed, migrated_db)
+        alone = _create(client, world, summary="Alone")
+        deleted = client.delete(f"/calendar/events/{alone['object_id']}")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json() == {"mailed": {"invited": [], "updated": [], "cancelled": []}}
+        assert _mails_of(client, migrated_db, world) == []
 
 
 class TestGuestCopy:
