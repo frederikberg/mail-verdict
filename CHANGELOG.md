@@ -102,6 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - An event edited in MailVerdict read back as it was before the edit, in the month view and the
   reminders, until the calendar server had taken the change -- for as long as it was unreachable.
+- The mail carrying a tentative answer to an invitation read "has tentative the invitation"; it
+  reads "has tentatively accepted the invitation".
 
 ## [10.6.1] - 2026-12-22
 

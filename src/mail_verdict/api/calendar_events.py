@@ -1825,9 +1825,14 @@ async def revert_occurrence(
     return instance
 
 
+_REPLY_VERB = {
+    "accepted": "accepted", "declined": "declined", "tentative": "tentatively accepted",
+}
+
+
 def _reply_text(address: str, partstat: str, comment: str | None) -> str:
     """The text part of an RSVP reply: the answer, then the note if any."""
-    text = f"{address} has {partstat} the invitation."
+    text = f"{address} has {_REPLY_VERB[partstat]} the invitation."
     note = (comment or "").strip()
     return f"{text}\n\n{note}" if note else text
 
