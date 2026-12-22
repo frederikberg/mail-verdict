@@ -49,6 +49,10 @@ request's tz, else UTC.
 
 Every write refuses a read-only calendar up front (require_writable), the
 target of a move included.
+
+An instance the person has not answered, or answered tentatively, names
+what it overlaps (calendar/overlaps.py's rule, gathered by find_overlaps(),
+which the invitations list and the per-mail invitation read too).
 """
 
 from __future__ import annotations
@@ -58,7 +62,8 @@ import concurrent.futures
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -75,6 +80,7 @@ from mail_verdict.api.schemas import (
     EventListResponse,
     EventMailOut,
     EventOrganizerOut,
+    EventOverlapOut,
     EventReminder,
     EventRevertRequest,
     EventUpdateRequest,
@@ -82,15 +88,17 @@ from mail_verdict.api.schemas import (
     RespondRequest,
 )
 from mail_verdict.auth.scope import Scope
-from mail_verdict.calendar import expansion_cache, ical, reminders
-from mail_verdict.calendar.prefs import calendar_is_enabled, calendar_notifies
+from mail_verdict.calendar import expansion_cache, ical, overlaps, reminders
+from mail_verdict.calendar.prefs import calendar_is_enabled, calendar_is_shown, calendar_notifies
 from mail_verdict.calendar.repository import (
     CalendarIntakeRepository,
     CalendarPrefsRepository,
     CalendarReplyRepository,
     CollectionRepository,
     DavObjectRepository,
+    InvitationSetAsideRepository,
     SourceMail,
+    event_item,
     get_identity_in_scope,
 )
 from mail_verdict.database.connection import get_db_connection
@@ -551,6 +559,155 @@ async def _expand_all(
         return {}, True
 
 
+async def linked_addresses(
+    session: AsyncSession, scope: Scope, prefs: Iterable[CalendarPrefs | None],
+) -> dict[uuid.UUID, str]:
+    """identity id -> address, for every identity these calendars are
+    linked to, in one query; an identity of a mail account outside the
+    scope is left out."""
+    identity_ids = {p.identity_id for p in prefs if p is not None and p.identity_id is not None}
+    if not identity_ids:
+        return {}
+    result = await session.execute(
+        select(Identity.id, Identity.email).where(
+            Identity.id.in_(identity_ids), scope.account_filter(Identity.account_id),
+        )
+    )
+    return dict(result.tuples().all())
+
+
+def answer_of(parsed: ical.ParsedEvent, own_email: str | None) -> str | None:
+    """The answer of the calendar's own address on this occurrence, None
+    when that address is not among its guests."""
+    if not own_email:
+        return None
+    own = own_email.lower()
+    return next((a.partstat for a in parsed.attendees if a.email.lower() == own), None)
+
+
+@dataclass(frozen=True)
+class OverlapSpan:
+    """The time of one invitation whose overlaps are asked for.
+
+    Attributes:
+        start: When its occurrence starts
+        end: When it ends
+        all_day: Whether it is all-day (which overlaps nothing)
+        object_id: Its own event, when it is in a calendar
+        uid: Its UID, so a copy of it in another calendar never counts
+    """
+
+    start: datetime
+    end: datetime
+    all_day: bool = False
+    object_id: uuid.UUID | None = None
+    uid: str | None = None
+
+
+def utc_day(value: datetime) -> datetime:
+    """Midnight UTC of the day an instant falls on."""
+    day = value.astimezone(timezone.utc).date()
+    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+
+
+def overlap_out(found: list[overlaps.Overlap]) -> list[EventOverlapOut]:
+    return [
+        EventOverlapOut(
+            object_id=o.object_id, recurrence_id=o.recurrence_id, summary=o.summary,
+            start=o.start, end=o.end, calendar_id=o.calendar_id,
+        )
+        for o in found
+    ]
+
+
+async def find_overlaps(
+    scope: Scope, spans: Sequence[OverlapSpan],
+) -> list[list[overlaps.Overlap]]:
+    """
+    What each invitation overlaps (calendar/overlaps.py has the rule),
+    among the occurrences of the calendars `scope` is shown -- the one
+    answer the events API, the invitations list, the per-mail invitation
+    and the invitation push all give.
+
+    The shown calendars' events are read and expanded once, over whole UTC
+    days covering every span, on the expansion pool and under its budget;
+    an object that cannot be expanded in time is left out.
+
+    Args:
+        scope: The person; only their calendars count
+        spans: The invitations' times
+
+    Returns:
+        One list per span, in order: its first overlaps by start
+    """
+    timed = [s for s in spans if not s.all_day and s.end > s.start]
+    if not timed:
+        return [[] for _ in spans]
+    window_start = utc_day(min(s.start for s in timed))
+    window_end = utc_day(max(s.end for s in timed)) + timedelta(days=1)
+
+    db = get_db_connection()
+    async with db.session() as session:
+        pairs = await CollectionRepository(db).list_by_kind("calendar", scope, session)
+        all_prefs = await CalendarPrefsRepository(db).list_owned(scope, session)
+        shown = [
+            (collection, all_prefs.get(collection.id)) for collection, _ in pairs
+            if collection.supports_vevent
+            and calendar_is_shown(collection, all_prefs.get(collection.id))
+        ]
+        emails = await linked_addresses(session, scope, (p for _, p in shown))
+        objects = await DavObjectRepository(db).list_in_collections(
+            [c.id for c, _ in shown], scope, window_start, window_end, session,
+        )
+    own_email = {
+        c.id: emails.get(p.identity_id) if p is not None and p.identity_id else None
+        for c, p in shown
+    }
+    expanded, _ = await _expand_all(objects, window_start, window_end)
+    candidates = [
+        overlaps.Candidate(
+            object_id=obj.id, uid=parsed.uid, recurrence_id=parsed.recurrence_id,
+            summary=parsed.summary, start=parsed.dtstart, end=parsed.dtend,
+            calendar_id=obj.collection_id, all_day=parsed.all_day,
+            transparency=parsed.transparency, status=parsed.status,
+            own_partstat=answer_of(parsed, own_email.get(obj.collection_id)),
+        )
+        for obj in objects for parsed in expanded.get(obj.id, [])
+    ]
+    return [
+        overlaps.overlapping(
+            s.start, s.end, candidates, all_day=s.all_day, object_id=s.object_id, uid=s.uid,
+        )
+        for s in spans
+    ]
+
+
+def _candidate_of(event: EventInstanceOut) -> overlaps.Candidate:
+    """An instance the events API already built, as the overlap rule reads it."""
+    return overlaps.Candidate(
+        object_id=event.object_id, uid=event.uid, recurrence_id=event.recurrence_id,
+        summary=event.summary, start=event.dtstart, end=event.dtend,
+        calendar_id=event.calendar_id, all_day=event.all_day,
+        transparency=event.transparency, status=event.status, own_partstat=event.partstat,
+    )
+
+
+def _span_of(event: EventInstanceOut) -> OverlapSpan:
+    return OverlapSpan(
+        start=event.dtstart, end=event.dtend, all_day=event.all_day,
+        object_id=event.object_id, uid=event.uid,
+    )
+
+
+async def _with_overlaps(scope: Scope, event: EventInstanceOut) -> EventInstanceOut:
+    """One instance with what it overlaps, when the person's answer on it
+    is still open."""
+    if overlaps.answer_is_open(event.partstat):
+        [found] = await find_overlaps(scope, [_span_of(event)])
+        event.overlaps = overlap_out(found)
+    return event
+
+
 @router.get("", response_model=EventListResponse)
 async def list_events(
     month: str | None = None, calendars: str | None = None, tz: str | None = None,
@@ -626,18 +783,7 @@ async def list_events(
         # every collection there is, so this was a request-shaped
         # fan-out over a fixed, small set that a single IN() covers just
         # as well.
-        identity_ids = {
-            prefs.identity_id for _, prefs in candidates
-            if prefs is not None and prefs.identity_id is not None
-        }
-        identity_emails: dict[uuid.UUID, str] = {}
-        if identity_ids:
-            result = await session.execute(
-                select(Identity.id, Identity.email).where(
-                    Identity.id.in_(identity_ids), scope.account_filter(Identity.account_id),
-                )
-            )
-            identity_emails = dict(result.tuples().all())
+        identity_emails = await linked_addresses(session, scope, (p for _, p in candidates))
 
         visible: list[tuple[DavCollection, str | None]] = [
             (
@@ -688,6 +834,32 @@ async def list_events(
                 )
             )
     events.sort(key=lambda e: e.dtstart)
+
+    # The overlaps of what the person is still deciding on. Every shown
+    # calendar's occurrences in the window are already here unless
+    # `calendars` narrowed the list; an occurrence reaching past the window
+    # or a narrowed list asks find_overlaps() instead.
+    undecided = [e for e in events if overlaps.answer_is_open(e.partstat)]
+    if undecided:
+        shown_ids = {
+            calendar_id for calendar_id, (calendar, calendar_prefs) in calendar_by_id.items()
+            if calendar is not None and calendar_is_shown(calendar, calendar_prefs)
+        }
+        shown = [_candidate_of(e) for e in events if e.calendar_id in shown_ids]
+        outside: list[EventInstanceOut] = []
+        whole_window = requested_ids is None
+        for event in undecided:
+            if whole_window and window_start <= event.dtstart and event.dtend <= window_end:
+                event.overlaps = overlap_out(overlaps.overlapping(
+                    event.dtstart, event.dtend, shown, all_day=event.all_day,
+                    object_id=event.object_id, uid=event.uid,
+                ))
+            else:
+                outside.append(event)
+        if outside:
+            found = await find_overlaps(scope, [_span_of(e) for e in outside])
+            for event, overlapping in zip(outside, found, strict=True):
+                event.overlaps = overlap_out(overlapping)
     return EventListResponse(events=events, truncated=truncated)
 
 
@@ -750,7 +922,7 @@ async def get_event(
     owners = await _absolute_owners(
         [(obj, [parsed])], zone, reminders.occurrence_start(parsed, zone) + timedelta(seconds=1),
     )
-    return await _to_instance(
+    return await _with_overlaps(scope, await _to_instance(
         parsed, obj, own_identity_email=identity_email,
         collection=collection, prefs=prefs,
         sync_error=errors.get(obj.id),
@@ -758,7 +930,7 @@ async def get_event(
         zone=zone,
         reply_repo=CalendarReplyRepository(db),
         absolute_owner=owners.get(obj.id),
-    )
+    ))
 
 
 @router.post("", response_model=EventInstanceOut, status_code=201)
@@ -1379,9 +1551,19 @@ async def respond_to_event(
         parsed = next(
             (e for e in exceptions2 if e.recurrence_id == request.recurrence_id), master2,
         )
-    return await _to_instance(
+    if request.recurrence_id is None and scope.user_id is not None:
+        # An answer for the whole event ends its "Not now": should the
+        # organizer later ask again, it waits for the person once more.
+        await InvitationSetAsideRepository(db).set(
+            scope.user_id, [event_item(object_id)], set_aside=False,
+        )
+    answered = await _with_overlaps(scope, await _to_instance(
         parsed, refreshed, own_identity_email=identity.email,
         collection=collection, prefs=await CalendarPrefsRepository(db).get(obj.collection_id),
         sync_error=None, source=await _source_mail(scope, object_id),
         zone=await _reminder_zone(scope, None), reply_repo=CalendarReplyRepository(db),
-    )
+    ))
+    from mail_verdict.api.invitations import announce_invitations
+
+    await announce_invitations(scope)
+    return answered

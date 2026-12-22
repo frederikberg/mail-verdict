@@ -98,6 +98,9 @@ open is refused with 403 `scope_required`.
 | `PATCH /api/calendar/events/{object_id}` | `calendar:write` |
 | `POST /api/calendar/events/{object_id}/occurrences/{recurrence_id}/revert` | `calendar:write` |
 | `POST /api/calendar/events/{object_id}/respond` | full access only |
+| `GET /api/calendar/invitations` | full access only |
+| `GET /api/calendar/invitations/count` | full access only |
+| `POST /api/calendar/invitations/set-aside` | full access only |
 | `GET /api/calendar/invitations/{message_id}` | full access only |
 | `POST /api/calendar/invitations/{message_id}/import` | full access only |
 | `GET /api/calendar/links` | full access only |

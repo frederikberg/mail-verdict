@@ -398,6 +398,12 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   time in the zone the person's phone or browser last reported.
 - An event can carry a link of its own (a web address), and can be made from a mail, which it then
   names as the mail it came from.
+- One list holds everything that waits for the person: invitations to answer (a series once, at
+  its next unanswered occurrence, for the next twelve months), changes and cancellations by mail
+  not applied yet, with the old and the new time, and invitations that reached no calendar. Its
+  count leaves out what came in as spam and what the person set aside ("Not now", the same on
+  every device), and open clients hear when it changes. Each invitation says what it overlaps:
+  the busy, timed events of the calendars shown that the person has not declined.
 - Guests are mailed only when asked: the events API saves a new event, a change or a deletion
   with or without telling them, and never mails anyone for a change of only reminders, Busy/Free
   or the calendar, which are the person's own side, a guest's own copy included. The organizer

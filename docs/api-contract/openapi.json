@@ -5817,6 +5817,20 @@
               }
             ]
           },
+          "overlaps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EventOverlapOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlaps"
+          },
           "own_reply": {
             "anyOf": [
               {
@@ -6069,6 +6083,56 @@
           "cn"
         ],
         "title": "EventOrganizerOut",
+        "type": "object"
+      },
+      "EventOverlapOut": {
+        "description": "One event an invitation overlaps (calendar/overlaps.py has the rule).",
+        "properties": {
+          "calendar_id": {
+            "format": "uuid",
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "object_id": {
+            "format": "uuid",
+            "title": "Object Id",
+            "type": "string"
+          },
+          "recurrence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurrence Id"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "object_id",
+          "recurrence_id",
+          "summary",
+          "start",
+          "end",
+          "calendar_id"
+        ],
+        "title": "EventOverlapOut",
         "type": "object"
       },
       "EventReminder": {
@@ -7007,6 +7071,266 @@
         "title": "ImportInvitationRequest",
         "type": "object"
       },
+      "InvitationCountResponse": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "InvitationCountResponse",
+        "type": "object"
+      },
+      "InvitationItemOut": {
+        "description": "One thing that waits for the person.\n\n`needs_answer`: an event whose own answer is needs-action, once per\nevent (a series once, at its next unanswered occurrence).\n`pending_review`: a change (REQUEST) or cancellation (CANCEL) that came\nby mail for an event already held and is not applied; confirmed with\nPOST /calendar/invitations/{message_id}/import.\n`unfiled`: an invitation that reached no calendar (`unlinked`) or whose\nimport the server refused (`failed`), imported by the same route.",
+        "properties": {
+          "all_day": {
+            "title": "All Day",
+            "type": "boolean"
+          },
+          "calendar_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calendar Id"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "from_addr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Addr"
+          },
+          "from_spam": {
+            "title": "From Spam",
+            "type": "boolean"
+          },
+          "item": {
+            "title": "Item",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "needs_answer",
+              "pending_review",
+              "unfiled"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "enum": [
+                  "REQUEST",
+                  "CANCEL"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "object_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Id"
+          },
+          "old_end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Old End"
+          },
+          "old_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Old Start"
+          },
+          "organizer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventOrganizerOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overlaps": {
+            "items": {
+              "$ref": "#/components/schemas/EventOverlapOut"
+            },
+            "title": "Overlaps",
+            "type": "array"
+          },
+          "recurrence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurrence Id"
+          },
+          "rrule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rrule"
+          },
+          "set_aside": {
+            "title": "Set Aside",
+            "type": "boolean"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending_review",
+                  "unlinked",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "uid": {
+            "title": "Uid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "kind",
+          "status",
+          "message_id",
+          "method",
+          "uid",
+          "summary",
+          "start",
+          "end",
+          "all_day",
+          "old_start",
+          "old_end",
+          "organizer",
+          "from_addr",
+          "object_id",
+          "recurrence_id",
+          "calendar_id",
+          "rrule",
+          "error",
+          "overlaps",
+          "set_aside",
+          "from_spam"
+        ],
+        "title": "InvitationItemOut",
+        "type": "object"
+      },
+      "InvitationListResponse": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InvitationItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "count"
+        ],
+        "title": "InvitationListResponse",
+        "type": "object"
+      },
       "InvitationResponse": {
         "properties": {
           "all_day": {
@@ -7123,6 +7447,20 @@
               }
             ]
           },
+          "overlaps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EventOverlapOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlaps"
+          },
           "own_address": {
             "anyOf": [
               {
@@ -7195,6 +7533,29 @@
           "from_addr"
         ],
         "title": "InvitationResponse",
+        "type": "object"
+      },
+      "InvitationSetAsideRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          },
+          "set_aside": {
+            "title": "Set Aside",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "set_aside"
+        ],
+        "title": "InvitationSetAsideRequest",
         "type": "object"
       },
       "ItemAction": {
@@ -18822,6 +19183,92 @@
           }
         },
         "summary": "Respond To Event",
+        "tags": [
+          "calendar"
+        ]
+      }
+    },
+    "/calendar/invitations": {
+      "get": {
+        "description": "Everything that waits for the person: invitations to answer, changes\nand cancellations by mail not applied, invitations in no calendar --\nwith `count`, what is neither set aside nor from spam.",
+        "operationId": "list_invitations_calendar_invitations_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Invitations",
+        "tags": [
+          "calendar"
+        ]
+      }
+    },
+    "/calendar/invitations/count": {
+      "get": {
+        "description": "The list's `count` alone, without working out any overlap.",
+        "operationId": "count_invitations_calendar_invitations_count_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationCountResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Count Invitations",
+        "tags": [
+          "calendar"
+        ]
+      }
+    },
+    "/calendar/invitations/set-aside": {
+      "post": {
+        "description": "\"Not now\" for items of the list (`set_aside` true), or back (false),\nfor the person on every device; answers the new count, which is also\nannounced as `calendar.invitations`. An item that no longer waits is\naccepted as it is: whether it waits is the list's to say.\n\nRaises:\n    HTTPException: 422 for a key the list never names, 404 for an event\n        that does not exist, 403 for an event or mail account that is\n        not the caller's",
+        "operationId": "set_invitations_aside_calendar_invitations_set_aside_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationSetAsideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationCountResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Invitations Aside",
         "tags": [
           "calendar"
         ]
