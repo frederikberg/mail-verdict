@@ -16,6 +16,7 @@ from sqlalchemy import func, or_, select
 from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing
 from mail_verdict.auth.ownership import account_display_name
+from mail_verdict.calendar.contact_repository import live_contacts
 from mail_verdict.core.folder_names import folder_display_name, name_columns
 from mail_verdict.database.models import (
     Account,
@@ -243,8 +244,7 @@ async def known_recipients(ctx: ToolContext, addresses: list[str]) -> dict[str, 
             distrusted = await _contacts_the_assistant_wrote(session, ctx.scope.require_user())
             contacts = await session.execute(
                 select(DavObject.emails).where(
-                    DavObject.kind == "addressbook", DavObject.deleted_at.is_(None),
-                    ctx.scope.dav_account_filter(DavObject.account_id),
+                    *live_contacts(ctx.scope),
                     DavObject.id.not_in(distrusted),
                     or_(*(
                         func.strpos(func.lower(func.array_to_string(DavObject.emails, ",")),

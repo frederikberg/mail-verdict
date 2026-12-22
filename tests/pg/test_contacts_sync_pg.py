@@ -260,6 +260,78 @@ class TestChanges:
             ).status_code == 400
 
 
+class TestDeletedAddressBook:
+    def test_its_contacts_leave_every_list_at_once_and_the_feed_removes_them(
+        self, book: Book, migrated_db: DatabaseConnection,
+    ) -> None:
+        """PostIMAP tombstones a deleted address book's own row and leaves its
+        cards' rows live until retention purges them: the book's contacts are
+        gone from the list, its total, recent, search and the sender lookup
+        the moment the book is, and the changes feed reports them removed."""
+        tag = uuid.uuid4().hex[:8]
+        gone_address, kept_address = f"gone-{tag}@example.org", f"kept-{tag}@example.org"
+        an_hour_ago = datetime.now(UTC) - timedelta(hours=1)
+
+        async def seed() -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+            other_book_id = uuid.uuid4()
+            async with migrated_db.session() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
+                        "VALUES (:id, :account_id, 'addressbook', 'family', 'Family')"
+                    ),
+                    {"id": other_book_id, "account_id": book.dav_account_id},
+                )
+                await session.commit()
+            kept = await _insert_contact(
+                migrated_db, book, f"Kept {tag}", emails=(kept_address,), updated_at=an_hour_ago,
+            )
+            in_family = Book(
+                book.app, book.test_client, book.scope, book.account_id, book.dav_account_id,
+                other_book_id, book.own_address,
+            )
+            gone = await _insert_contact(
+                migrated_db, in_family, f"Gone {tag}", emails=(gone_address,),
+                updated_at=an_hour_ago,
+            )
+            await _exchanged(migrated_db, book.account_id, kept_address, an_hour_ago)
+            await _exchanged(migrated_db, book.account_id, gone_address, an_hour_ago)
+            return other_book_id, kept, gone
+
+        async def delete_book(book_id: uuid.UUID) -> None:
+            async with migrated_db.session() as session:
+                await session.execute(
+                    text("UPDATE dav_collections SET deleted_at = now() WHERE id = :id"),
+                    {"id": book_id},
+                )
+                await session.commit()
+
+        family_id, kept, gone = book.client.portal.call(seed)
+        before = book.client.get("/contacts").json()
+        assert set(_ids(before["contacts"])) == {str(kept), str(gone)}
+        recent_before = _ids(book.client.get("/contacts/recent").json()["contacts"])
+        assert set(recent_before) == {str(kept), str(gone)}
+        found_before = book.client.get("/contacts/search", params={"q": tag}).json()
+        assert {hit["contact_id"] for hit in found_before} == {str(kept), str(gone)}
+        token = before["sync_token"]
+
+        book.client.portal.call(delete_book, family_id)
+
+        listed = book.client.get("/contacts").json()
+        assert _ids(listed["contacts"]) == [str(kept)]
+        assert listed["total"] == 1
+        assert _ids(book.client.get("/contacts/recent").json()["contacts"]) == [str(kept)]
+        hits = book.client.get("/contacts/search", params={"q": tag}).json()
+        assert [hit["contact_id"] for hit in hits] == [str(kept)]
+        resolved = book.client.get("/contacts/resolve", params={"email": gone_address})
+        assert resolved.status_code == 200 and resolved.json() is None
+
+        changes = book.client.get("/contacts/changes", params={"since": token})
+        assert changes.status_code == 200, changes.text
+        assert changes.json()["removed"] == [str(gone)]
+        assert changes.json()["changed"] == []
+
+
 class TestRecent:
     def test_ordered_by_the_last_exchange_and_limited_to_the_callers_mail(
         self, book: Book, other_book: Book, migrated_db: DatabaseConnection,

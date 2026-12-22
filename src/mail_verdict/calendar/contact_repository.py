@@ -17,11 +17,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, func, or_, select, true, tuple_
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select, true, tuple_
 
 from mail_verdict.calendar import vcard
 from mail_verdict.correspondents.index import own_addresses
-from mail_verdict.database.models import Correspondent, DavObject
+from mail_verdict.database.models import Correspondent, DavCollection, DavObject
 
 if TYPE_CHECKING:
     from mail_verdict.auth.scope import Scope
@@ -57,10 +57,16 @@ class RecentRow:
     last_exchanged_at: datetime
 
 
-def _live_contacts(scope: Scope) -> list[ColumnElement[bool]]:
-    """What makes a row a live contact of the caller's."""
+def live_contacts(scope: Scope) -> list[ColumnElement[bool]]:
+    """What makes a row a live contact of the caller's: neither it nor its
+    address book is deleted. PostIMAP tombstones a deleted address book's own
+    row and leaves its cards' rows live until retention purges the book, so
+    every read of the caller's contacts filters by this."""
     return [
         DavObject.kind == "addressbook", DavObject.deleted_at.is_(None),
+        exists().where(
+            DavCollection.id == DavObject.collection_id, DavCollection.deleted_at.is_(None),
+        ),
         scope.dav_account_filter(DavObject.account_id),
     ]
 
@@ -111,7 +117,7 @@ class ContactRepository:
         """
         stmt = select(
             DavObject.id, DavObject.collection_id, _SORT_NAME.label("summary"), DavObject.data,
-        ).where(*_live_contacts(scope), *_filters(addressbook_ids, query, uid_in))
+        ).where(*live_contacts(scope), *_filters(addressbook_ids, query, uid_in))
         if after is not None:
             stmt = stmt.where(tuple_(_SORT_NAME, DavObject.id) > tuple_(*after))
         stmt = stmt.order_by(_SORT_NAME, DavObject.id).limit(limit + 1).offset(offset)
@@ -129,7 +135,7 @@ class ContactRepository:
         """How many contacts the list holds under these filters, group
         cards (which it never shows) left out. A group card is told by
         its own text, so only the rows naming KIND:group are read back."""
-        where = [*_live_contacts(scope), *_filters(addressbook_ids, query, uid_in)]
+        where = [*live_contacts(scope), *_filters(addressbook_ids, query, uid_in)]
         total = select(func.count()).select_from(DavObject).where(*where)
         candidates = select(DavObject.data).where(*where, DavObject.data.ilike("%kind:group%"))
         async with self._db.session() as session:
@@ -145,26 +151,52 @@ class ContactRepository:
         """
         Every contact row of the caller's written after `since`, live or
         removed -- PostIMAP stamps `updated_at` on every write and keeps a
-        removed row as a tombstone until retention purges it.
+        removed row as a tombstone until retention purges it -- and every
+        card of an address book deleted after `since`, as removed: the
+        book's tombstone stamps none of its cards.
 
         Returns:
             The rows, or None when there are more than `limit`
         """
-        stmt = (
-            # No body here: a tombstone's is never needed, and a body may be mostly photo.
-            select(DavObject.id, DavObject.collection_id, DavObject.deleted_at)
-            .where(
-                DavObject.kind == "addressbook", scope.dav_account_filter(DavObject.account_id),
-                DavObject.updated_at > since,
-            )
-            .order_by(DavObject.updated_at, DavObject.id)
-            .limit(limit + 1)
-        )
         async with self._db.session() as session:
+            deleted_books = {
+                row.id: row.deleted_at
+                for row in await session.execute(
+                    select(DavCollection.id, DavCollection.deleted_at).where(
+                        DavCollection.kind == "addressbook",
+                        DavCollection.deleted_at.is_not(None),
+                        scope.dav_account_filter(DavCollection.account_id),
+                    )
+                )
+            }
+            recently_deleted = [
+                book_id for book_id, deleted_at in deleted_books.items() if deleted_at > since
+            ]
+            written = DavObject.updated_at > since
+            stmt = (
+                # No body here: a tombstone's is never needed, and a body may be mostly photo.
+                select(DavObject.id, DavObject.collection_id, DavObject.deleted_at)
+                .where(
+                    DavObject.kind == "addressbook",
+                    scope.dav_account_filter(DavObject.account_id),
+                    or_(
+                        written,
+                        and_(
+                            DavObject.collection_id.in_(recently_deleted),
+                            DavObject.deleted_at.is_(None),
+                        ),
+                    ) if recently_deleted else written,
+                )
+                .order_by(DavObject.updated_at, DavObject.id)
+                .limit(limit + 1)
+            )
             rows = (await session.execute(stmt)).all()
             if len(rows) > limit:
                 return None
-            live = [row.id for row in rows if row.deleted_at is None]
+            live = [
+                row.id for row in rows
+                if row.deleted_at is None and row.collection_id not in deleted_books
+            ]
             bodies: dict[uuid.UUID, str] = {
                 row.id: row.data
                 for row in await session.execute(
@@ -214,7 +246,7 @@ class ContactRepository:
                 .select_from(DavObject)
                 .join(address, true())
                 .join(exchanged, exchanged.c.address == func.lower(func.trim(address.c.address)))
-                .where(*_live_contacts(scope), exchanged.c.last_at.is_not(None))
+                .where(*live_contacts(scope), exchanged.c.last_at.is_not(None))
                 .group_by(DavObject.id)
                 .order_by(last_at.desc(), DavObject.id)
                 # Room for the group cards dropped below; they rarely carry addresses.
