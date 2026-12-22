@@ -378,8 +378,9 @@ contacts:
 
 # Recolouring a mail body for the dark theme (core/appearance.py).
 appearance:
-  # The largest sanitised body, in characters, that is recoloured. A larger
-  # one is served in its original colours (body_appearance "plain"): the
+  # The largest body, in characters, that is recoloured: the sanitised body
+  # and the stored source (read for its <body> tag) are each held to it. A
+  # larger one is served in its original colours (body_appearance "plain"): the
   # rewrite costs parser time per tag, seconds for a body of a megabyte or
   # two, which would make opening a huge newsletter slow. Ordinary mail is
   # far below this; a handful of the largest newsletters in a mailbox are

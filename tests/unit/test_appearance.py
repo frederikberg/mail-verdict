@@ -218,17 +218,13 @@ class TestNothingSteersTheScheme:
         "background:color(display-p3 1 1 1)", "background-color:rgb(calc(255) 255 255)",
         "color:rgba(9,9,11,var(--a))", "color:color(rec2020 0 0 0)",
         "--brand:hsl(var(--h) 50% 50%)", "border:1px solid lab(var(--l) 0 0)",
+        "background-color:rgb(from red 255 255 255)",
     ])
     def test_a_colour_that_cannot_be_paired_is_dropped(self, declaration: str) -> None:
         """Left as written it would keep its light-view value in dark: a
         white box under text turned light, or dark text on the dark canvas."""
         collected = _adapted(f'<p style="{declaration};margin:0">x</p>')
         assert [(n, v) for _, n, v in _sender_declarations(collected)] == [("margin", "0")]
-
-    def test_a_relative_colour_keeps_its_origin_paired(self) -> None:
-        collected = _adapted('<p style="color:rgb(from #336699 r g b / 50%)">x</p>')
-        values = " ".join(v for _, _, v in _sender_declarations(collected))
-        assert "light-dark(#336699," in values
 
     def test_in_a_stylesheet(self) -> None:
         collected = _adapted(
@@ -266,6 +262,97 @@ class TestNothingSteersTheScheme:
         assert collected.classes.count("mv-root") == 1
         assert collected.classes.count("mv-body") == 1
         assert "keep" in collected.classes
+
+
+def _tokens(value: str) -> list[tinycss2.ast.Node]:
+    """Every token of a value at any depth, read the way a browser reads it."""
+    found: list[tinycss2.ast.Node] = []
+    for node in tinycss2.parse_component_value_list(value):
+        found.append(node)
+        if node.type == "function":
+            found.extend(_tokens(tinycss2.serialize(node.arguments)))
+        elif node.type in ("() block", "[] block", "{} block"):
+            found.extend(_tokens(tinycss2.serialize(node.content)))
+    return found
+
+
+class TestCommentsKeepTokensApart:
+    """The sanitiser and this module read CSS with its comments dropped. Two
+    tokens a comment held apart in the mail must still be two tokens in what
+    the browser reads, or they form something no filter has seen."""
+
+    @pytest.mark.parametrize("source", [
+        "<style>.a{x://**/*} .b{font-family:\"*/} #t{position:fixed;"
+        "background:url(https://tracker.example/z.gif)} :host{contain:none} .q{y:\"}</style>"
+        "<p id=\"t\">x</p>",
+        "<p style=\"x://**/*;font-family:'*/;position:fixed;"
+        "background:url(https://tracker.example/i.gif);color-scheme:dark;z:'\">x</p>",
+    ])
+    def test_a_comment_cannot_open_where_none_was(self, source: str) -> None:
+        collected = _adapted(source)
+        declarations = _sender_declarations(collected)
+        assert declarations, collected.stylesheets
+        assert not [d for d in declarations if d[1] in ("position", "color-scheme")]
+        assert not [d for d in declarations if ":host" in d[0]]
+        assert not [
+            t for _, _, v in declarations for t in _tokens(v)
+            if t.type == "url" or (t.type == "function" and t.lower_name == "url")
+        ]
+
+    def test_a_blocked_image_stays_blocked(self) -> None:
+        collected = _adapted('<p style="background:url/**/(https://tracker.example/t.gif)">x</p>')
+        values = [v for _, _, v in _sender_declarations(collected)]
+        assert values
+        urls = [
+            t for v in values for t in _tokens(v)
+            if t.type == "url" or (t.type == "function" and t.lower_name == "url")
+        ]
+        assert urls == []
+
+    def test_a_value_cannot_come_to_read_the_scheme(self) -> None:
+        collected = _adapted(
+            "<style>@keyframes dark{to{opacity:0}}</style>"
+            '<p style="animation:var(--m/**/v-flow) 1s both">x</p>'
+        )
+        idents = [
+            t.lower_value for _, n, v in _sender_declarations(collected) if n == "animation"
+            for t in _tokens(v) if t.type == "ident"
+        ]
+        assert idents
+        assert not [i for i in idents if i.startswith("--mv-")]
+
+    def test_a_senders_light_dark_does_not_come_back(self) -> None:
+        collected = _adapted('<p style="background-color:light-dark/**/(#000000,#ffffff)">x</p>')
+        functions = [
+            t for _, _, v in _sender_declarations(collected) for t in _tokens(v)
+            if t.type == "function" and t.lower_name == "light-dark"
+        ]
+        assert functions
+        nested = [
+            f for f in functions
+            if any(a.type == "function" and a.lower_name == "light-dark" for a in f.arguments)
+        ]
+        assert nested == []
+
+    def test_a_query_cannot_come_to_ask_for_dark(self) -> None:
+        collected = _adapted(
+            "<style>@media (prefers-color-scheme: light) and (prefers-color-/**/scheme: dark)"
+            "{p{color:#ffffff}}</style><p>x</p>"
+        )
+        assert collected.stylesheets
+        features = [
+            [t for t in block.content if t.type not in ("whitespace", "comment")]
+            for sheet in collected.stylesheets
+            for rule in tinycss2.parse_stylesheet(sheet, skip_comments=True)
+            if rule.type == "at-rule"
+            for block in rule.prelude if block.type == "() block"
+        ]
+        assert features
+        assert not [
+            f for f in features
+            if len(f) == 3 and f[0].type == "ident" and f[0].lower_value == "prefers-color-scheme"
+            and f[2].type == "ident" and f[2].lower_value == "dark"
+        ]
 
 
 class TestKeptRegions:
@@ -501,3 +588,7 @@ class TestSizeLimit:
         test_config.appearance.max_body_chars = len(large) - 1
         served, mode = await _in_appearance(large, large, "adaptive")
         assert (served, mode) == (large, "plain")
+        # The source is parsed for its <body> tag, so it is held to the
+        # same limit however small the sanitised body is.
+        assert (await _in_appearance(small, large, "adaptive"))[1] == "plain"
+        assert (await _in_appearance(small, small, "adaptive"))[1] == "adaptive"

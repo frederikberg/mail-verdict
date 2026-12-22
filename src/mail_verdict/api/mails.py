@@ -1067,17 +1067,25 @@ async def _in_appearance(
 
     An adaptive body is rewritten off the event loop (a large newsletter
     takes a noticeable fraction of a second); one that cannot be rewritten,
-    or is longer than `appearance.max_body_chars`, is served as written, and
+    or whose sanitised body or stored source (parsed for its `<body>` tag)
+    is longer than `appearance.max_body_chars`, is served as written, and
     the response says so.
     """
     if appearance != "adaptive" or not body_html:
         return body_html, "plain"
-    if len(body_html) > get_config().appearance.max_body_chars:
+    limit = get_config().appearance.max_body_chars
+    if len(body_html) > limit or len(source_html or "") > limit:
         return body_html, "plain"
     try:
         adapted = await asyncio.to_thread(adapt_body, body_html, source_html or "")
-    except AppearanceError:
-        logger.warning("Serving a body as written: it could not be adapted", exc_info=True)
+    except AppearanceError as exc:
+        # Named, never quoted: the text of an exception from inside the
+        # rewrite can carry pieces of the mail.
+        cause = exc.__cause__
+        logger.warning(
+            "Serving a body as written: it could not be adapted (%s)",
+            type(cause).__name__ if cause is not None else exc,
+        )
         return body_html, "plain"
     return adapted, "adaptive"
 

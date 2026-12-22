@@ -291,8 +291,22 @@ def _filter_declarations(nodes: list[Node]) -> list[Declaration]:
             continue
         if _contains_parse_error(node.value):
             continue
+        if _calls_if(node.value):
+            continue
         kept.append(node)
     return kept
+
+
+def _calls_if(nodes: list[Node]) -> bool:
+    """Whether a value holds an `if()` at any depth. Its conditions can ask
+    for the device's colour scheme or any media feature, which no rule
+    rewriting at the stylesheet level sees, and no mail needs one."""
+    for node in nodes:
+        if node.type == "function" and (node.lower_name == "if" or _calls_if(node.arguments)):
+            return True
+        if node.type in ("() block", "[] block", "{} block") and _calls_if(node.content):
+            return True
+    return False
 
 
 # sticky is the one position value _ESCAPING_PROPERTIES's blanket "position"

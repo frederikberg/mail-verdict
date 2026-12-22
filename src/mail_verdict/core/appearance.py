@@ -43,7 +43,6 @@ from html.parser import HTMLParser
 import tinycss2
 from tinycss2 import color4
 from tinycss2.ast import Declaration, FunctionBlock, IdentToken, LiteralToken, Node
-from tinycss2.serializer import serialize_identifier
 
 from mail_verdict.core.dark_colours import (
     dark_counterpart,
@@ -208,26 +207,35 @@ def _first_argument(arguments: list[Node]) -> list[Node]:
     return out
 
 
-def _rewrite_value(nodes: list[Node], words_are_colours: bool, work: _Pass) -> str:
-    """A declaration value with every colour in it paired, at any depth."""
-    parts: list[str] = []
+def _rewritten(nodes: list[Node], words_are_colours: bool, work: _Pass) -> list[Node]:
+    """A declaration value's tokens with every colour in it paired, at any
+    depth. Tokens, not text: the serialiser keeps apart what the tokenizer
+    read as separate tokens, which joining their texts would not."""
+    out: list[Node] = []
     for node in nodes:
         paired = _paired(node, words_are_colours, work)
         if paired is not None:
-            parts.append(paired)
+            out.append(tinycss2.parse_one_component_value(paired))
         elif node.type == "function" and node.lower_name == "light-dark":
-            parts.append(_rewrite_value(_first_argument(node.arguments), words_are_colours, work))
+            out.extend(_rewritten(_first_argument(node.arguments), words_are_colours, work))
         elif node.type == "function":
-            inner = _rewrite_value(node.arguments, words_are_colours, work)
-            parts.append(f"{serialize_identifier(node.name)}({inner})")
+            out.append(FunctionBlock(
+                node.source_line, node.source_column, node.name,
+                _rewritten(node.arguments, words_are_colours, work),
+            ))
         elif node.type in ("() block", "[] block", "{} block"):
-            opening = node.type[0]
-            closing = {"(": ")", "[": "]", "{": "}"}[opening]
-            inner = _rewrite_value(node.content, words_are_colours, work)
-            parts.append(f"{opening}{inner}{closing}")
+            out.append(type(node)(
+                node.source_line, node.source_column,
+                _rewritten(node.content, words_are_colours, work),
+            ))
         else:
-            parts.append(tinycss2.serialize([node]))
-    return "".join(parts)
+            out.append(node)
+    return out
+
+
+def _rewrite_value(nodes: list[Node], words_are_colours: bool, work: _Pass) -> str:
+    """A declaration value with every colour in it paired, at any depth."""
+    return str(tinycss2.serialize(_rewritten(nodes, words_are_colours, work)))
 
 
 def _significant(nodes: list[Node]) -> list[Node]:
@@ -257,21 +265,12 @@ def _names_reserved(nodes: list[Node]) -> bool:
     return False
 
 
-def _is_relative_colour(node: Node) -> bool:
-    """`rgb(from <colour> ...)`: its origin colour is paired where it stands."""
-    args = _significant(node.arguments)
-    return bool(args) and args[0].type == "ident" and args[0].lower_value == "from"
-
-
 def _has_unconvertible_colour(nodes: list[Node]) -> bool:
     """Whether a value holds a colour function that cannot be turned into
-    sRGB, so it could not be paired."""
+    sRGB, so it could not be paired. A relative colour (`rgb(from red 255
+    255 255)`) is one: its result need not follow its origin."""
     for node in nodes:
-        if (
-            node.type == "function"
-            and node.lower_name in _COLOUR_FUNCTIONS
-            and not _is_relative_colour(node)
-        ):
+        if node.type == "function" and node.lower_name in _COLOUR_FUNCTIONS:
             if _read_colour(node, True) is None:
                 return True
         elif _has_unconvertible_colour(_children(node)):
@@ -577,20 +576,30 @@ def _contains_ident(nodes: list[Node], name: str) -> bool:
     return False
 
 
-def _answer_scheme_features(nodes: list[Node]) -> str:
-    """The query with every colour-scheme feature answered as light."""
-    parts: list[str] = []
+def _answered(nodes: list[Node]) -> list[Node]:
+    """A query's tokens with every colour-scheme feature answered as light,
+    kept as tokens for the same reason as in _rewritten."""
+    out: list[Node] = []
     for node in nodes:
         scheme = _scheme_feature(node)
         if scheme is not None:
-            parts.append(_ALWAYS_MATCHING_FEATURE if scheme == "light" else _NEVER_MATCHING_FEATURE)
+            out.append(tinycss2.parse_one_component_value(
+                _ALWAYS_MATCHING_FEATURE if scheme == "light" else _NEVER_MATCHING_FEATURE
+            ))
         elif node.type == "() block":
-            parts.append(f"({_answer_scheme_features(node.content)})")
+            out.append(type(node)(node.source_line, node.source_column, _answered(node.content)))
         elif node.type == "function":
-            parts.append(f"{serialize_identifier(node.name)}({_answer_scheme_features(node.arguments)})")
+            out.append(FunctionBlock(
+                node.source_line, node.source_column, node.name, _answered(node.arguments),
+            ))
         else:
-            parts.append(tinycss2.serialize([node]))
-    return "".join(parts)
+            out.append(node)
+    return out
+
+
+def _answer_scheme_features(nodes: list[Node]) -> str:
+    """The query with every colour-scheme feature answered as light."""
+    return str(tinycss2.serialize(_answered(nodes)))
 
 
 def adapt_media_query(nodes: list[Node]) -> str | None:
@@ -650,7 +659,7 @@ def _adapt_rules(rules: list[Node], work: _Pass, *, keyframes: bool = False) -> 
                     rule.content, skip_comments=True, skip_whitespace=True,
                 )
                 parts.append(f"{header}{{{_adapt_rules(inner, work, keyframes=True)}}}")
-            else:
+            elif name == "font-face":
                 parts.append(f"{header}{{{tinycss2.serialize(rule.content)}}}")
     return "".join(parts)
 
