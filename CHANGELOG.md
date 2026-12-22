@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   move or delete that would mail guests asks once -- which events of a series, and whether the
   guests are told -- and can be done without mail ("Save without sending" for a new event's
   invitations); the toast afterwards names whom the server mailed.
+
 ### Changed
 
 - Web: an all-day event offers reminders on the day at 09:00, the day before at 18:00, two days
@@ -61,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   postal code, city, region, country), written as the card's own parts; a contact whose name is
   stored as one string opens split at its last space and is written in parts when saved. A
   contact needs a name, a company or an email address, no longer a name and an email.
+
 ### Fixed
 
 - Web: a reminder after an event's start reads as "after the start" in the event form instead of
