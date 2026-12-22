@@ -430,6 +430,24 @@ class TestStructuredFields:
     def test_a_contact_with_nothing_to_show_is_refused(self, book: Book) -> None:
         refused = book.client.post(
             "/contacts",
-            json={"addressbook_id": str(book.addressbook_id), "phones": [{"number": "123"}]},
+            json={"addressbook_id": str(book.addressbook_id), "notes": "met at the bakery"},
         )
         assert refused.status_code == 422
+        assert "phone number" in refused.json()["detail"]
+
+    def test_a_phone_number_alone_is_a_contact(self, book: Book) -> None:
+        created = book.client.post(
+            "/contacts",
+            json={
+                "addressbook_id": str(book.addressbook_id),
+                "phones": [{"number": "+49 151 2345678", "type": "cell"}],
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["summary"] == "+49 151 2345678"
+        named = book.client.patch(
+            f"/contacts/{created.json()['id']}",
+            json={"name": {"given": "Lena", "family": "Kurz"}},
+        )
+        assert named.status_code == 200, named.text
+        assert named.json()["summary"] == "Lena Kurz"

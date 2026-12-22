@@ -661,8 +661,32 @@ class TestStructuredNamesAndAddresses:
     def test_a_new_contact_with_nothing_to_show_is_refused(self) -> None:
         with pytest.raises(ValueError):
             vcard.build_contact(
-                summary=None, emails=[], phones=[vcard.ContactPhone(number="123")],
+                summary=None, emails=[], notes="met at the bakery",
+                addresses=[vcard.ContactAddress(label="home", text="Elsewhere 3")],
             )
+
+    def test_a_number_alone_makes_a_contact_shown_by_that_number(self) -> None:
+        """FN is required, so a contact that is only a phone number shows its
+        number, as DAVx5 writes such a card; a name given later replaces it,
+        and the card's structured name with it."""
+        data = vcard.build_contact(
+            summary=None, emails=[],
+            phones=[vcard.ContactPhone(number="+49 151 2345678", type="cell")],
+        )
+        parsed = vcard.parse_contact(data)
+        assert parsed.summary == "+49 151 2345678"
+        assert parsed.phones == [vcard.ContactPhone(number="+49 151 2345678", type="cell")]
+
+        named = vcard.parse_contact(vcard.apply_contact_fields(
+            data, name=vcard.ContactName(given="Lena", family="Kurz"),
+        ))
+        assert (named.summary, named.name) == (
+            "Lena Kurz", vcard.ContactName(given="Lena", family="Kurz"),
+        )
+        renamed = vcard.parse_contact(vcard.apply_contact_fields(data, summary="Lena Kurz"))
+        assert (renamed.summary, renamed.name) == (
+            "Lena Kurz", vcard.ContactName(family="Lena Kurz"),
+        )
 
 
 class TestPhotoVersion:

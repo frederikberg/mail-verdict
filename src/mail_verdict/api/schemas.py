@@ -2420,10 +2420,10 @@ _MAX_PHOTO_DATA_URL_LENGTH = 1_400_000
 
 
 class ContactCreateRequest(BaseModel):
-    """`summary` may be left out when `name`, `organization` or an email
-    is given: the name shown is then the name's parts joined (prefix,
-    given, additional, family, suffix), else the company, else the first
-    address."""
+    """`summary` may be left out when `name`, `organization`, an email or
+    a phone is given: the name shown is then the name's parts joined
+    (prefix, given, additional, family, suffix), else the company, else the
+    first address, else the first phone number."""
 
     addressbook_id: uuid.UUID
     summary: str | None = None

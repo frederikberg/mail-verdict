@@ -4300,7 +4300,7 @@
         "type": "object"
       },
       "ContactCreateRequest": {
-        "description": "`summary` may be left out when `name`, `organization` or an email\nis given: the name shown is then the name's parts joined (prefix,\ngiven, additional, family, suffix), else the company, else the first\naddress.",
+        "description": "`summary` may be left out when `name`, `organization`, an email or\na phone is given: the name shown is then the name's parts joined\n(prefix, given, additional, family, suffix), else the company, else the\nfirst address, else the first phone number.",
         "properties": {
           "addressbook_id": {
             "format": "uuid",
