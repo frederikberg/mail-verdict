@@ -19,6 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A contact photo carries a `version`, which its photo endpoint sends as an `ETag` and answers
   `If-None-Match` with `304`.
 - The assistant's mail intent `add_to_contacts` adds a mail's sender to the person's contacts.
+- Mail in the dark theme is drawn dark from its own design: every colour the sender declared is
+  paired with a dark counterpart that keeps its contrast, dark and vivid areas keep their colours,
+  and a sender's own dark-mode rules are no longer used. `GET /api/messages/{id}` and `.../thread`
+  take `appearance=adaptive` and answer `body_appearance`; the default stays the body as written.
+  `docs/api-contract/appearance-fixtures.json` holds invented mails in their adaptive form.
+- Settings > Appearance: *Dark theme also darkens mail* (on by default); off, every mail keeps its
+  original colours on white.
+
+### Changed
+
+- The per-message switch reads *Show original colours* or *Show in dark*, works in both themes and
+  is shown only for mail the server could adapt; choices made with the earlier switch are not
+  carried over. A mail too costly to adapt says so where the switch would be.
+- A mail in the light theme now shows its own page background and text colour.
+- A printed mail always has its original colours.
 
 ### Fixed
 
@@ -40,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A contact whose street holds two values (vCard 4.0) could not be read.
 - The contact list pages by its last row rather than by a row count, so a contact deleted while
   the list is paged through no longer makes the next page skip one.
+- CSS nested more than a few dozen levels deep in a message is dropped instead of making the
+  message fail to open.
+- With the System theme, the app follows the device's light or dark switch also after the theme was
+  changed in Settings during the same visit.
 - Creating, moving into, deleting or answering an event in a read-only calendar, and creating,
   editing or deleting a contact in a read-only address book, is refused with `400` and writes
   nothing, the way editing an event in one already was. Before, the change was taken and then
