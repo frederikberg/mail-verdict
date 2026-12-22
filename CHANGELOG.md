@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.6.1] - 2026-12-22
+
 ### Added
 
 - A device reports its time zone (`time_zone` on push registration and on `PATCH
