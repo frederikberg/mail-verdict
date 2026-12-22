@@ -657,11 +657,14 @@ class ReminderProducer:
         """Everyone with a device that takes reminders, and everyone with a
         reminder row still open."""
         async with self._db.session() as session:
-            with_rows = set((await session.execute(
-                select(Alert.user_id)
-                .where(Alert.kind == KIND, Alert.dismissed_at.is_(None), Alert.user_id.is_not(None))
-                .distinct()
-            )).scalars().all())
+            with_rows = {
+                user_id for user_id in (await session.execute(
+                    select(Alert.user_id)
+                    .where(Alert.kind == KIND, Alert.dismissed_at.is_(None))
+                    .distinct()
+                )).scalars().all()
+                if user_id is not None
+            }
         return with_rows | await PushSubscriptionRepository(self._db).reminder_user_ids()
 
     async def start(self) -> None:
