@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A create may name the mail the event is made from (`source_message_id`), which the event then
   reads back.
 
+### Fixed
+
+- A contact save that removes one email, phone, address or website and corrects another keeps
+  the corrected one's own type and label instead of handing it the removed one's; a removed
+  entry's custom label goes with it, and a type changed on a custom-labelled entry replaces that
+  label, which phones show in place of the type.
+- A contact holding several notes shows all of them in its notes, and editing them no longer
+  leaves the ones after the first unseen on the card.
+
 ## [10.5.0] - 2026-12-22
 
 ### Added

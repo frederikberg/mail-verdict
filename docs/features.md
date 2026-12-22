@@ -373,7 +373,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   region, country), written as the vCard's own name and address properties so the server's other
   clients show them the same way. An edit changes only the lines whose value changed: whatever
   another app stored on the card -- its labels, grouped properties, fields this app does not
-  show -- stays as that app wrote it.
+  show -- stays as that app wrote it, and an entry removed from a list takes its label along.
+  A card holding several notes shows them as one, and an edit of it leaves one note.
 - For a phone keeping the whole address book: the list pages without skipping anyone when
   contacts are deleted meanwhile and says how many there are, a sync token answers what changed
   and what was removed since, the contacts last mailed with come first on request, and a photo
