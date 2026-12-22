@@ -50,7 +50,20 @@ export function useUpdateCalendar() {
       const previous = qc.getQueryData<Calendar[]>(calendarKeys.list);
       qc.setQueryData<Calendar[]>(
         calendarKeys.list,
-        (old) => old?.map((c) => (c.id === id ? { ...c, ...data } : c)),
+        (old) =>
+          old?.map((c) => {
+            if (c.id !== id) return c;
+            // null is "back on the default", which is on unless read-only;
+            // the refetch after the answer carries the server's own value.
+            const { notify_reminders, ...rest } = data;
+            return {
+              ...c,
+              ...rest,
+              ...(notify_reminders !== undefined
+                ? { notify_reminders: notify_reminders ?? !c.read_only }
+                : {}),
+            };
+          }),
       );
       return { previous };
     },

@@ -1060,6 +1060,10 @@ export interface Calendar {
   /** What a freshly created event on this calendar should actually
    * pre-fill with, already resolved -- null means no default reminder. */
   resolved_default_reminder_minutes: number | null;
+  /** "Reminders from this calendar": whether its events remind the person
+   * at all, on every device -- already resolved (on unless read-only when
+   * nobody decided). Not the default for new events above. */
+  notify_reminders: boolean;
 }
 
 export interface CalendarCreateRequest {
@@ -1077,6 +1081,8 @@ export interface CalendarUpdateRequest {
   intake?: CalendarIntake;
   default_reminder_minutes?: number | null;
   reminders_enabled?: boolean | null;
+  /** null puts the calendar back on its default. */
+  notify_reminders?: boolean | null;
 }
 
 export type Partstat = "needs-action" | "accepted" | "declined" | "tentative";
@@ -1091,6 +1097,18 @@ export type EventTransparency = "opaque" | "transparent";
 export interface EventReminder {
   offset_minutes: number | null;
   at: string | null;
+  /** Read only: the firing this occurrence gives the reminder, null where
+   * it does not fire on this instance. Ignored when sent back. */
+  id?: string | null;
+  fires_at?: string | null;
+}
+
+/** Who a write mailed, by kind of mail -- the server's own decision, set on
+ * the answer of a create, an edit or a revert, null on every read. */
+export interface EventMailed {
+  invited: string[];
+  updated: string[];
+  cancelled: string[];
 }
 /** "unknown" is the ITIP-reply-summary's own fallback once the outbox row
  * it points at has aged out of retention -- not a status a real outbox row
@@ -1146,6 +1164,11 @@ export interface EventInstance {
   read_only: boolean;
   reminders: EventReminder[];
   transparency: EventTransparency;
+  /** The event's own link, only when it is an http or https address. */
+  url?: string | null;
+  /** Whether this occurrence reminds the person at all. */
+  reminds?: boolean;
+  mailed?: EventMailed | null;
 }
 
 export type RecurrenceScope = "this" | "following" | "all";
@@ -1163,6 +1186,8 @@ export interface EventCreateRequest {
   attendees?: { email: string; cn?: string }[];
   reminders?: EventReminder[];
   transparency?: EventTransparency;
+  /** false stores the guests and mails them no invitation. */
+  notify?: boolean;
 }
 
 export interface EventUpdateRequest {
@@ -1181,11 +1206,23 @@ export interface EventUpdateRequest {
    * unchanged, an empty list means "remove every reminder". */
   reminders?: EventReminder[];
   transparency?: EventTransparency;
+  /** The whole guest list, for the whole series -- omitted means unchanged,
+   * an empty list removes every guest. Only the organizer may send it. */
+  attendees?: { email: string; cn?: string }[];
+  /** false stores the change and mails the guests nothing. */
+  notify?: boolean;
 }
 
 export interface EventDeleteRequest {
   scope?: RecurrenceScope;
   recurrence_id?: string;
+  /** false deletes without mailing the guests a cancellation. */
+  notify?: boolean;
+}
+
+export interface EventRevertRequest {
+  /** false reverts without mailing the guests an update. */
+  notify?: boolean;
 }
 
 export interface EventListResponse {
@@ -1202,6 +1239,9 @@ export interface RespondRequest {
   comment?: string;
   /** false records the answer without mailing the organizer. */
   send_reply?: boolean;
+  /** The person's own reminders for what they answer, never mailed:
+   * omitted leaves them, a list replaces them, an empty list removes them. */
+  reminders?: EventReminder[];
 }
 
 export type InvitationStatus =
@@ -1279,17 +1319,54 @@ export interface ContactPhoto {
   url: string;
 }
 
+/** A contact's structured name (vCard N), each part "" when empty. A card
+ * written as one string reads with everything in `family`. */
+export interface ContactName {
+  given: string;
+  family: string;
+  additional: string;
+  prefix: string;
+  suffix: string;
+}
+
+/** A postal address as read: `text` is the parts joined for display, and
+ * every part is a string, "" when the card leaves it empty. */
+export interface ContactAddress {
+  label: string | null;
+  text: string;
+  street?: string;
+  postal_code?: string;
+  city?: string;
+  region?: string;
+  country?: string;
+}
+
+/** A postal address as written: sent with any part, it is written as those
+ * parts; with `text` alone, the text becomes the street. */
+export interface ContactAddressInput {
+  label?: string;
+  text?: string;
+  street?: string;
+  postal_code?: string;
+  city?: string;
+  region?: string;
+  country?: string;
+}
+
 export interface Contact {
   id: string;
   addressbook_id: string;
   addressbook_name: string;
   read_only: boolean;
+  /** The name shown (vCard FN). */
   summary: string;
+  /** null when the card has no structured name. */
+  name?: ContactName | null;
   emails: ContactEmail[];
   organization: string | null;
   title: string | null;
   phones: { number: string; type: string | null }[];
-  addresses: { label: string | null; text: string }[];
+  addresses: ContactAddress[];
   birthday: string | null;
   urls: string[];
   notes: string | null;
@@ -1348,14 +1425,17 @@ export interface ContactSearchHit {
   last_exchanged_at?: string | null;
 }
 
+/** `summary` may be left out when `name`, `organization` or an email is
+ * given: the name shown is then built from the parts. */
 export interface ContactCreateRequest {
   addressbook_id: string;
-  summary: string;
+  summary?: string;
+  name?: ContactName;
   emails: ContactEmail[];
   organization?: string;
   title?: string;
   phones?: { number: string; type?: string }[];
-  addresses?: { label?: string; text: string }[];
+  addresses?: ContactAddressInput[];
   birthday?: string;
   urls?: string[];
   notes?: string;

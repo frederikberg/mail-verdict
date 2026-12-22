@@ -424,6 +424,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   removed, an update to the rest), one moved occurrence can be put back to follow its series
   again, and an answer to an invitation can carry the person's own reminders, which never reach
   the organizer.
+- Accepting an invitation, or answering it tentatively, shows the reminder you will get and stores
+  it with the answer: the event's own reminders when it has any, else the calendar's usual one for
+  a timed event, else none (minutes before the start would ring an all-day event the evening
+  before). The confirmation offers the other presets and None.
 - Dates and times are entered and shown day-first in a 24-hour clock, in an app-owned control
   rather than the browser's own.
 
