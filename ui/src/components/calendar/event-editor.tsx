@@ -30,9 +30,9 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { DateTimeField } from "@/components/ui/date-time-field";
-import { RecurrenceScopeDialog } from "@/components/calendar/recurrence-scope-dialog";
+import { EventChangeDialog } from "@/components/calendar/event-change-dialog";
 import { RecurrenceField } from "@/components/calendar/recurrence-field";
-import { allDayInstant, eventDeletionNotice, isEventOrganizedBySelf } from "@/components/calendar/layout";
+import { allDayInstant, isEventOrganizedBySelf } from "@/components/calendar/layout";
 import { useCalendars } from "@/hooks/use-calendars";
 import { useDefaultCalendarId, useDefaultEventDurationMinutes } from "@/hooks/use-calendar-settings";
 import { useCreateEvent, useDeleteEvent, useUpdateEvent } from "@/hooks/use-events";
@@ -48,7 +48,8 @@ import {
   presetOffsets,
   reminderLabel,
 } from "@/lib/event-reminders";
-import { addDaysIso, toLocalDateValue, toLocalWallClock, wholeDayIso } from "@/lib/dates";
+import { addDaysIso, format, toLocalDateValue, toLocalWallClock, wholeDayIso } from "@/lib/dates";
+import { attendeesField, mailedPhrase, planSaveMail } from "@/lib/event-mail";
 import { lastCreatedCalendarIdAtom } from "@/lib/atoms";
 import type { EventInstance, EventReminder, EventTransparency, RecurrenceScope } from "@/types/api";
 
@@ -289,9 +290,7 @@ export function EventEditor({
   // whatever it already has with today's default. Not state: touching it
   // must never itself trigger the effect it is guarding.
   const remindersTouched = useRef(mode === "edit");
-  const [scopeDialog, setScopeDialog] = useState<"save" | "delete" | null>(null);
-  const [confirmSimpleDelete, setConfirmSimpleDelete] = useState(false);
-  const [confirmUpdateNotice, setConfirmUpdateNotice] = useState(false);
+  const [changeDialog, setChangeDialog] = useState<"save" | "delete" | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // Whether each date field currently holds text DateTimeField could parse
   // -- distinct from rangeInvalid below, which is about a *parsed* range
@@ -421,19 +420,68 @@ export function EventEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, calendarId, calendars, allDay]);
 
-  const attendeeCount = parseAddressList(attendees).length;
+  const guestList = parseAddressList(attendees);
+  const initialGuests = parseAddressList(initialSnapshot.current.attendees);
   // Organising an event is the ORGANIZER address matching the identity the
   // event's own calendar is linked to -- not the calendar currently picked
-  // in the form, which the user may have just changed. Saving or deleting
-  // one mails every guest, so anything that does either says so first.
+  // in the form, which the user may have just changed. An event without an
+  // organizer is the person's own; guests added to it make the calendar's
+  // identity the organizer, so they need one.
   const eventCalendar = calendars?.find((c) => c.id === event?.calendar_id);
   const eventIdentityEmail = identities?.find((i) => i.id === eventCalendar?.identity_id)?.address;
   const calendarIdentityAddress = identities?.find((i) => i.id === calendar?.identity_id)?.address;
-  const isOrganizerWithGuests =
-    mode === "edit" &&
-    event !== undefined &&
-    isEventOrganizedBySelf(event.organizer, eventIdentityEmail) &&
-    attendeeCount > 0;
+  const organizes =
+    mode === "create" || (event !== undefined && isEventOrganizedBySelf(event.organizer, eventIdentityEmail));
+  // Who invitations would go out from: the event's own calendar's address
+  // on an edit, the chosen calendar's on a create.
+  const senderAddress = mode === "create" ? calendarIdentityAddress : eventIdentityEmail;
+  const guestsEditable = organizes && senderAddress !== undefined;
+  const guestsNote = !organizes
+    ? `Only the organizer${event?.organizer ? `, ${event.organizer.cn || event.organizer.email},` : ""} can change the guest list.`
+    : senderAddress === undefined
+      ? "This calendar has no address to send invitations from."
+      : `Invitations go out from ${senderAddress}.`;
+
+  // What guests see of the event -- a change of anything else (reminders,
+  // Busy/Free, which calendar holds it) is the person's own side and mails
+  // nobody, so it asks nothing about mail. The server makes the same
+  // judgement and its answer's `mailed` is what the toast reports.
+  const snap = initialSnapshot.current;
+  const changedForGuests =
+    summary !== snap.summary || allDay !== snap.allDay ||
+    range.start !== snap.range.start || range.end !== snap.range.end ||
+    location !== snap.location || description !== snap.description || rrule !== snap.rrule;
+  const saveMail =
+    planSaveMail({
+      organizes,
+      before: mode === "create" ? [] : initialGuests,
+      after: guestList,
+      changedForGuests: mode === "create" || changedForGuests,
+    }) ?? undefined;
+  const guestListChanged = attendeesField(initialGuests, guestList) !== undefined;
+  // The whole series without a choice: a new repeat rule, or a changed
+  // guest list, which is one list for every occurrence.
+  const wholeSeriesNote = !isRecurring
+    ? undefined
+    : guestListChanged
+      ? "A change of guests applies to every event of the series."
+      : rrule !== snap.rrule
+        ? "A new repeat rule applies to the whole series."
+        : undefined;
+  const occurrenceDay =
+    isRecurring && !wholeSeriesNote && event
+      ? format(event.all_day ? allDayInstant(event.dtstart) : new Date(event.dtstart), "EEE d MMM")
+      : undefined;
+  // A delete cancels for every guest of an event the person organizes.
+  const storedGuests = (event?.attendees ?? []).map((a) => a.email);
+  const deleteMail =
+    mode === "edit" && organizes && storedGuests.length > 0
+      ? { invite: [], cancel: [], update: storedGuests }
+      : undefined;
+  const deleteOccurrenceDay =
+    isRecurring && event
+      ? format(event.all_day ? allDayInstant(event.dtstart) : new Date(event.dtstart), "EEE d MMM")
+      : undefined;
 
   const handleAllDayChange = (checked: boolean) => {
     setAllDay(checked);
@@ -473,7 +521,11 @@ export function EventEditor({
     };
   };
 
-  const doSave = (scope?: RecurrenceScope) => {
+  // `notify` is true only when the person chose to mail: a save that asked
+  // nothing sends false, so a change judged here as mailing nobody cannot
+  // mail anyone after all.
+  const doSave = (scope: RecurrenceScope | undefined, notify: boolean) => {
+    setChangeDialog(null);
     if (mode === "create") {
       // The API refuses tz on an all-day event (it has no time of day to
       // bind) and on any edit (dtstart/dtend already carry the instant
@@ -483,11 +535,13 @@ export function EventEditor({
         {
           ...buildCommonPayload(tz),
           tz,
-          attendees: parseAddressList(attendees).map((email) => ({ email })),
+          attendees: guestList.map((email) => ({ email })),
+          notify,
         },
         {
-          onSuccess: () => {
-            pushToast("Event created", "success");
+          onSuccess: (created) => {
+            const mailed = mailedPhrase(created.mailed);
+            pushToast(mailed ? `Event created. ${mailed}.` : "Event created", "success");
             setLastCreatedCalendarId(calendarId);
             onOpenChange(false);
           },
@@ -511,11 +565,14 @@ export function EventEditor({
           ...buildCommonPayload(),
           scope,
           recurrence_id: scope === "this" ? (event.recurrence_id ?? undefined) : undefined,
+          attendees: attendeesField(initialGuests, guestList),
+          notify,
         },
       },
       {
-        onSuccess: () => {
-          pushToast("Event updated", "success");
+        onSuccess: (updated) => {
+          const mailed = mailedPhrase(updated.mailed);
+          pushToast(mailed ? `Event updated. ${mailed}.` : "Event updated", "success");
           onOpenChange(false);
         },
         onError: (err) => pushToast(`Could not update event: ${err.message}`, "error", 0),
@@ -524,41 +581,32 @@ export function EventEditor({
   };
 
   const handleSave = () => {
-    if (isRecurring) {
-      setScopeDialog("save");
+    if (occurrenceDay !== undefined || wholeSeriesNote !== undefined || saveMail !== undefined) {
+      setChangeDialog("save");
       return;
     }
-    if (isOrganizerWithGuests || (mode === "create" && attendeeCount > 0)) {
-      setConfirmUpdateNotice(true);
-      return;
-    }
-    doSave();
+    doSave(isRecurring ? "all" : undefined, false);
   };
 
-  const doDelete = (scope?: RecurrenceScope) => {
+  const doDelete = (scope: RecurrenceScope | undefined, notify: boolean) => {
+    setChangeDialog(null);
     if (!event) return;
     deleteEvent.mutate(
       {
         objectId: event.object_id,
-        data: { scope, recurrence_id: event.recurrence_id ?? undefined },
+        data: { scope, recurrence_id: event.recurrence_id ?? undefined, notify },
       },
       {
         onSuccess: () => {
-          pushToast("Event deleted", "success");
+          // DELETE answers with no body, so only a choice not to mail is
+          // known for certain afterwards.
+          pushToast(deleteMail && !notify ? "Event deleted. Guests were not mailed." : "Event deleted", "success");
           onOpenChange(false);
           onDeleted?.();
         },
         onError: (err) => pushToast(`Could not delete event: ${err.message}`, "error", 0),
       },
     );
-  };
-
-  const handleDelete = () => {
-    if (isRecurring) {
-      setScopeDialog("delete");
-      return;
-    }
-    setConfirmSimpleDelete(true);
   };
 
   // Every path that closes the editor without saving -- Escape, an
@@ -748,19 +796,15 @@ export function EventEditor({
             </div>
 
             <div className="grid gap-1.5">
-              <Label htmlFor="event-attendees">Attendees</Label>
+              <Label htmlFor="event-attendees">Guests</Label>
               <Input
                 id="event-attendees"
                 value={attendees}
                 onChange={(e) => setAttendees(e.target.value)}
                 placeholder="name@example.com, another@example.com"
-                disabled={readOnly || mode === "edit"}
+                disabled={readOnly || !guestsEditable}
               />
-              {mode === "edit" && (
-                <p className="text-xs text-muted-foreground">
-                  Attendees cannot be changed after an event is created.
-                </p>
-              )}
+              <p className="text-xs text-muted-foreground">{guestsNote}</p>
             </div>
           </div>
 
@@ -770,7 +814,7 @@ export function EventEditor({
                 variant="ghost"
                 className="text-destructive"
                 disabled={readOnly || deleteEvent.isPending}
-                onClick={handleDelete}
+                onClick={() => setChangeDialog("delete")}
               >
                 <Trash2 className="mr-1 h-4 w-4" />
                 Delete
@@ -800,50 +844,27 @@ export function EventEditor({
         </SheetContent>
       </Sheet>
 
-      <RecurrenceScopeDialog
-        open={scopeDialog !== null}
-        onOpenChange={(o) => !o && setScopeDialog(null)}
-        guestNotice={
-          isOrganizerWithGuests
-            ? {
-                action: scopeDialog === "delete" ? "cancellation" : "update",
-                count: attendeeCount,
-              }
-            : undefined
-        }
-        onConfirm={(scope) => {
-          setScopeDialog(null);
-          if (scopeDialog === "save") doSave(scope);
-          else if (scopeDialog === "delete") doDelete(scope);
-        }}
-      />
-
-      <ConfirmDialog
-        open={confirmSimpleDelete}
-        onOpenChange={setConfirmSimpleDelete}
-        title="Delete this event?"
-        description={eventDeletionNotice(isOrganizerWithGuests ? attendeeCount : undefined)}
-        isConfirming={deleteEvent.isPending}
-        onConfirm={() => doDelete()}
-      />
-
-      <ConfirmDialog
-        open={confirmUpdateNotice}
-        onOpenChange={setConfirmUpdateNotice}
-        title={mode === "create" ? "Send invitations?" : "Save this change?"}
-        description={
-          mode === "create"
-            ? `Saving mails an invitation to ${parseAddressList(attendees).join(", ")}` +
-              (calendarIdentityAddress ? ` from ${calendarIdentityAddress}.` : ".")
-            : `An update will be mailed to ${parseAddressList(attendees).join(", ")}.`
-        }
-        confirmLabel={mode === "create" ? "Save and send" : "Save and notify"}
-        confirmVariant="default"
+      <EventChangeDialog
+        open={changeDialog === "save"}
+        onOpenChange={(o) => !o && setChangeDialog(null)}
+        action="save"
+        occurrenceDay={occurrenceDay}
+        wholeSeriesNote={wholeSeriesNote}
+        mail={saveMail}
+        from={senderAddress}
         isConfirming={createEvent.isPending || updateEvent.isPending}
-        onConfirm={() => {
-          setConfirmUpdateNotice(false);
-          doSave();
-        }}
+        onConfirm={doSave}
+      />
+
+      <EventChangeDialog
+        open={changeDialog === "delete"}
+        onOpenChange={(o) => !o && setChangeDialog(null)}
+        action="delete"
+        occurrenceDay={deleteOccurrenceDay}
+        mail={deleteMail}
+        from={eventIdentityEmail}
+        isConfirming={deleteEvent.isPending}
+        onConfirm={doDelete}
       />
 
       <ConfirmDialog

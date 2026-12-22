@@ -10,17 +10,19 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EventChip } from "@/components/calendar/event-chip";
 import { EventEditor } from "@/components/calendar/event-editor";
-import { RecurrenceScopeDialog } from "@/components/calendar/recurrence-scope-dialog";
+import { EventChangeDialog } from "@/components/calendar/event-change-dialog";
 import { TimeGridColumn } from "@/components/calendar/time-grid-column";
 import {
   allDayInstant,
   assignLanes,
+  isEventOrganizedBySelf,
   type SelectEventHandler,
   type SpanningItem,
 } from "@/components/calendar/layout";
 import { useCalendars } from "@/hooks/use-calendars";
 import { useDefaultEventDurationMinutes } from "@/hooks/use-calendar-settings";
-import { useEventsForRange, useUpdateEvent } from "@/hooks/use-events";
+import { useEventsForRange, useRevertOccurrence, useUpdateEvent } from "@/hooks/use-events";
+import { useIdentities } from "@/hooks/use-identities";
 import { useGridDrag, type GridGhost } from "@/hooks/use-grid-drag";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -30,6 +32,7 @@ import {
   calendarZoomAtom,
 } from "@/lib/atoms";
 import { addDays, format, isSameDay, isToday, startOfWeek } from "@/lib/dates";
+import { mailedPhrase, moveUndo, type MailPlan } from "@/lib/event-mail";
 import { cn } from "@/lib/utils";
 import type { EventInstance, RecurrenceScope } from "@/types/api";
 
@@ -72,12 +75,15 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
   // one the editor opens on is the editor's own resolution, so a drag and
   // the toolbar's New event land on the same calendar.
   const hasWritableCalendar = (calendars ?? []).some((c) => !c.read_only && c.is_enabled);
+  const { data: identities } = useIdentities();
   const updateEvent = useUpdateEvent();
-  const [pendingScope, setPendingScope] = useState<{
+  const revertOccurrence = useRevertOccurrence();
+  const [pendingMove, setPendingMove] = useState<{
     ghost: GridGhost;
     start: string;
     end: string;
     original: EventInstance | undefined;
+    mail: MailPlan | undefined;
   } | null>(null);
   const [createDefaults, setCreateDefaults] = useState<
     { start: Date; end: Date } | null
@@ -139,13 +145,18 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
   const [showAllDay, setShowAllDay] = useState(false);
   const displayedAllDayLanes = showAllDay ? allDayLaneCount : Math.min(allDayLaneCount, 3);
 
+  // Undo puts back the state before the move: one occurrence that followed
+  // its series is reverted, which drops the exception the move created;
+  // anything else gets its earlier times back, without mail. A move that
+  // mailed anyone offers no Undo: the guests have been told.
   const commitMove = useCallback(
     (
       ghost: GridGhost,
       start: string,
       end: string,
       original: EventInstance | undefined,
-      scope?: RecurrenceScope,
+      scope: RecurrenceScope | undefined,
+      notify: boolean,
     ) => {
       const recurrenceFields = scope
         ? { scope, recurrence_id: scope === "this" ? (ghost.recurrenceId ?? undefined) : undefined }
@@ -154,36 +165,54 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
         {
           objectId: ghost.objectId,
           recurrenceId: ghost.recurrenceId,
-          data: { dtstart: start, dtend: end, ...recurrenceFields },
+          data: { dtstart: start, dtend: end, ...recurrenceFields, notify },
         },
         {
-          onSuccess: () => {
+          onSuccess: (moved) => {
+            const mailed = mailedPhrase(moved.mailed);
+            const undo = original
+              ? moveUndo({ scope, wasException: original.is_exception, mailed: moved.mailed })
+              : null;
+            const undoFailed = (err: Error) => pushToast(`Could not undo the move: ${err.message}`, "error", 0);
             pushToast(
-              "Event moved",
+              mailed ? `Event moved. ${mailed}.` : "Event moved",
               "success",
               6000,
-              original
+              original && undo && ghost.recurrenceId !== null && undo === "revert"
                 ? {
                     label: "Undo",
                     onClick: () =>
-                      updateEvent.mutate({
-                        objectId: ghost.objectId,
-                        recurrenceId: ghost.recurrenceId,
-                        data: {
-                          dtstart: original.dtstart,
-                          dtend: original.dtend,
-                          ...recurrenceFields,
-                        },
-                      }),
+                      revertOccurrence.mutate(
+                        { objectId: ghost.objectId, recurrenceId: ghost.recurrenceId!, data: { notify: false } },
+                        { onError: undoFailed },
+                      ),
                   }
-                : undefined,
+                : original && undo
+                  ? {
+                      label: "Undo",
+                      onClick: () =>
+                        updateEvent.mutate(
+                          {
+                            objectId: ghost.objectId,
+                            recurrenceId: ghost.recurrenceId,
+                            data: {
+                              dtstart: original.dtstart,
+                              dtend: original.dtend,
+                              ...recurrenceFields,
+                              notify: false,
+                            },
+                          },
+                          { onError: undoFailed },
+                        ),
+                    }
+                  : undefined,
             );
           },
           onError: (err) => pushToast(`Could not move event: ${err.message}`, "error", 0),
         },
       );
     },
-    [updateEvent, pushToast],
+    [updateEvent, revertOccurrence, pushToast],
   );
 
   const drag = useGridDrag({
@@ -200,12 +229,20 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
         (e) => e.object_id === ghost.objectId && e.recurrence_id === ghost.recurrenceId,
       );
       // A drag never silently rewrites a whole series -- an occurrence of
-      // one asks which occurrences the move applies to first.
-      if (original?.is_recurring) {
-        setPendingScope({ ghost, start: start.toISOString(), end: end.toISOString(), original });
+      // one asks which occurrences the move applies to first -- and never
+      // mails the guests of an event the person organizes unasked.
+      const identityAddress = identities?.find(
+        (i) => i.id === (original ? calendarById.get(original.calendar_id)?.identity_id : undefined),
+      )?.address;
+      const mail =
+        original && original.attendees.length > 0 && isEventOrganizedBySelf(original.organizer, identityAddress)
+          ? { invite: [], cancel: [], update: original.attendees.map((a) => a.email) }
+          : undefined;
+      if (original?.is_recurring || mail) {
+        setPendingMove({ ghost, start: start.toISOString(), end: end.toISOString(), original, mail });
         return;
       }
-      commitMove(ghost, start.toISOString(), end.toISOString(), original);
+      commitMove(ghost, start.toISOString(), end.toISOString(), original, undefined, false);
     },
     onCommitCreate: (ghost) => {
       const day = days[ghost.column];
@@ -445,15 +482,25 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
         </div>
       </div>
 
-      {pendingScope && (
-        <RecurrenceScopeDialog
+      {pendingMove && (
+        <EventChangeDialog
           open
           onOpenChange={(open) => {
-            if (!open) setPendingScope(null);
+            if (!open) setPendingMove(null);
           }}
-          onConfirm={(scope) => {
-            commitMove(pendingScope.ghost, pendingScope.start, pendingScope.end, pendingScope.original, scope);
-            setPendingScope(null);
+          action="move"
+          occurrenceDay={
+            pendingMove.original?.is_recurring
+              ? format(new Date(pendingMove.original.dtstart), "EEE d MMM")
+              : undefined
+          }
+          mail={pendingMove.mail}
+          from={identities?.find(
+            (i) => i.id === calendarById.get(pendingMove.original?.calendar_id ?? "")?.identity_id,
+          )?.address}
+          onConfirm={(scope, notify) => {
+            commitMove(pendingMove.ghost, pendingMove.start, pendingMove.end, pendingMove.original, scope, notify);
+            setPendingMove(null);
           }}
         />
       )}
