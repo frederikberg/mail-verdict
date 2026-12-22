@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Contacts carry a structured name (`name`: given, family, additional, prefix, suffix) and
+  addresses in parts (`street`, `postal_code`, `city`, `region`, `country`) on read and write,
+  beside the `summary` and address `text` that stay as they were. A contact can be created from
+  a name, a company or an address alone.
+- `GET /api/contacts/changes?since=` answers what changed and what was removed since a sync
+  token, which the contact list's first page now carries together with `total`.
+- `GET /api/contacts/recent` lists the contacts last mailed with.
+- A contact photo carries a `version`, which its photo endpoint sends as an `ETag` and answers
+  `If-None-Match` with `304`.
+- The assistant's mail intent `add_to_contacts` adds a mail's sender to the person's contacts.
+
 ### Fixed
 
 - A reply typed straight after pressing Reply, without clicking into the editor first, replaced
@@ -15,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   an attachment's remove), or while the reply box was still opening, ran mail shortcuts: typed
   letters starred or archived the mail or opened a new message. Show quoted text hands focus back to
   the editor, and no mail shortcut runs from inside a composer or while one is opening.
+- Editing a contact rewrites only the vCard lines whose value changed. Before, every edit
+  re-serialized the whole card, reordering its properties and rewriting the parameters and
+  property names other contact apps wrote. A photo is written in the form of the card's own
+  vCard version.
+- A contact whose street holds two values (vCard 4.0) could not be read.
+- The contact list pages by its last row rather than by a row count, so a contact deleted while
+  the list is paged through no longer makes the next page skip one.
 - Creating, moving into, deleting or answering an event in a read-only calendar, and creating,
   editing or deleting a contact in a read-only address book, is refused with `400` and writes
   nothing, the way editing an event in one already was. Before, the change was taken and then

@@ -369,6 +369,15 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   Thursday") and a custom rule: every n days, weeks on chosen weekdays, months on a day or an nth
   weekday, or years, ending never, on a day or after a number of times. A rule from another
   client the form cannot show is described and kept unchanged.
+- A contact keeps a first and last name and addresses in parts (street, postal code, city,
+  region, country), written as the vCard's own name and address properties so the server's other
+  clients show them the same way. An edit changes only the lines whose value changed: whatever
+  another app stored on the card -- its labels, grouped properties, fields this app does not
+  show -- stays as that app wrote it.
+- For a phone keeping the whole address book: the list pages without skipping anyone when
+  contacts are deleted meanwhile and says how many there are, a sync token answers what changed
+  and what was removed since, the contacts last mailed with come first on request, and a photo
+  says when it changed.
 - Every user sees only the CalDAV and CardDAV accounts they added: their calendars, events,
   address books and contacts, and an identity-to-calendar mapping of their own. An invitation
   that arrives in someone's mailbox is imported only into that user's calendars.

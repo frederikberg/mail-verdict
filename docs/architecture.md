@@ -1042,15 +1042,33 @@ CalDAV and CardDAV are mirrored the same way IMAP is: PostIMAP does the protocol
 `accounts`/`folders`/`messages`/`sync_notifications`, and MailVerdict never imports a DAV client
 library of its own. Available from PostIMAP `service_version` 1.6.0 onward, gated in
 `postimap/contract.py` (`supports_dav()`) the same way folder CRUD is. `calendar/repository.py`
-holds the SELECT-only reads on those four tables; every write still goes through
-`postimap/actions.py`.
+holds the SELECT-only reads on those four tables, and `calendar/contact_repository.py` the contact
+list's own (the page, its total, changes since a moment, the contacts last mailed with); every
+write still goes through `postimap/actions.py`.
 
 The unit of sync is the whole resource: one `dav_objects` row holds a whole VCALENDAR body — the
 master `VEVENT` plus every `RECURRENCE-ID` exception — as verbatim text. Recurrence is never
 expanded in storage. `calendar/ical.py` is where a body is parsed, expanded over a date range
-(`recurring-ical-events`), and edited; `calendar/vcard.py` does the same for contacts
-(`vobject`). Neither touches the database — the API layer hands the result to
-`postimap/actions.py`.
+(`recurring-ical-events`), and edited; `calendar/vcard.py` does the same for contacts. Neither
+touches the database — the API layer hands the result to `postimap/actions.py`.
+
+A contact is read through `vobject` but never written through it: the same address book is read by
+the server's other clients, and serializing a whole card reorders its properties, rewrites their
+parameters and drops what the parser does not model. `apply_contact_fields` works on the card's
+own lines instead — a field or list entry sent back as the card already holds it keeps its line
+byte for byte, a changed one is rendered over the line it replaces (keeping its group, so a label
+another app tied to it by group still names it), and every other line stays as it was. A new
+contact is that same edit applied to an empty card.
+
+The contact list is ordered by `(summary, id)` and its cursor names the last row read, so a
+deletion between two pages shifts nothing. The changes feed (`GET /contacts/changes`) rests on two
+PostIMAP facts: `updated_at` is stamped on every write, and a deleted object stays as a tombstone
+until `retention.purge_dav_objects_after_days` purges it. A sync token is the database's clock at
+the moment it was minted plus a digest of the caller's DAV accounts; the feed reads a margin before
+that moment (`_CHANGES_OVERLAP` in `api/contacts.py`), since a write's stamp is its transaction's
+start, and answers `410` (read the list again) for a token older than
+`contacts.changes_max_age_days` — which must stay below PostIMAP's purge age — or one minted over
+other DAV accounts, since an account added, removed or handed over leaves no trace in the rows.
 
 The month view reads only what its window could contain: `list_in_collections()` filters in SQL to
 a recurring master (any occurrence could fall inside the window) or a non-recurring object whose

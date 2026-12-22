@@ -386,6 +386,9 @@ def starter_instruction(starter: dict[str, Any]) -> str | None:
             "summarise": "have it summarised",
             "draft_reply": "have a reply drafted",
             "add_to_calendar": "add what it describes to their calendar",
+            "add_to_contacts": (
+                "add its sender to their contacts, with what the signature says"
+            ),
         }.get(str(starter.get("intent") or "ask"), "ask about it")
         return (
             f"The person opened this chat from the mail [[mail:{message_id}]] and wants to "

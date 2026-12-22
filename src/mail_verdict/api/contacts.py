@@ -2,6 +2,8 @@
 Contact API endpoints -- dav_objects of kind='addressbook'.
 
 GET    /api/contacts              -- list, paged, optional address-book filter and search
+GET    /api/contacts/changes      -- what changed and what was removed since a sync token
+GET    /api/contacts/recent       -- the contacts mail was last exchanged with
 GET    /api/contacts/search       -- one row per email address, for compose autocomplete;
                                      `recent` adds people mailed with
 GET    /api/contacts/:id          -- structured detail, parsed from the vCard body
@@ -18,23 +20,29 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import concurrent.futures
+import hashlib
+import json
 import logging
 import time
 import uuid
+from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 
 from mail_verdict.api.calendars import require_writable
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.image_exceptions import is_sender_image_allowed
 from mail_verdict.api.schemas import (
     ContactAddressIO,
+    ContactChangesResponse,
     ContactCreateRequest,
     ContactEmailIO,
     ContactGroupOut,
     ContactGroupsResponse,
     ContactListResponse,
+    ContactNameIO,
     ContactPhoneIO,
     ContactPhotoIndexEntry,
     ContactPhotoIndexResponse,
@@ -42,10 +50,14 @@ from mail_verdict.api.schemas import (
     ContactResponse,
     ContactSearchHitOut,
     ContactUpdateRequest,
+    RecentContactOut,
+    RecentContactsResponse,
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import vcard
+from mail_verdict.calendar.contact_repository import ContactRepository
 from mail_verdict.calendar.repository import CollectionRepository, DavObjectRepository
+from mail_verdict.config import get_config
 from mail_verdict.correspondents.index import suggest as suggest_correspondents
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import DavCollection, DavObject
@@ -61,11 +73,16 @@ _UNSUPPORTED_DETAIL = (
     "the running instance reports {version}."
 )
 
-# Cursor encodes a plain integer offset -- contacts have no natural
-# ordering key beyond `summary`, which can repeat, so an opaque
-# offset-in-a-string is the simplest cursor that still hides the
-# implementation from the client.
 _DEFAULT_PAGE_SIZE = 50
+
+# A write's updated_at is its transaction's start, so a row committed just
+# after a token was minted can carry an earlier stamp; the changes feed
+# reads this far before the token to catch it.
+_CHANGES_OVERLAP = timedelta(minutes=5)
+
+# More changed rows than this in one answer and the client reads the whole
+# list again instead.
+_MAX_CHANGES = 1000
 
 # Correspondents offered after the address-book hits of one search.
 _RECENT_LIMIT = 8
@@ -89,17 +106,58 @@ async def _require_writable_book(collection_id: uuid.UUID) -> None:
         require_writable(collection)
 
 
-def _encode_cursor(offset: int) -> str:
-    return base64.urlsafe_b64encode(str(offset).encode()).decode()
+def _encode_cursor(key: tuple[str, uuid.UUID]) -> str:
+    """The list position after the row with this (summary, id) key."""
+    return base64.urlsafe_b64encode(json.dumps([key[0], str(key[1])]).encode()).decode()
 
 
-def _decode_cursor(cursor: str | None) -> int:
+def _decode_cursor(cursor: str | None) -> tuple[str, uuid.UUID] | int | None:
+    """A cursor's key, or the row offset an older cursor carried."""
     if not cursor:
-        return 0
+        return None
     try:
-        return int(base64.urlsafe_b64decode(cursor.encode()).decode())
-    except (ValueError, UnicodeDecodeError) as exc:
+        decoded = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
+        if isinstance(decoded, int) and decoded >= 0:
+            return decoded
+        summary, contact_id = decoded
+        return str(summary), uuid.UUID(contact_id)
+    except (ValueError, TypeError, UnicodeDecodeError, binascii.Error) as exc:
         raise HTTPException(status_code=400, detail="Invalid cursor") from exc
+
+
+def _accounts_digest(scope: Scope) -> str:
+    """Which DAV accounts a sync token was minted over."""
+    ids = ",".join(sorted(str(dav_id) for dav_id in scope.dav_account_ids))
+    return hashlib.sha256(ids.encode()).hexdigest()[:16]
+
+
+def _sync_token(moment: datetime, scope: Scope) -> str:
+    """A token for `GET /contacts/changes`: everything written after `moment`."""
+    body = {"at": moment.isoformat(), "accounts": _accounts_digest(scope)}
+    return base64.urlsafe_b64encode(json.dumps(body).encode()).decode()
+
+
+def _read_sync_token(token: str, scope: Scope, now: datetime) -> datetime:
+    """The moment a sync token stands for. 400 for one this server never
+    minted; 410 for one it can no longer answer -- older than the
+    tombstones it relies on, or minted over other DAV accounts than the
+    caller holds now (an account added, removed or handed over leaves no
+    trace in the rows)."""
+    try:
+        body = json.loads(base64.urlsafe_b64decode(token.encode()).decode())
+        moment = datetime.fromisoformat(body["at"])
+        accounts = str(body["accounts"])
+    except (ValueError, TypeError, KeyError, UnicodeDecodeError, binascii.Error) as exc:
+        raise HTTPException(status_code=400, detail="Invalid sync token") from exc
+    if moment.tzinfo is None:
+        raise HTTPException(status_code=400, detail="Invalid sync token")
+    if accounts != _accounts_digest(scope):
+        raise HTTPException(
+            status_code=410, detail="Your accounts changed since this sync; read the list again",
+        )
+    if now - moment > timedelta(days=get_config().contacts.changes_max_age_days):
+        raise HTTPException(status_code=410, detail="This sync is too old; read the list again")
+    return moment
 
 
 def _photo_out(contact_id: uuid.UUID, photo: vcard.ContactPhoto | None) -> ContactPhotoOut | None:
@@ -112,7 +170,7 @@ def _photo_out(contact_id: uuid.UUID, photo: vcard.ContactPhoto | None) -> Conta
     if photo is None:
         return None
     url = f"/api/contacts/{contact_id}/photo" if photo.kind == "embedded" else photo.url
-    return ContactPhotoOut(kind=photo.kind, url=url)
+    return ContactPhotoOut(kind=photo.kind, url=url, version=photo.version)
 
 
 def _build_response(
@@ -130,11 +188,18 @@ def _build_response(
         addressbook_name=(collection.display_name or collection.slug) if collection else "",
         read_only=collection.read_only if collection else False,
         summary=parsed.summary,
+        name=ContactNameIO(**vars(parsed.name)) if parsed.name is not None else None,
         emails=[ContactEmailIO(email=e.email, type=e.type) for e in parsed.emails],
         organization=parsed.organization,
         title=parsed.title,
         phones=[ContactPhoneIO(number=p.number, type=p.type) for p in parsed.phones],
-        addresses=[ContactAddressIO(label=a.label, text=a.text) for a in parsed.addresses],
+        addresses=[
+            ContactAddressIO(
+                label=a.label, text=a.text, street=a.street, postal_code=a.postal_code,
+                city=a.city, region=a.region, country=a.country,
+            )
+            for a in parsed.addresses
+        ],
         birthday=parsed.birthday,
         urls=parsed.urls,
         notes=parsed.notes,
@@ -157,6 +222,17 @@ async def _to_response(
     return _build_response(obj.id, obj.collection_id, parsed, collection)
 
 
+async def _collections_for(
+    rows: list[tuple[uuid.UUID, uuid.UUID, vcard.ParsedContact]],
+) -> dict[uuid.UUID, DavCollection]:
+    """One query for every address book a set of rows belongs to, instead
+    of one per row -- almost every contact on a page shares the same
+    handful of address books."""
+    return await CollectionRepository(get_db_connection()).get_by_ids(
+        list({collection_id for _, collection_id, _ in rows})
+    )
+
+
 @router.get("", response_model=ContactListResponse)
 async def list_contacts(
     addressbook_id: uuid.UUID | None = None,
@@ -169,6 +245,11 @@ async def list_contacts(
     """List contacts, paged -- never an unpaged fetch, an address book can
     hold thousands of rows.
 
+    Ordered by summary, then id; the cursor names the last row read, so a
+    contact added or deleted between two pages shifts nothing on the next
+    one. The first page also carries `total` and `sync_token`
+    (ContactListResponse).
+
     `group` is one of the `id`s `GET /contacts/groups` hands back.
     `group_card:<id>` resolves to that card's own member uids and narrows
     in SQL, the same way `addressbook_id` already does. `category:<name>`
@@ -180,15 +261,19 @@ async def list_contacts(
     Group cards are dropped after the database has already applied the
     limit, so a page can come back short of what was asked for; it is
     refilled by reading on from where the last batch ended rather than
-    by returning fewer rows than requested. The cursor is therefore how
-    far into the underlying order this page read, not a multiple of the
-    page size -- a client counting rows and a server counting rows agree
-    however many groups or non-matching cards the book holds."""
+    by returning fewer rows than requested."""
     await _require_support()
-    scanned = _decode_cursor(cursor)
-    repo = DavObjectRepository(get_db_connection())
+    position = _decode_cursor(cursor)
+    repo = ContactRepository(get_db_connection())
+    # Minted before anything is read: a change made while the list is
+    # paged through is reported again by the changes feed, never lost.
+    sync_token = _sync_token(await repo.now(), scope) if cursor is None else None
     addressbook_ids = [addressbook_id] if addressbook_id is not None else None
 
+    empty = ContactListResponse(
+        contacts=[], has_more=False, next_cursor=None,
+        total=0 if cursor is None else None, sync_token=sync_token,
+    )
     uid_in: list[str] | None = None
     category: str | None = None
     if group is not None and group.startswith("group_card:"):
@@ -196,14 +281,14 @@ async def list_contacts(
             card_id = uuid.UUID(group.removeprefix("group_card:"))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid group") from exc
-        card = await repo.get_by_id(card_id)
+        card = await DavObjectRepository(get_db_connection()).get_by_id(card_id)
         if card is None or card.deleted_at is not None or not scope.owns_dav_account(
             card.account_id
         ):
-            return ContactListResponse(contacts=[], has_more=False, next_cursor=None)
+            return empty
         uid_in = vcard.detect_group_members(card.data)
         if not uid_in:
-            return ContactListResponse(contacts=[], has_more=False, next_cursor=None)
+            return empty
         # A group card's members are its own address book's contacts; keep
         # that scope even when no addressbook_id was given, so a uid that
         # happens to collide in another account's book is never pulled in.
@@ -212,35 +297,101 @@ async def list_contacts(
     elif group is not None and group.startswith("category:"):
         category = group.removeprefix("category:")
 
+    after = position if isinstance(position, tuple) else None
+    offset = position if isinstance(position, int) else 0
     parsed_rows: list[tuple[uuid.UUID, uuid.UUID, vcard.ParsedContact]] = []
     has_more = False
     while len(parsed_rows) < limit:
-        rows, has_more = await repo.search_contacts(
-            addressbook_ids, q, scope, limit=limit - len(parsed_rows), offset=scanned,
-            uid_in=uid_in,
+        rows, has_more = await repo.page(
+            addressbook_ids, q, scope, limit=limit - len(parsed_rows), after=after,
+            offset=offset, uid_in=uid_in,
         )
         if not rows:
             break
-        scanned += len(rows)
+        after, offset = (rows[-1].summary, rows[-1].id), 0
         page = await _parse_page([(row.id, row.collection_id, row.data) for row in rows])
         if category is not None:
             page = [entry for entry in page if category in entry[2].categories]
         parsed_rows.extend(page)
         if not has_more:
             break
-    # One query for every address book a row on this page belongs to,
-    # instead of one per row -- almost every contact on a page shares
-    # the same handful of address books.
-    collection_repo = CollectionRepository(get_db_connection())
-    collections = await collection_repo.get_by_ids(
-        list({collection_id for _, collection_id, _ in parsed_rows})
-    )
+    collections = await _collections_for(parsed_rows)
     contacts = [
         _build_response(contact_id, collection_id, parsed, collections.get(collection_id))
         for contact_id, collection_id, parsed in parsed_rows
     ]
-    next_cursor = _encode_cursor(scanned) if has_more else None
-    return ContactListResponse(contacts=contacts, has_more=has_more, next_cursor=next_cursor)
+    total = None
+    if cursor is None and category is None:
+        total = await repo.count(addressbook_ids, q, scope, uid_in=uid_in)
+    return ContactListResponse(
+        contacts=contacts, has_more=has_more,
+        next_cursor=_encode_cursor(after) if has_more and after is not None else None,
+        total=total, sync_token=sync_token,
+    )
+
+
+@router.get("/changes", response_model=ContactChangesResponse)
+async def get_contact_changes(
+    since: str = Query(min_length=1), scope: Scope = Depends(current_scope),
+) -> ContactChangesResponse:
+    """Every contact of the caller's written since the moment `since`
+    stands for (the first list page's `sync_token`, or the previous
+    answer's): the ones still contacts in `changed`, the ones deleted --
+    or turned into a group card, which the list never shows -- in
+    `removed`. 410 tells the client to read the whole list again: the
+    token is older than `contacts.changes_max_age_days`, the caller's DAV
+    accounts changed since, or more than one answer's worth changed."""
+    await _require_support()
+    repo = ContactRepository(get_db_connection())
+    now = await repo.now()
+    moment = _read_sync_token(since, scope, now)
+    rows = await repo.changed_since(moment - _CHANGES_OVERLAP, scope, limit=_MAX_CHANGES)
+    if rows is None:
+        raise HTTPException(
+            status_code=410, detail="Too much changed since this sync; read the list again",
+        )
+    parsed_rows = await _parse_page(
+        [(row.id, row.collection_id, row.data) for row in rows if row.data is not None]
+    )
+    still_contacts = {contact_id for contact_id, _, _ in parsed_rows}
+    collections = await _collections_for(parsed_rows)
+    return ContactChangesResponse(
+        changed=[
+            _build_response(contact_id, collection_id, parsed, collections.get(collection_id))
+            for contact_id, collection_id, parsed in parsed_rows
+        ],
+        removed=[row.id for row in rows if row.id not in still_contacts],
+        sync_token=_sync_token(now, scope),
+    )
+
+
+@router.get("/recent", response_model=RecentContactsResponse)
+async def list_recent_contacts(
+    limit: int = Query(default=12, ge=1, le=50), scope: Scope = Depends(current_scope),
+) -> RecentContactsResponse:
+    """The contacts the caller's mail accounts last exchanged mail with,
+    newest first -- by any of a contact's addresses, never one of the
+    caller's own."""
+    await _require_support()
+    rows = await ContactRepository(get_db_connection()).recent(scope, limit=limit)
+    parsed_rows = await _parse_page(
+        [(row.contact.id, row.contact.collection_id, row.contact.data) for row in rows]
+    )
+    parsed_by_id = {contact_id: parsed for contact_id, _, parsed in parsed_rows}
+    collections = await _collections_for(parsed_rows)
+    return RecentContactsResponse(
+        contacts=[
+            RecentContactOut(
+                **_build_response(
+                    row.contact.id, row.contact.collection_id, parsed_by_id[row.contact.id],
+                    collections.get(row.contact.collection_id),
+                ).model_dump(),
+                last_exchanged_at=row.last_exchanged_at,
+            )
+            for row in rows
+            if row.contact.id in parsed_by_id
+        ]
+    )
 
 
 @router.get("/search", response_model=list[ContactSearchHitOut])
@@ -357,6 +508,7 @@ def _scan_photos_sync(
         if photo.kind == "embedded":
             entry = ContactPhotoIndexEntry(
                 contact_id=contact_id, photo_url=f"/api/contacts/{contact_id}/photo",
+                version=photo.version,
             )
             for email in emails:
                 embedded[email.strip().lower()] = entry
@@ -540,9 +692,18 @@ async def get_photo_index(
     return ContactPhotoIndexResponse(by_email=by_email, partial=partial)
 
 
+def _matches(if_none_match: str | None, etag: str) -> bool:
+    """Whether an If-None-Match header names this entity tag."""
+    if if_none_match is None:
+        return False
+    tags = [tag.strip().removeprefix("W/") for tag in if_none_match.split(",")]
+    return "*" in tags or etag in tags
+
+
 @router.get("/{contact_id}/photo")
 async def get_contact_photo(
     contact_id: uuid.UUID, scope: Scope = Depends(current_scope),
+    if_none_match: str | None = Header(default=None),
 ) -> Response:
     """Stream an embedded contact photo's decoded bytes -- what the
     photo index's `photo_url` points to for a `kind="embedded"` entry,
@@ -559,15 +720,18 @@ async def get_contact_photo(
     if obj is None or obj.deleted_at is not None or obj.kind != "addressbook":
         raise HTTPException(status_code=404, detail="Contact not found")
     scope.require_dav_account(obj.account_id)
+    photo = vcard.detect_photo(obj.data)
+    if photo is None or photo.kind != "embedded":
+        raise HTTPException(status_code=404, detail="Contact has no embedded photo")
+    # The photo's version: the same value the contact's `photo.version` carries.
+    headers = {"Cache-Control": "private, max-age=86400", "ETag": f'"{photo.version}"'}
+    if _matches(if_none_match, headers["ETag"]):
+        return Response(status_code=304, headers=headers)
     decoded = vcard.extract_photo_bytes(obj.data)
     if decoded is None:
         raise HTTPException(status_code=404, detail="Contact has no embedded photo")
     mime, raw = decoded
-    return Response(
-        content=raw,
-        media_type=mime,
-        headers={"Cache-Control": "private, max-age=86400"},
-    )
+    return Response(content=raw, media_type=mime, headers=headers)
 
 
 @router.get("/{contact_id}", response_model=ContactResponse)
@@ -582,6 +746,16 @@ async def get_contact(
         raise HTTPException(status_code=404, detail="Contact not found")
     scope.require_dav_account(obj.account_id)
     return await _to_response(obj)
+
+
+def _address_in(sent: dict[str, str | None]) -> vcard.ContactAddress:
+    """A written address with only the parts the client sent set, so one
+    sent as text alone stays the free-text form (ContactAddressIn)."""
+    return vcard.ContactAddress(
+        label=sent.get("label"), text=sent.get("text") or "", street=sent.get("street"),
+        postal_code=sent.get("postal_code"), city=sent.get("city"), region=sent.get("region"),
+        country=sent.get("country"),
+    )
 
 
 @router.post("", response_model=ContactResponse, status_code=201)
@@ -599,19 +773,23 @@ async def create_contact(
     scope.require_addressbook_write(request.addressbook_id)
     require_writable(collection)
 
-    data = vcard.build_contact(
-        summary=request.summary,
-        emails=[vcard.ContactEmail(email=e.email, type=e.type) for e in request.emails],
-        organization=request.organization,
-        title=request.title,
-        phones=[vcard.ContactPhone(number=p.number, type=p.type) for p in request.phones],
-        addresses=[vcard.ContactAddress(label=a.label, text=a.text) for a in request.addresses],
-        birthday=request.birthday,
-        urls=request.urls,
-        notes=request.notes,
-        categories=request.categories,
-        photo_data_url=request.photo_data_url,
-    )
+    try:
+        data = vcard.build_contact(
+            summary=request.summary,
+            name=vcard.ContactName(**request.name.model_dump()) if request.name else None,
+            emails=[vcard.ContactEmail(email=e.email, type=e.type) for e in request.emails],
+            organization=request.organization,
+            title=request.title,
+            phones=[vcard.ContactPhone(number=p.number, type=p.type) for p in request.phones],
+            addresses=[_address_in(a.model_dump(exclude_unset=True)) for a in request.addresses],
+            birthday=request.birthday,
+            urls=request.urls,
+            notes=request.notes,
+            categories=request.categories,
+            photo_data_url=request.photo_data_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     async with db.session() as session:
         obj = await create_object(
             session, dav_account_id=collection.account_id,
@@ -649,23 +827,26 @@ async def update_contact(
         ]
     addresses = None
     if "addresses" in values:
-        addresses = [
-            vcard.ContactAddress(label=a.get("label"), text=a["text"]) for a in values["addresses"]
-        ]
-    updated_data = vcard.apply_contact_fields(
-        obj.data,
-        summary=values.get("summary"),
-        emails=emails,
-        organization=values.get("organization"),
-        title=values.get("title"),
-        phones=phones,
-        addresses=addresses,
-        birthday=values.get("birthday"),
-        urls=values.get("urls"),
-        notes=values.get("notes"),
-        categories=values.get("categories"),
-        photo_data_url=values.get("photo_data_url"),
-    )
+        addresses = [_address_in(a) for a in values["addresses"]]
+    name = vcard.ContactName(**values["name"]) if values.get("name") is not None else None
+    try:
+        updated_data = vcard.apply_contact_fields(
+            obj.data,
+            summary=values.get("summary"),
+            name=name,
+            emails=emails,
+            organization=values.get("organization"),
+            title=values.get("title"),
+            phones=phones,
+            addresses=addresses,
+            birthday=values.get("birthday"),
+            urls=values.get("urls"),
+            notes=values.get("notes"),
+            categories=values.get("categories"),
+            photo_data_url=values.get("photo_data_url"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     async with db.session() as session:
         await replace_object_data(session, contact_id, updated_data)
     refreshed = await repo.get_by_id(contact_id)

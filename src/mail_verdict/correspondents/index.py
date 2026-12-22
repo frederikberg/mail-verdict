@@ -228,6 +228,18 @@ async def forget_account(session: AsyncSession, account_id: uuid.UUID) -> None:
     )
 
 
+async def own_addresses(session: AsyncSession, scope: Scope) -> set[str]:
+    """The caller's own addresses, lower-case: every identity's and every
+    mail account's sign-in -- never offered as someone to mail."""
+    identities = await session.execute(
+        select(func.lower(Identity.email)).where(scope.account_filter(Identity.account_id))
+    )
+    accounts = await session.execute(
+        select(func.lower(Account.imap_user)).where(scope.account_filter(Account.id))
+    )
+    return set(identities.scalars()) | set(accounts.scalars())
+
+
 @dataclass(frozen=True)
 class Suggestion:
     """One correspondent offered for a typed fragment, across the
@@ -265,15 +277,7 @@ async def suggest(
     pattern = f"%{query}%"
     prefix = f"{query}%"
     async with db.session() as session:
-        own = set(
-            (await session.execute(
-                select(func.lower(Identity.email)).where(scope.account_filter(Identity.account_id))
-            )).scalars()
-        ) | set(
-            (await session.execute(
-                select(func.lower(Account.imap_user)).where(scope.account_filter(Account.id))
-            )).scalars()
-        )
+        own = await own_addresses(session, scope)
         skip = list(own | {address.lower() for address in exclude})
         name = func.max(Correspondent.display_name)
         sent = func.sum(Correspondent.sent_count)
