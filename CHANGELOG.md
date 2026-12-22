@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   to answer, changes and cancellations by the organizer, invitations in no calendar -- with
   "Not now" per item, "Set all aside", and the count beside Calendar in the sidebar; each opens
   where it is answered.
+- Web: the calendar has a search field: events from every calendar and year, Upcoming then Past,
+  each with where it matched (notes, a guest), hidden calendars marked, a line when results may be
+  missing; a result opens the event at that occurrence.
 
 ### Changed
 

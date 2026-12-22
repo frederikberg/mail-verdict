@@ -410,8 +410,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - Events can be searched in every calendar and every year by their title, place, notes, guests
   and organizer (hidden calendars too, marked), or listed for one person's addresses: one result
   per event, a series at its next occurrence or its last, each saying where it matched, upcoming
-  ones first. A phone keeping months of events asks what changed and what was removed since its
-  last sync, and re-reads only the days a change touches.
+  ones first. The web calendar's search field lists them as you type, Upcoming then Past, the
+  matched words marked, and says so when the server ran out of time and results may be missing;
+  a result opens the event at that occurrence. A phone keeping months of events asks what changed
+  and what was removed since its last sync, and re-reads only the days a change touches.
 - Every user sees only the CalDAV and CardDAV accounts they added: their calendars, events,
   address books and contacts, and an identity-to-calendar mapping of their own. An invitation
   that arrives in someone's mailbox is imported only into that user's calendars.

@@ -46,6 +46,7 @@ import type {
   EventInstance,
   EventListResponse,
   EventRevertRequest,
+  EventSearchResponse,
   EventUpdateRequest,
   FeedbackResponse,
   FolderCreateRequest,
@@ -1130,6 +1131,13 @@ export const api = {
         `/calendar/events/${objectId}/occurrences/${encodeURIComponent(recurrenceId)}/revert`,
         { method: "POST", body: JSON.stringify(data) },
       );
+    },
+    /** Events matching `q` in every calendar the list covers, hidden ones
+     * included, in the server's order (upcoming, then past). */
+    search(
+      params: { q: string; limit?: number; cursor?: string | null }, signal?: AbortSignal,
+    ): Promise<EventSearchResponse> {
+      return request(`/calendar/events/search${qs(params)}`, { signal });
     },
   },
 

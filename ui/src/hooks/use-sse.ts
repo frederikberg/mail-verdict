@@ -252,6 +252,7 @@ export function useSSE(accountId?: string) {
       // Whatever changed may change what waits for an answer, and an
       // answer given in another calendar app is announced no other way.
       applyInvitationRefresh(queryClient, invitationRefresh("calendar.object"));
+      queryClient.invalidateQueries({ queryKey: ["calendar-search"] });
 
       if (invalidateAll) {
         queryClient.invalidateQueries({ queryKey: ["calendar-events"], refetchType: "active" });

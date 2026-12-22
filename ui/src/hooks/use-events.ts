@@ -11,6 +11,7 @@ import { useCallback, useMemo } from "react";
 import {
   type QueryClient,
   keepPreviousData,
+  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -352,5 +353,22 @@ export function useRespond() {
       qc.invalidateQueries({ queryKey: ["calendar-events"] });
       qc.invalidateQueries({ queryKey: ["calendar-event"] });
     },
+  });
+}
+
+/** Event search over every calendar the list covers, a page at a time
+ * (`next_cursor`). Nothing is asked for an empty query. */
+export function useEventSearch(query: string) {
+  const q = query.trim();
+  return useInfiniteQuery({
+    queryKey: ["calendar-search", q] as const,
+    queryFn: ({ pageParam, signal }) => api.events.search({ q, cursor: pageParam, limit: 25 }, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next_cursor,
+    enabled: q.length > 0,
+    staleTime: 30_000,
+    // The last results stay while the next query is out, so typing does
+    // not blank the list on every pause.
+    placeholderData: keepPreviousData,
   });
 }

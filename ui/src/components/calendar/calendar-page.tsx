@@ -7,6 +7,7 @@ import { MonthScroller } from "@/components/calendar/month-scroller";
 import { TimeGrid } from "@/components/calendar/time-grid";
 import { AgendaList } from "@/components/calendar/agenda-list";
 import { EventPopover } from "@/components/calendar/event-popover";
+import { EventSearchResults } from "@/components/calendar/event-search";
 import type { SelectEventHandler } from "@/components/calendar/layout";
 import { useCalendarNavigate } from "@/hooks/use-calendar-navigate";
 import { useCalendarUrlSync } from "@/hooks/use-calendar-url-sync";
@@ -53,7 +54,7 @@ export function CalendarPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <CalendarToolbar />
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
         {effectiveView === "month" && (
           <MonthScroller
             compact={isMobile}
@@ -65,6 +66,7 @@ export function CalendarPage() {
         {effectiveView === "week" && <TimeGrid dayCount={7} onSelectEvent={handleSelectEvent} />}
         {effectiveView === "day" && <TimeGrid dayCount={1} onSelectEvent={handleSelectEvent} />}
         {effectiveView === "agenda" && <AgendaList onSelectEvent={handleSelectEvent} />}
+        <EventSearchResults />
       </div>
       <EventPopover />
     </div>
