@@ -433,10 +433,13 @@ _MEASURE_JS = """
     const fg = over(rgba(cs.color), bg);
     texts.push({ text, contrast: contrast(fg, bg), fg: fg.slice(0, 3), bg: bg.slice(0, 3) });
   }
-  const boxes = [host.getBoundingClientRect().height];
+  // Relative to the host: the header above the body can change while the
+  // message settles (read state, sync spinner), which is not the body moving.
+  const origin = host.getBoundingClientRect();
+  const boxes = [origin.height];
   for (const el of root.querySelectorAll("*")) {
     const r = el.getBoundingClientRect();
-    boxes.push(r.top, r.left, r.width, r.height);
+    boxes.push(r.top - origin.top, r.left - origin.left, r.width, r.height);
   }
   return { texts, boxes };
 }
@@ -602,6 +605,66 @@ class TestMailInDarkTheme:
         finally:
             context.close()
 
+
+    def test_a_mail_too_costly_to_adapt_says_why_it_stays_white(
+        self,
+        browser: Browser,
+        app_server: str,
+        api_client: httpx.Client,
+        dovecot_endpoint: tuple[str, int, int],
+        rendering_account: dict[str, Any],
+        inbox_folder: dict[str, Any],
+    ) -> None:
+        """Hundreds of distinct colours: the server answers it as written,
+        and the switch's place says so instead of offering a switch."""
+        colours = "".join(f'<b style="color:#{i:06x}">x</b>' for i in range(0, 700 * 991, 991))
+        target = _deliver_html(
+            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
+            inbox_folder["id"], "UI colour chart test", f"<p>A colour chart</p>{colours}",
+        )
+        context = _dark_page(browser)
+        page = context.new_page()
+        try:
+            body = _open_message(page, app_server, rendering_account, target["id"])
+            expect(page.get_by_role(
+                "img", name="Shown in its original colours: this mail cannot be drawn in dark",
+            )).to_be_visible(timeout=10_000)
+            switch = page.get_by_role("button", name="Show original colours", exact=True)
+            expect(switch).to_have_count(0)
+            host = "(el) => getComputedStyle(el.shadowRoot.host).backgroundColor"
+            assert body.evaluate(host) == _WHITE
+        finally:
+            context.close()
+
+
+class TestPrinting:
+    def test_a_mail_prints_in_its_original_colours_whatever_was_chosen(
+        self,
+        browser: Browser,
+        app_server: str,
+        api_client: httpx.Client,
+        dovecot_endpoint: tuple[str, int, int],
+        rendering_account: dict[str, Any],
+        inbox_folder: dict[str, Any],
+    ) -> None:
+        """Paper takes no backgrounds: light text from the dark drawing would
+        print on white. A per-message choice of dark does not win either."""
+        target = _deliver_html(
+            api_client, dovecot_endpoint, rendering_account["id"], rendering_account["email"],
+            inbox_folder["id"], "UI print test", '<p style="color:#222222">On paper</p>',
+        )
+        context = _dark_page(browser, system="light", theme="light")
+        page = context.new_page()
+        try:
+            body = _open_message(page, app_server, rendering_account, target["id"])
+            page.get_by_role("button", name="Show in dark", exact=True).click()
+            _expect_button(page, "Show original colours")
+            assert _root_background(body) == _DARK_CANVAS
+            page.emulate_media(media="print")
+            expect(body.locator("p")).to_have_css("color", "rgb(34, 34, 34)")
+            assert _root_background(body) == _WHITE
+        finally:
+            context.close()
 
 class TestPerMessageScheme:
     def test_the_switch_flips_one_mail_and_is_remembered(
