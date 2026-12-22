@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /calendar/invitations` lists everything that waits for the person: events to answer (once
+  per event, a series at its next unanswered occurrence, within the next twelve months), changes
+  and cancellations by mail not applied yet, and invitations that reached no calendar, with a
+  `count` that leaves out what is set aside or came in as spam. `GET /calendar/invitations/count`
+  gives the count alone, `POST /calendar/invitations/set-aside` sets items aside ("Not now") or
+  brings them back for the person on every device, and `calendar.invitations` tells open clients
+  the new count.
+- What an invitation overlaps (`overlaps`: busy, timed events of shown calendars the person has
+  not declined, the first three) on the invitations list, on every event instance the person has
+  not answered or answered tentatively, and on the per-mail invitation.
+
 ## [10.6.1] - 2026-12-22
 
 ### Added

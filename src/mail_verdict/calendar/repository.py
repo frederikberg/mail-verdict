@@ -7,17 +7,18 @@ the same reasoning spam/ and settings/ already follow. Writes onto those
 PostIMAP-owned tables still go exclusively through postimap/actions.py;
 what's here is SELECT-only for them, and full read/write for the
 tables this application owns (calendar_prefs, calendar_intake,
-calendar_event_sources, calendar_replies).
+calendar_event_sources, calendar_replies, invitation_set_aside).
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, and_, desc, func, or_, select, tuple_
+from sqlalchemy import ColumnElement, and_, delete, desc, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +39,7 @@ from mail_verdict.database.models import (
     FolderPrefs,
     GlacierMessage,
     Identity,
+    InvitationSetAside,
     Message,
     Verdict,
 )
@@ -376,6 +378,48 @@ class DavObjectRepository:
             result = await session.execute(stmt)
             return list(result.scalars().all())
 
+    async def list_invited(
+        self, session: AsyncSession, scope: Scope, addresses: Mapping[uuid.UUID, str],
+        since: datetime, until: datetime,
+    ) -> list[DavObject]:
+        """Live events that name a calendar's own address somewhere in their
+        text and could have an occurrence between `since` and `until` -- the
+        raw material for the answers a person owes, which the caller reads
+        from each occurrence. The text match is on `data`, not PostIMAP's
+        parsed `attendees`, because those hold the master's guests only and
+        stay empty on a row whose write has not landed yet.
+
+        Args:
+            session: Active AsyncSession
+            scope: The caller; only its DAV accounts' events count
+            addresses: calendar id -> the address that answers for it
+            since: The earliest end an occurrence may have
+            until: The latest start an occurrence may have
+        """
+        if not addresses:
+            return []
+        effective_dtend = func.coalesce(DavObject.dtend, DavObject.dtstart)
+        result = await session.execute(
+            select(DavObject).where(
+                or_(*(
+                    and_(
+                        DavObject.collection_id == calendar_id,
+                        DavObject.data.icontains(address, autoescape=True),
+                    )
+                    for calendar_id, address in addresses.items()
+                )),
+                DavObject.kind == "calendar",
+                DavObject.deleted_at.is_(None),
+                scope.dav_account_filter(DavObject.account_id),
+                or_(
+                    DavObject.dtstart.is_(None),
+                    and_(DavObject.is_recurring.is_(True), DavObject.dtstart < until),
+                    and_(DavObject.dtstart < until, effective_dtend > since),
+                ),
+            )
+        )
+        return list(result.scalars().all())
+
     async def search_email_hits(
         self, query: str, scope: Scope, *, limit: int,
     ) -> list[DavObject]:
@@ -657,6 +701,130 @@ class SourceMail:
     from_spam: bool
 
 
+@dataclass(frozen=True)
+class OpenMail:
+    """An invitation mail that waits for the person (open_mails()).
+
+    Attributes:
+        intake: Its calendar_intake row
+        message_id: The live message
+        from_addr: The message's own sender address
+        from_spam: Whether it is in its account's junk folder or its latest
+            verdict calls it spam
+        error: For a refused import, the server's reason
+    """
+
+    intake: CalendarIntake
+    message_id: uuid.UUID
+    from_addr: str | None
+    from_spam: bool
+    error: str | None
+
+
+MailRef = tuple[uuid.UUID, str, uuid.UUID | None]
+
+
+async def _spam_mails(session: AsyncSession, mails: list[MailRef]) -> set[MailRef]:
+    """The mails, as (account id, msg_key, folder id), that came in as spam:
+    their folder's effective role is junk, or their latest verdict says
+    spam."""
+    if not mails:
+        return set()
+    junk_folders = set(
+        (
+            await session.execute(
+                select(Folder.id)
+                .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
+                .where(
+                    Folder.id.in_({folder for *_, folder in mails if folder is not None}),
+                    effective_role() == "junk",
+                )
+            )
+        ).scalars().all()
+    )
+    keys = {(account_id, msg_key) for account_id, msg_key, _ in mails}
+    verdict_rows = (
+        await session.execute(
+            select(Verdict.account_id, Verdict.msg_key, Verdict.is_spam)
+            .ext(distinct_on(Verdict.account_id, Verdict.msg_key))
+            .where(tuple_(Verdict.account_id, Verdict.msg_key).in_(keys))
+            .order_by(Verdict.account_id, Verdict.msg_key, desc(Verdict.created_at))
+        )
+    ).all()
+    spam_verdicts = {(a, k) for a, k, is_spam in verdict_rows if is_spam}
+    return {
+        mail for mail in mails
+        if mail[2] in junk_folders or (mail[0], mail[1]) in spam_verdicts
+    }
+
+
+def event_item(object_id: uuid.UUID) -> str:
+    """The set-aside key of an answer owed on an event."""
+    return f"event:{object_id}"
+
+
+def mail_item(account_id: uuid.UUID, msg_key: str) -> str:
+    """The set-aside key of an invitation mail (a change, a cancellation,
+    or one that reached no calendar)."""
+    return f"mail:{account_id}:{msg_key}"
+
+
+def parse_item(item: str) -> tuple[str, uuid.UUID, str | None]:
+    """An item key as ("event", object id, None) or ("mail", account id,
+    msg_key).
+
+    Raises:
+        ValueError: not a key event_item() or mail_item() makes
+    """
+    kind, _, rest = item.partition(":")
+    if kind == "event":
+        return "event", uuid.UUID(rest), None
+    if kind == "mail":
+        account, _, msg_key = rest.partition(":")
+        if msg_key:
+            return "mail", uuid.UUID(account), msg_key
+    raise ValueError(f"not an invitation item: {item!r}")
+
+
+class InvitationSetAsideRepository:
+    """invitation_set_aside -- what each person set aside ("Not now")."""
+
+    def __init__(self, db: DatabaseConnection) -> None:
+        self._db = db
+
+    async def items(
+        self, user_id: uuid.UUID, session: AsyncSession | None = None,
+    ) -> set[str]:
+        """Every item key this person has set aside."""
+        async with self._db.session_or(session) as session:
+            return set(
+                (
+                    await session.execute(
+                        select(InvitationSetAside.item).where(
+                            InvitationSetAside.user_id == user_id,
+                        )
+                    )
+                ).scalars().all()
+            )
+
+    async def set(self, user_id: uuid.UUID, items: list[str], set_aside: bool) -> None:
+        """Set these items aside, or bring them back."""
+        async with self._db.session() as session:
+            if set_aside:
+                await session.execute(
+                    pg_insert(InvitationSetAside)
+                    .values([{"user_id": user_id, "item": item} for item in items])
+                    .on_conflict_do_nothing(index_elements=["user_id", "item"])
+                )
+            else:
+                await session.execute(
+                    delete(InvitationSetAside).where(
+                        InvitationSetAside.user_id == user_id,
+                        InvitationSetAside.item.in_(items),
+                    )
+                )
+
+
 class CalendarIntakeRepository:
     """calendar_intake -- MailVerdict-owned, the never-classify-twice gate
     for invitation emails -- and calendar_event_sources, the mail an event
@@ -773,37 +941,102 @@ class CalendarIntakeRepository:
             message = await resolve_by_msg_key(session, account_id=account_id, msg_key=msg_key)
             if message is not None:
                 resolved[object_id] = (message.id, account_id, msg_key, message.folder_id)
-        if not resolved:
-            return {}
-        junk_folders = set(
-            (
-                await session.execute(
-                    select(Folder.id)
-                    .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
-                    .where(
-                        Folder.id.in_({folder for *_, folder in resolved.values()}),
-                        effective_role() == "junk",
-                    )
-                )
-            ).scalars().all()
+        spam = await _spam_mails(
+            session, [(account_id, msg_key, folder_id) for _, account_id, msg_key, folder_id
+                      in resolved.values()],
         )
-        keys = {(account_id, msg_key) for _, account_id, msg_key, _ in resolved.values()}
-        verdict_rows = (
-            await session.execute(
-                select(Verdict.account_id, Verdict.msg_key, Verdict.is_spam)
-                .ext(distinct_on(Verdict.account_id, Verdict.msg_key))
-                .where(tuple_(Verdict.account_id, Verdict.msg_key).in_(keys))
-                .order_by(Verdict.account_id, Verdict.msg_key, desc(Verdict.created_at))
-            )
-        ).all()
-        spam_verdicts = {(a, k) for a, k, is_spam in verdict_rows if is_spam}
         return {
             object_id: SourceMail(
-                message_id=message_id,
-                from_spam=folder_id in junk_folders or (account_id, msg_key) in spam_verdicts,
+                message_id=message_id, from_spam=(account_id, msg_key, folder_id) in spam,
             )
             for object_id, (message_id, account_id, msg_key, folder_id) in resolved.items()
         }
+
+    async def open_mails(self, session: AsyncSession, scope: Scope) -> list[OpenMail]:
+        """
+        Invitation mails of the caller's that still wait for them: a change
+        or cancellation not applied (`pending_review`), an invitation that
+        reached no calendar (`unlinked`), and one whose import the server
+        refused (`imported`, its event carrying an unresolved write error).
+        Only mails whose message is still live -- confirming one needs the
+        message itself.
+
+        Args:
+            session: Active AsyncSession
+            scope: The caller; only its mail accounts' mail counts
+
+        Returns:
+            One OpenMail per such intake row, with its write error for a
+            refused import
+        """
+        unresolved = (
+            select(DavNotification.id)
+            .where(
+                DavNotification.object_id == CalendarIntake.object_id,
+                DavNotification.reverted_at.is_(None),
+            )
+            .exists()
+        )
+        intakes = (
+            await session.execute(
+                select(CalendarIntake)
+                .where(
+                    scope.account_filter(CalendarIntake.account_id),
+                    CalendarIntake.method.in_(("REQUEST", "CANCEL")),
+                    or_(
+                        CalendarIntake.status.in_(("pending_review", "unlinked")),
+                        and_(CalendarIntake.status == "imported", unresolved),
+                    ),
+                )
+                .order_by(CalendarIntake.created_at)
+            )
+        ).scalars().all()
+        errors: dict[uuid.UUID, str | None] = {}
+        refused = [i.object_id for i in intakes if i.status == "imported" and i.object_id]
+        if refused:
+            # Last write wins, as get_unresolved_errors() reads it.
+            for object_id, error in (
+                await session.execute(
+                    select(DavNotification.object_id, DavNotification.error)
+                    .where(
+                        DavNotification.object_id.in_(refused),
+                        DavNotification.reverted_at.is_(None),
+                    )
+                    .order_by(DavNotification.created_at)
+                )
+            ).tuples().all():
+                if object_id is not None:
+                    errors[object_id] = error
+        found: list[tuple[CalendarIntake, str | None, uuid.UUID, uuid.UUID]] = []
+        for intake in intakes:
+            message = await resolve_by_msg_key(
+                session, account_id=intake.account_id, msg_key=intake.msg_key,
+            )
+            if message is not None and message.kind == "live":
+                error = errors.get(intake.object_id) if intake.object_id else None
+                found.append((intake, error, message.id, message.folder_id))
+        if not found:
+            return []
+        senders = dict(
+            (
+                await session.execute(
+                    select(Message.id, Message.from_addr).where(
+                        Message.id.in_([message_id for _, _, message_id, _ in found]),
+                    )
+                )
+            ).tuples().all()
+        )
+        spam = await _spam_mails(
+            session, [(i.account_id, i.msg_key, folder_id) for i, _, _, folder_id in found],
+        )
+        return [
+            OpenMail(
+                intake=intake, message_id=message_id, from_addr=senders.get(message_id),
+                from_spam=(intake.account_id, intake.msg_key, folder_id) in spam,
+                error=error,
+            )
+            for intake, error, message_id, folder_id in found
+        ]
 
     async def mail_key(
         self, scope: Scope, message_id: uuid.UUID,

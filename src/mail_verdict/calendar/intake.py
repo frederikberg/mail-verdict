@@ -95,6 +95,10 @@ _HANDLED_METHODS = frozenset({"REQUEST", "CANCEL", "REPLY"})
 # docstring.
 _WRITING_STATUSES = frozenset({"imported", "updated"})
 
+# decide() outcomes that add to what waits for the person
+# (api/invitations.py's open_invitations()).
+_WAITING_STATUSES = frozenset({"imported", "pending_review", "unlinked"})
+
 
 @dataclass
 class IntakeDecision:
@@ -172,8 +176,20 @@ class CalendarIntakeHandler:
             # gate does its job and this is a no-op.
             if row.status == "pending":
                 await self._apply(row, decision, invitation, data)
+                await self._announce(account_id, decision)
             return
         await self._apply(row, decision, invitation, data)
+        await self._announce(account_id, decision)
+
+    async def _announce(self, account_id: uuid.UUID, decision: IntakeDecision) -> None:
+        """Tell the mail account's owner their invitations count, when this
+        mail added something that waits for them: a new event to answer, a
+        change to confirm, an invitation in no calendar."""
+        if decision.status not in _WAITING_STATUSES:
+            return
+        from mail_verdict.api.invitations import announce_invitations
+
+        await announce_invitations(await Scope.for_account_owner(self._db, account_id))
 
     # --- the pure decision, shared with a GET that never writes ---
 

@@ -107,6 +107,12 @@ ROUTE_CASES: list[RouteCase] = [
         params=_event,
         body=lambda world: {"identity_id": world.b["identity_id"], "partstat": "accepted"},
     ),
+    RouteCase("GET /api/calendar/invitations", "own"),
+    RouteCase("GET /api/calendar/invitations/count", "own"),
+    RouteCase(
+        "POST /api/calendar/invitations/set-aside", "resource_id",
+        body=lambda world: {"items": [f"event:{world.b['event_id']}"], "set_aside": True},
+    ),
     RouteCase(
         "GET /api/calendar/invitations/{message_id}", "resource_id", params=_message,
     ),

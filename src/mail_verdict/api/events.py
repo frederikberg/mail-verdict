@@ -70,6 +70,7 @@ SSE_EVENT_TYPES: frozenset[str] = frozenset({
     "assistant.secrets",
     "calendar.account",
     "calendar.collection",
+    "calendar.invitations",
     "calendar.links_changed",
     "calendar.object",
     "connected",

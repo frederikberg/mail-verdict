@@ -29,6 +29,13 @@ def calendar_is_enabled(collection: DavCollection, prefs: CalendarPrefs | None) 
     return collection.supports_vevent
 
 
+def calendar_is_shown(collection: DavCollection, prefs: CalendarPrefs | None) -> bool:
+    """Whether this calendar's events are drawn for the person: offered
+    (calendar_is_enabled) and not hidden with its circle (is_visible)."""
+    visible = prefs.is_visible if prefs is not None else True
+    return visible and calendar_is_enabled(collection, prefs)
+
+
 def calendar_notifies(collection: DavCollection, prefs: CalendarPrefs | None) -> bool:
     """Whether this calendar's events remind the person ("Reminders from
     this calendar", the same on every device): the stored choice when

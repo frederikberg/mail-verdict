@@ -1231,6 +1231,27 @@ whether an occurrence reminds the person. The module docstring has the recipe an
 firing times depend on the person's zone, which the events API takes from the request's `tz`
 (UTC without one).
 
+**What an invitation overlaps** is decided once, in `calendar/overlaps.py` (other events that are
+busy, timed, not cancelled and not declined, in a calendar the person is shown, overlapping it; the
+first three), and gathered once, by `api/calendar_events.py`'s `find_overlaps()`, which reads and
+expands the shown calendars over the whole days the asked-for times cover. The invitations list,
+an event instance still undecided and the per-mail invitation all read that answer;
+`list_events` applies the same rule to the occurrences it already holds, and asks
+`find_overlaps()` only for an occurrence reaching past its window or a list narrowed by
+`calendars`.
+
+**What waits for the person** is `api/invitations.py`'s `open_invitations()`: answers owed, read
+from each occurrence of events that name a calendar's linked address in their text (PostIMAP's
+parsed `attendees` hold the master's guests only), expanded over the next twelve months; and the
+`calendar_intake` rows still waiting (`pending_review`, `unlinked`, and an import whose event
+carries an unresolved write error), each read back from its live mail. The list and its count are
+computed on every request rather than stored, so nothing can drift from the events and mails they
+describe; "Not now" is the one stored fact, `invitation_set_aside`. Every change MailVerdict itself
+makes to the count — an answer, an import, an arriving invitation (intake), a "Not now" —
+announces `calendar.invitations` with the new count on the person's own ring key. A change that
+arrives otherwise (another client answering over CalDAV, a mail moved to Junk, an event passing)
+is not announced as such: a client re-reads the count on `calendar.object` too.
+
 Responding to an invitation (`POST /api/calendar/events/{id}/respond`) updates the held object's
 `PARTSTAT` immediately and sends the `METHOD:REPLY` iTIP message over the identity's own outbox,
 never the server's own scheduling engine — every object this application stores or sends carries

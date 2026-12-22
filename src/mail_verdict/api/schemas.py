@@ -1805,6 +1805,17 @@ class EventMailOut(BaseModel):
     cancelled: list[str]
 
 
+class EventOverlapOut(BaseModel):
+    """One event an invitation overlaps (calendar/overlaps.py has the rule)."""
+
+    object_id: uuid.UUID
+    recurrence_id: str | None
+    summary: str
+    start: datetime
+    end: datetime
+    calendar_id: uuid.UUID
+
+
 class EventInstanceOut(BaseModel):
     object_id: uuid.UUID
     recurrence_id: str | None
@@ -1841,6 +1852,9 @@ class EventInstanceOut(BaseModel):
     # Set on the answer of a create, an edit or a revert: who it mailed.
     # Null on every read.
     mailed: EventMailOut | None = None
+    # What this occurrence overlaps, the first three, when the person's own
+    # answer on it is still open (needs-action or tentative); null otherwise.
+    overlaps: list[EventOverlapOut] | None = None
 
 
 # An event's link, written: an http or https address without whitespace.
@@ -2002,6 +2016,9 @@ class InvitationResponse(BaseModel):
     # organizer field, so this is a hint for a person to judge, not a
     # check the backend enforces.
     from_addr: str | None
+    # What the invited time overlaps (its next occurrence, for a series),
+    # the first three; null for a mail that is not a REQUEST.
+    overlaps: list[EventOverlapOut] | None = None
 
 
 class ImportInvitationRequest(BaseModel):
@@ -2012,6 +2029,75 @@ class ImportInvitationRequest(BaseModel):
     # invitation.
     calendar_id: uuid.UUID | None = None
     link: bool = False
+
+
+InvitationKind = Literal["needs_answer", "pending_review", "unfiled"]
+
+
+class InvitationItemOut(BaseModel):
+    """One thing that waits for the person.
+
+    `needs_answer`: an event whose own answer is needs-action, once per
+    event (a series once, at its next unanswered occurrence).
+    `pending_review`: a change (REQUEST) or cancellation (CANCEL) that came
+    by mail for an event already held and is not applied; confirmed with
+    POST /calendar/invitations/{message_id}/import.
+    `unfiled`: an invitation that reached no calendar (`unlinked`) or whose
+    import the server refused (`failed`), imported by the same route."""
+
+    # The key POST /calendar/invitations/set-aside takes: `event:<object
+    # id>` for a needs_answer item, `mail:<account id>:<msg_key>` otherwise.
+    item: str
+    kind: InvitationKind
+    # pending_review for a pending_review item, unlinked or failed for an
+    # unfiled one, null for needs_answer.
+    status: Literal["pending_review", "unlinked", "failed"] | None
+    # The invitation mail: always set on pending_review and unfiled; on
+    # needs_answer the mail the event came from, when there is one.
+    message_id: uuid.UUID | None
+    method: Literal["REQUEST", "CANCEL"] | None
+    uid: str
+    summary: str
+    # needs_answer: the next occurrence still unanswered. A REQUEST: the
+    # time the mail proposes. A CANCEL: the time being cancelled.
+    start: datetime
+    end: datetime
+    all_day: bool
+    # A pending_review REQUEST: the time the held event has now.
+    old_start: datetime | None
+    old_end: datetime | None
+    organizer: EventOrganizerOut | None
+    # The mail's own sender address, next to the organizer it names.
+    from_addr: str | None
+    object_id: uuid.UUID | None
+    recurrence_id: str | None
+    calendar_id: uuid.UUID | None
+    rrule: str | None
+    # Why a failed import failed.
+    error: str | None
+    # What `start`-`end` overlaps, the first three; empty for a cancellation.
+    overlaps: list[EventOverlapOut]
+    set_aside: bool
+    # Its mail is in the junk folder or carries a spam verdict.
+    from_spam: bool
+
+
+class InvitationListResponse(BaseModel):
+    # Each kind in turn (needs_answer, pending_review, unfiled), by start.
+    items: list[InvitationItemOut]
+    # The items neither set aside nor from spam.
+    count: int
+
+
+class InvitationCountResponse(BaseModel):
+    count: int
+
+
+class InvitationSetAsideRequest(BaseModel):
+    # Item keys as the list names them.
+    items: list[str] = Field(min_length=1, max_length=500)
+    # True sets them aside ("Not now"), false brings them back.
+    set_aside: bool
 
 
 class CalendarLinkRowOut(BaseModel):
