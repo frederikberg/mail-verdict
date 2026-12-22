@@ -109,6 +109,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   confirmed it, stayed in the contact list, its total, the recent contacts, search, sender names
   and avatars until the mirror purged them, and the changes feed never reported them; they
   leave at once and the feed lists them as removed.
+- A custom label on a contact's phone number, mail address or address ("Ski hut") written here
+  read as "other" in Apple's Contacts and on Android, and one written there did not read here;
+  both sides now use the grouped label form those apps and Nextcloud's Contacts share. A mail
+  address Apple typed as Internet and Work reads as Work.
+- A birthday without a year read as the year 1604, or the year its card names as omitted, when
+  an Apple, Android or Nextcloud card stored it that way; it reads as `--MM-DD`. One set here on a
+  vCard 3.0 card, which has no date without a year, is written the way those apps write it there.
 - The mail carrying a tentative answer to an invitation read "has tentative the invitation"; it
   reads "has tentatively accepted the invitation".
 

@@ -399,6 +399,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   clients show them the same way. An edit changes only the lines whose value changed: whatever
   another app stored on the card -- its labels, grouped properties, fields this app does not
   show -- stays as that app wrote it, and an entry removed from a list takes its label along.
+  A label of one's own on a phone number, mail address or address ("Ski hut") is written the way
+  Apple's Contacts, Android through DAVx5 and Nextcloud's Contacts write one, so each of them
+  shows it, and theirs show here. A birthday without a year stays one in every app.
   A card holding several notes shows them as one, and an edit of it leaves one note.
   The web form shows the name as first and last name and each address in its five parts; a card
   whose name another app stored as one string opens split at its last space and is written in

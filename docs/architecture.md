@@ -1166,8 +1166,16 @@ another app tied to it by group still names it), and every other line stays as i
 send a list whole and without ids, so `_pair_entries` works out which stored line each entry
 is: an equal one first, then one whose value closely resembles it wherever it moved, then by
 position between the entries already paired. A removed line takes the label lines of its group
-with it (`X-ABLabel`, `X-ABADR`), and a line whose type changed drops its `X-ABLabel`, which
-phones would show in place of the type. A new contact is that same edit applied to an empty card.
+with it (`X-ABLabel`, `X-ABADR`), and a line given a standard type drops its `X-ABLabel`, which
+phones would show in place of the type. A label that is not one of the property's standard TYPE
+values (`_STANDARD_TYPES`) is written as Apple's grouped custom label (`item3.TEL` beside
+`item3.X-ABLabel:Ski hut`), the one form Apple's Contacts, DAVx5 and Nextcloud's Contacts all read
+and write; an unknown TYPE reads as "other" on the first two. Read, that label is the entry's
+type. A label sent back as the line's first TYPE still counts as unchanged, so a client holding an
+older reading does not wipe it. A birthday without a year reads as `--MM-DD` whichever way it is
+stored, and is written as `--MMDD` on a vCard 4.0 card and, since 3.0 has no such date, as a date
+in 1604 marked `X-APPLE-OMIT-YEAR` on any other, as those apps do. A new contact is that same edit
+applied to an empty card.
 
 The contact list is ordered by `(summary, id)` and its cursor names the last row read, so a
 deletion between two pages shifts nothing. The two changes feeds (`GET /contacts/changes`, `GET
