@@ -2015,7 +2015,8 @@ class ContactListResponse(BaseModel):
     page only (no cursor): `total`, the number of contacts under the same
     filters (null under a `category:` group), and `sync_token`, what
     `GET /contacts/changes` takes to report every change from the moment
-    this page was read."""
+    this page was read -- in every address book of the caller's, whatever
+    filters the page was read with."""
 
     contacts: list[ContactResponse]
     has_more: bool

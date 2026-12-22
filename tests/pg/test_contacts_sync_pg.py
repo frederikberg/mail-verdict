@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from mail_verdict.api.contacts import router as contacts_router
+from mail_verdict.auth.scope import Scope
 from mail_verdict.config.loader import reset_config
 from mail_verdict.database.connection import DatabaseConnection
 from tests.helpers.auth import act_as, user_scope
@@ -34,14 +35,21 @@ _TARGET = "mail_verdict.api.contacts.get_db_connection"
 
 @dataclass
 class Book:
-    """One user's mail account, DAV account and address book, and a client
-    acting as that user."""
+    """One user's mail account, DAV account and address book."""
 
-    client: TestClient
+    app: FastAPI
+    test_client: TestClient
+    scope: Scope
     account_id: uuid.UUID
     dav_account_id: uuid.UUID
     addressbook_id: uuid.UUID
     own_address: str
+
+    @property
+    def client(self) -> TestClient:
+        """The one client, acting as this user from now on."""
+        act_as(self.app, self.scope)
+        return self.test_client
 
 
 async def _seed_book(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, str]:
@@ -84,16 +92,6 @@ async def _seed_book(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, uuid
     return account_id, dav_account_id, addressbook_id, own
 
 
-def _book(db: DatabaseConnection) -> Iterator[Book]:
-    app = FastAPI()
-    app.include_router(contacts_router)
-    with TestClient(app) as client:
-        account_id, dav_account_id, addressbook_id, own = client.portal.call(_seed_book, db)
-        act_as(app, user_scope(uuid.uuid4(), [account_id], [dav_account_id]))
-        with patch(_TARGET, return_value=db):
-            yield Book(client, account_id, dav_account_id, addressbook_id, own)
-
-
 @pytest.fixture(autouse=True)
 def config(monkeypatch: pytest.MonkeyPatch, postgres_url: str) -> Iterator[None]:
     """The configuration the changes feed reads its oldest token from."""
@@ -104,13 +102,30 @@ def config(monkeypatch: pytest.MonkeyPatch, postgres_url: str) -> Iterator[None]
 
 
 @pytest.fixture()
-def book(migrated_db: DatabaseConnection) -> Iterator[Book]:
-    yield from _book(migrated_db)
+def app_client(migrated_db: DatabaseConnection) -> Iterator[tuple[FastAPI, TestClient]]:
+    """One app and one client for the whole test: a second client would run
+    its own event loop over the same connection pool."""
+    app = FastAPI()
+    app.include_router(contacts_router)
+    with TestClient(app) as client, patch(_TARGET, return_value=migrated_db):
+        yield app, client
+
+
+def _book(app_client: tuple[FastAPI, TestClient], db: DatabaseConnection) -> Book:
+    app, client = app_client
+    account_id, dav_account_id, addressbook_id, own = client.portal.call(_seed_book, db)
+    scope = user_scope(uuid.uuid4(), [account_id], [dav_account_id])
+    return Book(app, client, scope, account_id, dav_account_id, addressbook_id, own)
 
 
 @pytest.fixture()
-def other_book(migrated_db: DatabaseConnection) -> Iterator[Book]:
-    yield from _book(migrated_db)
+def book(app_client: tuple[FastAPI, TestClient], migrated_db: DatabaseConnection) -> Book:
+    return _book(app_client, migrated_db)
+
+
+@pytest.fixture()
+def other_book(app_client: tuple[FastAPI, TestClient], migrated_db: DatabaseConnection) -> Book:
+    return _book(app_client, migrated_db)
 
 
 async def _insert_contact(
@@ -132,7 +147,7 @@ async def _insert_contact(
             {
                 "id": contact_id, "account": book.dav_account_id, "book": book.addressbook_id,
                 "data": card, "uid": str(contact_id), "summary": name,
-                "emails": "{" + ",".join(emails) + "}", "updated": updated_at,
+                "emails": list(emails), "updated": updated_at,
             },
         )
         await session.commit()
@@ -251,20 +266,26 @@ class TestRecent:
     ) -> None:
         tag = uuid.uuid4().hex[:8]
         lena, ben, stranger = (f"{n}-{tag}@example.org" for n in ("lena", "ben", "x"))
-        call = book.client.portal.call
-        lena_id = call(_insert_contact, migrated_db, book, "Lena", emails=(lena.upper(),))
-        ben_id = call(_insert_contact, migrated_db, book, "Ben", emails=("old@example.org", ben))
-        call(_insert_contact, migrated_db, book, "Myself", emails=(book.own_address,))
-        call(_insert_contact, migrated_db, book, "Never mailed", emails=(stranger,))
-        other_id = call(_insert_contact, migrated_db, other_book, "Theirs", emails=(lena,))
+        def day(n: int) -> datetime:
+            return datetime(2026, 12, n, tzinfo=UTC)
 
-        call(_exchanged, migrated_db, book.account_id, lena, datetime(2026, 12, 1, tzinfo=UTC))
-        call(_exchanged, migrated_db, book.account_id, ben, datetime(2026, 12, 10, tzinfo=UTC))
-        call(_exchanged, migrated_db, book.account_id, book.own_address,
-             datetime(2026, 12, 20, tzinfo=UTC))
-        # Another user's mail with Lena, later than anything of the caller's.
-        call(_exchanged, migrated_db, other_book.account_id, lena,
-             datetime(2026, 12, 21, tzinfo=UTC))
+        async def seed() -> tuple[uuid.UUID, ...]:
+            db = migrated_db
+            ids = (
+                await _insert_contact(db, book, "Lena", emails=(lena.upper(),)),
+                await _insert_contact(db, book, "Ben", emails=("old@example.org", ben)),
+                await _insert_contact(db, other_book, "Theirs", emails=(lena,)),
+            )
+            await _insert_contact(db, book, "Myself", emails=(book.own_address,))
+            await _insert_contact(db, book, "Never mailed", emails=(stranger,))
+            await _exchanged(db, book.account_id, lena, day(1))
+            await _exchanged(db, book.account_id, ben, day(10))
+            await _exchanged(db, book.account_id, book.own_address, day(20))
+            # Another user's mail with Lena, later than anything of the caller's.
+            await _exchanged(db, other_book.account_id, lena, day(21))
+            return ids
+
+        lena_id, ben_id, other_id = book.client.portal.call(seed)
 
         recent = book.client.get("/contacts/recent").json()["contacts"]
         assert _ids(recent) == [str(ben_id), str(lena_id)]
