@@ -788,12 +788,12 @@ class MessageRepository:
 
             sub = live_stmt.union_all(glacier_stmt).subquery()
             entity = aliased(Message, sub)
-            stmt = (
+            ranked = (
                 select(entity, sub.c.snippet)
                 .order_by(desc(sub.c.rank))
                 .limit(limit)
             )
-            result = await session.execute(stmt)
+            result = await session.execute(ranked)
             return [(row[0], row[1]) for row in result.all()]
 
     async def tokenize(self, query: str) -> list[str]:

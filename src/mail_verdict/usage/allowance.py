@@ -76,7 +76,7 @@ async def used_tokens(
             )
             .group_by(LlmUsage.user_id)
         )).all()
-    return {user_id: int(total) for user_id, total in rows}
+    return {user_id: int(total) for user_id, total in rows if user_id is not None}
 
 
 def effective_allowance(own: int | None) -> int:
