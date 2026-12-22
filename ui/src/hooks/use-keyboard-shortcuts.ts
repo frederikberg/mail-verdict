@@ -46,8 +46,18 @@ function isInsideDialog(target: EventTarget | null): boolean {
   );
 }
 
-function isInsideComposer(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest('[data-slot="compose-form"]') !== null;
+/** Whether a key belongs to a composer rather than to the mail list: focus
+ * is on one of its controls, or on nothing at all while one is open or
+ * opening -- the moment after Reply is pressed, before the editor has taken
+ * focus, is exactly when someone starts typing their answer. */
+function isForComposer(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest('[data-slot="compose-form"]') !== null) {
+    return true;
+  }
+  return (
+    target === document.body &&
+    document.querySelector('[data-slot="compose-form"], [data-slot="compose-preparing"]') !== null
+  );
 }
 
 /** Whether an undo keystroke belongs to something other than the mail
@@ -143,9 +153,9 @@ export function useKeyboardShortcuts({
       if (isInsideDialog(e.target)) return;
       // The same for a composer outside a dialog (the reply box, the draft
       // editor): with focus on one of its buttons -- Show quoted text,
-      // Cc/Bcc, an attachment's remove -- a typed sentence would otherwise
-      // archive, star or trash the mail being answered.
-      if (isInsideComposer(e.target)) return;
+      // Cc/Bcc, an attachment's remove -- or not yet in it, a typed sentence
+      // would otherwise archive, star or trash the mail being answered.
+      if (isForComposer(e.target)) return;
       // Moving between messages carries the reading pane with it whenever
       // one is open, so arrow keys walk the list the way the reader
       // already reads it.

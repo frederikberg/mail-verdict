@@ -369,10 +369,11 @@ class TestReplyQuoting:
 
         _open_thread(page, app_server, editor_account, original_message)
         page.get_by_role("button", name="Reply", exact=True).click()
-        expect(page.locator(".quoted-message-attribution")).to_be_visible(timeout=10_000)
+        body = page.get_by_test_id("mail-editor-body")
+        # What a person waits for: the caret in the reply box.
+        expect(body).to_be_focused(timeout=10_000)
         page.keyboard.type("Typed before anything else.")
 
-        body = page.get_by_test_id("mail-editor-body")
         expect(body).to_contain_text("Typed before anything else.")
         expect(page.locator(".quoted-message-attribution")).to_be_visible()
         page.get_by_role("textbox", name="Subject", exact=True).fill(subject)
