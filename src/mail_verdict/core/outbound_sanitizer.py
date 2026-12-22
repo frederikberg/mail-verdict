@@ -30,10 +30,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from html import escape, unescape
 
 import nh3
+
+from mail_verdict.core.sanitizer import StartTag, split_markup
 
 ALLOWED_TAGS = {
     "p", "br", "strong", "em", "u", "s", "a",
@@ -86,8 +88,6 @@ ALLOWED_TAG_ATTRIBUTE_VALUES: dict[str, dict[str, set[str]]] = {
 _BLOCKQUOTE_STYLE = "margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex"
 _PRE_STYLE = "font-family:monospace;background:#f4f4f5;padding:8px 12px;border-radius:4px"
 
-_BLOCKQUOTE_OPEN_RE = re.compile(r"<blockquote([^>]*)>")
-_PRE_OPEN_RE = re.compile(r"<pre([^>]*)>")
 # ProseMirror's own list serialisation wraps each item's direct text in a
 # paragraph, so a plain string substitution is safe here rather than a full
 # HTML parse. Word and Gmail both apply their own per-<p> margin, which
@@ -101,17 +101,8 @@ _LIST_ITEM_DIV_PARAGRAPH_RE = re.compile(r"<li([^>]*)><div><p>(.*?)</p></div>", 
 # separator is a non-breaking space so the box never ends a line on its own.
 _TICKED = "\u2611\u00a0"
 _UNTICKED = "\u2610\u00a0"
-_TASK_ITEM_RE = re.compile(r'<li data-checked="(true|false)">')
-# nh3 strips a disallowed src (a cid: reference, or a local /api/... URL
-# with nothing on the other end for a recipient) rather than the whole
-# tag, leaving a bare <img> with nothing to show. There is nothing to
-# attach such an image to, so the tag itself goes too.
-_IMG_NO_SRC_RE = re.compile(r"<img(?![^>]*\bsrc=)[^>]*>")
-# A cid: image as sanitize_outbound_html's own output writes it -- nh3
-# always double-quotes an attribute value.
-_CID_IMG_RE = re.compile(r'<img\b[^>]*\bsrc="cid:([^"]*)"[^>]*>', re.IGNORECASE)
-# A base64 data: image as nh3 writes it (always double-quoted).
-_DATA_IMG_SRC_RE = re.compile(r'(<img\b[^>]*\bsrc=")data:[^;,"]*;base64,([^"]*)(")', re.IGNORECASE)
+# A base64 data: image's src value, its payload as the group.
+_DATA_BASE64_RE = re.compile(r"data:[^;,]*;base64,(.*)", re.IGNORECASE | re.DOTALL)
 
 
 def sanitize_outbound_html(html: str, *, allow_cid: bool = False) -> str:
@@ -159,24 +150,66 @@ def sanitize_outbound_html(html: str, *, allow_cid: bool = False) -> str:
     )
     cleaned = _LIST_ITEM_DIV_PARAGRAPH_RE.sub(r"<li\1>\2", cleaned)
     cleaned = _LIST_ITEM_PARAGRAPH_RE.sub(r"<li\1>\2", cleaned)
-    cleaned = _TASK_ITEM_RE.sub(
-        lambda m: f"<li>{_TICKED if m.group(1) == 'true' else _UNTICKED}", cleaned,
+    return _rewrite_start_tags(cleaned, _finish_tag)
+
+
+def _rewrite_start_tags(html: str, rewrite: Callable[[StartTag], str]) -> str:
+    """`html` with every start tag replaced by what `rewrite` makes of it.
+    Tags are parsed (split_markup), never searched for in the string, so text
+    inside an attribute value -- however much it reads like another attribute
+    or another tag -- is never taken for one."""
+    return "".join(
+        rewrite(part) if isinstance(part, StartTag) else part for part in split_markup(html)
     )
-    cleaned = _IMG_NO_SRC_RE.sub("", cleaned)
-    cleaned = _BLOCKQUOTE_OPEN_RE.sub(
-        lambda m: f'<blockquote{m.group(1)} style="{_BLOCKQUOTE_STYLE}">', cleaned,
+
+
+def _src(tag: StartTag) -> str | None:
+    """The tag's src value as written (still HTML-escaped), if it has one."""
+    return next((value for name, value, _ in tag.attributes if name == "src"), None)
+
+
+def _with_src(tag: StartTag, src: str) -> str:
+    """The tag written again with `src` (already HTML-escaped) as its src."""
+    return tag.with_attributes(
+        [(name, src, quote) if name == "src" else (name, value, quote)
+         for name, value, quote in tag.attributes],
     )
-    cleaned = _PRE_OPEN_RE.sub(lambda m: f'<pre{m.group(1)} style="{_PRE_STYLE}">', cleaned)
-    return cleaned
+
+
+def _finish_tag(tag: StartTag) -> str:
+    """One start tag of nh3's output as it is sent: a source-less image
+    dropped, the quote bar and the code block styled, a checklist item's
+    ticked state written as a ballot box."""
+    # nh3 strips a disallowed src (a cid: reference, or a local /api/... URL
+    # with nothing on the other end for a recipient) rather than the whole
+    # tag, leaving a bare <img> with nothing to show. There is nothing to
+    # attach such an image to, so the tag itself goes too.
+    if tag.name == "img" and _src(tag) is None:
+        return ""
+    if tag.name == "blockquote":
+        return tag.with_attributes([*tag.attributes, ("style", _BLOCKQUOTE_STYLE, '"')])
+    if tag.name == "pre":
+        return tag.with_attributes([*tag.attributes, ("style", _PRE_STYLE, '"')])
+    if tag.name == "li":
+        checked = next((v for name, v, _ in tag.attributes if name == "data-checked"), None)
+        if checked is not None:
+            rest = [attribute for attribute in tag.attributes if attribute[0] != "data-checked"]
+            return tag.with_attributes(rest) + (_TICKED if checked == "true" else _UNTICKED)
+    return tag.text
 
 
 def drop_unresolved_cid_images(html: str, content_ids: Collection[str]) -> str:
     """Remove every cid: image of `html` (sanitize_outbound_html output
     with allow_cid) whose content id is not in `content_ids`, so what is
     left only references attachments that exist."""
-    return _CID_IMG_RE.sub(
-        lambda m: m.group(0) if unescape(m.group(1)) in content_ids else "", html,
-    )
+
+    def keep(tag: StartTag) -> str:
+        src = _src(tag) if tag.name == "img" else None
+        if src is None or src[:4].lower() != "cid:" or unescape(src[4:]) in content_ids:
+            return tag.text
+        return ""
+
+    return _rewrite_start_tags(html, keep)
 
 
 def data_images_to_cid(html: str, cid_by_sha256: Mapping[bytes, str]) -> str:
@@ -186,14 +219,18 @@ def data_images_to_cid(html: str, cid_by_sha256: Mapping[bytes, str]) -> str:
     URIs, so a mirrored draft's own images are only recognisable by their
     bytes. Any other data: image is left as it is."""
 
-    def swap(match: re.Match[str]) -> str:
+    def swap(tag: StartTag) -> str:
+        src = _src(tag) if tag.name == "img" else None
+        data = _DATA_BASE64_RE.fullmatch(src) if src is not None else None
+        if data is None:
+            return tag.text
         try:
-            digest = hashlib.sha256(base64.b64decode(unescape(match.group(2)))).digest()
+            digest = hashlib.sha256(base64.b64decode(unescape(data.group(1)))).digest()
         except ValueError:
-            return match.group(0)
+            return tag.text
         content_id = cid_by_sha256.get(digest)
         if content_id is None:
-            return match.group(0)
-        return f"{match.group(1)}cid:{escape(content_id)}{match.group(3)}"
+            return tag.text
+        return _with_src(tag, f"cid:{escape(content_id)}")
 
-    return _DATA_IMG_SRC_RE.sub(swap, html)
+    return _rewrite_start_tags(html, swap)
