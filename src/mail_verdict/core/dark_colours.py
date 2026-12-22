@@ -37,7 +37,6 @@ KNEE = 9.0
 # vivid region kept as written.
 LIGHT_REGION_LUMINANCE = 0.30
 VIVID_CHROMA = 0.13
-OPAQUE_ALPHA = 0.5
 
 
 def _linear(channel: float) -> float:
@@ -117,7 +116,7 @@ def _at_lightness(lightness: float, full_chroma: float, hue: float) -> RGB:
         return full
     low, high = 0.0, full_chroma
     best = _oklab_to_linear(lightness, 0.0, 0.0)
-    for _ in range(14):
+    for _ in range(10):
         mid = (low + high) / 2
         candidate = _oklab_to_linear(lightness, mid * math.cos(hue), mid * math.sin(hue))
         if _in_gamut(candidate):
@@ -142,7 +141,7 @@ def dark_counterpart(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
     full_chroma, hue = math.hypot(a, b), math.atan2(b, a)
     low, high = 0.0, 1.0
     out = (0.0, 0.0, 0.0)
-    for _ in range(22):
+    for _ in range(16):
         lightness = (low + high) / 2
         out = _at_lightness(lightness, full_chroma, hue)
         y = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2]
