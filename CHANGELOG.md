@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and a sender's own dark-mode rules are no longer used. `GET /api/messages/{id}` and `.../thread`
   take `appearance=adaptive` and answer `body_appearance`; the default stays the body as written.
   `docs/api-contract/appearance-fixtures.json` holds invented mails in their adaptive form.
+- A mail body longer than `appearance.max_body_chars` (512 KiB of characters by default) is shown in
+  its original colours in the dark theme, so a huge newsletter opens quickly.
 - Settings > Appearance: *Dark theme also darkens mail* (on by default); off, every mail keeps its
   original colours on white.
 

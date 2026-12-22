@@ -1066,10 +1066,13 @@ async def _in_appearance(
     """The body as served, in the appearance the client asked for.
 
     An adaptive body is rewritten off the event loop (a large newsletter
-    takes a noticeable fraction of a second); one that cannot be rewritten
-    is served as written, and the response says so.
+    takes a noticeable fraction of a second); one that cannot be rewritten,
+    or is longer than `appearance.max_body_chars`, is served as written, and
+    the response says so.
     """
     if appearance != "adaptive" or not body_html:
+        return body_html, "plain"
+    if len(body_html) > get_config().appearance.max_body_chars:
         return body_html, "plain"
     try:
         adapted = await asyncio.to_thread(adapt_body, body_html, source_html or "")

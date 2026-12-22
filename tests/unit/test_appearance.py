@@ -12,6 +12,8 @@ from html.parser import HTMLParser
 import pytest
 import tinycss2
 
+from mail_verdict.api.mails import _in_appearance
+from mail_verdict.config import InfraConfig
 from mail_verdict.core.appearance import AppearanceError, adapt_body
 from mail_verdict.core.dark_colours import (
     DARK_CANVAS,
@@ -481,3 +483,21 @@ class TestBudget:
         source = f'<p style="box-shadow:{shadows}">x</p>' * 400
         with pytest.raises(AppearanceError):
             adapt_body(sanitize_email_html(source), source)
+
+
+class TestSizeLimit:
+    """A body past the configured size is served as written, not recoloured."""
+
+    @pytest.mark.asyncio
+    async def test_a_large_body_is_served_plain_and_a_small_one_is_adapted(
+        self, test_config: InfraConfig,
+    ) -> None:
+        small = '<p style="color:#333333">hello</p>'
+        large = small * 400
+        test_config.appearance.max_body_chars = len(large) + len(small)
+
+        assert (await _in_appearance(large, large, "adaptive"))[1] == "adaptive"
+
+        test_config.appearance.max_body_chars = len(large) - 1
+        served, mode = await _in_appearance(large, large, "adaptive")
+        assert (served, mode) == (large, "plain")
