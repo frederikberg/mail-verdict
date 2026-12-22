@@ -32,7 +32,7 @@ CALENDAR_CONTACTS = "calendar_contacts"
 
 # Whether this build carries every route the phones' calendar and contacts
 # screens call. Set in the release that carries the last of them.
-CALENDAR_CONTACTS_COMPLETE = False
+CALENDAR_CONTACTS_COMPLETE = True
 
 
 def server_features(postimap: PostimapVersionInfo | None, *, complete: bool) -> list[str]:

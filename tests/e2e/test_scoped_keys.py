@@ -188,8 +188,9 @@ def test_a_key_over_mcp_sees_and_calls_only_the_tools_its_scopes_hold(keys: Keys
     held = session.call_tool("list_calendars", {}, keys.headers(key))["result"]
 
     assert {tool["name"] for tool in listed} == {
-        "list_calendars", "list_events", "get_event", "list_addressbooks", "list_contacts",
-        "search_contacts", "get_contact", "create_contact", "update_contact", "delete_contact",
+        "list_calendars", "list_events", "search_events", "get_event", "list_addressbooks",
+        "list_contacts", "search_contacts", "get_contact", "create_contact", "update_contact",
+        "delete_contact",
     }
     assert mail["isError"]
     assert json.loads(mail["content"][0]["text"]) == {"detail": "scope_required", "scope": None}
