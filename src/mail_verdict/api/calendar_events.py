@@ -81,6 +81,7 @@ from mail_verdict.api.schemas import (
     EventChangesResponse,
     EventCreateRequest,
     EventDeleteRequest,
+    EventDeleteResponse,
     EventInstanceOut,
     EventListResponse,
     EventMailOut,
@@ -1653,17 +1654,18 @@ async def update_event(
     return edited
 
 
-@router.delete("/{object_id}", status_code=204)
+@router.delete("/{object_id}", response_model=EventDeleteResponse)
 async def delete_event(
     object_id: uuid.UUID, request: EventDeleteRequest | None = None,
     scope: Scope = Depends(current_scope),
-) -> None:
+) -> EventDeleteResponse:
     """
     Delete an event. scope="all" (or no scope, non-recurring) removes it
     from the calendar; scope="this" marks that one occurrence cancelled
     instead, since the event still exists for every other occurrence.
     An event this identity organizes with attendees sends CANCEL first,
-    unless `notify` is false.
+    unless `notify` is false; `mailed.cancelled` in the answer names who
+    got it.
     """
     await _require_support()
     delete_scope = request.scope if request else None
@@ -1702,6 +1704,7 @@ async def delete_event(
                 )
             )
 
+    mailed = _nobody_mailed()
     if delete_scope == "this":
         if recurrence_id is None:
             raise HTTPException(status_code=400, detail="scope=this requires recurrence_id")
@@ -1716,19 +1719,19 @@ async def delete_event(
         async with db.session() as session:
             await replace_object_data(session, object_id, updated_data)
         if organizer_identity is not None and master.attendees and notify:
+            mailed.cancelled = [a.email for a in master.attendees]
             await _send_itip(
                 organizer_identity, updated_data, method="CANCEL",
-                to_addrs=[a.email for a in master.attendees],
-                subject=f"Cancelled: {master.summary}",
+                to_addrs=mailed.cancelled, subject=f"Cancelled: {master.summary}",
             )
-        return
+        return EventDeleteResponse(mailed=mailed)
 
     if organizer_identity is not None and master.attendees and notify:
+        mailed.cancelled = [a.email for a in master.attendees]
         cancelled_data = ical.mark_cancelled(obj.data)
         await _send_itip(
             organizer_identity, cancelled_data, method="CANCEL",
-            to_addrs=[a.email for a in master.attendees],
-            subject=f"Cancelled: {master.summary}",
+            to_addrs=mailed.cancelled, subject=f"Cancelled: {master.summary}",
         )
 
     async with db.session() as session:
@@ -1736,6 +1739,7 @@ async def delete_event(
     from mail_verdict.assistant.store import mark_chips_missing
 
     await mark_chips_missing(db, scope.user_id, "event", object_id)
+    return EventDeleteResponse(mailed=mailed)
 
 
 @router.post(

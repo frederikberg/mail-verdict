@@ -5843,6 +5843,19 @@
         "title": "EventDeleteRequest",
         "type": "object"
       },
+      "EventDeleteResponse": {
+        "description": "The answer of a delete: who it mailed a cancellation to.",
+        "properties": {
+          "mailed": {
+            "$ref": "#/components/schemas/EventMailOut"
+          }
+        },
+        "required": [
+          "mailed"
+        ],
+        "title": "EventDeleteResponse",
+        "type": "object"
+      },
       "EventInstanceOut": {
         "properties": {
           "all_day": {
@@ -19419,7 +19432,7 @@
     },
     "/calendar/events/{object_id}": {
       "delete": {
-        "description": "Delete an event. scope=\"all\" (or no scope, non-recurring) removes it\nfrom the calendar; scope=\"this\" marks that one occurrence cancelled\ninstead, since the event still exists for every other occurrence.\nAn event this identity organizes with attendees sends CANCEL first,\nunless `notify` is false.",
+        "description": "Delete an event. scope=\"all\" (or no scope, non-recurring) removes it\nfrom the calendar; scope=\"this\" marks that one occurrence cancelled\ninstead, since the event still exists for every other occurrence.\nAn event this identity organizes with attendees sends CANCEL first,\nunless `notify` is false; `mailed.cancelled` in the answer names who\ngot it.",
         "operationId": "delete_event_calendar_events__object_id__delete",
         "parameters": [
           {
@@ -19451,7 +19464,14 @@
           }
         },
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventDeleteResponse"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "422": {

@@ -92,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `features` on `GET /api/me` lists the areas beyond mail the server carries in full
   (`calendar_contacts`), which the phone apps read before showing their calendar and contacts
   screens.
+- `DELETE /calendar/events/{id}` answers `200` with `mailed`, the guests its cancellation went
+  to, for one occurrence, a single event and a series alike (it answered `204` with no body); the
+  MCP `delete_event` tool returns the same `mailed`.
 
 ### Changed
 

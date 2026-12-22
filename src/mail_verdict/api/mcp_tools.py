@@ -1807,7 +1807,8 @@ async def delete_event(
         recurrence_id: Required with scope="this"
 
     Returns:
-        {"success": bool, "error": str} on failure
+        {"success": true, "mailed": {"cancelled": [address, ...], ...}}, or
+        {"success": false, "error": str} on failure
     """
     request = (
         EventDeleteRequest(scope=scope, recurrence_id=recurrence_id)  # type: ignore[arg-type]
@@ -1815,10 +1816,10 @@ async def delete_event(
         else None
     )
     try:
-        await _delete_calendar_event(uuid.UUID(event_id), request, await current_scope())
+        deleted = await _delete_calendar_event(uuid.UUID(event_id), request, await current_scope())
     except HTTPException as exc:
         return {"success": False, **_endpoint_error(exc)}
-    return {"success": True}
+    return {"success": True, "mailed": deleted.mailed.model_dump(mode="json")}
 
 
 @mcp.tool(

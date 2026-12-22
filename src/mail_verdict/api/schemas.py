@@ -1928,6 +1928,12 @@ class EventDeleteRequest(BaseModel):
     notify: bool = True
 
 
+class EventDeleteResponse(BaseModel):
+    """The answer of a delete: who it mailed a cancellation to."""
+
+    mailed: EventMailOut
+
+
 class EventRevertRequest(BaseModel):
     # False reverts without mailing the guests an update.
     notify: bool = True

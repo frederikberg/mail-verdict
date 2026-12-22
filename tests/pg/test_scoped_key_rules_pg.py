@@ -184,7 +184,7 @@ class TestEventUid:
 
         assert elsewhere.status_code == 201
         assert elsewhere.json()["object_id"] != first.json()["object_id"]
-        assert deleted.status_code == 204
+        assert deleted.status_code == 200
         assert recreated.status_code == 201
         assert recreated.json()["object_id"] != first.json()["object_id"]
 
@@ -292,7 +292,7 @@ class TestScopedKeyAndEvents:
             assert refused.status_code == 403
             assert refused.json() == {"detail": "collection_not_writable"}
         assert edit_mine.status_code == 200 and edit_mine.json()["summary"] == "Mine"
-        assert delete_mine.status_code == 204
+        assert delete_mine.status_code == 200
 
     def test_a_key_never_creates_an_event_with_attendees(
         self, client: TestClient, app: FastAPI, migrated_db: DatabaseConnection,
