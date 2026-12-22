@@ -444,3 +444,30 @@ async def _link_identity(db: DatabaseConnection, person: _Person, email: str) ->
             {"c": person.calendar_id, "i": identity_id},
         )
     await own_account(db, account_id, person.user_id)
+
+
+class TestProducer:
+    async def test_a_pass_brings_the_reminders_of_a_noted_person_up_to_date(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """The one test on the real clock: the producer's pass reads it."""
+        person = await _person(migrated_db)
+        start = (datetime.now(UTC) + timedelta(hours=3)).replace(microsecond=0)
+        end = start + timedelta(minutes=30)
+        await _store(
+            migrated_db, person,
+            _ics(
+                uid=f"noted-{uuid.uuid4()}", start=f":{start:%Y%m%dT%H%M%SZ}",
+                end=f":{end:%Y%m%dT%H%M%SZ}",
+            ),
+        )
+        producer = cr.ReminderProducer(
+            migrated_db, None, sweep_interval_seconds=60, lead_days=_LEAD_DAYS,
+        )
+
+        producer.note_user(person.user_id)
+        assert await producer.run_once() is True
+
+        assert [r.deliver_at for r in await _rows(migrated_db, person)] == [
+            start - timedelta(minutes=15),
+        ]
