@@ -30,9 +30,11 @@ keep following the calendar either way.
 ReminderProducer runs sync_user for a person when an event, a calendar or an
 account of theirs changes on the DAV side (server.py's PostIMAP events), when
 one of their devices turns reminders on or reports a new zone (api/alerts.py),
-and for everyone on a sweep (config alerts.reminder_sweep_interval_seconds),
-which also notices what changes without an event of its own: a calendar's
-reminder switch, a spam verdict, the end of an event. Each pass runs under
+when a change or cancellation of an event of theirs arrives by mail to be
+confirmed (calendar/intake.py), and for everyone on a sweep (config
+alerts.reminder_sweep_interval_seconds), which also notices what changes
+without an event of its own: a calendar's reminder switch, a spam verdict, a
+held cancellation's mail deleted, the end of an event. Each pass runs under
 _PRODUCER_LOCK_KEY. When a change touches an event with a reminder row, or a
 pending reminder goes, the person's phones get the silent wake
 (relay.schedule_read_sync) that makes them rebuild their own copies. The same
@@ -123,6 +125,10 @@ _LOCKED_RETRY_SECONDS = 5.0
 # the relay's blob size beside the rest.
 _MAX_LINK_CHARS = 1000
 _MAX_PLACE_CHARS = 200
+
+# Ends the words of a reminder whose event the organizer changed by a mail
+# the person has not confirmed: the time and place shown are the old ones.
+HELD_CHANGE_NOTE = "the organizer changed this, not applied yet"
 
 _URL_PATTERN = re.compile(r"\bhttps?://[^\s<>\"]+", re.IGNORECASE)
 _URL_TRAILING = re.compile(r"[.,;:!?)\]'}]+$")
@@ -285,10 +291,13 @@ def when_text(instance: EventInstanceOut, zone: tzinfo, now: datetime) -> str:
 
 def fallback_text(instance: EventInstanceOut, zone: tzinfo, now: datetime) -> tuple[str, str]:
     """The title and body a push carries for a phone that cannot open it:
-    the event's title, then when and where it is."""
+    the event's title, then when and where it is, and that the organizer
+    changed it when that change is held for the person to confirm."""
     body = when_text(instance, zone, now)
     if instance.location:
         body = f"{body} · {instance.location}"
+    if instance.held_change == "change":
+        body = f"{body} · {HELD_CHANGE_NOTE}"
     return instance.summary or "(no title)", body
 
 
@@ -303,12 +312,15 @@ def reminder_url(instance: EventInstanceOut, zone: tzinfo) -> str:
 
 def push_fields(instance: EventInstanceOut, reminder: EventReminder) -> dict[str, Any]:
     """The keys a reminder's push carries beside every alert's: the
-    occurrence and the firing, times as the events API writes them."""
+    occurrence and the firing, times as the events API writes them, and
+    `held_change` ("change") only for an occurrence whose change by the
+    organizer waits for the person's confirmation."""
     listed = instance.model_dump(mode="json", include={"dtstart", "dtend"})
     link = meeting_link(instance.url, instance.location, instance.description)
     place = instance.location
     if place is not None and len(place) > _MAX_PLACE_CHARS:
         place = place[: _MAX_PLACE_CHARS - 1] + "…"
+    held = {"held_change": instance.held_change} if instance.held_change is not None else {}
     return {
         "object_id": str(instance.object_id),
         "recurrence_id": instance.recurrence_id,
@@ -320,6 +332,7 @@ def push_fields(instance: EventInstanceOut, reminder: EventReminder) -> dict[str
         "all_day": instance.all_day,
         "place": place,
         "link": link if link is not None and len(link) <= _MAX_LINK_CHARS else None,
+        **held,
     }
 
 

@@ -1849,6 +1849,11 @@ class EventInstanceOut(BaseModel):
     # Whether this occurrence reminds the person at all
     # (calendar/reminders.py's reminds()).
     reminds: bool = False
+    # A change or cancellation of this occurrence the organizer sent by
+    # mail, held until the person confirms it (calendar/reminders.py's
+    # held_change()); null when there is none. A held cancellation does not
+    # remind; a held change reminds at the time stored.
+    held_change: Literal["change", "cancellation"] | None = None
     # Set on the answer of a create, an edit or a revert: who it mailed.
     # Null on every read.
     mailed: EventMailOut | None = None

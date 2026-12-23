@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A meeting its organizer cancelled by a mail still waiting to be confirmed no longer reminds,
+  set aside or not: its reminder is withdrawn, and comes back only once that mail is deleted or
+  marked as spam. One its organizer changed by such a mail still reminds at the time in the
+  calendar, and the reminder's words end "the organizer changed this, not applied yet". The events
+  API names such a waiting change on each occurrence (`held_change`), and a reminder's push carries
+  `held_change` for a waiting change.
+
 ## [10.8.2] - 2026-12-23
 
 ### Fixed

@@ -6,7 +6,8 @@ The events API reports this on every instance and the reminder producer
 pushes from it, so a phone's own copy of a reminder and the push for it
 name the same instant by the same id. Nothing here touches the database:
 callers gather the facts (the expanded occurrences, the calendar's
-preferences, whether the invitation came in as spam) and ask.
+preferences, whether the invitation came in as spam, the organizer's
+changes held for the person to confirm) and ask.
 
 Identity, byte for byte -- clients store these ids, so the recipe is part
 of the API contract (`tests/fixtures/reminder_ids.json` holds its vectors):
@@ -45,6 +46,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
+from typing import Literal
 
 from mail_verdict.calendar import ical
 
@@ -202,17 +204,73 @@ def firings(
     return result
 
 
+HeldChange = Literal["change", "cancellation"]
+
+
+@dataclass(frozen=True)
+class HeldMail:
+    """A change or cancellation of an event the organizer sent by mail,
+    held until the person confirms it (calendar/intake.py): a
+    `pending_review` intake row whose mail is still live and did not come
+    in as spam.
+
+    Attributes:
+        method: "REQUEST" (a change) or "CANCEL"
+        recurrence_id: The occurrence the mail names, None for the whole
+            event
+        sequence: The mail's SEQUENCE, None when it carried none
+        received: When the mail was taken in; the newest one speaks for
+            its occurrence
+    """
+
+    method: str
+    recurrence_id: str | None
+    sequence: int | None
+    received: datetime
+
+
+def held_mail_applies(method: str, sequence: int | None, held: ical.ParsedEvent) -> bool:
+    """Whether a held mail still says something about the event as it is
+    stored: a cancellation of something not cancelled yet, a change at
+    least as new as what is stored (a lower SEQUENCE is an older one)."""
+    if method == "CANCEL":
+        return held.status != "cancelled"
+    return sequence is None or held.sequence <= sequence
+
+
+def held_change(instance: ical.ParsedEvent, held: Iterable[HeldMail]) -> HeldChange | None:
+    """What the organizer's held mail does to this occurrence, if anything:
+    the newest held mail naming it or its whole event that still applies
+    (held_mail_applies()) is a change or a cancellation."""
+    applying = [
+        mail for mail in held
+        if mail.recurrence_id in (None, instance.recurrence_id)
+        and held_mail_applies(mail.method, mail.sequence, instance)
+    ]
+    if not applying:
+        return None
+    newest = max(applying, key=lambda mail: mail.received)
+    return "cancellation" if newest.method == "CANCEL" else "change"
+
+
 def reminds(
     instance: ical.ParsedEvent, *, own_partstat: str | None, invitation_from_spam: bool,
-    calendar_offered: bool, calendar_notifies: bool,
+    calendar_offered: bool, calendar_notifies: bool, held: HeldChange | None,
 ) -> bool:
     """Whether this occurrence reminds the person at all.
 
     It does when it carries reminders of its own (the server never adds a
     calendar's default), is not cancelled, the person has not declined it,
-    it is not an invitation they have not answered whose mail came in as
-    spam, and its calendar is offered and has "Reminders from this
+    the organizer's cancellation of it is not held for the person to
+    confirm, it is not an invitation they have not answered whose mail came
+    in as spam, and its calendar is offered and has "Reminders from this
     calendar" on. Whether the calendar is shown or hidden plays no part.
+
+    A held cancellation stops the reminder while it is held, set aside
+    ("Not now") included: the meeting very probably does not take place. A
+    cancellation mail that came in as spam, or whose mail is gone, holds
+    nothing (HeldMail), so the reminder stays. A held change reminds as
+    stored; its words say so (alerts/calendar_reminders.py).
 
     Args:
         instance: The occurrence
@@ -222,10 +280,13 @@ def reminds(
             from is in the junk folder or carries a spam verdict
         calendar_offered: prefs.calendar_is_enabled() for its calendar
         calendar_notifies: prefs.calendar_notifies() for its calendar
+        held: held_change() for the occurrence
     """
     if not instance.reminders:
         return False
     if instance.status == "cancelled" or own_partstat == "declined":
+        return False
+    if held == "cancellation":
         return False
     if own_partstat == "needs-action" and invitation_from_spam:
         return False

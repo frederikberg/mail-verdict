@@ -43,7 +43,9 @@ source_mails) -- only ever one in the caller's own mail accounts.
 
 Every instance carries each reminder's id and firing time and whether the
 occurrence reminds the person at all, from calendar/reminders.py, so a
-client never repeats that arithmetic. An all-day occurrence's firing time
+client never repeats that arithmetic; `held_change` names a change or
+cancellation the organizer sent by mail that waits for the person's
+confirmation, which reminds() reads too. An all-day occurrence's firing time
 depends on the person's zone: the one their devices reported, else the
 request's tz, else UTC.
 
@@ -346,6 +348,14 @@ async def _source_mail(scope: Scope, object_id: uuid.UUID) -> SourceMail | None:
     return sources.get(object_id)
 
 
+async def _held_mails(scope: Scope, object_id: uuid.UUID) -> list[reminders.HeldMail]:
+    """The organizer's mails held for one event, for the single-event routes."""
+    db = get_db_connection()
+    async with db.session() as session:
+        held = await CalendarIntakeRepository(db).held_mails(session, scope, [object_id])
+    return held.get(object_id, [])
+
+
 async def _calendar_of(
     collection_id: uuid.UUID,
 ) -> tuple[DavCollection | None, CalendarPrefs | None]:
@@ -417,6 +427,7 @@ async def _to_instance(
     collection: DavCollection | None, prefs: CalendarPrefs | None,
     sync_error: str | None,
     source: SourceMail | None,
+    held: Sequence[reminders.HeldMail],
     zone: tzinfo,
     reply_repo: CalendarReplyRepository,
     own_replies: Mapping[tuple[uuid.UUID, str | None], OwnReplyOut] | None = None,
@@ -431,8 +442,9 @@ async def _to_instance(
     own per-instance query.
 
     collection and prefs are the event's calendar, which decides read_only
-    and, with the source mail's spam flag, whether the occurrence reminds;
-    zone and absolute_owner go to reminders.firings().
+    and, with the source mail's spam flag and the organizer's mails held for
+    the event (`held`, CalendarIntakeRepository.held_mails), whether the
+    occurrence reminds; zone and absolute_owner go to reminders.firings().
     """
     own_email = own_identity_email.lower() if own_identity_email else None
     own_attendee = next(
@@ -445,6 +457,7 @@ async def _to_instance(
             else await resolve_own_reply(reply_repo, obj.id, parsed.recurrence_id)
         )
     own_partstat = own_attendee.partstat if own_attendee else None
+    held_change = reminders.held_change(parsed, held)
 
     return EventInstanceOut(
         object_id=obj.id,
@@ -491,7 +504,9 @@ async def _to_instance(
             invitation_from_spam=source.from_spam if source else False,
             calendar_offered=collection is not None and calendar_is_enabled(collection, prefs),
             calendar_notifies=collection is not None and calendar_notifies(collection, prefs),
+            held=held_change,
         ),
+        held_change=held_change,
     )
 
 
@@ -828,6 +843,9 @@ async def list_events(
         sources = await CalendarIntakeRepository(db).source_mails(
             session, scope, [o.id for o in objects],
         )
+        held = await CalendarIntakeRepository(db).held_mails(
+            session, scope, [o.id for o in objects],
+        )
         identity_by_collection = {c.id: email for c, email in visible}
         calendar_by_id: dict[uuid.UUID, tuple[DavCollection | None, CalendarPrefs | None]] = {
             c.id: (c, all_prefs.get(c.id)) for c, _ in visible
@@ -852,6 +870,7 @@ async def list_events(
                     collection=calendar, prefs=calendar_prefs,
                     sync_error=errors.get(obj.id),
                     source=sources.get(obj.id),
+                    held=held.get(obj.id, []),
                     zone=zone,
                     reply_repo=reply_repo,
                     own_replies=own_replies,
@@ -1306,6 +1325,7 @@ async def get_event(
         collection=collection, prefs=prefs,
         sync_error=errors.get(obj.id),
         source=await _source_mail(scope, obj.id),
+        held=await _held_mails(scope, obj.id),
         zone=zone,
         reply_repo=CalendarReplyRepository(db),
         absolute_owner=owners.get(obj.id),
@@ -1406,10 +1426,11 @@ async def create_event(
                 # connection taken while every waiter holds one of its own
                 # exhausts the pool.
                 sources = await intake_repo.source_mails(session, scope, [existing.id])
+                held = await intake_repo.held_mails(session, scope, [existing.id])
                 return await _to_instance(
                     existing_master, existing, own_identity_email=None,
                     collection=collection, prefs=prefs, sync_error=None,
-                    source=sources.get(existing.id), zone=zone,
+                    source=sources.get(existing.id), held=held.get(existing.id, []), zone=zone,
                     reply_repo=CalendarReplyRepository(db),
                 )
         obj = await create_object(
@@ -1432,7 +1453,7 @@ async def create_event(
         master, obj, own_identity_email=organizer_email,
         collection=collection, prefs=prefs, sync_error=None,
         source=await _source_mail(scope, obj.id) if source_key is not None else None,
-        zone=zone, reply_repo=CalendarReplyRepository(db),
+        held=[], zone=zone, reply_repo=CalendarReplyRepository(db),
     )
     created.mailed = mailed
     return created
@@ -1647,8 +1668,8 @@ async def update_event(
     edited = await _to_instance(
         parsed, refreshed, own_identity_email=identity_email,
         collection=now_in, prefs=now_in_prefs, sync_error=None,
-        source=await _source_mail(scope, object_id), zone=await _reminder_zone(scope, None),
-        reply_repo=CalendarReplyRepository(db),
+        source=await _source_mail(scope, object_id), held=await _held_mails(scope, object_id),
+        zone=await _reminder_zone(scope, None), reply_repo=CalendarReplyRepository(db),
     )
     edited.mailed = mailed
     return edited
@@ -1822,8 +1843,8 @@ async def revert_occurrence(
         parsed, current, own_identity_email=identity_email,
         collection=now_in, prefs=now_in_prefs,
         sync_error=(await object_repo.get_write_errors([current.id])).get(current.id),
-        source=await _source_mail(scope, object_id), zone=await _reminder_zone(scope, None),
-        reply_repo=CalendarReplyRepository(db),
+        source=await _source_mail(scope, object_id), held=await _held_mails(scope, object_id),
+        zone=await _reminder_zone(scope, None), reply_repo=CalendarReplyRepository(db),
     )
     instance.mailed = mailed
     return instance
@@ -1948,6 +1969,7 @@ async def respond_to_event(
         parsed, refreshed, own_identity_email=identity.email,
         collection=collection, prefs=await CalendarPrefsRepository(db).get(obj.collection_id),
         sync_error=None, source=await _source_mail(scope, object_id),
+        held=await _held_mails(scope, object_id),
         zone=await _reminder_zone(scope, None), reply_repo=CalendarReplyRepository(db),
     ))
     from mail_verdict.api.invitations import announce_invitations
