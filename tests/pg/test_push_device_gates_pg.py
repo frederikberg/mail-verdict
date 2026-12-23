@@ -156,7 +156,9 @@ class TestOutOfTheBell:
             assert person.call(repo.dismiss, scope, alert_id) is True
 
         resolved = person.call(
-            lambda: repo.recently_resolved(scope, limit=10, within=timedelta(hours=1)),
+            lambda: repo.recently_resolved(
+                scope, kinds=("reminder", "invitation"), limit=10, within=timedelta(hours=1),
+            ),
         )
         assert set(resolved) == set(ids.values())
 

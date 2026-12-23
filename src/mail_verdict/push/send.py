@@ -18,7 +18,10 @@ A phone app ("native") is sent an envelope sealed with its own content key
 user's badge (alerts/badge.py) and that user's alerts recently resolved
 (mail read elsewhere, a chat no longer waiting, a reminder that stopped
 mattering, the last also by its reminder id), so the phone can withdraw
-those banners. Each transport's credential is fetched
+those banners. A reminder or invitation is named only to a device whose
+own switch for that kind is on (repository.withdrawn_kinds): only such a
+device can be showing one, and an app build that predates reminders cannot
+read a reminder id. Each transport's credential is fetched
 only when a row of that transport is about to be sent to.
 
 A push lives _TTL_SECONDS unless its producer hands over PushContent: the
@@ -50,7 +53,11 @@ from mail_verdict.alerts.badge import badge_count
 from mail_verdict.auth.scope import Scope
 from mail_verdict.config import get_config
 from mail_verdict.core.encryption import EncryptionError
-from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
+from mail_verdict.database.repository import (
+    AlertRepository,
+    PushSubscriptionRepository,
+    withdrawn_kinds,
+)
 from mail_verdict.push.endpoint_guard import PublicOnlyConnector
 from mail_verdict.push.envelope import (
     MAX_RESOLVED_IDS,
@@ -226,34 +233,27 @@ async def send_read_sync_webpush(
     """
     Tell every read-sync Web Push device of an audience which alerts were read
     elsewhere, so it withdraws their notifications. Each device gets its
-    own user's recently resolved alerts; a failed send is stamped on
-    its row and a gone one deleted, as for an alert.
+    own user's recently resolved alerts of the kinds it can be showing
+    (_resolved_for); a failed send is stamped on its row and a gone one
+    deleted, as for an alert.
     """
     repo = PushSubscriptionRepository(db)
     rows = await repo.list_webpush(audience)
     if not rows:
         return
-    alerts = AlertRepository(db)
-    resolved_by_user: dict[uuid.UUID | None, list[str]] = {}
+    # Devices of one user with the same switches are told the same list.
+    known: dict[tuple[uuid.UUID | None, tuple[str, ...]], list[str]] = {}
+    resolved_per_row: list[list[str]] = []
     for sub in rows:
-        if sub.user_id not in resolved_by_user:
-            scope = (
-                await Scope.for_user(db, sub.user_id)
-                if sub.user_id is not None else Scope.system()
-            )
-            alert_ids = await alerts.recently_resolved(
-                scope, limit=MAX_RESOLVED_IDS, within=_RESOLVED_WITHIN,
-            )
-            reminder_ids = await alerts.recently_resolved_reminder_ids(
-                scope, limit=MAX_RESOLVED_REMINDER_IDS, within=_RESOLVED_WITHIN,
-            )
-            resolved_by_user[sub.user_id] = [*(str(a) for a in alert_ids), *reminder_ids]
+        key = (sub.user_id, withdrawn_kinds(sub))
+        if key not in known:
+            alert_ids, reminder_ids = await _resolved_for(db, await _scope_of(db, sub), sub)
+            known[key] = [*(str(a) for a in alert_ids), *reminder_ids]
+        resolved_per_row.append(known[key])
     outcomes = await asyncio.gather(
         *(
-            _post_webpush(
-                vapid_repo, sub, {"type": "read-sync", "resolved": resolved_by_user[sub.user_id]},
-            )
-            for sub in rows
+            _post_webpush(vapid_repo, sub, {"type": "read-sync", "resolved": resolved})
+            for sub, resolved in zip(rows, resolved_per_row)
         ),
         return_exceptions=True,
     )
@@ -324,17 +324,9 @@ async def _send_native(
         return RelayOutcome.GONE
 
     # The device's user: their badge, and their alerts to withdraw.
-    scope = (
-        await Scope.for_user(db, sub.user_id) if sub.user_id is not None else Scope.system()
-    )
+    scope = await _scope_of(db, sub)
     badge = await badge_count(db, get_settings_service(), scope, subscription=sub)
-    alerts = AlertRepository(db)
-    resolved = await alerts.recently_resolved(
-        scope, limit=MAX_RESOLVED_IDS, within=_RESOLVED_WITHIN,
-    )
-    resolved_reminders = await alerts.recently_resolved_reminder_ids(
-        scope, limit=MAX_RESOLVED_REMINDER_IDS, within=_RESOLVED_WITHIN,
-    )
+    resolved, resolved_reminders = await _resolved_for(db, scope, sub)
     payload = alert_payload(
         alert, badge=badge, resolved=resolved, resolved_reminders=resolved_reminders,
         details=content.fields,
@@ -344,3 +336,33 @@ async def _send_native(
         sub, ticket=ticket, blob=blob, collapse_id=str(alert.id),
         ttl_seconds=content.ttl_seconds,
     )
+
+
+async def _scope_of(db: DatabaseConnection, sub: PushSubscription) -> Scope:
+    """The scope of a device's user, or the system's for a device of nobody."""
+    return await Scope.for_user(db, sub.user_id) if sub.user_id is not None else Scope.system()
+
+
+async def _resolved_for(
+    db: DatabaseConnection, scope: Scope, sub: PushSubscription,
+) -> tuple[list[uuid.UUID], list[str]]:
+    """
+    What a push asks one device to withdraw: its user's alerts resolved
+    lately, of the kinds the device can be showing (withdrawn_kinds), then
+    reminder ids, only for a device that takes reminders.
+
+    Returns:
+        The alert ids and the reminder ids, newest first
+    """
+    kinds = withdrawn_kinds(sub)
+    alerts = AlertRepository(db)
+    alert_ids = await alerts.recently_resolved(
+        scope, kinds=kinds, limit=MAX_RESOLVED_IDS, within=_RESOLVED_WITHIN,
+    )
+    reminder_ids = (
+        await alerts.recently_resolved_reminder_ids(
+            scope, limit=MAX_RESOLVED_REMINDER_IDS, within=_RESOLVED_WITHIN,
+        )
+        if "reminder" in kinds else []
+    )
+    return alert_ids, reminder_ids

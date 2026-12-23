@@ -1776,6 +1776,28 @@ class TagRepository:
 # notification lookup does not report as live.
 _OUT_OF_BELL_KINDS = ("reminder", "invitation")
 
+# The device switch each calendar alert kind needs. Such an alert is pushed
+# only to a device whose switch is on (list_for_alert), and only that device
+# is asked to withdraw it (withdrawn_kinds): an app build that predates the
+# kind fails to read a reminder id in `resolved`, and ids it can never be
+# showing would crowd out the mail ids it can.
+_KIND_SWITCHES = {
+    "reminder": PushSubscription.reminders_enabled,
+    "invitation": PushSubscription.invitations_enabled,
+}
+
+# Every kind whose banners a push's `resolved` withdraws.
+_WITHDRAWN_KINDS = ("mail", "assistant_waiting", *_OUT_OF_BELL_KINDS)
+
+
+def withdrawn_kinds(sub: PushSubscription) -> tuple[str, ...]:
+    """The alert kinds a push's `resolved` names to this device: those whose
+    banners it can be showing, a calendar kind only while its switch is on."""
+    return tuple(
+        kind for kind in _WITHDRAWN_KINDS
+        if (switch := _KIND_SWITCHES.get(kind)) is None or getattr(sub, switch.key)
+    )
+
 # A reminder alert's dedupe_key is this prefix plus the reminder id it
 # announces (alerts/calendar_reminders.py).
 REMINDER_DEDUPE_PREFIX = "reminder:"
@@ -2192,19 +2214,20 @@ class AlertRepository:
             return list((await session.execute(stmt)).scalars().all())
 
     async def recently_resolved(
-        self, scope: Scope, *, limit: int, within: timedelta,
+        self, scope: Scope, *, kinds: Sequence[str], limit: int, within: timedelta,
     ) -> list[uuid.UUID]:
         """
-        The scope's alerts dismissed or resolved within the given window
-        whose banner a device withdraws -- mail read elsewhere, a chat no
-        longer waiting, a reminder or invitation that stopped mattering --
-        newest first, as a push carries them.
+        The scope's alerts of these kinds dismissed or resolved within the
+        given window -- mail read elsewhere, a chat no longer waiting, a
+        reminder or invitation that stopped mattering -- newest first, as a
+        push carries them. `kinds` is what the receiving device withdraws
+        (withdrawn_kinds).
         """
         async with self._db.session() as session:
             stmt = (
                 select(Alert.id)
                 .where(
-                    Alert.kind.in_(("mail", "assistant_waiting", *_OUT_OF_BELL_KINDS)),
+                    Alert.kind.in_(kinds),
                     Alert.dismissed_at > func.now() - within,
                     alert_visible_to(scope),
                 )
@@ -2667,10 +2690,9 @@ class PushSubscriptionRepository:
                 stmt = stmt.where(
                     not_(PushSubscription.muted_channels.any(channel)),  # type: ignore[arg-type]
                 )
-            if kind == "reminder":
-                stmt = stmt.where(PushSubscription.reminders_enabled.is_(True))
-            elif kind == "invitation":
-                stmt = stmt.where(PushSubscription.invitations_enabled.is_(True))
+            switch = _KIND_SWITCHES.get(kind)
+            if switch is not None:
+                stmt = stmt.where(switch.is_(True))
             elif kind == "mail" and invitation_raised:
                 stmt = stmt.where(PushSubscription.invitations_enabled.is_not(True))
             if kind in ("mail", "invitation"):

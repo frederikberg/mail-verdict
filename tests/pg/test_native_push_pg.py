@@ -17,6 +17,7 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -36,10 +37,14 @@ from mail_verdict.config.loader import PushConfig
 from mail_verdict.core.encryption import decrypt
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Alert, PushSubscription
-from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
+from mail_verdict.database.repository import (
+    REMINDER_DEDUPE_PREFIX,
+    AlertRepository,
+    PushSubscriptionRepository,
+)
 from mail_verdict.push.envelope import open_payload
 from mail_verdict.push.relay import RelayClient
-from mail_verdict.push.send import dispatch_push_for_alert
+from mail_verdict.push.send import dispatch_push_for_alert, send_read_sync_webpush
 from mail_verdict.push.vapid import VapidKeyRepository
 from mail_verdict.settings.service import (
     SettingsService,
@@ -152,6 +157,65 @@ def _stalled_alert(account_id: uuid.UUID) -> Alert:
         id=uuid.uuid4(), kind="outbox_stalled", title="Still sending", body="x",
         account_id=account_id,
     )
+
+
+
+class _Resolved:
+    """One dismissed alert of each kind a push's `resolved` can name, for one
+    user: a chat no longer waiting, a reminder (also named by its reminder
+    id) and an invitation."""
+
+    def __init__(self, chat: uuid.UUID, reminder: uuid.UUID, invitation: uuid.UUID) -> None:
+        self.chat, self.reminder, self.invitation = chat, reminder, invitation
+        self.reminder_id = f"mvr-{reminder.hex}@20261221T134500Z"
+
+    async def insert(self, db: DatabaseConnection, user_id: uuid.UUID) -> None:
+        now = datetime.now(timezone.utc)
+        keys = {
+            self.chat: ("assistant_waiting", f"assistant_waiting:{self.chat}"),
+            self.reminder: ("reminder", REMINDER_DEDUPE_PREFIX + self.reminder_id),
+            self.invitation: ("invitation", f"invitation:{self.invitation}"),
+        }
+        async with db.session() as session:
+            for alert_id, (kind, dedupe_key) in keys.items():
+                session.add(Alert(
+                    id=alert_id, kind=kind, title=kind, dedupe_key=dedupe_key, user_id=user_id,
+                    deliver_at=now, delivered_at=now, dismissed_at=now,
+                ))
+            await session.commit()
+
+    def expected(self, *, reminders: bool, invitations: bool) -> set[str]:
+        """What a device with these switches is asked to withdraw."""
+        ids = {str(self.chat)}
+        if reminders:
+            ids |= {str(self.reminder), self.reminder_id}
+        if invitations:
+            ids.add(str(self.invitation))
+        return ids
+
+
+async def _resolved_alerts(db: DatabaseConnection, user_id: uuid.UUID) -> _Resolved:
+    resolved = _Resolved(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
+    await resolved.insert(db, user_id)
+    return resolved
+
+
+# Every combination of a device's two calendar switches.
+_SWITCHES = [
+    {"reminders": False, "invitations": False},
+    {"reminders": True, "invitations": False},
+    {"reminders": False, "invitations": True},
+]
+
+
+async def _switched(
+    db: DatabaseConnection, sub: PushSubscription, *, reminders: bool, invitations: bool,
+) -> PushSubscription:
+    updated = await PushSubscriptionRepository(db).update_prefs(
+        sub.id, reminders_enabled=reminders, invitations_enabled=invitations,
+    )
+    assert updated is not None
+    return updated
 
 
 class TestWhoIsSentTo:
@@ -316,6 +380,34 @@ class TestRelayAnswers:
         assert str(read_elsewhere.id) in phone.opened(request)["resolved"]
 
 
+    @pytest.mark.asyncio
+    async def test_a_calendar_alert_is_named_for_withdrawal_only_to_a_device_taking_its_kind(
+        self, migrated_db: DatabaseConnection, fake_relay: _FakeRelay,
+        settings_service: SettingsService,
+    ) -> None:
+        """An app build that predates reminders cannot open an envelope whose
+        `resolved` holds a reminder id, and shows a generic banner instead of
+        the mail: a reminder or invitation is named only to a device whose
+        switch for that kind is on."""
+        user_id = await insert_user(migrated_db)
+        resolved = await _resolved_alerts(migrated_db, user_id)
+        phones = []
+        for switches in _SWITCHES:
+            phone = await _register(migrated_db, fake_relay.client, user_id=user_id)
+            phone.sub = await _switched(migrated_db, phone.sub, **switches)
+            phones.append((phone, switches))
+
+        await dispatch_push_for_alert(
+            migrated_db, VapidKeyRepository(migrated_db, _ENCRYPTION_KEY),
+            Alert(id=uuid.uuid4(), kind="outbox_stalled", title="Still sending", user_id=user_id),
+            str(user_id), folder_id=None, relay=fake_relay.client,
+        )
+
+        for phone, switches in phones:
+            [request] = fake_relay.for_ticket(phone.ticket)
+            assert set(phone.opened(request)["resolved"]) == resolved.expected(**switches)
+
+
 class TestReadSync:
     @pytest.mark.asyncio
     async def test_a_read_sync_wakes_every_phone_and_drops_a_gone_one(
@@ -398,6 +490,40 @@ class TestReadSync:
         assert str(read_elsewhere.id) in sent[mine.endpoint]["resolved"]  # type: ignore[index]
         assert browser.endpoint not in sent
         assert theirs.endpoint not in sent
+
+
+    @pytest.mark.asyncio
+    async def test_a_read_sync_names_a_calendar_alert_only_to_a_helper_app_taking_its_kind(
+        self, migrated_db: DatabaseConnection, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The UnifiedPush read-sync follows the same rule as the sealed
+        envelope's `resolved`."""
+        user_id = await insert_user(migrated_db)
+        resolved = await _resolved_alerts(migrated_db, user_id)
+        push_repo = PushSubscriptionRepository(migrated_db)
+        devices = []
+        for switches in _SWITCHES:
+            sub = await push_repo.upsert(
+                user_id, endpoint=f"https://push.example/{uuid.uuid4()}",
+                p256dh="p", auth="a", label=None, read_sync=True,
+            )
+            devices.append((await _switched(migrated_db, sub, **switches), switches))
+        sent: dict[str, dict[str, Any]] = {}
+
+        async def fake_webpush(**kwargs: Any) -> None:
+            sent[kwargs["subscription_info"]["endpoint"]] = json.loads(kwargs["data"])
+
+        monkeypatch.setattr(
+            "mail_verdict.push.send.webpush_async", AsyncMock(side_effect=fake_webpush),
+        )
+
+        await send_read_sync_webpush(
+            migrated_db, VapidKeyRepository(migrated_db, _ENCRYPTION_KEY), str(user_id),
+        )
+
+        for sub, switches in devices:
+            assert sub.endpoint is not None
+            assert set(sent[sub.endpoint]["resolved"]) == resolved.expected(**switches)
 
 
 class TestBadge:
