@@ -1006,7 +1006,9 @@ class TestEveryAlertIsItsOwners:
         assert [x.id for x in await repo.list_recent(a)] == [mine.id]
         assert await repo.unseen_counts_by_kind(a) == {"mail": 1}
         assert [x.id for x in await repo.lookup(a, [mine.id, theirs.id])] == [mine.id]
-        assert await repo.recently_resolved(a, limit=10, within=timedelta(hours=1)) == []
+        assert await repo.recently_resolved(
+            a, kinds=("mail",), limit=10, within=timedelta(hours=1),
+        ) == []
 
         assert await repo.dismiss(a, theirs.id) is False
         assert await repo.dismiss_all(a) == [mine.id]

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A push names a reminder or an invitation for withdrawal only to a device whose own switch for
+  that kind is on. A phone on an app build from before reminders, beside one that has them on,
+  showed a generic banner instead of the mail's sender and subject while a dismissed reminder was
+  listed; reminder and invitation ids also no longer crowd mail out of what a device withdraws.
+
 ## [10.8.1] - 2026-12-22
 
 ### Fixed

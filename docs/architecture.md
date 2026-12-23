@@ -911,7 +911,9 @@ this server ──sealed envelope + ticket──► relay ──► APNs or FCM 
   envelope carries the alert, the badge of the device's user and the ids of their mail,
   `assistant_waiting`, `reminder` and `invitation` alerts resolved in the last day, then the
   reminder ids of the dismissed reminders among them, so the phone withdraws those banners and
-  its own copies. The relay forwards ciphertext; it never sees subject,
+  its own copies. A `reminder` or `invitation` id (and a reminder id) goes only to a device whose
+  switch for that kind is on (`repository.withdrawn_kinds`): an app build that predates reminders
+  cannot open an envelope whose `resolved` holds a reminder id. The relay forwards ciphertext; it never sees subject,
   sender or account. `401`/`410` from the relay delete the row, anything else stamps `failed_at`.
 - **Channels.** `muted_channels` (`mail`, `system`, see `push/channels.py`) is a per-device
   opt-out, filtered in `list_for_alert` alongside the folder scope. An `invitation` rides `mail`
@@ -929,7 +931,7 @@ this server ──sealed envelope + ticket──► relay ──► APNs or FCM 
   tick sends every Web Push device of the owner that registered with `read_sync` (the Android app
   on a UnifiedPush helper app; never a browser, which may show a notice for a push that raises
   nothing) the message `{"type": "read-sync", "resolved": [alert ids]}`; the ids are the tags of
-  the notifications it withdraws.
+  the notifications it withdraws, chosen per device as for the envelope.
 - **Opting out.** Only relays listed in `push.relay_urls` are registered against or sent to;
   an empty list turns native push off entirely.
 

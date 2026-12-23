@@ -484,7 +484,7 @@ class TestWithdrawn:
             assert (await session.get(Alert, row.id)).dismissed_at is not None  # type: ignore[union-attr]
         scope = await Scope.for_user(db, person.user_id)
         resolved = await AlertRepository(db).recently_resolved(
-            scope, limit=20, within=timedelta(hours=1),
+            scope, kinds=("invitation",), limit=20, within=timedelta(hours=1),
         )
         assert row.id in resolved
 
