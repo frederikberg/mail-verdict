@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.3] - 2026-12-23
+
 ### Fixed
 
 - A meeting its organizer cancelled by a mail still waiting to be confirmed no longer reminds,
