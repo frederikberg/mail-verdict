@@ -688,6 +688,30 @@ class TestStructuredNamesAndAddresses:
             "Lena Kurz", vcard.ContactName(family="Lena Kurz"),
         )
 
+    @pytest.mark.parametrize("cleared_name", [
+        {"name": vcard.ContactName()},
+        {"name": vcard.ContactName(), "summary": ""},
+    ], ids=["empty name", "empty name and summary"])
+    @pytest.mark.parametrize(("cleared", "shown"), [
+        ({}, "Example GmbH"),
+        ({"organization": ""}, "anna@example.com"),
+        ({"organization": "", "emails": []}, "+491701234567"),
+    ], ids=["company left", "email left", "number left"])
+    def test_an_edit_clearing_the_name_shows_what_a_new_card_with_the_rest_would(
+        self, cleared_name: dict[str, object], cleared: dict[str, object], shown: str,
+    ) -> None:
+        edited = vcard.parse_contact(
+            vcard.apply_contact_fields(_SIMPLE_CARD, **cleared_name, **cleared),  # type: ignore[arg-type]
+        )
+        assert edited.summary == shown
+        assert edited.name == vcard.ContactName()
+
+    def test_an_edit_leaving_nothing_to_show_is_refused(self) -> None:
+        with pytest.raises(ValueError):
+            vcard.apply_contact_fields(
+                _SIMPLE_CARD, name=vcard.ContactName(), organization="", emails=[], phones=[],
+            )
+
 
 class TestPhotoVersion:
     def test_the_version_follows_the_picture(self) -> None:

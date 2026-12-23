@@ -1044,6 +1044,34 @@ def _address_value(wanted: ContactAddress, base: _Prop | None) -> str:
     return ";".join([*kept, *(_escape(part or "") for part in parts)])
 
 
+def shown_name(
+    *,
+    summary: str | None,
+    name: ContactName | None,
+    organization: str | None,
+    emails: Sequence[ContactEmail],
+    phones: Sequence[ContactPhone] | None,
+) -> str:
+    """The FN of a card with these fields, created or edited: `summary`, else
+    the name's display form, else the company, else the first email address,
+    else the first phone number (FN is required, and a number is what other
+    contacts apps show for a card that is only one).
+
+    Raises:
+        ValueError: There is none of them
+    """
+    shown = (
+        summary or (display_name(name) if name else "") or organization
+        or (emails[0].email if emails else "")
+        or next((p.number.strip() for p in phones or [] if p.number.strip()), "")
+    )
+    if not shown:
+        raise ValueError(
+            "A contact needs a name, a company, an email address or a phone number",
+        )
+    return shown
+
+
 def build_contact(
     *,
     summary: str | None,
@@ -1061,21 +1089,12 @@ def build_contact(
 ) -> str:
     """Build a fresh vCard 3.0 body with a new UID.
 
-    FN is `summary`, else the name's display form, else the company, else
-    the first address, else the first phone number (FN is required, and a
-    number is what other contacts apps show for a card that is only one);
-    ValueError when there is none of them. N is the name when given; a
-    contact given only `summary` carries it whole as the family name,
-    since splitting one string would be a guess."""
-    shown = (
-        summary or (display_name(name) if name else "") or organization
-        or (emails[0].email if emails else "")
-        or next((p.number.strip() for p in phones or [] if p.number.strip()), "")
+    FN is shown_name()'s; ValueError when it has nothing to show. N is the
+    name when given; a contact given only `summary` carries it whole as the
+    family name, since splitting one string would be a guess."""
+    shown = shown_name(
+        summary=summary, name=name, organization=organization, emails=emails, phones=phones,
     )
-    if not shown:
-        raise ValueError(
-            "A contact needs a name, a company, an email address or a phone number",
-        )
     if name is None:
         name = ContactName(family=summary) if summary else ContactName()
     card = f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uuid.uuid4()}\r\nEND:VCARD\r\n"
@@ -1118,18 +1137,28 @@ def apply_contact_fields(
     `name` given without `summary` sets FN to the name's display form.
     `summary` given without `name` also rewrites N when N is empty or holds
     the whole old FN as its family name (the one-string shape), so the two
-    never disagree; a structured N is left alone.
+    never disagree; a structured N is left alone. An empty `summary`, or an
+    empty `name` without one, sets FN as a new card with the edited fields
+    would have it (shown_name) -- a name cleared shows the company, an email
+    address or a phone number; ValueError when the card keeps none.
     """
     props, newline = _props(data)
     current = parse_contact(data, decode_photo=False)
     version = next((prop.value.strip() for prop in props if prop.name == "VERSION"), "3.0")
 
     if name is not None and summary is None:
-        summary = display_name(name) or None
+        summary = display_name(name)
     if summary is not None and name is None and current.name in (
         ContactName(), ContactName(family=current.summary),
     ):
         name = ContactName(family=summary)
+    if summary == "":
+        summary = shown_name(
+            summary=None, name=current.name if name is None else name,
+            organization=current.organization if organization is None else organization,
+            emails=current.emails if emails is None else emails,
+            phones=current.phones if phones is None else phones,
+        )
 
     if summary is not None and summary != current.summary:
         props = _set_single(props, "FN", _escape(summary))

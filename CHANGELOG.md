@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that kind is on. A phone on an app build from before reminders, beside one that has them on,
   showed a generic banner instead of the mail's sender and subject while a dismissed reminder was
   listed; reminder and invitation ids also no longer crowd mail out of what a device withdraws.
+- A contact edited down to a company, a mail address or a phone number is shown by it, as a new
+  one with those fields is, instead of keeping its old name or none; an edit that leaves nothing
+  to show is refused like such a new contact.
 
 ## [10.8.1] - 2026-12-22
 
