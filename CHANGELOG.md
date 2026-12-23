@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.2] - 2026-12-23
+
 ### Fixed
 
 - A push names a reminder or an invitation for withdrawal only to a device whose own switch for
