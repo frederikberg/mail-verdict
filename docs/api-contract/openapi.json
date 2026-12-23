@@ -5895,6 +5895,21 @@
             "title": "Dtstart",
             "type": "string"
           },
+          "held_change": {
+            "anyOf": [
+              {
+                "enum": [
+                  "change",
+                  "cancellation"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Held Change"
+          },
           "is_exception": {
             "title": "Is Exception",
             "type": "boolean"

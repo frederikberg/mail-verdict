@@ -15,13 +15,17 @@ import asyncio
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select, text
 
 from mail_verdict.alerts import calendar_reminders as cr
+from mail_verdict.api.calendar_events import list_events
+from mail_verdict.api.invitations import import_invitation
+from mail_verdict.api.schemas import EventInstanceOut, ImportInvitationRequest
+from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Alert, DavObject, Identity
 from mail_verdict.database.repository import PushSubscriptionRepository
@@ -471,3 +475,243 @@ class TestProducer:
         assert [r.deliver_at for r in await _rows(migrated_db, person)] == [
             start - timedelta(minutes=15),
         ]
+
+
+@dataclass
+class _Mailbox:
+    account_id: uuid.UUID
+    inbox_id: uuid.UUID
+    junk_id: uuid.UUID
+
+
+async def _mailbox(db: DatabaseConnection, person: _Person) -> _Mailbox:
+    """A mail account of the person's (sam@example.com, an inbox and a junk
+    folder) their calendar is linked to, so the events API knows their own
+    answer and their invitation mails are theirs."""
+    box = _Mailbox(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
+                "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'sam@example.com', "
+                "'\\x00' || convert_to('pw', 'UTF8'), false)"
+            ),
+            {"id": box.account_id, "name": f"acct-{box.account_id}"},
+        )
+        for folder_id, name, role in ((box.inbox_id, "INBOX", None), (box.junk_id, "Junk", "junk")):
+            await session.execute(
+                text(
+                    "INSERT INTO folders (id, account_id, imap_name, special_use) "
+                    "VALUES (:id, :account_id, :name, :role)"
+                ),
+                {"id": folder_id, "account_id": box.account_id, "name": name, "role": role},
+            )
+        identity_id = uuid.uuid4()
+        session.add(Identity(id=identity_id, account_id=box.account_id, email="sam@example.com"))
+        await session.flush()
+        await session.execute(
+            text("INSERT INTO calendar_prefs (collection_id, identity_id) VALUES (:c, :i)"),
+            {"c": person.calendar_id, "i": identity_id},
+        )
+    await own_account(db, box.account_id, person.user_id)
+    return box
+
+
+async def _store_meeting(db: DatabaseConnection, person: _Person, uid: str) -> uuid.UUID:
+    """The meeting stored with its parsed UID, which a DAV server's sync
+    would fill in and confirming a mail looks the event up by."""
+    object_id = await _store(db, person, _meeting(uid))
+    async with db.session() as session:
+        await session.execute(
+            text("UPDATE dav_objects SET uid = :uid WHERE id = :id"), {"uid": uid, "id": object_id},
+        )
+    return object_id
+
+
+def _meeting(uid: str, *, sequence: int = 0, status: str | None = None) -> str:
+    """Anna's meeting the person accepted: 14:00-15:00 UTC on 21 December,
+    with their reminder 15 minutes before."""
+    return _ics(
+        uid=uid, start=":20261221T140000Z", end=":20261221T150000Z",
+        extra=(
+            "ORGANIZER;CN=Anna Weber:mailto:anna@example.com\r\n"
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:sam@example.com\r\n"
+            f"SEQUENCE:{sequence}\r\n" + (f"STATUS:{status}\r\n" if status else "")
+        ),
+    )
+
+
+async def _organizer_mail(
+    db: DatabaseConnection, person: _Person, box: _Mailbox, object_id: uuid.UUID, uid: str,
+    *, method: str, folder: str = "inbox",
+) -> uuid.UUID:
+    """Anna's mail changing (REQUEST, to 16:00) or cancelling the meeting,
+    taken in and held for the person to confirm, as calendar/intake.py
+    leaves it: the message id."""
+    vevent = (
+        f"BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261220T090000Z\r\nSEQUENCE:1\r\n"
+        + (
+            "DTSTART:20261221T140000Z\r\nDTEND:20261221T150000Z\r\nSTATUS:CANCELLED\r\n"
+            if method == "CANCEL"
+            else "DTSTART:20261221T160000Z\r\nDTEND:20261221T170000Z\r\nSUMMARY:Dentist\r\n"
+        )
+        + "ORGANIZER;CN=Anna Weber:mailto:anna@example.com\r\n"
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:sam@example.com\r\nEND:VEVENT\r\n"
+    )
+    data = f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:{method}\r\n{vevent}END:VCALENDAR\r\n"
+    message_id = uuid.uuid4()
+    header = f"<{message_id}@example.com>"
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
+                "message_id, subject, from_addr, received_at, size_bytes) VALUES "
+                "(:id, :account_id, :folder_id, :imap_uid, :id, :header, 'Dentist', "
+                "'anna@example.com', now(), 1024)"
+            ),
+            {
+                "id": message_id, "account_id": box.account_id, "header": header,
+                "imap_uid": message_id.int % 2_000_000_000,
+                "folder_id": box.junk_id if folder == "junk" else box.inbox_id,
+            },
+        )
+        await session.execute(
+            text(
+                "INSERT INTO attachments (id, message_id, filename, content_type, data) "
+                "VALUES (:id, :message_id, 'invite.ics', 'text/calendar', :data)"
+            ),
+            {"id": uuid.uuid4(), "message_id": message_id, "data": data.encode()},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, "
+                "sequence, dav_account_id, collection_id, object_id, status) VALUES "
+                "(:id, :a, :k, :u, :m, 1, :d, :c, :o, 'pending_review')"
+            ),
+            {
+                "id": uuid.uuid4(), "a": box.account_id, "k": header, "u": uid, "m": method,
+                "d": person.dav_account_id, "c": person.calendar_id, "o": object_id,
+            },
+        )
+    return message_id
+
+
+async def _listed(
+    db: DatabaseConnection, person: _Person, object_id: uuid.UUID,
+) -> EventInstanceOut:
+    """The occurrence as GET /calendar/events lists it to the person."""
+    scope = await Scope.for_user(db, person.user_id)
+    listed = await list_events(
+        None, None, None, scope, start=date(2026, 12, 21), end=date(2026, 12, 22),
+    )
+    [instance] = [e for e in listed.events if e.object_id == object_id]
+    return instance
+
+
+class TestHeldByMail:
+    """An organizer's change or cancellation that came by mail is held until
+    the person confirms it."""
+
+    async def test_a_held_cancellation_stops_the_reminder_and_confirming_it_keeps_it_stopped(
+        self, migrated_db: DatabaseConnection, delivered: AsyncMock,
+    ) -> None:
+        person = await _person(migrated_db)
+        box = await _mailbox(migrated_db, person)
+        uid = f"wrap-up-{uuid.uuid4()}"
+        object_id = await _store_meeting(migrated_db, person, uid)
+        now = _utc("2026-12-21T09:00:00+00:00")
+        await _sync(migrated_db, person, now)
+        [_written] = await _rows(migrated_db, person)
+
+        message_id = await _organizer_mail(
+            migrated_db, person, box, object_id, uid, method="CANCEL",
+        )
+        held = await _listed(migrated_db, person, object_id)
+        # Due before the producer's next pass: the delivery's own reading of
+        # the occurrence refuses it.
+        sent = await _deliver(migrated_db, person, _utc("2026-12-21T13:45:02+00:00"), delivered)
+
+        assert (held.reminds, held.held_change) == (False, "cancellation")
+        assert sent == []
+        assert await _rows(migrated_db, person) == []
+
+        scope = await Scope.for_user(migrated_db, person.user_id)
+        await import_invitation(message_id, ImportInvitationRequest(), scope=scope)
+        await _sync(migrated_db, person, now)
+        confirmed = await _listed(migrated_db, person, object_id)
+
+        assert (confirmed.status, confirmed.reminds, confirmed.held_change) == (
+            "cancelled", False, None,
+        )
+        assert await _rows(migrated_db, person) == []
+
+    @pytest.mark.parametrize("then", ["set aside", "mail gone", "mail is spam"])
+    async def test_a_held_cancellation_reminds_again_only_once_it_holds_nothing(
+        self, migrated_db: DatabaseConnection, then: str,
+    ) -> None:
+        """Set aside ("Not now"), the cancellation still very probably holds;
+        its mail deleted, or one that came in as spam, holds nothing."""
+        person = await _person(migrated_db)
+        box = await _mailbox(migrated_db, person)
+        uid = f"wrap-up-{uuid.uuid4()}"
+        object_id = await _store_meeting(migrated_db, person, uid)
+        now = _utc("2026-12-21T09:00:00+00:00")
+        await _sync(migrated_db, person, now)
+        [before] = await _rows(migrated_db, person)
+        message_id = await _organizer_mail(
+            migrated_db, person, box, object_id, uid, method="CANCEL",
+            folder="junk" if then == "mail is spam" else "inbox",
+        )
+        await _sync(migrated_db, person, now)
+        while_held = await _rows(migrated_db, person)
+
+        async with migrated_db.session() as session:
+            if then == "set aside":
+                await session.execute(
+                    text(
+                        "INSERT INTO invitation_set_aside (user_id, item) "
+                        "SELECT :u, 'mail:' || account_id || ':' || message_id "
+                        "FROM messages WHERE id = :m"
+                    ),
+                    {"u": person.user_id, "m": message_id},
+                )
+            elif then == "mail gone":
+                await session.execute(
+                    text("UPDATE messages SET expunged_at = now() WHERE id = :m"),
+                    {"m": message_id},
+                )
+        await _sync(migrated_db, person, now)
+        after = await _rows(migrated_db, person)
+        listed = await _listed(migrated_db, person, object_id)
+
+        if then == "set aside":
+            assert while_held == after == []
+            assert listed.reminds is False
+        elif then == "mail gone":
+            assert while_held == []
+            assert [r.dedupe_key for r in after] == [before.dedupe_key]
+            assert (listed.reminds, listed.held_change) == (True, None)
+        else:
+            assert [r.id for r in while_held] == [r.id for r in after] == [before.id]
+            assert (listed.reminds, listed.held_change) == (True, None)
+
+    async def test_a_held_change_reminds_at_the_stored_time_and_says_the_organizer_changed_it(
+        self, migrated_db: DatabaseConnection, delivered: AsyncMock,
+    ) -> None:
+        person = await _person(migrated_db, zone="Europe/Berlin")
+        box = await _mailbox(migrated_db, person)
+        uid = f"wrap-up-{uuid.uuid4()}"
+        object_id = await _store_meeting(migrated_db, person, uid)
+        await _organizer_mail(migrated_db, person, box, object_id, uid, method="REQUEST")
+        await _sync(migrated_db, person, _utc("2026-12-21T09:00:00+00:00"))
+
+        [(alert, content)] = await _deliver(
+            migrated_db, person, _utc("2026-12-21T13:45:02+00:00"), delivered,
+        )
+
+        assert alert.deliver_at == _utc("2026-12-21T13:45:00+00:00")
+        assert alert.body is not None
+        assert alert.body.startswith("Mon 21 Dec, 15:00 - 16:00")
+        assert "organizer" in alert.body
+        assert content.fields["held_change"] == "change"
+        assert content.fields["start"] == "2026-12-21T14:00:00Z"

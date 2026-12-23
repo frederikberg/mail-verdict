@@ -349,7 +349,11 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   event's title, then its date, time and place. One that moves before or after
   it fired reminds again at its new time and its old banner goes; one declined, cancelled, from a
   calendar with its reminders off or added more than a minute late is not sent, and its banner
-  goes when the event ends. A push that could not reach the device in time is dropped five minutes
+  goes when the event ends. A meeting whose organizer cancelled it by a mail still waiting to be
+  confirmed does not remind either, "Not now" or not, and its banner goes; it reminds again once
+  that mail is deleted or marked as spam. One whose organizer changed it by such a mail reminds at
+  the time still in the calendar, and the words end "the organizer changed this, not applied
+  yet". A push that could not reach the device in time is dropped five minutes
   after the event's start (an hour for an all-day event). Reminders stay out of the bell. In a
   browser, clicking one opens the event at its occurrence, and one with a video meeting offers
   Join.
@@ -431,8 +435,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   a calendar's reminders off for its owner on every device; a calendar shared read-only starts with
   them off. The events API names each reminder's
   firing (when, and an id that changes when the event moves) and whether an occurrence reminds at
-  all: not when it is cancelled or declined, not for an unanswered invitation whose mail went to
-  Junk, and not from a calendar with its reminders off. An all-day event's reminder fires at its
+  all: not when it is cancelled or declined, not while its organizer's cancellation by mail waits
+  to be confirmed, not for an unanswered invitation whose mail went to Junk, and not from a
+  calendar with its reminders off; it names such a waiting change or cancellation too. An all-day event's reminder fires at its
   time in the zone the person's phone or browser last reported.
 - An event can carry a link of its own (a web address), and can be made from a mail, which it then
   names as the mail it came from.

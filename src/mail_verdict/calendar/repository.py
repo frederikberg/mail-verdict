@@ -23,7 +23,7 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mail_verdict.calendar import ical
+from mail_verdict.calendar import ical, reminders
 from mail_verdict.calendar.contact_repository import live_contacts
 from mail_verdict.core.folder_roles import effective_role
 from mail_verdict.database.models import (
@@ -1076,7 +1076,9 @@ class CalendarIntakeRepository:
             for object_id, (message_id, account_id, msg_key, folder_id) in resolved.items()
         }
 
-    async def open_mails(self, session: AsyncSession, scope: Scope) -> list[OpenMail]:
+    async def open_mails(
+        self, session: AsyncSession, scope: Scope, *, held_for: list[uuid.UUID] | None = None,
+    ) -> list[OpenMail]:
         """
         Invitation mails of the caller's that still wait for them: a change
         or cancellation not applied (`pending_review`), an invitation that
@@ -1088,11 +1090,15 @@ class CalendarIntakeRepository:
         Args:
             session: Active AsyncSession
             scope: The caller; only its mail accounts' mail counts
+            held_for: Only the changes and cancellations not applied of
+                these events
 
         Returns:
             One OpenMail per such intake row, with its write error for a
             refused import
         """
+        if held_for is not None and not held_for:
+            return []
         unresolved = (
             select(DavNotification.id)
             .where(
@@ -1101,16 +1107,23 @@ class CalendarIntakeRepository:
             )
             .exists()
         )
+        waiting: ColumnElement[bool] = (
+            or_(
+                CalendarIntake.status.in_(("pending_review", "unlinked")),
+                and_(CalendarIntake.status == "imported", unresolved),
+            )
+            if held_for is None
+            else and_(
+                CalendarIntake.status == "pending_review", CalendarIntake.object_id.in_(held_for),
+            )
+        )
         intakes = (
             await session.execute(
                 select(CalendarIntake)
                 .where(
                     scope.account_filter(CalendarIntake.account_id),
                     CalendarIntake.method.in_(("REQUEST", "CANCEL")),
-                    or_(
-                        CalendarIntake.status.in_(("pending_review", "unlinked")),
-                        and_(CalendarIntake.status == "imported", unresolved),
-                    ),
+                    waiting,
                 )
                 .order_by(CalendarIntake.created_at)
             )
@@ -1161,6 +1174,33 @@ class CalendarIntakeRepository:
             )
             for intake, error, message_id, folder_id in found
         ]
+
+    async def held_mails(
+        self, session: AsyncSession, scope: Scope, object_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, list[reminders.HeldMail]]:
+        """
+        The organizer's changes and cancellations by mail held for the
+        caller to confirm, per event: the open mails (open_mails()) of these
+        events that did not come in as spam.
+
+        Args:
+            session: Active AsyncSession
+            scope: The caller; only its mail accounts' mail counts
+            object_ids: The events asked about
+
+        Returns:
+            object id -> its held mails; an event with none has no entry
+        """
+        held: dict[uuid.UUID, list[reminders.HeldMail]] = {}
+        for mail in await self.open_mails(session, scope, held_for=object_ids):
+            intake = mail.intake
+            if mail.from_spam or intake.object_id is None:
+                continue
+            held.setdefault(intake.object_id, []).append(reminders.HeldMail(
+                method=intake.method, recurrence_id=intake.recurrence_id,
+                sequence=intake.sequence, received=intake.created_at,
+            ))
+        return held
 
     async def mail_key(
         self, scope: Scope, message_id: uuid.UUID,

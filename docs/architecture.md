@@ -831,8 +831,10 @@ delivered one is dismissed, and a delivered row is dismissed once its event is o
 than five minutes after it fired). A moved event therefore reminds again, also after the old time
 fired. A person is brought up to date when a DAV object, calendar or account of theirs changes
 (server.py's PostIMAP events), when a device of theirs turns reminders on or reports a zone, and
-on a sweep (`alerts.reminder_sweep_interval_seconds`), which also notices a calendar's reminder
-switch, a spam verdict and an event's end; passes run under one advisory lock. When a change
+when a change or cancellation of one of their events arrives by mail to be confirmed
+(`calendar/intake.py`), and on a sweep (`alerts.reminder_sweep_interval_seconds`), which also
+notices a calendar's reminder switch, a spam verdict, a held cancellation's mail deleted and an
+event's end; passes run under one advisory lock. When a change
 touches an event with a reminder row, or a pending reminder goes, the person's phones get the
 silent read-sync wake so they rebuild their own copies. A second timer
 (`alerts.reminder_delivery_interval_seconds`) claims due rows (`idx_alerts_due`, `FOR UPDATE
@@ -843,7 +845,8 @@ The push carries the occurrence and the firing beside the common keys
 (`tests/fixtures/push_envelope_reminder_v1.json`) and lives until five minutes after the event's
 start, at least five minutes and at most an hour (an hour for an all-day event); its title and
 body are the event's title and its dated time and place in the person's zone, for a client that
-cannot open it.
+cannot open it; for a change the organizer sent by mail that waits to be confirmed, the body
+says so and the push carries `held_change`.
 
 **Invitation alerts** come from `alerts/calendar_invitations.py`, and each is the mail alert of its
 message in other words. It is raised when that mail alert is delivered (`alerts/dispatch.py`,
@@ -1276,7 +1279,11 @@ Five tables are owned by MailVerdict, migrated alongside `identities`:
 **Reminders** are worked out once, in `calendar/reminders.py`, and read from there by the events
 API: each stored reminder of an occurrence gets a key (a hash of the object, the occurrence and the
 trigger), a firing time and an id (key `@` firing time), and `reminds()` is the one answer to
-whether an occurrence reminds the person. The module docstring has the recipe and the time rules;
+whether an occurrence reminds the person. `held_change()` says what an organizer's change or
+cancellation by mail, held until the person confirms it, does to an occurrence (the events API
+gathers those mails per request with `CalendarIntakeRepository.held_mails`); a held cancellation
+does not remind, a held change reminds as stored and its reminder's words say so. The module
+docstring has the recipe and the time rules;
 `tests/fixtures/reminder_ids.json` holds its vectors, since clients store these ids. All-day
 firing times depend on the person's zone, which the events API takes from the request's `tz`
 (UTC without one).

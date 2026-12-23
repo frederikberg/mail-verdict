@@ -68,7 +68,7 @@ from mail_verdict.api.schemas import (
     InvitationSetAsideRequest,
 )
 from mail_verdict.auth.scope import Scope
-from mail_verdict.calendar import ical
+from mail_verdict.calendar import ical, reminders
 from mail_verdict.calendar.intake import CalendarIntakeHandler
 from mail_verdict.calendar.prefs import calendar_is_enabled
 from mail_verdict.calendar.repository import (
@@ -188,9 +188,7 @@ def _mail_item(
         old = _held_component(held, intake.recurrence_id)
         if old is None:
             return None
-        if intake.method == "CANCEL" and old.status == "cancelled":
-            return None
-        if intake.method == "REQUEST" and old.sequence > proposed.sequence:
+        if not reminders.held_mail_applies(intake.method, proposed.sequence, old):
             return None
     shown = old if intake.method == "CANCEL" and old is not None else proposed
     if single and shown.dtend <= now:

@@ -184,12 +184,20 @@ class CalendarIntakeHandler:
     async def _announce(self, account_id: uuid.UUID, decision: IntakeDecision) -> None:
         """Tell the mail account's owner their invitations count, when this
         mail added something that waits for them: a new event to answer, a
-        change to confirm, an invitation in no calendar."""
+        change to confirm, an invitation in no calendar; and bring their
+        reminders up to date for a change to confirm."""
         if decision.status not in _WAITING_STATUSES:
             return
+        from mail_verdict.alerts.calendar_reminders import get_reminder_producer_if_ready
         from mail_verdict.api.invitations import announce_invitations
 
-        await announce_invitations(await Scope.for_account_owner(self._db, account_id))
+        scope = await Scope.for_account_owner(self._db, account_id)
+        producer = get_reminder_producer_if_ready()
+        if decision.status == "pending_review" and producer is not None and scope.user_id:
+            # A held cancellation stops the event's reminders, a held change
+            # changes their words (calendar/reminders.py).
+            producer.note_user(scope.user_id)
+        await announce_invitations(scope)
 
     # --- the pure decision, shared with a GET that never writes ---
 

@@ -215,6 +215,19 @@ class TestFallbackWords:
         assert title == "Dentist"
         assert body == "Mon 21 Dec, 15:00 - 15:45 · Praxis Dr. Weber, Theaterstr. 12"
 
+    def test_a_change_waiting_for_confirmation_says_so_in_the_words_and_the_keys(self) -> None:
+        """The time shown is the old one, so the words and a key the phones
+        can draw from say the organizer changed it."""
+        held = _instance(held_change="change")
+
+        _title, body = cr.fallback_text(held, _BERLIN, _at("13:45"))
+        fields = cr.push_fields(held, held.reminders[0])
+
+        plain = cr.fallback_text(_instance(), _BERLIN, _at("13:45"))[1]
+        assert body.startswith(plain) and "organizer" in body[len(plain):]
+        assert fields["held_change"] == "change"
+        assert "held_change" not in cr.push_fields(_instance(), _instance().reminders[0])
+
     @pytest.mark.parametrize(
         ("start", "end", "all_day", "text"),
         [

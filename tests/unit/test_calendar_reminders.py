@@ -229,7 +229,7 @@ def _instance(**changes: Any) -> ical.ParsedEvent:
 
 _REMINDS: dict[str, Any] = {
     "own_partstat": "accepted", "invitation_from_spam": False,
-    "calendar_offered": True, "calendar_notifies": True,
+    "calendar_offered": True, "calendar_notifies": True, "held": None,
 }
 
 
@@ -246,9 +246,10 @@ def test_an_ordinary_occurrence_with_a_reminder_reminds() -> None:
         ({}, {"own_partstat": "needs-action", "invitation_from_spam": True}),
         ({}, {"calendar_offered": False}),
         ({}, {"calendar_notifies": False}),
+        ({}, {"held": "cancellation"}),
     ],
     ids=["no reminder", "cancelled", "declined", "unanswered from spam", "calendar not offered",
-         "calendar's reminders off"],
+         "calendar's reminders off", "cancellation held"],
 )
 def test_an_occurrence_does_not_remind(
     instance_changes: dict[str, Any], fact_changes: dict[str, Any],
@@ -260,6 +261,48 @@ def test_an_answered_invitation_from_spam_still_reminds() -> None:
     facts = {**_REMINDS, "own_partstat": "accepted", "invitation_from_spam": True}
 
     assert reminders.reminds(_instance(), **facts) is True
+
+
+def test_a_held_change_still_reminds() -> None:
+    assert reminders.reminds(_instance(), **{**_REMINDS, "held": "change"}) is True
+
+
+def _held(
+    method: str, minute: int, *, recurrence_id: str | None = None, sequence: int | None = 1,
+) -> reminders.HeldMail:
+    return reminders.HeldMail(
+        method=method, recurrence_id=recurrence_id, sequence=sequence,
+        received=datetime(2026, 12, 20, 9, minute, tzinfo=UTC),
+    )
+
+
+def test_the_newest_held_mail_naming_an_occurrence_or_its_event_speaks_for_it() -> None:
+    """The organizer cancels the whole series, then sends one occurrence
+    again; a mail about another occurrence says nothing about this one."""
+    occurrence = _instance(recurrence_id="20261221T100000Z", is_recurring=True)
+
+    cancelled = reminders.held_change(occurrence, [_held("CANCEL", 0)])
+    sent_again = reminders.held_change(occurrence, [
+        _held("REQUEST", 5, recurrence_id="20261221T100000Z"), _held("CANCEL", 0),
+    ])
+    elsewhere = reminders.held_change(occurrence, [
+        _held("CANCEL", 0, recurrence_id="20261228T100000Z"),
+    ])
+
+    assert (cancelled, sent_again, elsewhere) == ("cancellation", "change", None)
+
+
+def test_a_held_mail_older_than_what_is_stored_holds_nothing() -> None:
+    """A change with a lower SEQUENCE than the stored event is an old one; a
+    cancellation of an event already cancelled has nothing left to do. The
+    older mail that still applies speaks instead."""
+    stored = _instance(sequence=3)
+
+    older_change = reminders.held_change(stored, [_held("CANCEL", 0), _held("REQUEST", 5)])
+    newer_change = reminders.held_change(stored, [_held("REQUEST", 5, sequence=3)])
+    done = reminders.held_change(_instance(status="cancelled"), [_held("CANCEL", 0)])
+
+    assert (older_change, newer_change, done) == ("cancellation", "change", None)
 
 
 @pytest.mark.parametrize(
