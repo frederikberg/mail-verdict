@@ -69,7 +69,7 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import ical, reminders
-from mail_verdict.calendar.intake import CalendarIntakeHandler
+from mail_verdict.calendar.intake import CalendarIntakeHandler, invitation_ends_at
 from mail_verdict.calendar.prefs import calendar_is_enabled
 from mail_verdict.calendar.repository import (
     CalendarIntakeRepository,
@@ -191,7 +191,13 @@ def _mail_item(
         if not reminders.held_mail_applies(intake.method, proposed.sequence, old):
             return None
     shown = old if intake.method == "CANCEL" and old is not None else proposed
-    if single and shown.dtend <= now:
+    # A REQUEST ends when the row's ends_at says (open_mails() leaves out
+    # the rows whose ends_at has passed); a cancellation by the event held.
+    ends = (
+        invitation_ends_at(invitation) if intake.method == "REQUEST"
+        else shown.dtend if single else None
+    )
+    if ends is not None and ends <= now:
         return None
     key = mail_item(intake.account_id, intake.msg_key)
     pending = intake.status == "pending_review"
@@ -265,7 +271,7 @@ async def open_invitations(
         }
         invited = await object_repo.list_invited(session, scope, addresses, now, until)
         sources = await intake_repo.source_mails(session, scope, [o.id for o in invited])
-        mails = await intake_repo.open_mails(session, scope)
+        mails = await intake_repo.open_mails(session, scope, now=now)
         held_ids = {
             m.intake.object_id for m in mails
             if m.intake.status == "pending_review" and m.intake.object_id is not None
@@ -331,6 +337,9 @@ async def open_invitations(
     # (one in no calendar, sent again): mails come oldest first.
     reviews: dict[tuple[uuid.UUID | None, str | None], _Open] = {}
     unfiled: dict[str, _Open] = {}
+    # Rows written before intake recorded when their mail stops waiting:
+    # recorded once read, so the next count no longer reads an ended one.
+    learned: dict[uuid.UUID, datetime] = {}
     attachments = await handler.find_calendar_attachments([m.message_id for m in mails])
     async with db.session() as session:
         for mail in mails:
@@ -342,6 +351,8 @@ async def open_invitations(
             except ValueError:
                 continue
             intake = mail.intake
+            if intake.ends_at is None and (ends_at := invitation_ends_at(invitation)) is not None:
+                learned[intake.id] = ends_at
             found = _mail_item(
                 mail, invitation, held.get(intake.object_id) if intake.object_id else None,
                 now, set_aside,
@@ -356,6 +367,12 @@ async def open_invitations(
                 # An invitation that has since reached a calendar by another
                 # way waits there for its answer, not here.
                 unfiled[invitation.master.uid] = found
+
+    try:
+        await intake_repo.record_ends_at(learned)
+    except Exception:
+        # The list is right without it; only the next count reads more.
+        logger.warning("Could not record when %d invitation mails end", len(learned), exc_info=True)
 
     ordered = [
         *sorted(owed, key=lambda o: o.item.start),
@@ -746,12 +763,13 @@ async def import_invitation(
             recurrence_id=invitation.master.recurrence_id,
             dav_account_id=dav_account_id, collection_id=target_collection_id,
             object_id=object_id, status=status, reason=None,
+            ends_at=invitation_ends_at(invitation),
         )
     else:
         await intake_repo.update_status(
             intake_row.id, status=status, reason=None,
             dav_account_id=dav_account_id, collection_id=target_collection_id,
-            object_id=object_id,
+            object_id=object_id, ends_at=invitation_ends_at(invitation),
         )
 
     if request.link:

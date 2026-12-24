@@ -23,6 +23,7 @@ from __future__ import annotations
 import itertools
 import json
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import text
@@ -335,12 +336,17 @@ class TestImport:
         async with migrated_db.session() as session:
             row = (
                 await session.execute(
-                    text("SELECT status, object_id FROM calendar_intake WHERE account_id = :a"),
+                    text(
+                        "SELECT status, object_id, ends_at FROM calendar_intake "
+                        "WHERE account_id = :a"
+                    ),
                     {"a": account_id},
                 )
             ).one()
         assert row.status == "unlinked"
         assert row.object_id is None
+        # The invitations list stops reading the mail once its event has ended.
+        assert row.ends_at == datetime(2026, 9, 10, 10, tzinfo=timezone.utc)
 
     @pytest.mark.asyncio
     async def test_request_with_intake_calendar_is_imported(

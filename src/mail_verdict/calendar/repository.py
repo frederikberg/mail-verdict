@@ -29,6 +29,7 @@ from sqlalchemy import (
     select,
     true,
     tuple_,
+    update,
 )
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -1115,6 +1116,7 @@ class CalendarIntakeRepository:
 
     async def open_mails(
         self, session: AsyncSession, scope: Scope, *, held_for: list[uuid.UUID] | None = None,
+        now: datetime | None = None,
     ) -> list[OpenMail]:
         """
         Invitation mails of the caller's that still wait for them: a change
@@ -1129,6 +1131,8 @@ class CalendarIntakeRepository:
             scope: The caller; only its mail accounts' mail counts
             held_for: Only the changes and cancellations not applied of
                 these events
+            now: Leaves out the rows whose own mail stopped waiting by this
+                moment (`ends_at`); a row with none is always read
 
         Returns:
             One OpenMail per such intake row, with its write error for a
@@ -1161,6 +1165,8 @@ class CalendarIntakeRepository:
                     scope.account_filter(CalendarIntake.account_id),
                     CalendarIntake.method.in_(("REQUEST", "CANCEL")),
                     waiting,
+                    or_(CalendarIntake.ends_at.is_(None), CalendarIntake.ends_at > now)
+                    if now is not None else true(),
                 )
                 .order_by(CalendarIntake.created_at)
             )
@@ -1212,6 +1218,16 @@ class CalendarIntakeRepository:
             )
             for intake, error, message_id, folder_id in found
         ]
+
+    async def record_ends_at(self, ends: Mapping[uuid.UUID, datetime]) -> None:
+        """Write `ends_at` onto intake rows written without it, by row id."""
+        if not ends:
+            return
+        async with self._db.session() as session:
+            await session.execute(
+                update(CalendarIntake),
+                [{"id": intake_id, "ends_at": at} for intake_id, at in ends.items()],
+            )
 
     async def held_mails(
         self, session: AsyncSession, scope: Scope, object_ids: list[uuid.UUID],

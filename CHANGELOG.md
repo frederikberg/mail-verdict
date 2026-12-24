@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   error), read once on the server from PostIMAP's free text instead of in every client. The web's
   server card says a sentence per kind, and shows the server's own text for an unknown one.
 
+### Changed
+
+- Counting the invitations that wait no longer costs more with every invitation mail ever
+  received: a mail whose own event has ended is not read again (`calendar_intake.ends_at`,
+  migration `0070`, written at intake and import, and once by the list for older rows), and the
+  open mails' messages and attachments are read in one query each instead of one per mail. An
+  invitation in no calendar for a series, or for an event still ahead however long ago it came,
+  still waits.
+
 ### Fixed
 
 - An invitation already filed in a calendar no longer shows as in no calendar, ready to be filed

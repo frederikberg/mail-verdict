@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
@@ -24,6 +25,8 @@ from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.events import init_event_ring
 from mail_verdict.api.invitations import router as invitations_router
+from mail_verdict.calendar.intake import CalendarIntakeHandler
+from mail_verdict.calendar.repository import CalendarIntakeRepository
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.postimap.actions import create_object
 from tests.helpers.auth import act_as, user_scope
@@ -203,16 +206,22 @@ async def _mail(
 async def _intake(
     db: DatabaseConnection, person: Person, msg_key: str, uid: str, *,
     method: str, status: str, object_id: uuid.UUID | None = None, sequence: int = 0,
-) -> None:
+    ends_at: datetime | None = None, received: datetime | None = None,
+) -> uuid.UUID:
+    """A calendar_intake row, `received` (its created_at) now unless given."""
+    intake_id = uuid.uuid4()
     await _execute(
         db,
         "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, sequence, "
-        "object_id, status) VALUES (:id, :a, :k, :u, :m, :s, :o, :status)",
+        "object_id, status, ends_at, created_at) "
+        "VALUES (:id, :a, :k, :u, :m, :s, :o, :status, :ends_at, coalesce(:received, now()))",
         {
-            "id": uuid.uuid4(), "a": person.account_id, "k": msg_key, "u": uid, "m": method,
-            "s": sequence, "o": object_id, "status": status,
+            "id": intake_id, "a": person.account_id, "k": msg_key, "u": uid, "m": method,
+            "s": sequence, "o": object_id, "status": status, "ends_at": ends_at,
+            "received": received,
         },
     )
+    return intake_id
 
 
 @pytest.fixture()
@@ -451,6 +460,112 @@ class TestWhatWaits:
             "unfiled", "unlinked", str(new_message),
         )
         assert unfiled["object_id"] is None
+
+
+class TestWhatIsRead:
+    """Every count reads the invitation mails that may still wait, so a mail
+    whose own event has ended stops being read: an invitation in no calendar
+    never expires otherwise, and the count would read every one ever received."""
+
+    @staticmethod
+    def _unfiled(
+        client: TestClient, db: DatabaseConnection, person: Person, event: str, *,
+        ends_at: datetime | None,
+    ) -> tuple[str, uuid.UUID, uuid.UUID]:
+        """An invitation in no calendar received two years ago: (uid, message
+        id, intake row id). `event` is a VEVENT for the uid, `{uid}` in it."""
+        uid = _new_uid()
+        message, key = _run(
+            client, _mail, db, person, _calendar_text(event.format(uid=uid), method="REQUEST"),
+        )
+        intake = _run(
+            client, _intake, db, person, key, uid, method="REQUEST", status="unlinked",
+            ends_at=ends_at, received=datetime.now(UTC) - timedelta(days=730),
+        )
+        return uid, message, intake
+
+    @staticmethod
+    async def _ends_at(db: DatabaseConnection, intake_id: uuid.UUID) -> datetime | None:
+        async with db.session() as session:
+            value: datetime | None = await session.scalar(
+                text("SELECT ends_at FROM calendar_intake WHERE id = :id"), {"id": intake_id},
+            )
+        return value
+
+    def _seed(
+        self, client: TestClient, db: DatabaseConnection,
+    ) -> tuple[Person, dict[str, tuple[str, uuid.UUID, uuid.UUID]]]:
+        person = _run(client, _person, db)
+        _run(client, _calendar, db, person, "Work")
+        mails = {
+            "ended": self._unfiled(
+                client, db, person, _vevent("{uid}", _at(-30), _at(-30, 11)),
+                ends_at=_at(-30, 11),
+            ),
+            "ended, from before its end was recorded": self._unfiled(
+                client, db, person, _vevent("{uid}", _at(-20), _at(-20, 11)), ends_at=None,
+            ),
+            "ahead": self._unfiled(
+                client, db, person, _vevent("{uid}", _at(40), _at(40, 11)),
+                ends_at=_at(40, 11),
+            ),
+            "a series still running": self._unfiled(
+                client, db, person,
+                _vevent("{uid}", _at(-700), _at(-700, 11), rrule="FREQ=WEEKLY"), ends_at=None,
+            ),
+        }
+        return person, mails
+
+    def test_a_mail_whose_event_ended_is_not_read_and_one_whose_event_is_ahead_waits(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        person, mails = self._seed(client, migrated_db)
+        _as(client, person)
+        read: list[uuid.UUID] = []
+        original = CalendarIntakeHandler.find_calendar_attachments
+
+        async def recording(
+            handler: CalendarIntakeHandler, message_ids: list[uuid.UUID],
+        ) -> dict[uuid.UUID, str]:
+            read.extend(message_ids)
+            return await original(handler, message_ids)
+
+        with patch.object(CalendarIntakeHandler, "find_calendar_attachments", recording):
+            first = _listed(client)
+            first_read = set(read)
+            read.clear()
+            second = _listed(client)
+
+        waiting = {mails["ahead"][0], mails["a series still running"][0]}
+        for body in (first, second):
+            assert {item["uid"] for item in body["items"]} == waiting
+            assert body["count"] == len(body["items"])
+        assert client.get("/calendar/invitations/count").json()["count"] == len(waiting)
+        message = {what: mail[1] for what, mail in mails.items()}
+        assert message["ended"] not in first_read
+        assert message["ended, from before its end was recorded"] in first_read
+        assert set(read) == {message["ahead"], message["a series still running"]}
+        _, _, legacy = mails["ended, from before its end was recorded"]
+        assert _run(client, self._ends_at, migrated_db, legacy) == _at(-20, 11)
+        _, _, series = mails["a series still running"]
+        assert _run(client, self._ends_at, migrated_db, series) is None
+
+    def test_a_failed_record_of_when_a_mail_ends_leaves_the_list_as_it_is(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        person, mails = self._seed(client, migrated_db)
+        _as(client, person)
+
+        with patch.object(
+            CalendarIntakeRepository, "record_ends_at", side_effect=RuntimeError("database gone"),
+        ):
+            body = _listed(client)
+
+        assert {item["uid"] for item in body["items"]} == {
+            mails["ahead"][0], mails["a series still running"][0],
+        }
+        _, _, legacy = mails["ended, from before its end was recorded"]
+        assert _run(client, self._ends_at, migrated_db, legacy) is None
 
 
 class TestNotNow:
