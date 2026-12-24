@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The web answers one occurrence of a repeating invitation: the reply confirmation asks whether
+  the answer is for that occurrence or the whole series.
+- An event whose organizer changed or cancelled it by mail says so in its details on the web, as
+  the phones do, and leads to Invitations.
+- A contact's page on the web lists their next events.
+- The calendar server card on the web has Change password: offered beside a refused sign-in or a
+  missing account, and in the card's menu at any time.
+
+### Changed
+
+- The calendar server card on the web shows what is wrong and its action (Change password or Sync
+  now) without unfolding it; a server that never connected also says a wrong address means adding
+  it again, and a paused server says Paused.
+
+### Fixed
+
+- A month the month view could not load says so, with Retry, instead of placeholders that look
+  like loading forever.
+- An event opened from search, the invitations list or a link in the day or week view is scrolled
+  into view.
+
 ## [10.8.5] - 2026-12-24
 
 ### Added
