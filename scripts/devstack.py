@@ -15,6 +15,8 @@ between them.
     python scripts/devstack.py
     python scripts/devstack.py --to bob@test.local
     python scripts/devstack.py --as second
+    python scripts/devstack.py --port 18310 --issuer-port 18311
+    python scripts/devstack.py --without-features
 
 The application validates a token on every API request, so the stack runs
 its own token issuer (tests/setup/auth.py) and serves the app so that a
@@ -22,8 +24,18 @@ request without a token acts as one user: the instance owner (admin), or
 with `--as second` an ordinary second user. Seeding runs as that user too,
 so the seeded accounts are theirs. Both users' tokens are printed; a request
 carrying either one's `Authorization: Bearer ...` acts as that user instead.
+The issuer also serves the sign-in a phone app runs (discovery, an authorize
+page offering both users, token and revocation endpoints), so a debug build
+of the Android or iPhone app can sign in to the stack through its own
+flow; `--port` and `--issuer-port` fix the two ports a phone has to reach,
+for `adb reverse`. `--without-features` makes GET /api/me list no
+`features`, which is how a phone sees a server older than its calendar and
+contacts areas.
 
-Delivers the test corpus, creates and waits for the account, then blocks
+Delivers the test corpus and an invitation, creates and waits for the
+account, seeds calendars and contacts (scripts/seed_dev.py), links the
+Personal calendar to the mailbox's identity so its invitations can be
+answered, then blocks
 until interrupted (Ctrl-C, or a `kill` of this process) -- both stop the
 uvicorn server and tear down every container, cleanly and completely.
 
@@ -63,7 +75,13 @@ import uvicorn
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.seed_dev import DEFAULT_DAV_USER, seed_calendar  # noqa: E402
+from scripts.seed_dev import (  # noqa: E402
+    DEFAULT_DAV_USER,
+    SOON_REMINDER,
+    SOON_START,
+    invitation_message,
+    seed_calendar,
+)
 from scripts.seed_large import seed_calendars, seed_contacts, seed_mail  # noqa: E402
 from tests.setup.auth import OWNER_SUBJECT, TestIssuer, inject_bearer  # noqa: E402
 from tests.setup.containers import (  # noqa: E402
@@ -93,6 +111,11 @@ from tests.setup.runtime import bootstrap_container_runtime  # noqa: E402
 
 DEFAULT_RECIPIENT = "alice@test.local"
 SECOND_SUBJECT = "second-user"
+# Who a request may act as: label -> (subject, email claim, name claim).
+USERS = {
+    "owner": (OWNER_SUBJECT, None, "Owner"),
+    "second": (SECOND_SUBJECT, "second@test.local", "Second user"),
+}
 APP_READY_TIMEOUT_S = 30.0
 ACCOUNT_ACTIVE_TIMEOUT_S = 60.0
 
@@ -170,6 +193,26 @@ def _verify_torn_down(container_ids: dict[str, str]) -> list[str]:
     return survivors
 
 
+def _link_personal_calendar(api: httpx.Client, account_id: str, address: str) -> None:
+    """Give the mailbox an identity and link the Personal calendar to it, so
+    an invitation in it is the person's to answer. A Personal calendar not
+    synced yet is reported, not waited for: the stack is usable without it."""
+    calendar = next(
+        (c for c in api.get("/api/calendars").json() if c["display_name"] == "Personal"), None,
+    )
+    if calendar is None:
+        print("warning: the Personal calendar has not synced; not linked.", file=sys.stderr)
+        return
+    identities = api.get("/api/identities").json()
+    identity = next((i for i in identities if i["address"] == address), None)
+    if identity is None:
+        resp = api.post("/api/identities", json={"account_id": account_id, "address": address})
+        resp.raise_for_status()
+        identity = resp.json()
+    resp = api.patch(f"/api/calendars/{calendar['id']}", json={"identity_id": identity["id"]})
+    resp.raise_for_status()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -186,6 +229,19 @@ def main() -> int:
         "--as", dest="acting_user", choices=("owner", "second"), default="owner",
         help="who a request without a token acts as, and who the seeded accounts belong to: "
              "the instance owner (admin) or an ordinary second user",
+    )
+    parser.add_argument(
+        "--port", type=int, default=0,
+        help="host port for the application (default: a free one)",
+    )
+    parser.add_argument(
+        "--issuer-port", type=int, default=0,
+        help="host port for the token issuer a phone signs in at (default: a free one)",
+    )
+    parser.add_argument(
+        "--without-features", action="store_true",
+        help="list no features in GET /api/me, as a server older than the phone apps' "
+             "calendar and contacts areas does",
     )
     args = parser.parse_args()
 
@@ -269,21 +325,30 @@ def _run(container_ids: dict[str, str], args: argparse.Namespace, stop: threadin
         # A throwaway key for this stack's stored secrets (setup chats keep
         # passwords only encrypted); one already in the environment is kept.
         os.environ.setdefault("ENCRYPTION_KEY", secrets.token_hex(32))
-        issuer = TestIssuer()
+        # No push relay unless one is named: a phone signed in to this stack
+        # would otherwise register with the production relays config.yaml
+        # lists, and this stack's pushes would go out through them.
+        os.environ.setdefault("MAIL_VERDICT_PUSH_RELAY_URLS", "")
+        issuer = TestIssuer(port=args.issuer_port)
         stack.callback(issuer.close)
         os.environ.update(issuer.environment())
-        tokens = {
-            "owner": issuer.mint(OWNER_SUBJECT, name="Owner"),
-            "second": issuer.mint(SECOND_SUBJECT, email="second@test.local", name="Second user"),
-        }
+        tokens: dict[str, str] = {}
+        for label, (subject, email, name) in USERS.items():
+            tokens[label] = issuer.mint(subject, email=email, name=name)
+            issuer.offer_sign_in(label, subject, email=email, name=name)
         from mail_verdict.config.loader import reset_config
 
         reset_config()
 
         from mail_verdict.server import create_app
 
+        if args.without_features:
+            from mail_verdict.api import me
+
+            me.CALENDAR_CONTACTS_COMPLETE = False
+
         app = inject_bearer(create_app(), tokens[args.acting_user])
-        config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+        config = uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning")
         server = _ThreadedUvicornServer(config)
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
@@ -376,8 +441,9 @@ def _run(container_ids: dict[str, str], args: argparse.Namespace, stop: threadin
             fatal=False,
         )
 
-        print("Seeding a calendar and address book on Radicale ...")
-        seed_calendar(radicale_host, radicale_port, DEFAULT_DAV_USER)
+        print("Seeding calendars and an address book on Radicale ...")
+        seed_calendar(radicale_host, radicale_port, DEFAULT_DAV_USER, attendee=args.to)
+        seeded_at = time.time()
 
         if dav_seeding is not None:
             print("Waiting for the large calendar and contact seeding to finish ...")
@@ -410,14 +476,34 @@ def _run(container_ids: dict[str, str], args: argparse.Namespace, stop: threadin
             _dav_account_settled, "the DAV account reaching 'active'", ACCOUNT_ACTIVE_TIMEOUT_S,
             fatal=False,
         )
+        _link_personal_calendar(api, account_id, args.to)
+
+        # After the link, so the invitation mail meets the state a person's
+        # mailbox is in when an invitation arrives.
+        deliver_message(
+            invitation_message(args.to), dovecot_host, dovecot_lmtp_port,
+            sender="dana.whitfield@example.org", recipient=args.to,
+        )
+        print("Delivered an invitation mail.")
 
         mailpit_port = int(mailpit.get_exposed_port(MAILPIT_HTTP_PORT))
         mailpit_url = f"http://{mailpit.get_container_host_ip()}:{mailpit_port}"
 
         print()
+        reminder_at = time.strftime(
+            "%H:%M:%S UTC", time.gmtime(seeded_at + (SOON_START - SOON_REMINDER).total_seconds()),
+        )
         print(f"MailVerdict:  {base_url} (acting as {args.acting_user})")
+        print(f"Issuer:       {issuer.issuer} (a phone's sign-in page offers both users)")
         print(f"Mailpit:      {mailpit_url}")
-        print(f"Calendar:     {DEFAULT_DAV_USER!r}'s Personal calendar and Contacts address book")
+        print(f"Calendar:     {DEFAULT_DAV_USER!r}'s Personal and Work calendars and Contacts "
+              f"address book; the first reminder is due at {reminder_at}")
+        print(f"Features:     {'none' if args.without_features else 'as this build carries'}")
+        print(f"Seeding:      LMTP {dovecot_host}:{dovecot_lmtp_port}, "
+              f"Radicale {radicale_host}:{radicale_port} (scripts/seed_dev.py --lmtp-port "
+              f"{dovecot_lmtp_port} --radicale-port {radicale_port})")
+        for name, container_id in container_ids.items():
+            print(f"Container:    {name} {container_id[:12]}")
         print()
         for name, token in tokens.items():
             print(f"Token ({name}): {token}")
