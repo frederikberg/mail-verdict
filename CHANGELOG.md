@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Contacts come back on the phones once a calendar server that stopped listing its address books
+  lists them again (as after a refused password): the contacts changes feed answers a phone that
+  synced in between with `410`, and the phone reads the list again. A phone holding a sync token
+  from an earlier version reads the list again once.
+
 ## [10.8.6] - 2026-12-24
 
 ### Added
