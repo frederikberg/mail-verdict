@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.5] - 2026-12-24
+
 ### Added
 
 - A DAV account carries `state_problem` beside `state_error`: what the error says went wrong
