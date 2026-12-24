@@ -5,12 +5,13 @@
  * mail accounts use, since PostIMAP's `state`/`state_error` and this
  * backend's DAV sync state carry the same shape. */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
+  KeyRound,
   Loader2,
   MoreVertical,
   Plus,
@@ -40,34 +41,11 @@ import {
   useTriggerDavSync,
   useUpdateDavAccount,
 } from "@/hooks/use-dav-accounts";
+import { useToast } from "@/hooks/use-toast";
+import { davCardStatus } from "@/lib/dav-account-status";
 import { formatRelativeAgo } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import type { DavAccountResponse } from "@/types/api";
-
-const STATE_BADGES: Record<string, { variant: "default" | "secondary" | "destructive" | "outline"; label: string }> = {
-  created: { variant: "outline", label: "Created" },
-  syncing: { variant: "default", label: "Syncing" },
-  active: { variant: "secondary", label: "Active" },
-  error: { variant: "destructive", label: "Error" },
-  disabled: { variant: "outline", label: "Disabled" },
-};
-
-/** The account's error in words, by the kind the server read it as; an error
- * of no known kind shows the server's own text. */
-function problemSentence(account: DavAccountResponse, isRetrying: boolean): string | null {
-  switch (account.state_problem) {
-    case "sign_in_refused":
-      return "The server refused the sign-in.";
-    case "account_not_found":
-      return "The server did not show this account. A changed password is the usual reason.";
-    case "unreachable":
-      return "The server cannot be reached. It is tried again by itself.";
-    case "unknown":
-      if (!account.state_error) return null;
-      return isRetrying ? `Reconnecting after: ${account.state_error}` : account.state_error;
-    default:
-      return null;
-  }
-}
 
 export function DavAccountForm({ onClose }: { onClose: () => void }) {
   const createDavAccount = useCreateDavAccount();
@@ -124,20 +102,87 @@ export function DavAccountForm({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** The new password alone, sent as the account's only change. The typed
+ * text stays in the field until the server has taken it. */
+function ChangePasswordForm({ account, onClose }: { account: DavAccountResponse; onClose: () => void }) {
+  const updateDavAccount = useUpdateDavAccount();
+  const { push } = useToast();
+  const [password, setPassword] = useState("");
+  const [failure, setFailure] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const fieldId = `dav-password-${account.id}`;
+
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (busyRef.current || !password) return;
+        busyRef.current = true;
+        setFailure(null);
+        updateDavAccount.mutate(
+          { id: account.id, data: { password } },
+          {
+            onSuccess: () => {
+              push(`Password saved. Signing in to ${account.name} again.`, "success");
+              onClose();
+            },
+            onError: (err) => setFailure(`Not saved: ${err.message}`),
+            onSettled: () => {
+              busyRef.current = false;
+            },
+          },
+        );
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <Label htmlFor={fieldId} className="text-sm">
+        New app password for {account.username}
+      </Label>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          id={fieldId}
+          type="password"
+          autoComplete="new-password"
+          autoFocus
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          className="h-8 min-w-0 flex-1 basis-48"
+        />
+        <div className="flex gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" disabled={!password || updateDavAccount.isPending}>
+            {updateDavAccount.isPending && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+            Save
+          </Button>
+        </div>
+      </div>
+      {failure && <p className="text-xs text-destructive">{failure}</p>}
+    </form>
+  );
+}
+
 function DavAccountCard({ account }: { account: DavAccountResponse }) {
   const updateDavAccount = useUpdateDavAccount();
   const deleteDavAccount = useDeleteDavAccount();
   const triggerSync = useTriggerDavSync();
+  const { push } = useToast();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
 
-  const hasSyncedBefore = account.collections.some((c) => c.initial_sync_done);
-  const isRetrying = account.state === "error" && hasSyncedBefore;
-  const badgeInfo = isRetrying
-    ? { variant: "outline" as const, label: "Retrying" }
-    : STATE_BADGES[account.state] ?? { variant: "outline" as const, label: account.state };
-
-  const problem = problemSentence(account, isRetrying);
+  const status = davCardStatus(account);
+  const syncNow = () =>
+    triggerSync.mutate(account.id, {
+      onError: (err) => push(`Sync was not started: ${err.message}`, "error"),
+    });
 
   const lastSyncedLabel = account.last_polled_at
     ? `Synced ${formatRelativeAgo(account.last_polled_at)}`
@@ -152,8 +197,8 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
             aria-label={expanded ? `Collapse ${account.name}` : `Expand ${account.name}`}
           >
             <span className="truncate text-sm font-medium">{account.name}</span>
-            <Badge variant={badgeInfo.variant} className="ml-auto shrink-0">
-              {badgeInfo.label}
+            <Badge variant={status.badge.variant} className="ml-auto shrink-0">
+              {status.badge.label}
             </Badge>
             <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
               {lastSyncedLabel}
@@ -168,12 +213,13 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
               <MoreVertical className="h-4 w-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onClick={() => triggerSync.mutate(account.id)}
-                disabled={triggerSync.isPending}
-              >
+              <DropdownMenuItem onClick={syncNow} disabled={triggerSync.isPending}>
                 <RefreshCw className="mr-2 h-3.5 w-3.5" />
                 Sync now
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setChangingPassword(true)}>
+                <KeyRound className="mr-2 h-3.5 w-3.5" />
+                Change password
               </DropdownMenuItem>
               <DropdownMenuItem
                 variant="destructive"
@@ -186,25 +232,50 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
           </DropdownMenu>
         </div>
 
-        <Collapsible.Panel className="overflow-hidden">
-          <CardContent className="flex flex-col gap-3 border-t pt-3">
-            {problem && (
+        {/* Outside the collapsible panel: what is wrong, and what fixes it,
+            shows on the folded card, and a half-typed password survives
+            folding it. */}
+        {(status.sentence || changingPassword) && (
+          <div className="flex flex-col gap-2 border-t px-4 py-3">
+            {status.sentence && (
               <div
                 title={account.state_error ?? undefined}
-                className={
-                  isRetrying
-                    ? "flex items-center gap-1 text-sm text-muted-foreground"
-                    : "flex items-center gap-1 text-sm text-destructive"
-                }
+                className={cn(
+                  "flex items-start gap-1.5 text-sm",
+                  status.tone === "quiet" ? "text-muted-foreground" : "text-destructive",
+                )}
               >
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                {problem}
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{status.sentence}</span>
               </div>
             )}
-            {account.state === "error" && !isRetrying && (
-              <FixWithAssistantButton account={{ kind: "dav", id: account.id, name: account.name }} />
+            {status.hint && <p className="text-xs text-muted-foreground">{status.hint}</p>}
+            {changingPassword ? (
+              <ChangePasswordForm account={account} onClose={() => setChangingPassword(false)} />
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {status.action === "change_password" && (
+                  <Button size="sm" variant="outline" onClick={() => setChangingPassword(true)}>
+                    <KeyRound className="mr-1 h-3.5 w-3.5" />
+                    Change password
+                  </Button>
+                )}
+                {status.action === "sync_now" && (
+                  <Button size="sm" variant="outline" onClick={syncNow} disabled={triggerSync.isPending}>
+                    <RefreshCw className={cn("mr-1 h-3.5 w-3.5", triggerSync.isPending && "animate-spin")} />
+                    Sync now
+                  </Button>
+                )}
+                {account.state === "error" && status.tone === "error" && (
+                  <FixWithAssistantButton account={{ kind: "dav", id: account.id, name: account.name }} />
+                )}
+              </div>
             )}
+          </div>
+        )}
 
+        <Collapsible.Panel className="overflow-hidden">
+          <CardContent className="flex flex-col gap-3 border-t pt-3">
             <div className="flex items-center justify-between">
               <Label className="text-sm">Sync enabled</Label>
               <Switch
@@ -218,8 +289,13 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
             <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
               <div className="text-muted-foreground">Server</div>
               <div className="truncate">{account.discovery_url}</div>
+              <div className="text-muted-foreground">User</div>
+              <div className="truncate">{account.username}</div>
+              <div className="text-muted-foreground sm:hidden">Synced</div>
+              <div className="truncate sm:hidden">
+                {account.last_polled_at ? formatRelativeAgo(account.last_polled_at) : "Never"}
+              </div>
             </div>
-
             {account.collections.length > 0 && (
               <div className="flex flex-col gap-1 rounded-md border p-2 text-xs">
                 {account.collections.map((c) => (
