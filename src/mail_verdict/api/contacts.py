@@ -226,7 +226,9 @@ async def list_contacts(
     repo = ContactRepository(get_db_connection())
     # Minted before anything is read: a change made while the list is
     # paged through is reported again by the changes feed, never lost.
-    sync_token = mint_sync_token(await repo.now(), scope) if cursor is None else None
+    sync_token = mint_sync_token(
+        await repo.now(), scope, await _live_address_books(scope),
+    ) if cursor is None else None
     addressbook_ids = [addressbook_id] if addressbook_id is not None else None
 
     empty = ContactListResponse(
@@ -289,6 +291,13 @@ async def list_contacts(
     )
 
 
+async def _live_address_books(scope: Scope) -> list[uuid.UUID]:
+    """The caller's address books that are not deleted, which a contacts
+    sync token is minted over."""
+    pairs = await CollectionRepository(get_db_connection()).list_by_kind("addressbook", scope)
+    return [collection.id for collection, _ in pairs]
+
+
 @router.get("/changes", response_model=ContactChangesResponse)
 async def get_contact_changes(
     since: str = Query(min_length=1), scope: Scope = Depends(current_scope),
@@ -299,11 +308,13 @@ async def get_contact_changes(
     or turned into a group card, which the list never shows -- in
     `removed`. 410 tells the client to read the whole list again: the
     token is older than `dav.changes_max_age_days`, the caller's DAV
-    accounts changed since, or more than one answer's worth changed."""
+    accounts or live address books changed since, or more than one
+    answer's worth changed."""
     await _require_support()
     repo = ContactRepository(get_db_connection())
     now = await repo.now()
-    moment = read_sync_token(since, scope, now)
+    books = await _live_address_books(scope)
+    moment = read_sync_token(since, scope, now, books)
     rows = await repo.changed_since(moment - CHANGES_OVERLAP, scope, limit=MAX_CHANGES)
     if rows is None:
         raise HTTPException(
@@ -320,7 +331,7 @@ async def get_contact_changes(
             for contact_id, collection_id, parsed in parsed_rows
         ],
         removed=[row.id for row in rows if row.id not in still_contacts],
-        sync_token=mint_sync_token(now, scope),
+        sync_token=mint_sync_token(now, scope, books),
     )
 
 

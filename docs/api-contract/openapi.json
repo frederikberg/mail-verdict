@@ -20347,7 +20347,7 @@
     },
     "/contacts/changes": {
       "get": {
-        "description": "Every contact of the caller's written since the moment `since`\nstands for (the first list page's `sync_token`, or the previous\nanswer's): the ones still contacts in `changed`, the ones deleted --\nor turned into a group card, which the list never shows -- in\n`removed`. 410 tells the client to read the whole list again: the\ntoken is older than `dav.changes_max_age_days`, the caller's DAV\naccounts changed since, or more than one answer's worth changed.",
+        "description": "Every contact of the caller's written since the moment `since`\nstands for (the first list page's `sync_token`, or the previous\nanswer's): the ones still contacts in `changed`, the ones deleted --\nor turned into a group card, which the list never shows -- in\n`removed`. 410 tells the client to read the whole list again: the\ntoken is older than `dav.changes_max_age_days`, the caller's DAV\naccounts or live address books changed since, or more than one\nanswer's worth changed.",
         "operationId": "get_contact_changes_contacts_changes_get",
         "parameters": [
           {

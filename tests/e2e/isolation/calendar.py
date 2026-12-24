@@ -95,7 +95,9 @@ ROUTE_CASES: list[RouteCase] = [
     ),
     RouteCase(
         "GET /api/calendar/events/changes", "own",
-        # The same token as the contact changes case, for the same reason.
+        # A token minted over A's first DAV account; A may hold a second by
+        # the time this runs (the POST /api/dav-accounts case), which the
+        # feed answers with 410.
         query=lambda world: {"since": _sync_token_for(world.a_dav_account_id)}, also=(410,),
     ),
     RouteCase("POST /api/calendar/events", "resource_id", body=_new_event),
@@ -138,10 +140,9 @@ ROUTE_CASES: list[RouteCase] = [
     ),
     RouteCase(
         "GET /api/contacts/changes", "own",
-        # A token minted over A's first DAV account; A may hold a second by
-        # the time this runs (the POST /api/dav-accounts case), which the
-        # feed answers with 410. check_contact_changes_stay_inside_the_callers_books
-        # mints a live token.
+        # A token minted over A's first DAV account and no address books,
+        # which the feed answers with 410.
+        # check_contact_changes_stay_inside_the_callers_books mints a live token.
         query=lambda world: {"since": _sync_token_for(world.a_dav_account_id)}, also=(410,),
     ),
     RouteCase("GET /api/contacts/groups", "own"),

@@ -156,58 +156,38 @@ class ContactRepository:
         """
         Every contact row of the caller's written after `since`, live or
         removed -- PostIMAP stamps `updated_at` on every write and keeps a
-        removed row as a tombstone until retention purges it -- and every
-        card of an address book deleted after `since`, as removed: the
-        book's tombstone stamps none of its cards.
+        removed row as a tombstone until retention purges it. A card of a
+        deleted address book counts as removed. An address book deleted or
+        back since then stamps none of its cards; the sync token names the
+        live books, which is what answers that.
 
         Returns:
             The rows, or None when there are more than `limit`
         """
+        live = and_(DavObject.deleted_at.is_(None), in_live_collection())
         async with self._db.session() as session:
-            deleted_books = {
-                row.id: row.deleted_at
-                for row in await session.execute(
-                    select(DavCollection.id, DavCollection.deleted_at).where(
-                        DavCollection.kind == "addressbook",
-                        DavCollection.deleted_at.is_not(None),
-                        scope.dav_account_filter(DavCollection.account_id),
+            rows = (
+                await session.execute(
+                    # No body here: a tombstone's is never needed, and a body may be mostly photo.
+                    select(DavObject.id, DavObject.collection_id, live.label("live"))
+                    .where(
+                        DavObject.kind == "addressbook",
+                        scope.dav_account_filter(DavObject.account_id),
+                        DavObject.updated_at > since,
                     )
+                    .order_by(DavObject.updated_at, DavObject.id)
+                    .limit(limit + 1)
                 )
-            }
-            recently_deleted = [
-                book_id for book_id, deleted_at in deleted_books.items() if deleted_at > since
-            ]
-            written = DavObject.updated_at > since
-            stmt = (
-                # No body here: a tombstone's is never needed, and a body may be mostly photo.
-                select(DavObject.id, DavObject.collection_id, DavObject.deleted_at)
-                .where(
-                    DavObject.kind == "addressbook",
-                    scope.dav_account_filter(DavObject.account_id),
-                    or_(
-                        written,
-                        and_(
-                            DavObject.collection_id.in_(recently_deleted),
-                            DavObject.deleted_at.is_(None),
-                        ),
-                    ) if recently_deleted else written,
-                )
-                .order_by(DavObject.updated_at, DavObject.id)
-                .limit(limit + 1)
-            )
-            rows = (await session.execute(stmt)).all()
+            ).all()
             if len(rows) > limit:
                 return None
-            live = [
-                row.id for row in rows
-                if row.deleted_at is None and row.collection_id not in deleted_books
-            ]
+            live_ids = [row.id for row in rows if row.live]
             bodies: dict[uuid.UUID, str] = {
                 row.id: row.data
                 for row in await session.execute(
-                    select(DavObject.id, DavObject.data).where(DavObject.id.in_(live))
+                    select(DavObject.id, DavObject.data).where(DavObject.id.in_(live_ids))
                 )
-            } if live else {}
+            } if live_ids else {}
         return [
             ChangedRow(id=row.id, collection_id=row.collection_id, data=bodies.get(row.id))
             for row in rows

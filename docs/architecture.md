@@ -1152,7 +1152,8 @@ list's own (the page, its total, changes since a moment, the contacts last maile
 write still goes through `postimap/actions.py`. PostIMAP tombstones a deleted collection's own row
 and leaves its objects' rows live until retention purges the collection, so every read of
 contacts filters by `contact_repository.live_contacts()`, which checks the address book's row
-too, and the contacts changes feed reports a deleted book's cards as removed. The event list,
+too, and the contacts changes feed answers a token minted over other live address books with
+`410`. The event list,
 search, changes feed and invitations look only inside the calendars
 `CollectionRepository.list_by_kind()` returns, which leaves deleted ones out.
 
@@ -1187,10 +1188,14 @@ deletion between two pages shifts nothing. The two changes feeds (`GET /contacts
 /calendar/events/changes`) rest on two PostIMAP facts: `updated_at` is stamped on every write, and a
 deleted object stays as a tombstone until `retention.purge_dav_objects_after_days` purges it. A
 sync token (`api/sync_tokens.py`) is the database's clock at the moment it was minted plus a
-digest of the caller's DAV accounts; a feed reads a margin before that moment (`CHANGES_OVERLAP`),
-since a write's stamp is its transaction's start, and answers `410` (read again) for a token older
-than `dav.changes_max_age_days` — which must stay below PostIMAP's purge age — or one minted over
-other DAV accounts, since an account added, removed or handed over leaves no trace in the rows.
+digest of the caller's DAV accounts, and for the contacts feed a digest of their live address
+books; a feed reads a margin before that moment (`CHANGES_OVERLAP`), since a write's stamp is its
+transaction's start, and answers `410` (read again) for a token older than
+`dav.changes_max_age_days` — which must stay below PostIMAP's purge age — or one minted over other
+DAV accounts, since an account added, removed or handed over leaves no trace in the rows. The
+contacts feed also answers `410` for a token minted over other live address books: PostIMAP
+tombstones a book that leaves the server's listing (a server refusing the password lists none) and
+clears the tombstone when it is listed again, and neither stamps a card of it.
 The event feed names each changed event with the span it occupies (from PostIMAP's parsed
 columns, a series as having none), so a phone re-reads only those days, and lists the calendars
 the event list covers: a deleted calendar's events are not tombstoned (PostIMAP marks the

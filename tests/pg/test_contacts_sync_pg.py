@@ -172,6 +172,37 @@ def _ids(contacts: list[dict[str, str]]) -> list[str]:
     return [contact["id"] for contact in contacts]
 
 
+def _synced(book: Book, held: set[str], token: str) -> tuple[set[str], str]:
+    """What a phone keeping the address book holds after one changes call:
+    the answer applied to what it held, or the whole list read again on a
+    410. Returns the ids held and the next token."""
+    answer = book.client.get("/contacts/changes", params={"since": token})
+    if answer.status_code == 410:
+        listed = book.client.get("/contacts", params={"limit": 200}).json()
+        assert listed["next_cursor"] is None
+        return set(_ids(listed["contacts"])), listed["sync_token"]
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    return (held | set(_ids(body["changed"]))) - {str(i) for i in body["removed"]}, body[
+        "sync_token"
+    ]
+
+
+async def _set_book_deleted(db: DatabaseConnection, book_id: uuid.UUID, deleted: bool) -> None:
+    """Tombstone an address book's own row, or clear it, as PostIMAP does
+    when the book leaves the server's listing and when it comes back:
+    neither stamps a card of it."""
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "UPDATE dav_collections SET deleted_at = CASE WHEN :deleted THEN now() END "
+                "WHERE id = :id"
+            ),
+            {"id": book_id, "deleted": deleted},
+        )
+        await session.commit()
+
+
 class TestPaging:
     def test_a_contact_deleted_between_two_pages_shifts_nothing(
         self, book: Book, migrated_db: DatabaseConnection,
@@ -326,10 +357,33 @@ class TestDeletedAddressBook:
         resolved = book.client.get("/contacts/resolve", params={"email": gone_address})
         assert resolved.status_code == 200 and resolved.json() is None
 
-        changes = book.client.get("/contacts/changes", params={"since": token})
-        assert changes.status_code == 200, changes.text
-        assert changes.json()["removed"] == [str(gone)]
-        assert changes.json()["changed"] == []
+        held, _ = _synced(book, {str(kept), str(gone)}, token)
+        assert held == {str(kept)}
+
+    def test_its_contacts_come_back_to_a_phone_when_it_reappears(
+        self, book: Book, migrated_db: DatabaseConnection,
+    ) -> None:
+        """A server refusing the password lists no address books, PostIMAP
+        tombstones them, and clears the tombstone once the listing works
+        again; the cards are never written in between. A phone that synced
+        while the book was gone gets its contacts back on its next sync."""
+        an_hour_ago = datetime.now(UTC) - timedelta(hours=1)
+        contact = str(book.client.portal.call(
+            lambda: _insert_contact(migrated_db, book, "Returning", updated_at=an_hour_ago),
+        ))
+        listed = book.client.get("/contacts").json()
+        held, token = set(_ids(listed["contacts"])), listed["sync_token"]
+        assert held == {contact}
+
+        book.client.portal.call(_set_book_deleted, migrated_db, book.addressbook_id, True)
+        held, token = _synced(book, held, token)
+        assert held == set()
+
+        book.client.portal.call(_set_book_deleted, migrated_db, book.addressbook_id, False)
+        held, token = _synced(book, held, token)
+        assert held == {contact}
+        held, _ = _synced(book, held, token)
+        assert held == {contact}
 
 
 class TestRecent:
