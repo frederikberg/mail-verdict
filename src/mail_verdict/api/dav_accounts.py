@@ -13,6 +13,7 @@ Requires PostIMAP >= 1.6.0 -- see postimap/contract.py's MIN_DAV_SERVICE_VERSION
 
 from __future__ import annotations
 
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,6 +24,7 @@ from mail_verdict.api.schemas import (
     DavAccountResponse,
     DavAccountUpdateRequest,
     DavCollectionSummary,
+    DavStateProblem,
 )
 from mail_verdict.auth.ownership import (
     account_display_name,
@@ -63,6 +65,46 @@ async def require_dav_support() -> None:
         )
 
 
+_REFUSED_STATUS = re.compile(r"\b40[13]\b")
+_REFUSED_WORDS = (
+    "unauthorized", "forbidden", "authentication failed", "invalid credentials", "login failed",
+)
+_UNREACHABLE_WORDS = (
+    "fetch failed", "econnrefused", "econnreset", "enotfound", "eai_again", "getaddrinfo",
+    "ehostunreach", "enetunreach", "etimedout", "timed out", "timeout", "socket hang up",
+)
+_ACCOUNT_NOT_FOUND_WORDS = ("current-user-principal",)
+
+
+def state_problem(state: str, state_error: str | None) -> DavStateProblem | None:
+    """
+    What a DAV account's error says went wrong. PostIMAP hands the error
+    over as free text only, so the sign-in counts as refused only where the
+    text says so (an HTTP 401 or 403, or the words a refusal is reported
+    in); a network failure is named by the words the sync's fetch and
+    socket layers write; a server that answers without showing the account
+    (no principal found) is what a refused sign-in reads as when no status
+    reaches the text. Anything else is unknown, never a password problem.
+
+    Args:
+        state: The account's state
+        state_error: PostIMAP's text for it
+
+    Returns:
+        The kind, or None when the state is not an error
+    """
+    if state != "error":
+        return None
+    text = (state_error or "").lower()
+    if _REFUSED_STATUS.search(text) or any(word in text for word in _REFUSED_WORDS):
+        return "sign_in_refused"
+    if any(word in text for word in _UNREACHABLE_WORDS):
+        return "unreachable"
+    if any(word in text for word in _ACCOUNT_NOT_FOUND_WORDS):
+        return "account_not_found"
+    return "unknown"
+
+
 def _to_response(account: DavAccount, collections: list[DavCollection]) -> DavAccountResponse:
     return DavAccountResponse(
         id=account.id,
@@ -72,6 +114,7 @@ def _to_response(account: DavAccount, collections: list[DavCollection]) -> DavAc
         is_active=account.is_active,
         state=account.state,  # type: ignore[arg-type]
         state_error=account.state_error,
+        state_problem=state_problem(account.state, account.state_error),
         last_polled_at=account.last_polled_at,
         collections=[
             DavCollectionSummary(

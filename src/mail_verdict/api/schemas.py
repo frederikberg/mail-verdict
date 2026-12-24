@@ -1614,6 +1614,7 @@ class DiffRow(BaseModel):
 # --- DAV account schemas ---
 
 DavAccountState = Literal["created", "syncing", "active", "error", "disabled"]
+DavStateProblem = Literal["sign_in_refused", "account_not_found", "unreachable", "unknown"]
 
 
 class DavCollectionSummary(BaseModel):
@@ -1640,6 +1641,12 @@ class DavAccountResponse(BaseModel):
     is_active: bool
     state: DavAccountState
     state_error: str | None
+    state_problem: DavStateProblem | None = Field(
+        description=(
+            "What `state_error` says went wrong, as far as its words tell; null "
+            "unless `state` is error"
+        ),
+    )
     last_polled_at: datetime | None
     collections: list[DavCollectionSummary]
     created_at: datetime

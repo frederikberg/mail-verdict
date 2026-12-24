@@ -5147,6 +5147,24 @@
             ],
             "title": "State Error"
           },
+          "state_problem": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sign_in_refused",
+                  "account_not_found",
+                  "unreachable",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What `state_error` says went wrong, as far as its words tell; null unless `state` is error",
+            "title": "State Problem"
+          },
           "updated_at": {
             "format": "date-time",
             "title": "Updated At",
@@ -5165,6 +5183,7 @@
           "is_active",
           "state",
           "state_error",
+          "state_problem",
           "last_polled_at",
           "collections",
           "created_at",
