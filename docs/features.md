@@ -383,15 +383,20 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   the identity's own outbox rather than the server's scheduling engine.
 - Answering an invitation (Accept, Tentative, Decline) first shows the reply that will be mailed —
   to whom, from which address, the subject and text — with a note to add, and can instead record
-  the answer without telling the organizer. Saving a new event with guests, saving a change to
+  the answer without telling the organizer. On an occurrence of a series it asks whether the
+  answer is for that occurrence or the whole series (the whole series unless changed). Saving a new event with guests, saving a change to
   one, and deleting one say whom they mail before they do.
 - Clicking an event shows everything about it without opening the editor: when and how it
   repeats, location and description with their links clickable, a button for a Google Meet,
   Zoom, Teams, Webex, Jitsi or Whereby link, organizer, and each guest's answer. An event that
-  came from an invitation mail opens that mail.
+  came from an invitation mail opens that mail. An event whose organizer changed or cancelled it
+  by mail says so, shown as it was until the change is confirmed, and leads to Invitations.
 - A change to a calendar or address book the server shares read-only is refused rather than taken
   and lost later: an event or contact in one offers no Edit or Delete, and an invitation in one
   says it cannot be answered there.
+- A month the month view could not load says so over the grid, naming the month, with Retry. An
+  event opened from search, the invitations list or a link in the day or week view is scrolled to
+  its hour when none of it was in view.
 - Months are the browser's own: an event shortly after midnight on the 1st is in the month it
   falls in where the person is, not the month it falls in in UTC.
 - Repeats offers the common rules named for the event's day ("every month on the first
@@ -421,12 +426,17 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   per event, a series at its next occurrence or its last, each saying where it matched, upcoming
   ones first. The web calendar's search field lists them as you type, Upcoming then Past, the
   matched words marked, and says so when the server ran out of time and results may be missing;
-  a result opens the event at that occurrence. A phone keeping months of events asks what changed
+  a result opens the event at that occurrence. A contact's page on the web lists their next three
+  events, one click opening each in the calendar. A phone keeping months of events asks what changed
   and what was removed since its last sync, and re-reads only the days a change touches.
 - A calendar server that fails says why in plain words: it refused the sign-in, it did not show
   the account (a changed password is the usual reason), or it cannot be reached and is tried
   again by itself. The server reads the kind from the sync's error text once for every client
-  (`state_problem`); an error of no known kind shows that text as it is.
+  (`state_problem`); an error of no known kind shows that text as it is. On the web the sentence
+  stands on the server's card without unfolding it, with the action it leads to: Change password
+  for a refused sign-in or a missing account, Sync now for anything else; a server that never
+  connected also says a wrong address means adding it again. Change password is in the card's
+  menu at any time, and a paused server says Paused.
 - Every user sees only the CalDAV and CardDAV accounts they added: their calendars, events,
   address books and contacts, and an identity-to-calendar mapping of their own. An invitation
   that arrives in someone's mailbox is imported only into that user's calendars.
