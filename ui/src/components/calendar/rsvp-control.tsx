@@ -124,6 +124,9 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
 
   // The server refuses an answer written into a read-only calendar.
   const readOnly = event.read_only;
+  // ...and one to what the organizer changed or cancelled by mail, until
+  // that mail is applied.
+  const held = event.held_change ?? null;
   // One occurrence of a series can be answered on its own, as the phones
   // offer; the whole series stays the default.
   const isOccurrence = event.is_recurring && event.recurrence_id !== null;
@@ -132,7 +135,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
   );
 
   const send = (value: Answer, sendReply: boolean, reminders?: EventReminder[], occurrence?: string) => {
-    if (!identity || readOnly) return;
+    if (!identity || readOnly || held) return;
     respond.mutate(
       {
         objectId: event.object_id,
@@ -190,7 +193,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
             size="sm"
             variant={partstat === value ? "default" : "outline"}
             className={cn("h-9 flex-1 gap-1.5", "sm:h-7")}
-            disabled={!identity || readOnly || respond.isPending}
+            disabled={!identity || readOnly || held !== null || respond.isPending}
             onClick={() => ask(value)}
           >
             <Icon className="h-3.5 w-3.5" />
@@ -204,7 +207,17 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
           This calendar is read-only, so the invitation cannot be answered here.
         </span>
       )}
-      {!readOnly && !identity && (
+      {!readOnly && held === "change" && (
+        <span className="text-xs text-muted-foreground">
+          The organizer changed this by mail: answer once the change is applied.
+        </span>
+      )}
+      {!readOnly && held === "cancellation" && (
+        <span className="text-xs text-muted-foreground">
+          The organizer cancelled this by mail, so there is nothing to answer.
+        </span>
+      )}
+      {!readOnly && !held && !identity && (
         <span className="text-xs text-muted-foreground">
           This calendar has no identity to reply from.
         </span>
@@ -241,7 +254,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
               size="sm"
               variant="outline"
               className="h-6 px-2 text-xs"
-              disabled={respond.isPending}
+              disabled={held !== null || respond.isPending}
               onClick={() => send((partstat ?? "accepted") as Answer, true)}
             >
               Send again

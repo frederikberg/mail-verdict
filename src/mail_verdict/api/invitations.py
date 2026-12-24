@@ -15,7 +15,10 @@ address whose own answer is needs-action on an occurrence between now and
 twelve months ahead, listed once per event at its next such occurrence (a
 series once, an occurrence answered apart from its series read from the
 stored file); a change or cancellation that came by mail for an event
-already held and is not applied; and an invitation that reached no
+already held and is not applied, which stands for the answer owed on the
+occurrence it changes (reminders.held_change()), so that occurrence is
+listed once, as the change, until the mail is applied (the events API
+refuses an answer to it meanwhile); and an invitation that reached no
 calendar or whose import the server refused. Each is shown with what it
 overlaps, whether the person set it aside, and whether its mail came in as
 spam. The count is what is neither, and every change MailVerdict makes to
@@ -81,6 +84,7 @@ from mail_verdict.calendar.repository import (
     InvitationSetAsideRepository,
     OpenMail,
     event_item,
+    held_mail,
     mail_item,
     parse_item,
 )
@@ -304,7 +308,7 @@ async def open_invitations(
     window_start = utc_day(now)
     expanded, _ = await _expand_all(invited, window_start, utc_day(until) + timedelta(days=1))
 
-    owed: list[_Open] = []
+    owed: list[tuple[uuid.UUID, ical.ParsedEvent, _Open]] = []
     for obj in invited:
         occurrence = _owed_answer(
             expanded.get(obj.id, []), addresses[obj.collection_id], now, until,
@@ -313,7 +317,7 @@ async def open_invitations(
             continue
         source = sources.get(obj.id)
         key = event_item(obj.id)
-        owed.append(_Open(
+        owed.append((obj.id, occurrence, _Open(
             item=InvitationItemOut(
                 item=key, kind="needs_answer", status=None,
                 message_id=source.message_id if source else None, method=None,
@@ -330,12 +334,12 @@ async def open_invitations(
                 start=occurrence.dtstart, end=occurrence.dtend, all_day=occurrence.all_day,
                 object_id=obj.id, uid=occurrence.uid,
             ),
-        ))
+        )))
 
     handler = _handler()
     # The newest mail speaks for its occurrence (a change), or for its UID
     # (one in no calendar, sent again): mails come oldest first.
-    reviews: dict[tuple[uuid.UUID | None, str | None], _Open] = {}
+    reviews: dict[tuple[uuid.UUID | None, str | None], tuple[_Open, OpenMail]] = {}
     unfiled: dict[str, _Open] = {}
     # Rows written before intake recorded when their mail stops waiting:
     # recorded once read, so the next count no longer reads an ended one.
@@ -360,7 +364,7 @@ async def open_invitations(
             if found is None:
                 continue
             if intake.status == "pending_review":
-                reviews[(intake.object_id, intake.recurrence_id)] = found
+                reviews[(intake.object_id, intake.recurrence_id)] = (found, mail)
             elif await object_repo.find_event_in_scope_by_uid(
                 session, scope, invitation.master.uid,
             ) is None:
@@ -374,9 +378,21 @@ async def open_invitations(
         # The list is right without it; only the next count reads more.
         logger.warning("Could not record when %d invitation mails end", len(learned), exc_info=True)
 
+    # A change or cancellation held for the person stands for the answer it
+    # changes: that occurrence is answered once the mail is applied, never
+    # at its old state. One from spam holds nothing (reminders.HeldMail).
+    held_by_event: dict[uuid.UUID, list[reminders.HeldMail]] = {}
+    for _, mail in reviews.values():
+        if not mail.from_spam and mail.intake.object_id is not None:
+            held_by_event.setdefault(mail.intake.object_id, []).append(held_mail(mail.intake))
+    answers = [
+        entry for object_id, occurrence, entry in owed
+        if reminders.held_change(occurrence, held_by_event.get(object_id, [])) is None
+    ]
+
     ordered = [
-        *sorted(owed, key=lambda o: o.item.start),
-        *sorted(reviews.values(), key=lambda o: o.item.start),
+        *sorted(answers, key=lambda o: o.item.start),
+        *sorted((found for found, _ in reviews.values()), key=lambda o: o.item.start),
         *sorted(unfiled.values(), key=lambda o: o.item.start),
     ]
     if with_overlaps:
