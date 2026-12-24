@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.4] - 2026-12-24
+
 ### Added
 
 - `scripts/devstack.py` lets a debug build of a phone app sign in to it through the app's own
