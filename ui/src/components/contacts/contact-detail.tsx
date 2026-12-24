@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ContactEditor } from "@/components/contacts/contact-editor";
+import { ContactEvents } from "@/components/contacts/contact-events";
 import { useContact, useContactSelection, useDeleteContact } from "@/hooks/use-contacts";
 import { composeIntentAtom } from "@/lib/atoms";
 import { formatContactBirthday, getInitials } from "@/lib/format";
@@ -106,6 +107,8 @@ export function ContactDetail({ contactId }: { contactId: string }) {
             ))}
           </div>
         )}
+
+        <ContactEvents emails={contact.emails.map((e) => e.email)} />
 
         {contact.phones.length > 0 && (
           <div className="flex flex-col gap-1.5">
