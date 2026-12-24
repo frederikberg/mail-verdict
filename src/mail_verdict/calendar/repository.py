@@ -55,7 +55,11 @@ from mail_verdict.database.models import (
     Message,
     Verdict,
 )
-from mail_verdict.database.msg_key import compute_msg_key, resolve_by_msg_key
+from mail_verdict.database.msg_key import (
+    compute_msg_key,
+    resolve_by_msg_key,
+    resolve_live_by_msg_keys,
+)
 
 if TYPE_CHECKING:
     from mail_verdict.auth.scope import Scope
@@ -1177,12 +1181,13 @@ class CalendarIntakeRepository:
             ).tuples().all():
                 if object_id is not None:
                     errors[object_id] = error
+        live = await resolve_live_by_msg_keys(
+            session, [(intake.account_id, intake.msg_key) for intake in intakes],
+        )
         found: list[tuple[CalendarIntake, str | None, uuid.UUID, uuid.UUID]] = []
         for intake in intakes:
-            message = await resolve_by_msg_key(
-                session, account_id=intake.account_id, msg_key=intake.msg_key,
-            )
-            if message is not None and message.kind == "live":
+            message = live.get((intake.account_id, intake.msg_key))
+            if message is not None:
                 error = errors.get(intake.object_id) if intake.object_id else None
                 found.append((intake, error, message.id, message.folder_id))
         if not found:

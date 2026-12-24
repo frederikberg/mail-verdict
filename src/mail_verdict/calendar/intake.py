@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sqlalchemy import case, select
+from sqlalchemy.dialects.postgresql import distinct_on
 
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import ical
@@ -437,37 +438,53 @@ class CalendarIntakeHandler:
     async def find_calendar_attachment(self, message_id: uuid.UUID) -> str | None:
         """The best calendar attachment's body, decoded -- None if the
         message carries none, or if it carries one with no bytes fetched
-        yet (a truncated message).
+        yet (a truncated message); find_calendar_attachments() for one."""
+        return (await self.find_calendar_attachments([message_id])).get(message_id)
+
+    async def find_calendar_attachments(
+        self, message_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, str]:
+        """
+        Each message's best calendar attachment, decoded, in one query.
 
         A Google-shaped invitation carries both a bare text/calendar part
         and an application/ics one named invite.ics -- picked in
         CALENDAR_CONTENT_TYPES's own order (text/calendar first) rather
         than however Postgres happens to return an unordered `.first()`,
-        which is not guaranteed stable across calls."""
+        which is not guaranteed stable across calls.
+
+        Returns:
+            message id -> the body; a message whose best attachment has no
+            bytes fetched yet (a truncated message) or is not UTF-8 has no
+            entry, as has one carrying none
+        """
+        if not message_ids:
+            return {}
+        priority = case(
+            *[(Attachment.content_type == ct, i) for i, ct in enumerate(CALENDAR_CONTENT_TYPES)],
+            else_=len(CALENDAR_CONTENT_TYPES),
+        )
         async with self._db.session() as session:
-            priority = case(
-                *[
-                    (Attachment.content_type == ct, i)
-                    for i, ct in enumerate(CALENDAR_CONTENT_TYPES)
-                ],
-                else_=len(CALENDAR_CONTENT_TYPES),
-            )
-            result = await session.execute(
-                select(Attachment)
-                .where(
-                    Attachment.message_id == message_id,
-                    Attachment.content_type.in_(CALENDAR_CONTENT_TYPES),
+            best = (
+                await session.execute(
+                    select(Attachment.message_id, Attachment.data)
+                    .ext(distinct_on(Attachment.message_id))
+                    .where(
+                        Attachment.message_id.in_(message_ids),
+                        Attachment.content_type.in_(CALENDAR_CONTENT_TYPES),
+                    )
+                    .order_by(Attachment.message_id, priority, Attachment.id)
                 )
-                .order_by(priority, Attachment.id)
-            )
-            attachment = result.scalars().first()
-        if attachment is None or attachment.data is None:
-            return None
-        try:
-            return attachment.data.decode("utf-8")
-        except UnicodeDecodeError:
-            logger.warning("Calendar attachment on message %s is not UTF-8", message_id)
-            return None
+            ).all()
+        bodies: dict[uuid.UUID, str] = {}
+        for message_id, data in best:
+            if data is None:
+                continue
+            try:
+                bodies[message_id] = data.decode("utf-8")
+            except UnicodeDecodeError:
+                logger.warning("Calendar attachment on message %s is not UTF-8", message_id)
+        return bodies
 
     async def _load_message(
         self, message_id: uuid.UUID, account_id: uuid.UUID,
