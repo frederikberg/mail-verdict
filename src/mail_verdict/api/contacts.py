@@ -675,8 +675,8 @@ async def get_contact_photo(
     and the card then keeps an unusable one indefinitely)."""
     await _require_support()
     repo = DavObjectRepository(get_db_connection())
-    obj = await repo.get_by_id(contact_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "addressbook":
+    obj = await repo.get_live(contact_id, "addressbook")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Contact not found")
     scope.require_dav_account(obj.account_id)
     photo = vcard.detect_photo(obj.data)
@@ -700,8 +700,8 @@ async def get_contact(
     """Structured detail, parsed server-side from the vCard body."""
     await _require_support()
     repo = DavObjectRepository(get_db_connection())
-    obj = await repo.get_by_id(contact_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "addressbook":
+    obj = await repo.get_live(contact_id, "addressbook")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Contact not found")
     scope.require_dav_account(obj.account_id)
     return await _to_response(obj)
@@ -726,7 +726,7 @@ async def create_contact(
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
     collection = await collection_repo.get_by_id(request.addressbook_id)
-    if collection is None or collection.kind != "addressbook":
+    if collection is None or collection.deleted_at is not None or collection.kind != "addressbook":
         raise HTTPException(status_code=404, detail="Address book not found")
     scope.require_dav_account(collection.account_id)
     scope.require_addressbook_write(request.addressbook_id)
@@ -766,8 +766,8 @@ async def update_contact(
     await _require_support()
     db = get_db_connection()
     repo = DavObjectRepository(db)
-    obj = await repo.get_by_id(contact_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "addressbook":
+    obj = await repo.get_live(contact_id, "addressbook")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Contact not found")
     scope.require_dav_account(obj.account_id)
     scope.require_addressbook_write(obj.collection_id)
@@ -819,8 +819,8 @@ async def delete_contact(contact_id: uuid.UUID, scope: Scope = Depends(current_s
     await _require_support()
     db = get_db_connection()
     repo = DavObjectRepository(db)
-    obj = await repo.get_by_id(contact_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "addressbook":
+    obj = await repo.get_live(contact_id, "addressbook")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Contact not found")
     scope.require_dav_account(obj.account_id)
     scope.require_addressbook_write(obj.collection_id)

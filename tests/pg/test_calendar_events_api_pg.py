@@ -2154,3 +2154,65 @@ class TestReadOnlyCalendar:
         after = client.portal.call(self._state, migrated_db, calendar_id, account_id)
         assert after != before
         assert after[1] == before[1] + 1
+
+
+class TestDeletedCalendar:
+    """A calendar deleted on the server is a tombstone whose events stay live
+    rows until PostIMAP purges it: by id they are gone, for reading and for
+    every write, and nothing is created in it."""
+
+    @staticmethod
+    async def _delete_calendar(db: DatabaseConnection, collection_id: uuid.UUID) -> None:
+        async with db.session() as session:
+            await session.execute(
+                text("UPDATE dav_collections SET deleted_at = now() WHERE id = :id"),
+                {"id": collection_id},
+            )
+
+    def test_its_events_are_not_found_and_nothing_is_written_or_mailed(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        seed = TestReadOnlyCalendar()
+        calendar_id, object_id, identity_id, account_id = client.portal.call(
+            lambda: seed._seed(migrated_db, read_only=False),
+        )
+        with patch(_TARGET, return_value=migrated_db):
+            assert client.get(f"/calendar/events/{object_id}").status_code == 200
+        client.portal.call(self._delete_calendar, migrated_db, calendar_id)
+        before = client.portal.call(seed._state, migrated_db, calendar_id, account_id)
+
+        with patch(_TARGET, return_value=migrated_db):
+            answers = {
+                "read": client.get(f"/calendar/events/{object_id}"),
+                "edit": client.patch(f"/calendar/events/{object_id}", json={"summary": "Renamed"}),
+                "revert": client.post(
+                    f"/calendar/events/{object_id}/occurrences/20260910T090000Z/revert",
+                ),
+                "answer": client.post(
+                    f"/calendar/events/{object_id}/respond",
+                    json={"identity_id": str(identity_id), "partstat": "accepted"},
+                ),
+                # Last of the writes: on a calendar that takes it, the event is gone.
+                "delete": client.request("DELETE", f"/calendar/events/{object_id}"),
+                "create": client.post(
+                    "/calendar/events",
+                    json={
+                        "calendar_id": str(calendar_id), "summary": "Mine",
+                        "dtstart": "2026-09-11T10:00:00+00:00",
+                        "dtend": "2026-09-11T11:00:00+00:00",
+                    },
+                ),
+            }
+
+        refusals = {
+            what: (
+                answer.status_code,
+                answer.json()["detail"] if answer.status_code >= 400 else None,
+            )
+            for what, answer in answers.items()
+        }
+        assert refusals == {
+            **dict.fromkeys(answers, (404, "Event not found")),
+            "create": (404, "Calendar not found"),
+        }
+        assert client.portal.call(seed._state, migrated_db, calendar_id, account_id) == before

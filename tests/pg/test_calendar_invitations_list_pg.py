@@ -321,6 +321,31 @@ class TestWhatWaits:
 
         assert [item["object_id"] for item in _listed(client)["items"]] == [str(waiting)]
 
+    def test_an_invitation_filed_by_hand_with_a_long_uid_is_no_longer_unfiled(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        """Right after an import PostIMAP has not parsed the new row's UID yet,
+        so it is found by its text, where a UID past 75 octets is folded."""
+        person = _run(client, _person, migrated_db)
+        _run(client, _calendar, migrated_db, person, "Work")
+        uid = f"{'0' * 80}-{uuid.uuid4().hex}@outlook.example"
+        stored = _calendar_text(_vevent(uid, _at(6), _at(6, 11), partstat="ACCEPTED"))
+        line = f"UID:{uid}"
+        folded = stored.replace(line, f"{line[:75]}\r\n {line[75:]}")
+        assert folded != stored
+        filed = _run(client, _store, migrated_db, person, "Work", folded)
+        _run(
+            client, _execute, migrated_db, "UPDATE dav_objects SET uid = NULL WHERE id = :id",
+            {"id": filed},
+        )
+        _message, key = _run(client, _mail, migrated_db, person, _calendar_text(
+            _vevent(uid, _at(6), _at(6, 11)), method="REQUEST",
+        ))
+        _run(client, _intake, migrated_db, person, key, uid, method="REQUEST", status="unlinked")
+        _as(client, person)
+
+        assert _listed(client)["items"] == []
+
     def test_only_what_happens_in_the_next_twelve_months_waits(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:

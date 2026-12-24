@@ -35,7 +35,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.calendar import ical, reminders
-from mail_verdict.calendar.contact_repository import live_contacts
+from mail_verdict.calendar.contact_repository import in_live_collection, live_contacts
 from mail_verdict.core.folder_roles import effective_role
 from mail_verdict.database.models import (
     CalendarEventSource,
@@ -204,6 +204,13 @@ def _may_fall_in(
     )
 
 
+def _unfolded_data() -> ColumnElement[str]:
+    """A row's text with its folded lines joined (RFC 5545 3.1): a writer
+    folds a line past 75 octets, so a long UID or address can break
+    anywhere inside it, and a text match on the stored form misses it."""
+    return func.regexp_replace(DavObject.data, "\r?\n[ \t]", "", "g", type_=Text)
+
+
 @dataclass(frozen=True)
 class SearchRow:
     """An event row as a search first reads it: when it was last written,
@@ -242,6 +249,20 @@ class DavObjectRepository:
     async def get_by_id(self, object_id: uuid.UUID) -> DavObject | None:
         async with self._db.session() as session:
             result = await session.execute(select(DavObject).where(DavObject.id == object_id))
+            return result.scalar_one_or_none()
+
+    async def get_live(self, object_id: uuid.UUID, kind: str) -> DavObject | None:
+        """An event (`kind` "calendar") or contact ("addressbook") by id, if
+        neither it nor its calendar or address book is deleted -- what a
+        route naming one by id reads, before it checks the caller owns the
+        row's DAV account (for a contact, live_contacts() in two steps)."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(DavObject).where(
+                    DavObject.id == object_id, DavObject.kind == kind,
+                    DavObject.deleted_at.is_(None), in_live_collection(),
+                )
+            )
             return result.scalar_one_or_none()
 
     async def find_by_account_and_uid(
@@ -296,7 +317,7 @@ class DavObjectRepository:
                         DavObject.uid == uid,
                         and_(
                             DavObject.uid.is_(None),
-                            DavObject.data.contains(uid, autoescape=True),
+                            _unfolded_data().contains(uid, autoescape=True),
                         ),
                     ),
                 )
@@ -541,9 +562,7 @@ class DavObjectRepository:
         """
         if not addresses:
             return []
-        # Unfolded first (RFC 5545 3.1): a server folds long lines, so the
-        # line naming an address can break inside it.
-        unfolded = func.regexp_replace(DavObject.data, "\r?\n[ \t]", "", "g", type_=Text)
+        unfolded = _unfolded_data()
         effective_dtend = func.coalesce(DavObject.dtend, DavObject.dtstart)
         result = await session.execute(
             select(DavObject).where(

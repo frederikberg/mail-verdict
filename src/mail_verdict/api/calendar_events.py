@@ -1294,8 +1294,8 @@ async def get_event(
     await _require_support()
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_by_id(object_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "calendar":
+    obj = await object_repo.get_live(object_id, "calendar")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
     scope.require_dav_account(obj.account_id)
 
@@ -1357,7 +1357,7 @@ async def create_event(
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
     collection = await collection_repo.get_by_id(request.calendar_id)
-    if collection is None or collection.kind != "calendar":
+    if collection is None or collection.deleted_at is not None or collection.kind != "calendar":
         raise HTTPException(status_code=404, detail="Calendar not found")
     scope.require_dav_account(collection.account_id)
     scope.require_calendar_write(request.calendar_id)
@@ -1516,8 +1516,8 @@ async def update_event(
 
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_by_id(object_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "calendar":
+    obj = await object_repo.get_live(object_id, "calendar")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
     scope.require_dav_account(obj.account_id)
     scope.require_calendar_write(obj.collection_id)
@@ -1699,8 +1699,8 @@ async def delete_event(
 
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_by_id(object_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "calendar":
+    obj = await object_repo.get_live(object_id, "calendar")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
     scope.require_dav_account(obj.account_id)
     scope.require_calendar_write(obj.collection_id)
@@ -1783,8 +1783,8 @@ async def revert_occurrence(
     notify = request.notify if request else True
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_by_id(object_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "calendar":
+    obj = await object_repo.get_live(object_id, "calendar")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
     scope.require_dav_account(obj.account_id)
     scope.require_calendar_write(obj.collection_id)
@@ -1882,8 +1882,8 @@ async def respond_to_event(
     await _require_support()
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_by_id(object_id)
-    if obj is None or obj.deleted_at is not None or obj.kind != "calendar":
+    obj = await object_repo.get_live(object_id, "calendar")
+    if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
     scope.require_dav_account(obj.account_id)
     collection_repo = CollectionRepository(db)
