@@ -1529,6 +1529,10 @@ class CalendarIntake(Base):
     object_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     status: Mapped[str] = mapped_column(Text, nullable=False)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When this row's own mail stops waiting by its time (intake.py's
+    # invitation_ends_at()); NULL when it waits by something else, or was
+    # never worked out.
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
     )

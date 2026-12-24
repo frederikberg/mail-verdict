@@ -1264,7 +1264,13 @@ Five tables are owned by MailVerdict, migrated alongside `identities`:
   applied to the object from one of the caller's own mail accounts, or the mail a create named,
   resolved through `resolve_by_msg_key` (`CalendarIntakeRepository.source_mails`), so the same
   event shows no mail to a user who owns the calendar but not the mailbox the invitation arrived
-  in. The same lookup says whether that mail is in Junk or carries a spam verdict.
+  in. The same lookup says whether that mail is in Junk or carries a spam verdict. `ends_at` is
+  when the row's own mail stops waiting by its time (`calendar/intake.py`'s
+  `invitation_ends_at()`: a `REQUEST` about one event or one occurrence, once that ends; a series
+  or a cancellation has none). Intake and an import write it; a row from before the column has
+  none until the invitations list reads it and records it, a failed record skipped. A later mail
+  about the same UID has a row and an `ends_at` of its own, so a moved event is judged by each
+  mail's own time.
 - **`calendar_event_sources`** — the mail an event was made from by hand, one row per event, keyed
   on that mail's `(account_id, msg_key)` like `calendar_intake`.
 - **`invitation_set_aside`** — the open invitation items a person set aside ("Not now"), one row
@@ -1301,7 +1307,8 @@ an event instance still undecided and the per-mail invitation all read that answ
 from each occurrence of events that name a calendar's linked address in their text (PostIMAP's
 parsed `attendees` hold the master's guests only), expanded over the next twelve months; and the
 `calendar_intake` rows still waiting (`pending_review`, `unlinked`, and an import whose event
-carries an unresolved write error), each read back from its live mail. The list and its count are
+carries an unresolved write error) whose `ends_at` has not passed, each read back from its live
+mail, so a mail whose event has ended is never read again. The list and its count are
 computed on every request rather than stored, so nothing can drift from the events and mails they
 describe; "Not now" is the one stored fact, `invitation_set_aside`. Every change MailVerdict itself
 makes to the count — an answer, an import, an arriving invitation (intake), a "Not now" —

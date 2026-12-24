@@ -52,6 +52,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import case, select
@@ -99,6 +100,25 @@ _WRITING_STATUSES = frozenset({"imported", "updated"})
 # decide() outcomes that add to what waits for the person
 # (api/invitations.py's open_invitations()).
 _WAITING_STATUSES = frozenset({"imported", "pending_review", "unlinked"})
+
+
+def invitation_ends_at(invitation: ical.ParsedInvitation) -> datetime | None:
+    """
+    When an invitation mail stops waiting by its own time: a REQUEST about
+    one event or one occurrence, once that ends. A series waits for as long
+    as it runs, and a cancellation by the time of the event it cancels, so
+    neither has one.
+
+    Args:
+        invitation: The mail's parsed calendar attachment
+
+    Returns:
+        The end of what the mail proposes, or None
+    """
+    master = invitation.master
+    if invitation.method != "REQUEST" or (master.is_recurring and master.recurrence_id is None):
+        return None
+    return master.dtend
 
 
 @dataclass
@@ -527,4 +547,5 @@ class CalendarIntakeHandler:
             dav_account_id=decision.dav_account_id, collection_id=decision.collection_id,
             object_id=decision.existing.id if decision.existing is not None else None,
             status=initial_status, reason=decision.reason,
+            ends_at=invitation_ends_at(invitation),
         )
