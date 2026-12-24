@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.8] - 2026-12-24
+
 ### Fixed
 
 - An invitation whose organizer cancelled or changed it by mail is listed and counted once, as
