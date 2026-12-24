@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, tuple_
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import GlacierMessage, Message
@@ -111,20 +113,11 @@ async def resolve_by_msg_key(
     Returns:
         None if nothing currently answers to this identity
     """
-    if not msg_key.startswith("sha256:"):
-        live = (
-            await session.execute(
-                select(Message.id, Message.folder_id)
-                .where(
-                    Message.account_id == account_id, Message.message_id == msg_key,
-                    Message.expunged_at.is_(None),
-                )
-                .order_by(desc(Message.created_at))
-                .limit(1)
-            )
-        ).one_or_none()
-        if live is not None:
-            return ResolvedMessage(kind="live", id=live.id, folder_id=live.folder_id)
+    live = (await resolve_live_by_msg_keys(session, [(account_id, msg_key)])).get(
+        (account_id, msg_key),
+    )
+    if live is not None:
+        return live
 
     glacier = (
         await session.execute(
@@ -137,3 +130,41 @@ async def resolve_by_msg_key(
     if glacier is not None:
         return ResolvedMessage(kind="glacier", id=glacier.id, folder_id=glacier.folder_id)
     return None
+
+
+async def resolve_live_by_msg_keys(
+    session: AsyncSession, keys: Collection[tuple[uuid.UUID, str]],
+) -> dict[tuple[uuid.UUID, str], ResolvedMessage]:
+    """
+    The live row each (account_id, msg_key) names, in one query -- the live
+    half of resolve_by_msg_key(), for a caller holding many keys that only
+    wants mail still in a folder. A hash-fallback key never names a live row
+    (resolve_by_msg_key() says why); with several live copies, the newest.
+
+    Args:
+        session: Active AsyncSession
+        keys: The durable identities
+
+    Returns:
+        key -> its live message; a key with none has no entry
+    """
+    headers = {key for key in keys if not key[1].startswith("sha256:")}
+    if not headers:
+        return {}
+    rows = (
+        await session.execute(
+            select(Message.account_id, Message.message_id, Message.id, Message.folder_id)
+            .ext(distinct_on(Message.account_id, Message.message_id))
+            .where(
+                tuple_(Message.account_id, Message.message_id).in_(headers),
+                Message.expunged_at.is_(None),
+            )
+            .order_by(Message.account_id, Message.message_id, desc(Message.created_at))
+        )
+    ).all()
+    return {
+        (row.account_id, row.message_id): ResolvedMessage(
+            kind="live", id=row.id, folder_id=row.folder_id,
+        )
+        for row in rows
+    }

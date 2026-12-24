@@ -331,9 +331,10 @@ async def open_invitations(
     # (one in no calendar, sent again): mails come oldest first.
     reviews: dict[tuple[uuid.UUID | None, str | None], _Open] = {}
     unfiled: dict[str, _Open] = {}
+    attachments = await handler.find_calendar_attachments([m.message_id for m in mails])
     async with db.session() as session:
         for mail in mails:
-            data = await handler.find_calendar_attachment(mail.message_id)
+            data = attachments.get(mail.message_id)
             if data is None:
                 continue
             try:
