@@ -1172,6 +1172,9 @@ export interface EventInstance {
   url?: string | null;
   /** Whether this occurrence reminds the person at all. */
   reminds?: boolean;
+  /** A change or cancellation of this occurrence the organizer sent by
+   * mail, held until the person confirms it; null when there is none. */
+  held_change?: "change" | "cancellation" | null;
   mailed?: EventMailed | null;
 }
 
@@ -1247,6 +1250,8 @@ export interface RespondRequest {
   identity_id: string;
   partstat: "accepted" | "declined" | "tentative";
   comment?: string;
+  /** One occurrence of a series to answer; omitted answers the whole series. */
+  recurrence_id?: string;
   /** false records the answer without mailing the organizer. */
   send_reply?: boolean;
   /** The person's own reminders for what they answer, never mailed:

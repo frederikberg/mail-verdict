@@ -10,7 +10,9 @@
  * An answer mails the organizer, so a click first shows what goes out --
  * to whom, from which address, the subject, the text with the note -- and
  * offers to record the answer without mailing anyone. An event without an
- * organizer has nobody to tell and is answered at once.
+ * organizer has nobody to tell and is answered at once. On an occurrence of
+ * a series the dialog also asks whether the answer is for that occurrence
+ * or the whole series.
  *
  * Accepting or answering tentatively also says which reminder the person
  * will get, and stores that choice with the answer: the server never adds
@@ -24,6 +26,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { allDayInstant } from "@/components/calendar/layout";
+import { format } from "@/lib/dates";
 import { cn } from "@/lib/utils";
 import {
   answerReminderDefault,
@@ -101,6 +105,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
   const [pending, setPending] = useState<Answer | null>(null);
   const [comment, setComment] = useState("");
   const [reminderKey, setReminderKey] = useState("none");
+  const [wholeSeries, setWholeSeries] = useState(true);
 
   const calendar = calendars?.find((c) => c.id === event.calendar_id);
   const initialReminders = answerReminderDefault(event, calendar?.resolved_default_reminder_minutes);
@@ -119,8 +124,14 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
 
   // The server refuses an answer written into a read-only calendar.
   const readOnly = event.read_only;
+  // One occurrence of a series can be answered on its own, as the phones
+  // offer; the whole series stays the default.
+  const isOccurrence = event.is_recurring && event.recurrence_id !== null;
+  const occurrenceDay = format(
+    event.all_day ? allDayInstant(event.dtstart) : new Date(event.dtstart), "EEE d MMM",
+  );
 
-  const send = (value: Answer, sendReply: boolean, reminders?: EventReminder[]) => {
+  const send = (value: Answer, sendReply: boolean, reminders?: EventReminder[], occurrence?: string) => {
     if (!identity || readOnly) return;
     respond.mutate(
       {
@@ -129,6 +140,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
         data: {
           identity_id: identity.id,
           partstat: value,
+          recurrence_id: occurrence,
           comment: comment.trim() || undefined,
           send_reply: sendReply,
           reminders,
@@ -145,6 +157,7 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
     }
     setPending(value);
     setReminderKey(initialChoiceKey(initialReminders, event.all_day));
+    setWholeSeries(true);
     onLayerChange?.(true);
   };
 
@@ -155,7 +168,12 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
 
   const reply = (sendReply: boolean) => {
     if (!pending) return;
-    send(pending, sendReply, answerReminders(pending, chosenReminders, event));
+    send(
+      pending,
+      sendReply,
+      answerReminders(pending, chosenReminders, event),
+      isOccurrence && !wholeSeries ? (event.recurrence_id ?? undefined) : undefined,
+    );
     close();
   };
 
@@ -247,8 +265,35 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
                   {organizer.cn ? `${organizer.cn} <${organizer.email}>` : organizer.email}
                 </span>{" "}
                 from <span className="font-medium text-foreground">{identity.address}</span>
-                {event.is_recurring && ", and answers every occurrence of the series"}.
+                {event.is_recurring && (wholeSeries || !isOccurrence)
+                  ? ", and answers every occurrence of the series"
+                  : ""}
+                {isOccurrence && !wholeSeries ? `, and answers ${occurrenceDay} only` : ""}.
               </p>
+              {isOccurrence && (
+                <div className="grid gap-1.5">
+                  <Label id="rsvp-scope">Applies to</Label>
+                  <div role="radiogroup" aria-labelledby="rsvp-scope" className="flex gap-1">
+                    {[
+                      { series: false, label: `This event, ${occurrenceDay}` },
+                      { series: true, label: "The whole series" },
+                    ].map((o) => (
+                      <Button
+                        key={o.label}
+                        type="button"
+                        role="radio"
+                        aria-checked={wholeSeries === o.series}
+                        size="sm"
+                        variant={wholeSeries === o.series ? "default" : "outline"}
+                        className="flex-1"
+                        onClick={() => setWholeSeries(o.series)}
+                      >
+                        {o.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="rounded-md border bg-muted/30 p-2 text-xs">
                 <p className="font-medium">{subject}</p>
                 <p className="mt-1 whitespace-pre-wrap text-muted-foreground">

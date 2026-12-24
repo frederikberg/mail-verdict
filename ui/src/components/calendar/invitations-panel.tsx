@@ -13,6 +13,7 @@
  */
 
 import { useState } from "react";
+import { useAtom } from "jotai";
 import { ChevronDown, ChevronRight, Loader2, MailQuestion } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ import { useOpenCalendarEvent } from "@/hooks/use-calendar-navigate";
 import { useInvitationCount, useInvitationList, useSetInvitationsAside } from "@/hooks/use-invitation";
 import { useOpenMessage } from "@/hooks/use-open-message";
 import { useToast } from "@/hooks/use-toast";
+import { invitationsOpenAtom } from "@/lib/atoms";
 import {
   groupInvitations,
   invitationFrom,
@@ -120,7 +122,7 @@ function Folded({
 }
 
 export function InvitationsPanel({ compact }: { compact: boolean }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useAtom(invitationsOpenAtom);
   const [confirmAll, setConfirmAll] = useState(false);
   const { data: countData } = useInvitationCount();
   const { data, isLoading, isError, error, refetch } = useInvitationList(open);
