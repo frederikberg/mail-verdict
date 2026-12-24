@@ -51,6 +51,24 @@ const STATE_BADGES: Record<string, { variant: "default" | "secondary" | "destruc
   disabled: { variant: "outline", label: "Disabled" },
 };
 
+/** The account's error in words, by the kind the server read it as; an error
+ * of no known kind shows the server's own text. */
+function problemSentence(account: DavAccountResponse, isRetrying: boolean): string | null {
+  switch (account.state_problem) {
+    case "sign_in_refused":
+      return "The server refused the sign-in.";
+    case "account_not_found":
+      return "The server did not show this account. A changed password is the usual reason.";
+    case "unreachable":
+      return "The server cannot be reached. It is tried again by itself.";
+    case "unknown":
+      if (!account.state_error) return null;
+      return isRetrying ? `Reconnecting after: ${account.state_error}` : account.state_error;
+    default:
+      return null;
+  }
+}
+
 export function DavAccountForm({ onClose }: { onClose: () => void }) {
   const createDavAccount = useCreateDavAccount();
 
@@ -119,6 +137,8 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
     ? { variant: "outline" as const, label: "Retrying" }
     : STATE_BADGES[account.state] ?? { variant: "outline" as const, label: account.state };
 
+  const problem = problemSentence(account, isRetrying);
+
   const lastSyncedLabel = account.last_polled_at
     ? `Synced ${formatRelativeAgo(account.last_polled_at)}`
     : "Never synced";
@@ -168,8 +188,9 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
 
         <Collapsible.Panel className="overflow-hidden">
           <CardContent className="flex flex-col gap-3 border-t pt-3">
-            {account.state === "error" && account.state_error && (
+            {problem && (
               <div
+                title={account.state_error ?? undefined}
                 className={
                   isRetrying
                     ? "flex items-center gap-1 text-sm text-muted-foreground"
@@ -177,7 +198,7 @@ function DavAccountCard({ account }: { account: DavAccountResponse }) {
                 }
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                {isRetrying ? `Reconnecting after: ${account.state_error}` : account.state_error}
+                {problem}
               </div>
             )}
             {account.state === "error" && !isRetrying && (

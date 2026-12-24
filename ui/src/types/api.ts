@@ -982,6 +982,9 @@ export interface Identity {
 
 export type DavAccountState = "created" | "syncing" | "active" | "error" | "disabled";
 
+/** What a DAV account's error says went wrong; null unless `state` is error. */
+export type DavStateProblem = "sign_in_refused" | "account_not_found" | "unreachable" | "unknown";
+
 export interface DavCollectionSummary {
   id: string;
   kind: "calendar" | "addressbook";
@@ -1001,6 +1004,7 @@ export interface DavAccountResponse {
   is_active: boolean;
   state: DavAccountState;
   state_error: string | null;
+  state_problem: DavStateProblem | null;
   last_polled_at: string | null;
   collections: DavCollectionSummary[];
   created_at: string;

@@ -423,6 +423,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   matched words marked, and says so when the server ran out of time and results may be missing;
   a result opens the event at that occurrence. A phone keeping months of events asks what changed
   and what was removed since its last sync, and re-reads only the days a change touches.
+- A calendar server that fails says why in plain words: it refused the sign-in, it did not show
+  the account (a changed password is the usual reason), or it cannot be reached and is tried
+  again by itself. The server reads the kind from the sync's error text once for every client
+  (`state_problem`); an error of no known kind shows that text as it is.
 - Every user sees only the CalDAV and CardDAV accounts they added: their calendars, events,
   address books and contacts, and an identity-to-calendar mapping of their own. An invitation
   that arrives in someone's mailbox is imported only into that user's calendars.
