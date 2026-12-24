@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.7] - 2026-12-24
+
 ### Fixed
 
 - Contacts come back on the phones once a calendar server that stopped listing its address books
