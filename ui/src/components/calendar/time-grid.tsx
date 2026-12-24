@@ -30,6 +30,7 @@ import {
   calendarScrollHourAtom,
   calendarTruncatedAtom,
   calendarZoomAtom,
+  selectedEventAtom,
 } from "@/lib/atoms";
 import { addDays, format, isSameDay, isToday, startOfWeek } from "@/lib/dates";
 import { mailedPhrase, moveUndo, type MailPlan } from "@/lib/event-mail";
@@ -304,6 +305,36 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
     scrolledRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // An event opened from outside the grid -- search, the invitations list, a
+  // notification's link -- is scrolled to when none of its block is in view:
+  // an hour of context above its start. A chip clicked in the grid is in view
+  // already, so this never moves the grid under a click. Once per opened
+  // event, and only when its chunk has arrived, so the reader's own scrolling
+  // afterwards is left alone.
+  const selected = useAtomValue(selectedEventAtom);
+  const revealedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selected) {
+      revealedRef.current = null;
+      return;
+    }
+    const el = scrollRef.current;
+    const key = `${selected.objectId}:${selected.recurrenceId ?? ""}`;
+    if (!el || revealedRef.current === key) return;
+    const event = events.find(
+      (e) => e.object_id === selected.objectId && e.recurrence_id === selected.recurrenceId,
+    );
+    if (!event) return;
+    revealedRef.current = key;
+    const start = new Date(event.dtstart);
+    const end = new Date(event.dtend);
+    if (event.all_day || !isSameDay(start, new Date(end.getTime() - 1))) return;
+    const top = (start.getHours() + start.getMinutes() / 60) * HOUR_HEIGHT;
+    const bottom = top + Math.max(0.25, (end.getTime() - start.getTime()) / 3_600_000) * HOUR_HEIGHT;
+    if (bottom > el.scrollTop && top < el.scrollTop + el.clientHeight) return;
+    el.scrollTop = Math.max(0, top - HOUR_HEIGHT);
+  }, [selected, events, HOUR_HEIGHT]);
 
   // A zoom change alone must not lose the reader's place: recompute
   // scrollTop from the anchor hour against whatever HOUR_HEIGHT now is,
