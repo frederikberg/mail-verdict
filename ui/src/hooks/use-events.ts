@@ -203,10 +203,37 @@ export function useWeekEvents(
  * that row scrolls back out of the render window before the request
  * resolves, react-query aborts the fetch (nothing else observes it
  * anymore) -- a month the reader deliberately paused on would then load
- * only on a second attempt. The return value is unused; this hook exists
- * purely for the fetch it anchors. */
-export function useKeepEventChunksWarm(months: readonly string[]): void {
-  useQueries({ queries: months.map((month) => chunkQueryOptions(month)) });
+ * only on a second attempt. It returns the months of the window whose
+ * request failed, for the month view to say so. */
+export function useKeepEventChunksWarm(months: readonly string[]): string[] {
+  const errorFlags = useQueries({
+    queries: months.map((month) => chunkQueryOptions(month)),
+    combine: errorFlagsOf,
+  });
+  return useMemo(
+    () => months.filter((_, i) => errorFlags[i] === "1"),
+    [errorFlags, months],
+  );
+}
+
+/** One character per query, "1" for a failed one: a string, so the
+ * scroller re-renders only when which months failed changes, never on a
+ * chunk's ordinary fetch. Module-level for the same reason as `identity`. */
+function errorFlagsOf(results: { isError: boolean }[]): string {
+  return results.map((r) => (r.isError ? "1" : "0")).join("");
+}
+
+/** Fetches the given month chunks again: the month view's Retry. */
+export function useRetryEventChunks(): (months: readonly string[]) => Promise<void> {
+  const qc = useQueryClient();
+  return useCallback(
+    async (months) => {
+      await Promise.all(
+        months.map((month) => qc.refetchQueries({ queryKey: eventKeys.chunk(month), exact: true })),
+      );
+    },
+    [qc],
+  );
 }
 
 /** Applies `updater` to a matching instance across every loaded chunk. */
