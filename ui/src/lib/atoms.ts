@@ -316,6 +316,10 @@ export const calendarTruncatedAtom = atom<boolean>(false);
 export const calendarSearchQueryAtom = atom<string>("");
 export const calendarSearchOpenAtom = atom<boolean>(false);
 
+/** Whether the calendar's Invitations sheet is open -- an atom so the
+ * event popover can open it on an organizer's change held by mail. */
+export const invitationsOpenAtom = atom<boolean>(false);
+
 /** The event the popover/editor is currently open for. */
 export const selectedEventAtom = atom<{
   objectId: string;

@@ -35,6 +35,7 @@ import { useIdentities } from "@/hooks/use-identities";
 import {
   eventDeleteRequestAtom,
   eventPopoverAnchorAtom,
+  invitationsOpenAtom,
   requestSelectMailAtom,
   selectedEventAtom,
 } from "@/lib/atoms";
@@ -60,6 +61,7 @@ export function EventPopover() {
   const router = useRouter();
   const [selected, setSelected] = useAtom(selectedEventAtom);
   const requestSelectMail = useSetAtom(requestSelectMailAtom);
+  const openInvitations = useSetAtom(invitationsOpenAtom);
   const anchor = useAtomValue(eventPopoverAnchorAtom);
   const [deleteRequest, setDeleteRequest] = useAtom(eventDeleteRequestAtom);
   const ref = useRef<HTMLDivElement>(null);
@@ -229,6 +231,37 @@ export function EventPopover() {
                 <X className="h-3.5 w-3.5" />
               </Button>
             </div>
+
+            {/* An organizer's change or cancellation that waits in a mail
+                for the person to confirm: the event shows as it was. Said
+                until the event is cancelled itself. */}
+            {event.held_change && !deriveEventLook(event).cancelled && (
+              <div
+                data-testid="event-held-change"
+                className="flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-2 text-xs"
+              >
+                <p className="font-medium text-amber-700 dark:text-amber-300">
+                  {event.organizer?.cn || event.organizer?.email || "The organizer"}{" "}
+                  {event.held_change === "change" ? "changed" : "cancelled"} this by mail.
+                </p>
+                <p className="text-muted-foreground">
+                  {event.held_change === "change"
+                    ? "The change is not applied yet; this is the event as it was."
+                    : "The cancellation is not applied yet, and the event does not remind."}
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 w-fit"
+                  onClick={() => {
+                    setSelected(null);
+                    openInvitations(true);
+                  }}
+                >
+                  Invitations
+                </Button>
+              </div>
+            )}
 
             {repeats && (
               <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
