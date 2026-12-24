@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.8.6] - 2026-12-24
+
 ### Added
 
 - The web answers one occurrence of a repeating invitation: the reply confirmation asks whether
