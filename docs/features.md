@@ -457,7 +457,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   names as the mail it came from.
 - One list holds everything that waits for the person: invitations to answer (a series once, at
   its next unanswered occurrence, for the next twelve months), changes and cancellations by mail
-  not applied yet, with the old and the new time, and invitations that reached no calendar. Its
+  not applied yet, with the old and the new time, and invitations that reached no calendar. An
+  invitation the organizer changed or cancelled is there once, as that change, and cannot be
+  answered at its old state until the change is applied. Its
   count leaves out what came in as spam and what the person set aside ("Not now", the same on
   every device), and open clients hear when it changes. Each invitation says what it overlaps:
   the busy, timed events of the calendars shown that the person has not declined. In the web app

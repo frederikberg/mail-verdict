@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An invitation whose organizer cancelled or changed it by mail is listed and counted once, as
+  that change, on the web and on both phones: it no longer also waits for an answer at its old
+  time, so the invitations count no longer counts it twice. Until the change is applied, an answer
+  to the old state is refused with a sentence saying what to do first, and the web's answer
+  buttons say so instead of offering Accept on an event that was cancelled.
+
 ## [10.8.7] - 2026-12-24
 
 ### Fixed

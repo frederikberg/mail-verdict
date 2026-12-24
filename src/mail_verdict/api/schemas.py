@@ -2151,7 +2151,9 @@ class InvitationItemOut(BaseModel):
     event (a series once, at its next unanswered occurrence).
     `pending_review`: a change (REQUEST) or cancellation (CANCEL) that came
     by mail for an event already held and is not applied; confirmed with
-    POST /calendar/invitations/{message_id}/import.
+    POST /calendar/invitations/{message_id}/import. Until then it stands
+    for the answer owed on the occurrence it changes, which is not listed
+    as `needs_answer` and cannot be answered.
     `unfiled`: an invitation that reached no calendar (`unlinked`) or whose
     import the server refused (`failed`), imported by the same route."""
 

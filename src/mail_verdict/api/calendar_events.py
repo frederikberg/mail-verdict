@@ -1878,6 +1878,11 @@ async def respond_to_event(
     PARTSTAT back -- calling respond again inserts a fresh outbox row,
     matching how a failed send already behaves everywhere else in this
     application.
+
+    An occurrence (or the whole event) whose change or cancellation by mail
+    is held for the person to confirm is refused with 409 until the mail is
+    applied: an answer would reply to a time or an event that no longer
+    holds.
     """
     await _require_support()
     db = get_db_connection()
@@ -1906,6 +1911,23 @@ async def respond_to_event(
         raise HTTPException(
             status_code=409,
             detail=f"{identity.email} is not an attendee of this event",
+        )
+    held_mails = await _held_mails(scope, object_id)
+    occurrence = (
+        ical.find_occurrence(obj.data, request.recurrence_id) or target
+        if request.recurrence_id is not None else master
+    )
+    held = reminders.held_change(occurrence, held_mails)
+    if held is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The organizer cancelled this event by mail. Mark it as cancelled from "
+                "Invitations; there is nothing to answer."
+                if held == "cancellation" else
+                "The organizer changed this event by mail. Update your calendar from "
+                "Invitations first, then answer the new time."
+            ),
         )
 
     if request.recurrence_id is not None:
@@ -1968,8 +1990,7 @@ async def respond_to_event(
     answered = await _with_overlaps(scope, await _to_instance(
         parsed, refreshed, own_identity_email=identity.email,
         collection=collection, prefs=await CalendarPrefsRepository(db).get(obj.collection_id),
-        sync_error=None, source=await _source_mail(scope, object_id),
-        held=await _held_mails(scope, object_id),
+        sync_error=None, source=await _source_mail(scope, object_id), held=held_mails,
         zone=await _reminder_zone(scope, None), reply_repo=CalendarReplyRepository(db),
     ))
     from mail_verdict.api.invitations import announce_invitations

@@ -207,18 +207,20 @@ async def _intake(
     db: DatabaseConnection, person: Person, msg_key: str, uid: str, *,
     method: str, status: str, object_id: uuid.UUID | None = None, sequence: int = 0,
     ends_at: datetime | None = None, received: datetime | None = None,
+    recurrence_id: str | None = None,
 ) -> uuid.UUID:
     """A calendar_intake row, `received` (its created_at) now unless given."""
     intake_id = uuid.uuid4()
     await _execute(
         db,
         "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, sequence, "
-        "object_id, status, ends_at, created_at) "
-        "VALUES (:id, :a, :k, :u, :m, :s, :o, :status, :ends_at, coalesce(:received, now()))",
+        "recurrence_id, object_id, status, ends_at, created_at) "
+        "VALUES (:id, :a, :k, :u, :m, :s, :r, :o, :status, :ends_at, "
+        "coalesce(:received, now()))",
         {
             "id": intake_id, "a": person.account_id, "k": msg_key, "u": uid, "m": method,
-            "s": sequence, "o": object_id, "status": status, "ends_at": ends_at,
-            "received": received,
+            "s": sequence, "r": recurrence_id, "o": object_id, "status": status,
+            "ends_at": ends_at, "received": received,
         },
     )
     return intake_id
@@ -460,6 +462,114 @@ class TestWhatWaits:
             "unfiled", "unlinked", str(new_message),
         )
         assert unfiled["object_id"] is None
+
+
+class TestHeldChanges:
+    """An organizer's change or cancellation held for the person stands for
+    the invitation it changes: listed and counted once, as the held change,
+    and the old state cannot be answered until it is applied."""
+
+    @staticmethod
+    def _held(
+        client: TestClient, db: DatabaseConnection, person: Person, uid: str,
+        object_id: uuid.UUID, method: str, start: datetime, *,
+        recurrence_id: datetime | None = None, folder: str = "inbox",
+    ) -> None:
+        """A change (moved four hours on) or cancellation of the event at
+        `start`, mailed with SEQUENCE 1 and held for review."""
+        moved = timedelta(hours=4) if method == "REQUEST" else timedelta()
+        _message, key = _run(client, _mail, db, person, _calendar_text(
+            _vevent(
+                uid, start + moved, start + moved + timedelta(hours=1), sequence=1,
+                partstat=None if method == "CANCEL" else "NEEDS-ACTION",
+                recurrence_id=recurrence_id,
+            ),
+            method=method,
+        ), folder=folder)
+        _run(
+            client, _intake, db, person, key, uid, method=method, status="pending_review",
+            object_id=object_id, sequence=1,
+            recurrence_id=recurrence_id.strftime(_STAMP) if recurrence_id else None,
+        )
+
+    def _seed(
+        self, client: TestClient, db: DatabaseConnection,
+    ) -> tuple[Person, dict[str, tuple[str, uuid.UUID]]]:
+        """Invitations not answered yet: one cancelled and one changed by
+        mail, one cancelled by a mail that came in as spam, a weekly series
+        whose occurrence in a week is cancelled, and one nothing happened
+        to. Each name -> (uid, object id)."""
+        person = _run(client, _person, db)
+        _run(client, _calendar, db, person, "Work")
+        events: dict[str, tuple[str, uuid.UUID]] = {}
+        for name, days in (("cancelled", 2), ("changed", 3), ("spam", 4), ("untouched", 5)):
+            uid = _new_uid()
+            events[name] = (uid, _run(client, _store, db, person, "Work", _calendar_text(
+                _vevent(uid, _at(days), _at(days, 11)),
+            )))
+        uid = _new_uid()
+        events["series"] = (uid, _run(client, _store, db, person, "Work", _calendar_text(
+            _vevent(uid, _at(-13), _at(-13, 11), rrule="FREQ=WEEKLY"),
+        )))
+        self._held(client, db, person, *events["cancelled"], "CANCEL", _at(2))
+        self._held(client, db, person, *events["changed"], "REQUEST", _at(3))
+        self._held(client, db, person, *events["spam"], "CANCEL", _at(4), folder="junk")
+        self._held(
+            client, db, person, *events["series"], "CANCEL", _at(8), recurrence_id=_at(8),
+        )
+        return person, events
+
+    def test_a_held_change_or_cancellation_is_listed_and_counted_once_as_itself(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        person, events = self._seed(client, migrated_db)
+        _as(client, person)
+
+        body = _listed(client)
+
+        kinds: dict[str, list[tuple[str, str | None]]] = {}
+        for item in body["items"]:
+            kinds.setdefault(item["uid"], []).append((item["kind"], item["recurrence_id"]))
+        uid = {name: event[0] for name, event in events.items()}
+        assert kinds[uid["cancelled"]] == [("pending_review", None)]
+        assert kinds[uid["changed"]] == [("pending_review", None)]
+        # A cancellation from spam holds nothing: the invitation still waits.
+        assert sorted(kinds[uid["spam"]]) == [("needs_answer", None), ("pending_review", None)]
+        # Another occurrence's cancellation leaves the series' next one waiting.
+        assert sorted(kinds[uid["series"]]) == [
+            ("needs_answer", _at(1).strftime(_STAMP)), ("pending_review", _at(8).strftime(_STAMP)),
+        ]
+        assert kinds[uid["untouched"]] == [("needs_answer", None)]
+        assert body["count"] == 6
+        assert client.get("/calendar/invitations/count").json() == {"count": 6}
+
+    def test_an_answer_to_what_a_held_mail_changes_is_refused_and_writes_nothing(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        person, events = self._seed(client, migrated_db)
+        _as(client, person)
+
+        def answer(name: str, recurrence_id: datetime | None = None) -> Any:
+            return client.post(f"/calendar/events/{events[name][1]}/respond", json={
+                "identity_id": str(person.identity_id), "partstat": "accepted",
+                "send_reply": False,
+                "recurrence_id": recurrence_id.strftime(_STAMP) if recurrence_id else None,
+            })
+
+        cancelled = answer("cancelled")
+        changed = answer("changed")
+        cancelled_occurrence = answer("series", _at(8))
+        whole_series = answer("series")
+        untouched = answer("untouched")
+
+        assert (cancelled.status_code, changed.status_code) == (409, 409)
+        assert "cancelled" in cancelled.json()["detail"]
+        assert "changed" in changed.json()["detail"]
+        assert cancelled_occurrence.status_code == 409, cancelled_occurrence.text
+        assert whole_series.status_code == 200, whole_series.text
+        assert untouched.status_code == 200, untouched.text
+        stored = client.get(f"/calendar/events/{events['cancelled'][1]}")
+        assert stored.json()["partstat"] == "needs-action"
 
 
 class TestWhatIsRead:

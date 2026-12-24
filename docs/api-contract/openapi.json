@@ -7465,7 +7465,7 @@
         "type": "object"
       },
       "InvitationItemOut": {
-        "description": "One thing that waits for the person.\n\n`needs_answer`: an event whose own answer is needs-action, once per\nevent (a series once, at its next unanswered occurrence).\n`pending_review`: a change (REQUEST) or cancellation (CANCEL) that came\nby mail for an event already held and is not applied; confirmed with\nPOST /calendar/invitations/{message_id}/import.\n`unfiled`: an invitation that reached no calendar (`unlinked`) or whose\nimport the server refused (`failed`), imported by the same route.",
+        "description": "One thing that waits for the person.\n\n`needs_answer`: an event whose own answer is needs-action, once per\nevent (a series once, at its next unanswered occurrence).\n`pending_review`: a change (REQUEST) or cancellation (CANCEL) that came\nby mail for an event already held and is not applied; confirmed with\nPOST /calendar/invitations/{message_id}/import. Until then it stands\nfor the answer owed on the occurrence it changes, which is not listed\nas `needs_answer` and cannot be answered.\n`unfiled`: an invitation that reached no calendar (`unlinked`) or whose\nimport the server refused (`failed`), imported by the same route.",
         "properties": {
           "all_day": {
             "title": "All Day",
@@ -19723,7 +19723,7 @@
     },
     "/calendar/events/{object_id}/respond": {
       "post": {
-        "description": "Accept, decline or tentatively accept an invitation: updates PARTSTAT\non the stored object immediately, and sends the REPLY over the\nidentity's own outbox unless `send_reply` is false. `reminders`, when\ngiven, replace the person's own reminders on what they answered (the\noccurrence, or the series); they are stored on their copy only and\nnever reach the reply, which carries nothing but the answer. The note travels\nboth as the REPLY's COMMENT and in the mail's text, which is what a\nperson reading the reply sees. A failing send does not roll the\nPARTSTAT back -- calling respond again inserts a fresh outbox row,\nmatching how a failed send already behaves everywhere else in this\napplication.",
+        "description": "Accept, decline or tentatively accept an invitation: updates PARTSTAT\non the stored object immediately, and sends the REPLY over the\nidentity's own outbox unless `send_reply` is false. `reminders`, when\ngiven, replace the person's own reminders on what they answered (the\noccurrence, or the series); they are stored on their copy only and\nnever reach the reply, which carries nothing but the answer. The note travels\nboth as the REPLY's COMMENT and in the mail's text, which is what a\nperson reading the reply sees. A failing send does not roll the\nPARTSTAT back -- calling respond again inserts a fresh outbox row,\nmatching how a failed send already behaves everywhere else in this\napplication.\n\nAn occurrence (or the whole event) whose change or cancellation by mail\nis held for the person to confirm is refused with 409 until the mail is\napplied: an answer would reply to a time or an event that no longer\nholds.",
         "operationId": "respond_to_event_calendar_events__object_id__respond_post",
         "parameters": [
           {

@@ -920,6 +920,14 @@ async def _spam_mails(session: AsyncSession, mails: list[MailRef]) -> set[MailRe
     }
 
 
+def held_mail(intake: CalendarIntake) -> reminders.HeldMail:
+    """A `pending_review` intake row as the held mail reminders.held_change() reads."""
+    return reminders.HeldMail(
+        method=intake.method, recurrence_id=intake.recurrence_id,
+        sequence=intake.sequence, received=intake.created_at,
+    )
+
+
 def event_item(object_id: uuid.UUID) -> str:
     """The set-aside key of an answer owed on an event."""
     return f"event:{object_id}"
@@ -1250,10 +1258,7 @@ class CalendarIntakeRepository:
             intake = mail.intake
             if mail.from_spam or intake.object_id is None:
                 continue
-            held.setdefault(intake.object_id, []).append(reminders.HeldMail(
-                method=intake.method, recurrence_id=intake.recurrence_id,
-                sequence=intake.sequence, received=intake.created_at,
-            ))
+            held.setdefault(intake.object_id, []).append(held_mail(intake))
         return held
 
     async def mail_key(

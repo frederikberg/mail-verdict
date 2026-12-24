@@ -1313,7 +1313,10 @@ from each occurrence of events that name a calendar's linked address in their te
 parsed `attendees` hold the master's guests only), expanded over the next twelve months; and the
 `calendar_intake` rows still waiting (`pending_review`, `unlinked`, and an import whose event
 carries an unresolved write error) whose `ends_at` has not passed, each read back from its live
-mail, so a mail whose event has ended is never read again. The list and its count are
+mail, so a mail whose event has ended is never read again. A held change or cancellation stands
+for the answer owed on the occurrence it changes, by `held_change()` over the listed mails, so
+that occurrence is listed and counted once, as the change; `respond` refuses an answer to it by the
+same rule until the mail is applied. The list and its count are
 computed on every request rather than stored, so nothing can drift from the events and mails they
 describe; "Not now" is the one stored fact, `invitation_set_aside`. Every change MailVerdict itself
 makes to the count — an answer, an import, an arriving invitation (intake), a "Not now" —
