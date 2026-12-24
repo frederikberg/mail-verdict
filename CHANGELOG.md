@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An invitation waiting for an answer is listed when the calendar server stored the line naming
+  the person's address folded in the middle of it, as servers fold every line past 75 octets.
+  Such an invitation was missing from the invitations list and its count, while the event itself
+  showed the open answer.
+
 ## [10.8.3] - 2026-12-23
 
 ### Fixed

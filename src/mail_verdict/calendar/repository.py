@@ -18,7 +18,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, and_, delete, desc, func, or_, select, true, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    and_,
+    delete,
+    desc,
+    func,
+    or_,
+    select,
+    true,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -530,13 +541,16 @@ class DavObjectRepository:
         """
         if not addresses:
             return []
+        # Unfolded first (RFC 5545 3.1): a server folds long lines, so the
+        # line naming an address can break inside it.
+        unfolded = func.regexp_replace(DavObject.data, "\r?\n[ \t]", "", "g", type_=Text)
         effective_dtend = func.coalesce(DavObject.dtend, DavObject.dtstart)
         result = await session.execute(
             select(DavObject).where(
                 or_(*(
                     and_(
                         DavObject.collection_id == calendar_id,
-                        DavObject.data.icontains(address, autoescape=True),
+                        unfolded.icontains(address, autoescape=True),
                     )
                     for calendar_id, address in addresses.items()
                 )),

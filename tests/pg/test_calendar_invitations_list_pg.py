@@ -304,6 +304,23 @@ class TestWhatWaits:
         assert by_object[str(accepted_series)]["summary"] == "Moved"
         assert by_object[str(open_series)]["recurrence_id"] == _at(8).strftime(_STAMP)
 
+    def test_an_invitation_whose_attendee_line_is_folded_inside_the_address_waits(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        """Servers store what they serve folded at 75 octets (RFC 5545), so the
+        line naming the person's address can break in the middle of it."""
+        person = _run(client, _person, migrated_db)
+        _run(client, _calendar, migrated_db, person, "Work")
+        folded = _vevent(_new_uid(), _at(2), _at(2, 11), partstat=None).replace(
+            "END:VEVENT",
+            "ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:sam@exa\r\n"
+            " mple.com\r\nEND:VEVENT",
+        )
+        waiting = _run(client, _store, migrated_db, person, "Work", _calendar_text(folded))
+        _as(client, person)
+
+        assert [item["object_id"] for item in _listed(client)["items"]] == [str(waiting)]
+
     def test_only_what_happens_in_the_next_twelve_months_waits(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
