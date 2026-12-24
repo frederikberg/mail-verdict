@@ -21,11 +21,18 @@ written. Both matter downstream: the pipeline refuses to classify anything older
 carrying a verdict, so a second run would add messages that are silently never
 classified. Pass --keep-dates for the fixtures byte-for-byte.
 
-Alongside the mail corpus, this also seeds a calendar and an address book directly on
-the development stack's Radicale server -- CalDAV/CardDAV, spoken with the same "talk to
+After the corpus comes one invitation mail (an iTIP REQUEST from an outside organizer,
+a fresh UID every run, so each run leaves one more invitation waiting); --skip-invitation
+leaves it out, --skip-mail leaves out the corpus alone.
+
+Alongside the mail, this also seeds two calendars and an address book directly on the
+development stack's Radicale server -- CalDAV/CardDAV, spoken with the same "talk to
 the throwaway server directly, before any account exists" approach LMTP delivery uses for
-mail. Pass --skip-calendar to leave that out. Re-running is idempotent: the same slugs
-and UIDs are reused, so a second run overwrites rather than duplicating.
+mail. The events sit around the moment of seeding: one starting a few minutes later with
+a reminder, an all-day event, a weekly series, and an invitation the mailbox owner has
+not answered. Pass --skip-calendar to leave that out. Re-running is idempotent: the same
+slugs and UIDs are reused, so a second run overwrites rather than duplicating, and moves
+the relative times to the new "now".
 """
 
 from __future__ import annotations
@@ -34,7 +41,10 @@ import argparse
 import socket
 import ssl
 import sys
+import uuid
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 import httpx
@@ -47,8 +57,6 @@ from tests.setup.dav_helpers import (  # noqa: E402
     create_calendar,
     discover,
     put_object,
-    sample_contact,
-    sample_event,
 )
 from tests.setup.mail_delivery import CORPUS_DIR, load_corpus  # noqa: E402
 
@@ -59,21 +67,85 @@ DEFAULT_RECIPIENT = "alice@test.local"
 DEFAULT_RADICALE_PORT = 15232
 DEFAULT_DAV_USER = "alice"
 
-# A handful of events a few days either side of "now", so they land in whatever
+# Events placed relative to the moment of seeding, so they land in whatever
 # month a developer has the calendar open to right after seeding, plus one
 # further out to prove month navigation finds it too.
 _ICAL_FORMAT = "%Y%m%dT%H%M%SZ"
-_SAMPLE_EVENTS = [
-    ("Team standup", timedelta(days=0, hours=9), timedelta(hours=0, minutes=30), None),
-    ("Quarterly planning", timedelta(days=2, hours=14), timedelta(hours=2), "Room 4B"),
-    ("Dentist appointment", timedelta(days=-1, hours=10), timedelta(hours=1), None),
-    ("Project kickoff", timedelta(days=20, hours=11), timedelta(hours=1), "Conference call"),
+_ICAL_DATE_FORMAT = "%Y%m%d"
+# The event whose reminder fires a few minutes after seeding: it starts
+# SOON_START after the seed and reminds SOON_REMINDER before it.
+SOON_START = timedelta(minutes=8)
+SOON_REMINDER = timedelta(minutes=5)
+_ORGANIZER = ("Dana Whitfield", "dana.whitfield@example.org")
+# (calendar slug, summary, start offset, duration, location, extra iCalendar lines)
+_SAMPLE_EVENTS: list[tuple[str, str, timedelta, timedelta, str | None, list[str]]] = [
+    ("personal", "Call with Dana", SOON_START, timedelta(minutes=30), None, [
+        "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Call with Dana",
+        f"TRIGGER:-PT{int(SOON_REMINDER.total_seconds() // 60)}M", "END:VALARM",
+    ]),
+    ("personal", "Team standup", timedelta(days=0, hours=9), timedelta(minutes=30), None, []),
+    ("personal", "Dentist appointment", timedelta(days=-1, hours=10), timedelta(hours=1), None, []),
+    ("personal", "Running club", timedelta(days=-6, hours=17), timedelta(hours=1), "Park gate",
+     ["RRULE:FREQ=WEEKLY;COUNT=12"]),
+    ("work", "Quarterly planning", timedelta(days=2, hours=14), timedelta(hours=2), "Room 4B", []),
+    ("work", "Project kickoff", timedelta(days=20, hours=11), timedelta(hours=1),
+     "Conference call", []),
 ]
 _SAMPLE_CONTACTS = [
-    ("Anna Mueller", "anna@example.com"),
-    ("Ben Carter", "ben.carter@example.org"),
-    ("Chidi Okafor", "chidi@example.net"),
+    ("Anna Mueller", "anna@example.com", None, None),
+    ("Ben Carter", "ben.carter@example.org", "+44 20 7946 0958", None),
+    ("Chidi Okafor", "chidi@example.net", None, "Okafor Design"),
+    ("Dana Whitfield", "dana.whitfield@example.org", "+1 555 0142", "Whitfield & Co"),
+    ("Emil Novak", "emil.novak@example.com", "+420 601 555 017", None),
 ]
+
+
+def _vcalendar(uid: str, now: datetime, lines: list[str], method: str | None = None) -> str:
+    """One VEVENT with `lines` as its properties, in a VCALENDAR."""
+    head = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//mail-verdict-dev//EN"]
+    if method:
+        head.append(f"METHOD:{method}")
+    return "\r\n".join([
+        *head, "BEGIN:VEVENT", f"UID:{uid}", f"DTSTAMP:{now.strftime(_ICAL_FORMAT)}",
+        *lines, "END:VEVENT", "END:VCALENDAR", "",
+    ])
+
+
+def _invited_lines(summary: str, start: datetime, attendee: str) -> list[str]:
+    """An hour-long event `_ORGANIZER` invites `attendee` to, not yet answered."""
+    cn, organizer = _ORGANIZER
+    return [
+        f"DTSTART:{start.strftime(_ICAL_FORMAT)}",
+        f"DTEND:{(start + timedelta(hours=1)).strftime(_ICAL_FORMAT)}",
+        f"SUMMARY:{summary}", "SEQUENCE:0",
+        f"ORGANIZER;CN={cn}:mailto:{organizer}",
+        f"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{attendee}",
+        f"ATTENDEE;CN={cn};ROLE=CHAIR;PARTSTAT=ACCEPTED:mailto:{organizer}",
+    ]
+
+
+def invitation_message(attendee: str) -> bytes:
+    """An invitation mail to `attendee` for an event two days out, with a
+    fresh UID, so every one delivered is a new invitation waiting; its time
+    follows the minute it was sent, which tells several apart."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    start = now.replace(second=0) + timedelta(days=2, hours=3)
+    summary = f"Design review {start.strftime('%d %b %H:%M')} UTC"
+    cn, organizer = _ORGANIZER
+    ics = _vcalendar(
+        f"seed-invitation-{uuid.uuid4()}@example.org", now,
+        [*_invited_lines(summary, start, attendee), "LOCATION:Studio 2"], method="REQUEST",
+    )
+    msg = EmailMessage()
+    msg["From"] = f"{cn} <{organizer}>"
+    msg["To"] = attendee
+    msg["Subject"] = f"Invitation: {summary}"
+    msg["Date"] = formatdate(localtime=False)
+    msg["Message-ID"] = make_msgid(domain="example.org")
+    msg.set_content(f"You are invited to {summary}.")
+    msg.add_alternative(ics, subtype="calendar", params={"method": "REQUEST", "charset": "utf-8"})
+    # LMTP needs CRLF line ends; EmailMessage writes bare LF.
+    return msg.as_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
 
 
 class LmtpError(RuntimeError):
@@ -140,40 +212,65 @@ def deliver(message: bytes, host: str, port: int, sender: str, recipient: str) -
             stream.flush()
 
 
-def seed_calendar(host: str, port: int, username: str) -> tuple[str, str]:
-    """Seed a calendar and an address book directly on the development Radicale
-    server, before any dav_account exists -- the calendar-side counterpart of
-    delivering mail over LMTP before an account exists to receive it.
+def seed_calendar(
+    host: str, port: int, username: str, attendee: str = DEFAULT_RECIPIENT,
+) -> tuple[str, str]:
+    """Seed two calendars and an address book directly on the development
+    Radicale server, before any dav_account exists -- the calendar-side
+    counterpart of delivering mail over LMTP before an account exists to
+    receive it. `attendee` is the address the unanswered invitation in
+    Personal names.
 
-    Returns (calendar_slug, addressbook_slug) so the caller can report what to
-    point a DAV account at.
+    Returns (calendar_slug, addressbook_slug) of the Personal calendar and
+    the address book, so the caller can report what to point a DAV account at.
     """
     base_url = f"http://{host}:{port}/"
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
     with httpx.Client(auth=(username, "unused"), timeout=10.0) as client:
         principal = discover(client, base_url)
+        calendars = {
+            "personal": create_calendar(client, principal, "personal", "Personal"),
+            "work": create_calendar(client, principal, "work", "Work"),
+        }
 
-        calendar_url = create_calendar(client, principal, "personal", "Personal")
-        for i, (summary, offset, duration, description) in enumerate(_SAMPLE_EVENTS):
-            start = now + offset
-            uid = f"seed-event-{i}@mail-verdict.local"
+        def put_event(slug: str, uid: str, lines: list[str]) -> None:
             put_object(
-                client, f"{calendar_url}{uid}.ics",
-                sample_event(
-                    uid, summary,
-                    dtstart=start.strftime(_ICAL_FORMAT),
-                    dtend=(start + duration).strftime(_ICAL_FORMAT),
-                    description=description,
-                ),
+                client, f"{calendars[slug]}{uid}.ics", _vcalendar(uid, now, lines),
                 "text/calendar; charset=utf-8",
             )
 
+        for i, (slug, summary, offset, duration, location, extra) in enumerate(_SAMPLE_EVENTS):
+            start = now + offset
+            put_event(slug, f"seed-event-{i}@mail-verdict.local", [
+                f"DTSTART:{start.strftime(_ICAL_FORMAT)}",
+                f"DTEND:{(start + duration).strftime(_ICAL_FORMAT)}",
+                f"SUMMARY:{summary}",
+                *([f"LOCATION:{location}"] if location else []),
+                *extra,
+            ])
+        tomorrow = (now + timedelta(days=1)).date()
+        put_event("work", "seed-all-day@mail-verdict.local", [
+            f"DTSTART;VALUE=DATE:{tomorrow.strftime(_ICAL_DATE_FORMAT)}",
+            f"DTEND;VALUE=DATE:{(tomorrow + timedelta(days=1)).strftime(_ICAL_DATE_FORMAT)}",
+            "SUMMARY:Office closed", "TRANSP:TRANSPARENT",
+        ])
+        invited_start = now.replace(minute=0, second=0) + timedelta(days=4, hours=2)
+        put_event("personal", "seed-invited@mail-verdict.local",
+                  _invited_lines("Supplier lunch", invited_start, attendee))
+
         addressbook_url = create_addressbook(client, principal, "contacts", "Contacts")
-        for i, (fn, email) in enumerate(_SAMPLE_CONTACTS):
+        for i, (fn, email, tel, org) in enumerate(_SAMPLE_CONTACTS):
             uid = f"seed-contact-{i}@mail-verdict.local"
+            card = [
+                "BEGIN:VCARD", "VERSION:3.0", f"UID:{uid}", f"FN:{fn}",
+                f"N:{fn.split()[-1]};{' '.join(fn.split()[:-1])};;;",
+                f"EMAIL;TYPE=INTERNET:{email}",
+                *([f"TEL;TYPE=CELL:{tel}"] if tel else []),
+                *([f"ORG:{org}"] if org else []),
+                "END:VCARD", "",
+            ]
             put_object(
-                client, f"{addressbook_url}{uid}.vcf",
-                sample_contact(uid, fn, email),
+                client, f"{addressbook_url}{uid}.vcf", "\r\n".join(card),
                 "text/vcard; charset=utf-8",
             )
 
@@ -206,14 +303,20 @@ def main() -> int:
     parser.add_argument(
         "--skip-calendar", action="store_true", help="skip seeding the calendar and address book"
     )
+    parser.add_argument("--skip-mail", action="store_true", help="skip delivering the corpus")
+    parser.add_argument(
+        "--skip-invitation", action="store_true", help="skip delivering the invitation mail"
+    )
     args = parser.parse_args()
 
-    corpus = load_corpus(keep_dates=args.keep_dates)
-    if not corpus:
+    messages = [] if args.skip_mail else load_corpus(keep_dates=args.keep_dates)
+    if not args.skip_mail and not messages:
         raise SystemExit(f"No .eml files in {CORPUS_DIR}")
+    if not args.skip_invitation:
+        messages.append(("invitation", invitation_message(args.to)))
 
     delivered = 0
-    for name, message in corpus:
+    for name, message in messages:
         try:
             deliver(message, args.host, args.lmtp_port, args.sender, args.to)
         except (LmtpError, OSError, ssl.SSLError) as exc:
@@ -222,26 +325,25 @@ def main() -> int:
         print(f"  {name}")
         delivered += 1
 
-    print(f"\nDelivered {delivered}/{len(corpus)} messages to {args.to}.")
-
-    if delivered == 0:
+    if messages:
+        print(f"\nDelivered {delivered}/{len(messages)} messages to {args.to}.")
+        if delivered == 0:
+            print(
+                "\nNothing was delivered. Check the development stack is running and that "
+                f"the LMTP port is reachable at {args.host}:{args.lmtp_port}.",
+                file=sys.stderr,
+            )
+            return 1
         print(
-            "\nNothing was delivered. Check the development stack is running and that "
-            f"the LMTP port is reachable at {args.host}:{args.lmtp_port}.",
-            file=sys.stderr,
+            "\nAdd the account in the interface, or through the API, using this mailbox as "
+            "both the IMAP user and the address. PostIMAP picks up a new account without a "
+            "restart and the messages appear as it syncs."
         )
-        return 1
-
-    print(
-        "\nAdd the account in the interface, or through the API, using this mailbox as "
-        "both the IMAP user and the address. PostIMAP picks up a new account without a "
-        "restart and the messages appear as it syncs."
-    )
 
     if not args.skip_calendar:
         try:
             calendar_slug, addressbook_slug = seed_calendar(
-                args.host, args.radicale_port, args.dav_user,
+                args.host, args.radicale_port, args.dav_user, attendee=args.to,
             )
         except (httpx.HTTPError, RuntimeError) as exc:
             print(f"\nCalendar/address book seeding FAILED — {exc}", file=sys.stderr)

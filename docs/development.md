@@ -164,9 +164,12 @@ without needing a real mailbox anywhere.
 
 The dev stack runs Radicale as a throwaway CalDAV/CardDAV server, the same role Dovecot plays for
 mail — no provisioning step: any Basic auth is accepted and the principal is auto-created on first
-request. `python scripts/seed_dev.py` seeds a calendar and an address book on it directly, the same
-"talk to the throwaway server before any account exists" approach it already uses for mail over
-LMTP, and prints what to do next. Then add a DAV account through the interface (or `POST
+request. `python scripts/seed_dev.py` seeds two calendars and an address book on it directly, the
+same "talk to the throwaway server before any account exists" approach it already uses for mail over
+LMTP, and prints what to do next. The events are dated from the moment of seeding: one a few minutes
+later with a reminder, an all-day event, a weekly series and an invitation not answered yet; one
+invitation mail goes out with the corpus. Running it again moves them to the new "now";
+`--skip-mail` leaves the corpus out, `--skip-invitation` the invitation mail. Then add a DAV account through the interface (or `POST
 /api/dav-accounts` directly) with `url` set to `http://radicale:5232/` — the container's own network
 alias, since PostIMAP (not this host) is what connects to it — and the username the script seeded
 under. PostIMAP mirrors it the same way it mirrors mail, and needs `service_version >= 1.6.0` to do
@@ -190,10 +193,12 @@ python scripts/devstack.py --to bob@test.local
 python scripts/devstack.py --as second
 ```
 
-This starts Postgres, Dovecot, Mailpit and PostIMAP on a private network with random host ports —
+This starts Postgres, Dovecot, Mailpit, Radicale and PostIMAP on a private network with random host ports —
 the same containers the `ui` and `e2e` test layers build for themselves — migrates that checkout's
-own database, delivers the test corpus, creates and waits for the account, and prints where to
-reach the application and Mailpit. Ctrl-C, or a plain `kill` of the process, stops the application
+own database, delivers the test corpus, creates and waits for the account and the DAV account,
+links the Personal calendar to the mailbox's identity so its invitations can be answered, and
+prints where to reach the application and Mailpit, the ports `scripts/seed_dev.py` seeds it again
+through, and its containers' ids. Ctrl-C, or a plain `kill` of the process, stops the application
 and removes every container it started; nothing it creates is shared with another instance,
 including one started from the same checkout a second time. It warns rather than failing if
 `ui/build` doesn't exist, since the API alone is often enough — build the frontend first if you
@@ -203,7 +208,29 @@ It runs its own token issuer, and serves the application so that a request witho
 browser's, or a plain `curl` -- acts as one user: the instance owner (admin) by default, or an
 ordinary second user with `--as second`. The seeded accounts belong to that user. Both users'
 tokens are printed at startup; a request carrying one as `Authorization: Bearer ...` acts as that
-user instead, which is how to look at the same stack as the other one.
+user instead, which is how to look at the same stack as the other one. It names no push relay
+unless `MAIL_VERDICT_PUSH_RELAY_URLS` is set, so nothing it sends reaches a production relay.
+
+### Signing a phone app in to a stack
+
+```bash
+python scripts/devstack.py --port 18310 --issuer-port 18311
+adb reverse tcp:18310 tcp:18310
+adb reverse tcp:18311 tcp:18311
+```
+
+The issuer also runs the sign-in a phone app does: `GET /api/auth/config` names it and the native
+client id, its discovery document names an authorize, a token and a revocation endpoint, and the
+authorize page (in the app's browser tab) offers the owner and the second user as links back to
+`mailverdict://auth/callback`. The token endpoint checks the PKCE verifier, issues an hour's access
+token and a refresh token rotated on every use; the access token carries the native client in
+`azp` and a per-sign-in `jti`, so the phone shows in the user's signed-in devices and can be revoked
+there. A debug build accepts plain HTTP to `127.0.0.1` only, which is why both ports go through
+`adb reverse` and the app is given `http://127.0.0.1:18310`. Signing in as the second user shows a
+person with no calendar server.
+
+`--without-features` makes `GET /api/me` list no `features`, which is what an app sees from a
+server older than its calendar and contacts areas; the routes themselves stay.
 
 ### A corpus the size of a real account
 
@@ -211,7 +238,7 @@ user instead, which is how to look at the same stack as the other one.
 python scripts/devstack.py --large
 ```
 
-The default corpus is seventeen messages, four events and three contacts — enough to see a screen
+The default corpus is seventeen messages, a handful of events and five contacts — enough to see a screen
 render, not enough to see it behave. `--large` additionally seeds what a personal account actually
 holds: over a thousand threaded messages across several folders, thirty calendar collections of
 which most are to-do-only (what a Nextcloud task list is), a few thousand calendar objects

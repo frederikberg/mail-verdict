@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/devstack.py` lets a debug build of a phone app sign in to it through the app's own
+  sign-in: its token issuer serves a discovery document, an authorize page offering the owner and
+  the second user, and token (code with PKCE, rotating refresh) and revocation endpoints, with
+  access tokens a phone's sign-in is listed and revoked by. `--port` and `--issuer-port` fix the
+  two ports a phone reaches through `adb reverse`; `--without-features` lists no `features` in
+  `GET /api/me`, as a server older than the phone apps' calendar and contacts areas does.
+- The development seed (`scripts/seed_dev.py`, and with it `scripts/devstack.py`) holds a Work
+  calendar beside Personal, an event a few minutes after seeding with a reminder, an all-day event,
+  a weekly series, an unanswered invitation, an invitation mail, and contacts with phone numbers
+  and companies. `--skip-mail` and `--skip-invitation` seed again without the corpus or the
+  invitation mail; the devstack prints the ports to seed it again with.
+
+### Changed
+
+- `scripts/devstack.py` links the Personal calendar to the mailbox's identity, and names no push
+  relay unless `MAIL_VERDICT_PUSH_RELAY_URLS` is set, so a phone signed in to it never registers
+  with the relays `config.yaml` lists.
+
 ### Fixed
 
 - An invitation waiting for an answer is listed when the calendar server stored the line naming

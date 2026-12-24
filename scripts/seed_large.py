@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Seed a development stack with a corpus the size of a real account.
 
-`seed_dev.py` delivers a seventeen-message fixture corpus, a calendar with four
-events and an address book with three people. That is enough to see a screen
+`seed_dev.py` delivers a seventeen-message fixture corpus, two calendars with a
+handful of events and an address book with five people. That is enough to see a screen
 render and not enough to see it behave: a list that never scrolls, a month view
 with nothing to expand and an address book that fits on one page all look
 perfect while being unusable at real sizes.
