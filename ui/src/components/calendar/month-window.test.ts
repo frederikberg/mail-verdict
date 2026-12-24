@@ -6,6 +6,7 @@ import {
   computeAnchorWeek,
   computeFetchWindow,
   computeRenderRange,
+  failedMonthsNotice,
   monthsForRenderRange,
   nextRenderRange,
   positionAt,
@@ -183,4 +184,17 @@ test("restorePosition lands on the target week's row top for anything else", () 
   const saved = { week: 500, fraction: 0.3, firstVisible: 497, lastVisible: 503 };
   assert.deepEqual(restorePosition(saved, 504), { week: 504, fraction: 0 });
   assert.deepEqual(restorePosition(null, 500), { week: 500, fraction: 0 });
+});
+
+test("failedMonthsNotice names the failed months the mounted rows touch, and only those", () => {
+  // Rows from the week of 1 Feb 2027 to the week of 1 Mar 2027 (Mon 1 Mar to Sun 7 Mar).
+  const range = { start: dateToWeekIndex(new Date(2027, 1, 1)), end: dateToWeekIndex(new Date(2027, 2, 1)) };
+  assert.equal(failedMonthsNotice([], range), null);
+  assert.equal(failedMonthsNotice(["2027-06"], range), null);
+  const one = failedMonthsNotice(["2027-02"], range);
+  assert.match(one ?? "", /February 2027/);
+  const two = failedMonthsNotice(["2027-03", "2027-02", "2027-06"], range) ?? "";
+  assert.match(two, /February 2027/);
+  assert.match(two, /March 2027/);
+  assert.doesNotMatch(two, /June/);
 });

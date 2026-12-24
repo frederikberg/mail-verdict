@@ -58,7 +58,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useAtomValue, useSetAtom } from "jotai";
 import { useCalendarUrlWriter } from "@/hooks/use-calendar-navigate";
 import { useCalendars } from "@/hooks/use-calendars";
-import { hiddenCalendarIds, useKeepEventChunksWarm } from "@/hooks/use-events";
+import { AlertTriangle, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { hiddenCalendarIds, useKeepEventChunksWarm, useRetryEventChunks } from "@/hooks/use-events";
 import { calendarDateAtom } from "@/lib/atoms";
 import {
   WEEK_INDEX_MAX,
@@ -75,6 +77,7 @@ import {
   computeAnchorWeek,
   computeFetchWindow,
   computeRenderRange,
+  failedMonthsNotice,
   nextRenderRange,
   positionAt,
   restorePosition,
@@ -148,7 +151,9 @@ export function MonthScroller({ compact = false, onSelectEvent, onSelectDay, onS
    * for why this lags `renderRange` until scrolling settles. */
   const [committedMonths, setCommittedMonths] = useState<ReadonlySet<string>>(() => new Set());
   const committedMonthsList = useMemo(() => Array.from(committedMonths), [committedMonths]);
-  useKeepEventChunksWarm(committedMonthsList);
+  const failedMonths = useKeepEventChunksWarm(committedMonthsList);
+  const retryChunks = useRetryEventChunks();
+  const [retrying, setRetrying] = useState(false);
 
   // One calendars subscription for the whole grid, handed to every row as
   // two memoized props -- see MonthWeekRowProps for why the rows must not
@@ -449,6 +454,18 @@ export function MonthScroller({ compact = false, onSelectEvent, onSelectDay, onS
     }
   }, [shape, updateMonthLabel, resetSettleTimer, setCalendarDate]);
 
+  // Read against the mounted rows rather than the fetch window, so the
+  // notice names only months whose rows the reader can reach.
+  const failedNotice = failedMonthsNotice(failedMonths, renderRange);
+  const retryFailed = useCallback(async () => {
+    setRetrying(true);
+    try {
+      await retryChunks(failedMonths);
+    } finally {
+      setRetrying(false);
+    }
+  }, [retryChunks, failedMonths]);
+
   const renderedWeeks: number[] = [];
   for (let w = renderRange.start; w <= renderRange.end; w++) renderedWeeks.push(w);
 
@@ -469,32 +486,51 @@ export function MonthScroller({ compact = false, onSelectEvent, onSelectDay, onS
           </div>
         ))}
       </div>
-      <div
-        ref={containerRef}
-        onScroll={handleScroll}
-        className="no-scrollbar min-h-0 flex-1 overflow-y-auto"
-        style={{ overflowAnchor: "none" }}
-      >
-        <div className="relative" style={{ height: totalHeight }}>
-          {renderedWeeks.map((w) => (
-            <div
-              key={w}
-              className="absolute inset-x-0"
-              style={{ top: (w - WEEK_INDEX_MIN) * rowHeight, height: rowHeight }}
-            >
-              <MonthWeekRow
-                weekIndex={w}
-                rowHeight={rowHeight}
-                compact={compact}
-                light={flinging}
-                calendarById={calendarById}
-                hiddenCalendarIds={hidden}
-                onSelectEvent={onSelectEvent}
-                onSelectDay={onSelectDay}
-                onSelectWeek={onSelectWeek}
-              />
-            </div>
-          ))}
+      {/* The notice floats over the grid rather than taking a row of its
+          own: a change of the scroller's height re-derives every row's. */}
+      <div className="relative min-h-0 flex-1">
+        {failedNotice && (
+          <div
+            role="alert"
+            className="absolute inset-x-0 bottom-3 z-10 mx-auto flex w-fit max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-background px-3 py-2 text-sm shadow-md"
+          >
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+              {failedNotice}
+            </span>
+            <Button variant="outline" size="sm" onClick={retryFailed} disabled={retrying}>
+              {retrying && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+              Retry
+            </Button>
+          </div>
+        )}
+        <div
+          ref={containerRef}
+          onScroll={handleScroll}
+          className="no-scrollbar h-full overflow-y-auto"
+          style={{ overflowAnchor: "none" }}
+        >
+          <div className="relative" style={{ height: totalHeight }}>
+            {renderedWeeks.map((w) => (
+              <div
+                key={w}
+                className="absolute inset-x-0"
+                style={{ top: (w - WEEK_INDEX_MIN) * rowHeight, height: rowHeight }}
+              >
+                <MonthWeekRow
+                  weekIndex={w}
+                  rowHeight={rowHeight}
+                  compact={compact}
+                  light={flinging}
+                  calendarById={calendarById}
+                  hiddenCalendarIds={hidden}
+                  onSelectEvent={onSelectEvent}
+                  onSelectDay={onSelectDay}
+                  onSelectWeek={onSelectWeek}
+                />
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     </div>

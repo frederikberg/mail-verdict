@@ -22,7 +22,7 @@
  * window).
  */
 
-import { monthsBetween, weekDays } from "@/lib/dates";
+import { format, monthsBetween, weekDays } from "@/lib/dates";
 
 export interface RenderRange {
   start: number;
@@ -190,4 +190,22 @@ export function computeFetchWindow(range: RenderRange): string[] {
  * the caller's cue to keep the previous Set rather than replace it. */
 export function sameMonthSet(months: readonly string[], committed: ReadonlySet<string>): boolean {
   return months.length === committed.size && months.every((m) => committed.has(m));
+}
+
+/** What the month view says when months among its mounted rows could not be
+ * loaded -- "Could not load the events of March 2027." -- or null when none
+ * of the failed months is on a mounted row. A failed month in the fetch
+ * margin alone says nothing until its rows mount. */
+export function failedMonthsNotice(failed: readonly string[], range: RenderRange): string | null {
+  const mounted = new Set(monthsForRenderRange(range));
+  const names = failed
+    .filter((m) => mounted.has(m))
+    .sort()
+    .map((m) => {
+      const [year, month] = m.split("-").map(Number);
+      return format(new Date(year, month - 1, 1), "MMMM yyyy");
+    });
+  if (names.length === 0) return null;
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `Could not load the events of ${list}.`;
 }
