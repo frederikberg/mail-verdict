@@ -57,16 +57,21 @@ class RecentRow:
     last_exchanged_at: datetime
 
 
+def in_live_collection() -> ColumnElement[bool]:
+    """A dav_objects row's calendar or address book is not deleted. PostIMAP
+    tombstones a deleted collection's own row and leaves its objects' rows
+    live until retention purges the collection."""
+    return exists().where(
+        DavCollection.id == DavObject.collection_id, DavCollection.deleted_at.is_(None),
+    )
+
+
 def live_contacts(scope: Scope) -> list[ColumnElement[bool]]:
     """What makes a row a live contact of the caller's: neither it nor its
-    address book is deleted. PostIMAP tombstones a deleted address book's own
-    row and leaves its cards' rows live until retention purges the book, so
-    every read of the caller's contacts filters by this."""
+    address book is deleted (in_live_collection()), so every read of the
+    caller's contacts filters by this."""
     return [
-        DavObject.kind == "addressbook", DavObject.deleted_at.is_(None),
-        exists().where(
-            DavCollection.id == DavObject.collection_id, DavCollection.deleted_at.is_(None),
-        ),
+        DavObject.kind == "addressbook", DavObject.deleted_at.is_(None), in_live_collection(),
         scope.dav_account_filter(DavObject.account_id),
     ]
 

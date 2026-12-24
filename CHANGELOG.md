@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A DAV account carries `state_problem` beside `state_error`: what the error says went wrong
+  (`sign_in_refused`, `account_not_found`, `unreachable` or `unknown`; `null` when the state is no
+  error), read once on the server from PostIMAP's free text instead of in every client. The web's
+  server card says a sentence per kind, and shows the server's own text for an unknown one.
+
+### Fixed
+
+- An invitation already filed in a calendar no longer shows as in no calendar, ready to be filed
+  a second time, when its UID is long enough for the calendar text to fold it and the server has
+  not read the new event yet.
+- A contact of a deleted address book, and an event of a deleted calendar, are no longer found by
+  id: reading, changing, deleting or answering one answers 404 until the server purges them, and
+  nothing is created in a deleted address book or calendar.
+
 ## [10.8.4] - 2026-12-24
 
 ### Added

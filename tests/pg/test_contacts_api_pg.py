@@ -1073,3 +1073,95 @@ class TestListingContactsDoesNotStarveTheServer:
             f"a handler touching nothing took up to {max(live_timings):.2f}s to respond "
             f"while a page of 200 contacts was being listed"
         )
+
+
+class TestDeletedAddressBook:
+    """An address book deleted on the server is a tombstone whose cards stay
+    live rows until PostIMAP purges it: by id they are gone, for reading and
+    for every write, and nothing is created in it."""
+
+    _PHOTO = base64.b64encode(b"\xff\xd8\xff\xe0 not really a jpeg").decode()
+
+    @staticmethod
+    async def _seed_with_contact(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID]:
+        async with db.session() as session:
+            dav_account_id, collection_id = await _seed_addressbook(session)
+            contact_id = uuid.uuid4()
+            await session.execute(
+                text(
+                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
+                    "VALUES (:id, :account_id, :collection_id, 'addressbook', :data)"
+                ),
+                {
+                    "id": contact_id, "account_id": dav_account_id,
+                    "collection_id": collection_id,
+                    "data": (
+                        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Gone\r\n"
+                        "EMAIL:ada@example.com\r\n"
+                        f"PHOTO;ENCODING=b;TYPE=JPEG:{TestDeletedAddressBook._PHOTO}\r\n"
+                        "END:VCARD\r\n"
+                    ),
+                },
+            )
+            await session.commit()
+        return collection_id, contact_id
+
+    @staticmethod
+    async def _delete_book(db: DatabaseConnection, collection_id: uuid.UUID) -> None:
+        async with db.session() as session:
+            await session.execute(
+                text("UPDATE dav_collections SET deleted_at = now() WHERE id = :id"),
+                {"id": collection_id},
+            )
+
+    @staticmethod
+    async def _cards(
+        db: DatabaseConnection, collection_id: uuid.UUID,
+    ) -> list[tuple[uuid.UUID, str, bool]]:
+        async with db.session() as session:
+            rows = await session.execute(
+                text(
+                    "SELECT id, data, deleted_at IS NOT NULL FROM dav_objects "
+                    "WHERE collection_id = :c ORDER BY id"
+                ),
+                {"c": collection_id},
+            )
+            return [tuple(r) for r in rows.all()]
+
+    def test_its_contacts_are_not_found_and_nothing_is_written(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        book_id, contact_id = client.portal.call(self._seed_with_contact, migrated_db)
+        with patch(_TARGET, return_value=migrated_db):
+            assert client.get(f"/contacts/{contact_id}").status_code == 200
+            assert client.get(f"/contacts/{contact_id}/photo").status_code == 200
+        client.portal.call(self._delete_book, migrated_db, book_id)
+        before = client.portal.call(self._cards, migrated_db, book_id)
+
+        with patch(_TARGET, return_value=migrated_db):
+            answers = {
+                "read": client.get(f"/contacts/{contact_id}"),
+                "photo": client.get(f"/contacts/{contact_id}/photo"),
+                "edit": client.patch(f"/contacts/{contact_id}", json={"summary": "Ada Back"}),
+                "delete": client.request("DELETE", f"/contacts/{contact_id}"),
+                "create": client.post(
+                    "/contacts",
+                    json={
+                        "addressbook_id": str(book_id), "summary": "Grace",
+                        "emails": [{"email": "grace@example.com"}],
+                    },
+                ),
+            }
+
+        refusals = {
+            what: (
+                answer.status_code,
+                answer.json()["detail"] if answer.status_code >= 400 else None,
+            )
+            for what, answer in answers.items()
+        }
+        assert refusals == {
+            **dict.fromkeys(answers, (404, "Contact not found")),
+            "create": (404, "Address book not found"),
+        }
+        assert client.portal.call(self._cards, migrated_db, book_id) == before
