@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.9.0] - 2026-12-25
+
 ### Changed
 
 - An order's subject keeps a brand that is part of what was bought ("Spotify Premium subscription",
