@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- An order's subject keeps a brand that is part of what was bought ("Spotify Premium subscription",
+  not "Premium subscription"), and still never adds the shop that sold it, which is shown beside the
+  subject on every screen. The orders write prompt and its evaluation cases agree on this rule, and
+  the measured write model is Opus 5.6.
+
 ## [10.8.8] - 2026-12-24
 
 ### Fixed

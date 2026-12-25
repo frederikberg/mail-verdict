@@ -280,11 +280,11 @@ class _OrdersTasks:
 
 
 class TestOrdersTasksOnClaudeLive(_OrdersTasks):
-    """Claude Opus 5.5 through the Messages API: thinking on and adaptive,
+    """Claude Opus 5.6 through the Messages API: thinking on and adaptive,
     depth set by effort, the schema enforced through output_config."""
 
     provider = "anthropic"
-    model = "claude-opus-5-5"
+    model = "claude-opus-5-6"
     effort = "medium"
     key_env = "ANTHROPIC_API_KEY"
 

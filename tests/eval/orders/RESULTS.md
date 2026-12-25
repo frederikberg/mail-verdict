@@ -12,7 +12,7 @@ token counts at the providers' list prices.
 | Task | Provider | Model | Effort | max_tokens |
 |---|---|---|---|---|
 | decide | Infomaniak (`custom`) | `Qwen/Qwen3.8-27B-FP8` | `low` | 4000 |
-| write | Anthropic | `claude-opus-5-5` | `low` | 8000 |
+| write | Anthropic | `claude-opus-5-6` | `low` | 8000 |
 | rule assistant | Anthropic | `claude-opus-5-5` | `medium` | 8000 |
 
 The assistant row is a choice, not a measurement: its exchange needs a database of mail and a pipeline
@@ -41,15 +41,16 @@ document, which this harness does not build.
 |---|---|---|---|---|---|---|---|
 | Opus 5.5 | low | 78 | 78 | 13 | 78 | 5 / 9 | 1.0 USD per 39 cases |
 | Opus 5.5 | medium | 39 | 39 | 5 | 39 | 5 / 14 | 1.1 USD per 39 cases |
-| Opus 5.6 | low | 14 | 13 | 2 | 14 | 10 / 15 | 0.15 USD per 14 cases |
+| Opus 5.6 | low | 42 | 42 | 7 | 42 | 3 / 5 | 0.16 USD per 14 cases |
 | Qwen3.8-27B | low | 39 | 39 | 14 | 38 | 5 / 123 | 0.20 CHF per 39 cases |
 | Haiku 5.5 | medium | 39 | 38 | 16 | 39 | 6 / 13 | 0.04 USD per 39 cases |
 
-Opus 5.6 and Opus 5.5 at `low` on the 14 synthetic write cases, side by side: 13 and 14 pass at the
-same price per token. `subscription_renewal` fails on 5.6 in all six runs (five repeats included) on
-`subject lacks /StreamBox/`, where 5.5 passes five of five: 5.6 follows the prompt's "no merchant name"
-in the subject literally and drops the name of the subscription. The write model stays Opus 5.5 until
-that rule and the case's expectation agree.
+Opus 5.6 at `low` on the 14 synthetic write cases, three runs each: 42 of 42 pass, and Opus 5.5 passes
+the same 14, at the same price per token. The subject keeps a brand that is part of the product's own
+name and never adds the shop, which every screen shows beside the subject. `subscription_renewal` checks
+the first half (a rule forbidding any merchant name in the subject made 5.6 write "Plus subscription"
+for StreamBox Plus in every run), `shop_with_tracking` and `ebook_purchase` the second. On the 11 decide
+cases 5.6 at `low` passes 11.
 
 Pass is the exact checks only (kind, dates, icon, key facts, codes, credentials, invented identifiers).
 On what they cannot check, a model judged the two answers of each case blind and shuffled, listing
