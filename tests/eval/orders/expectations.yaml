@@ -69,6 +69,9 @@ cases:
     - pattern: Brewhaus
       field: subject
       why: the shop is not part of what was bought
+    - pattern: '(?<![\d.,])2(?![\d.,])|\b(two|zwei)\b'
+      field: subject
+      why: how many bags were ordered is not part of what was bought
     icon:
     - package
   shipped_without_number:
@@ -186,6 +189,9 @@ cases:
     - pattern: \b(the|and|was|has been|ordered|delivery)\b
       field: summary
       why: English function words in a German summary
+    - pattern: '(?<![\d.,])2(?![\d.,])|\b(two|zwei)\b'
+      field: subject
+      why: how many packs were ordered is not part of what was bought
     icon:
     - package
     - food
