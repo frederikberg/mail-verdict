@@ -16,7 +16,7 @@ import type {
   ChatList,
   ChatSummary,
 } from "@/types/assistant";
-import { changesWaitingCount, removeChat, upsertChat } from "@/lib/assistant/chats";
+import { removeChat, upsertChat } from "@/lib/assistant/chats";
 import { mergeItems, type TranscriptWindow } from "@/lib/assistant/items";
 
 export const assistantKeys = {
@@ -35,14 +35,11 @@ export const assistantKeys = {
 
 type ChatPages = InfiniteData<ChatList, string | null>;
 
-/** Every chat row this browser holds, from the unfiltered list. */
-function heldRow(qc: QueryClient, chatId: string): ChatSummary | undefined {
-  const data = qc.getQueryData<ChatPages>(assistantKeys.chats(""));
-  for (const page of data?.pages ?? []) {
-    const row = page.chats.find((c) => c.id === chatId);
-    if (row) return row;
-  }
-  return undefined;
+/** The count of waiting chats is the server's, read again on every change
+ * of a chat's row: the rows held here cannot say whether it moved, since
+ * the list may not be loaded, or may have been read again already. */
+function rereadState(qc: QueryClient): void {
+  qc.invalidateQueries({ queryKey: assistantKeys.state });
 }
 
 /** The unfiltered list rewritten by `edit`, which sees and returns every
@@ -61,7 +58,6 @@ function editList(qc: QueryClient, edit: (all: ChatSummary[]) => ChatSummary[]):
 }
 
 export function applyChatEvent(qc: QueryClient, event: AssistantChatEvent): void {
-  const before = heldRow(qc, event.chat.id);
   editList(qc, (all) => upsertChat(all, event.chat));
   // A filtered list cannot tell whether the row now matches: read it again.
   qc.invalidateQueries({
@@ -71,16 +67,15 @@ export function applyChatEvent(qc: QueryClient, event: AssistantChatEvent): void
   qc.setQueryData<ChatDetail>(assistantKeys.chat(event.chat.id), (detail) =>
     detail && detail.version <= event.chat.version ? { ...detail, ...event.chat } : detail,
   );
-  if (changesWaitingCount(before, event.chat)) qc.invalidateQueries({ queryKey: assistantKeys.state });
+  rereadState(qc);
 }
 
 export function applyChatDeletedEvent(qc: QueryClient, event: AssistantChatDeletedEvent): void {
-  const before = heldRow(qc, event.chat_id);
   editList(qc, (all) => removeChat(all, event.chat_id));
   qc.invalidateQueries({ queryKey: assistantKeys.chatLists, predicate: (q) => q.queryKey[2] !== "" });
   qc.removeQueries({ queryKey: assistantKeys.chat(event.chat_id) });
   qc.removeQueries({ queryKey: assistantKeys.items(event.chat_id) });
-  if (before?.status === "waiting" || !before) qc.invalidateQueries({ queryKey: assistantKeys.state });
+  rereadState(qc);
 }
 
 /** An item written into the chat's window, if this browser holds one. A

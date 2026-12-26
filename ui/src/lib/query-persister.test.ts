@@ -20,4 +20,5 @@ test("failed and ephemeral queries are not persisted", () => {
   assert.equal(shouldPersistQuery(query(["settings"], 0, "error"), now), false);
   assert.equal(shouldPersistQuery(query(["calendar-events", "2026-11"], 0), now), false);
   assert.equal(shouldPersistQuery(query(["mails", "a", "b"], 0), now), false);
+  assert.equal(shouldPersistQuery(query(["assistant", "state"], 0), now), false);
 });

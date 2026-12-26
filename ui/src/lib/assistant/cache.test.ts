@@ -45,3 +45,23 @@ test("row events move, add and remove chats in the loaded list", () => {
   assert.equal(data.pages.at(-1)!.next_cursor, null, "paging continues where the server left off");
   assert.equal(data.pageParams.length, 2);
 });
+
+test("the waiting count is read again when a chat stops waiting, whatever the chat list holds", () => {
+  const answered = row("a", "2026-12-11T10:05:00Z", "running", 3);
+  const lists: Record<string, ChatSummary[] | null> = {
+    "never loaded": null,
+    "already read again": [answered],
+    "still waiting": [row("a", "2026-12-11T10:00:00Z", "waiting", 2)],
+  };
+  for (const [name, chats] of Object.entries(lists)) {
+    const qc = new QueryClient();
+    if (chats) qc.setQueryData(assistantKeys.chats(""), { pages: [{ chats, next_cursor: null }], pageParams: [null] });
+    qc.setQueryData(assistantKeys.state, { waiting_chats: 1 });
+    applyChatEvent(qc, { chat: answered });
+    assert.equal(qc.getQueryState(assistantKeys.state)!.isInvalidated, true, name);
+
+    qc.setQueryData(assistantKeys.state, { waiting_chats: 1 });
+    applyChatDeletedEvent(qc, { chat_id: "a" });
+    assert.equal(qc.getQueryState(assistantKeys.state)!.isInvalidated, true, `${name}, deleted`);
+  }
+});

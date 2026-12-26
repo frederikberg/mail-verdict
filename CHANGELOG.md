@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.9.1] - 2026-12-26
+
+### Fixed
+
+- The "1 waiting" beside Assistant goes away on the web once the chat is answered. It stayed when
+  the chat was opened from a mail, and came back with every start of the app: the count is now read
+  from the server on every change of a chat, and no longer kept in the browser.
+
 ## [10.9.0] - 2026-12-25
 
 ### Changed
