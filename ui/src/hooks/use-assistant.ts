@@ -32,9 +32,9 @@ export function useAssistantState(options: { enabled?: boolean } = {}) {
     queryKey: assistantKeys.state,
     queryFn: () => api.assistant.state(),
     staleTime: 60_000,
-    // The sidebar and every assistant screen read it; the focus refetch is
-    // enough to keep the waiting count right between events.
-    refetchOnMount: false,
+    // The sidebar and every assistant screen read it: a mount reads it again
+    // only once it is stale. Every chat event does too (lib/assistant/cache.ts).
+    refetchOnMount: true,
     retry: false,
     enabled: options.enabled ?? true,
   });

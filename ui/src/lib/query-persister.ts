@@ -54,6 +54,9 @@ export function isEphemeralQuery(queryKey: readonly unknown[]): boolean {
   const first = queryKey[0];
   // Who is signed in is always asked of the server, never restored from a copy.
   if (first === "me") return true;
+  // Nor is the assistant's state: a stored count of waiting chats would claim
+  // a chat still waits that was answered while the app was closed.
+  if (first === "assistant" && queryKey[1] === "state") return true;
   if (isMailListQuery(queryKey) || isCalendarEventChunkQuery(queryKey)) return true;
   if (typeof first !== "string") return false;
   return EPHEMERAL_PREFIXES.some((p) => first.startsWith(p));

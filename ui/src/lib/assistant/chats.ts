@@ -47,12 +47,6 @@ export function removeChat(chats: readonly ChatSummary[], chatId: string): ChatS
   return chats.filter((c) => c.id !== chatId);
 }
 
-/** Whether a row change can move the count of chats waiting for the
- * person -- the dot on the sidebar entry. */
-export function changesWaitingCount(before: ChatSummary | undefined, after: ChatSummary): boolean {
-  return (before?.status === "waiting") !== (after.status === "waiting");
-}
-
 /** How a chat started, in words, for the icon's label. */
 export function starterLabel(kind: string): string {
   switch (kind) {
