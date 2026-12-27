@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [10.9.2] - 2026-12-27
+
+### Security
+
+- Updated `dompurify`, the browser's second pass over a mail's HTML, to 3.5.2. The template and
+  in-place sanitizing bypasses it fixes are in options MailVerdict does not use; mails are shown as
+  before.
+
 ## [10.9.1] - 2026-12-26
 
 ### Fixed
