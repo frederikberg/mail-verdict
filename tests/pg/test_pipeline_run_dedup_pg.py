@@ -10,14 +10,19 @@ from __future__ import annotations
 
 import itertools
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.pipeline.enqueue import enqueue_pipeline_run_if_live_eligible
+from tests.helpers.sealed_pg import insert_sealed
 from tests.pg.test_embedding_gate import _seed_synced_account_and_inbox, _settings
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _imap_uid_counter = itertools.count(1)
 
@@ -29,19 +34,12 @@ async def _seed_message_with_header(
     from_addr: str, message_id_hdr: str,
 ) -> uuid.UUID:
     mail_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, created_at) "
-            "VALUES (:id, :account_id, :folder_id, :imap_uid, :thread_id, :message_id, "
-            ":from_addr, 'subject', 'Body.', now(), 1024, now())"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "imap_uid": next(_imap_uid_counter), "thread_id": uuid.uuid4(),
-            "message_id": message_id_hdr, "from_addr": from_addr,
-        },
+    await insert_sealed(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=next(_imap_uid_counter),
+        thread_id=uuid.uuid4(), message_id=message_id_hdr, from_addr=from_addr, subject="subject",
+        body_text="Body.", received_at=datetime.now(timezone.utc), size_bytes=1024,
+        created_at=datetime.now(timezone.utc),
     )
     return mail_id
 

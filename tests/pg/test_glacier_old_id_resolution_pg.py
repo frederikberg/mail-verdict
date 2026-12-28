@@ -14,6 +14,7 @@ needing a browser to trip over it live).
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import text
@@ -28,8 +29,12 @@ from mail_verdict.api.mails import (
 )
 from mail_verdict.api.mails import get_thread as api_get_thread
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -67,28 +72,19 @@ async def _seed_ready_message(
         ),
         {"id": folder_id, "account_id": account_id},
     )
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, body_text, raw_source, size_bytes, received_at) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id_hdr, "
-            " 'Findable by its old id', 'sender@example.com', 'Body text', :raw_source, "
-            " :size_bytes, now())"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-        },
+    await insert_sealed(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=message_id, message_id=f"<{message_id}@example.com>",
+        subject="Findable by its old id", from_addr="sender@example.com", body_text="Body text",
+        raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        received_at=datetime.now(timezone.utc),
     )
     attachment_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO attachments (id, message_id, filename, content_type, size_bytes, data) "
-            "VALUES (:id, :message_id, 'report.pdf', 'application/pdf', 4, :data)"
-        ),
-        {"id": attachment_id, "message_id": message_id, "data": b"%PDF"},
+    await insert_sealed(
+        session, Attachment,
+        id=attachment_id, message_id=message_id, filename="report.pdf",
+        content_type="application/pdf", size_bytes=4, data=b"%PDF",
     )
     await session.execute(
         text(

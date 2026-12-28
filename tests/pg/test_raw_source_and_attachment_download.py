@@ -14,6 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mails import get_attachment, get_raw_source
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, Message
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
 async def _seed_account_inbox_and_message(
@@ -41,19 +45,11 @@ async def _seed_account_inbox_and_message(
         ),
         {"id": inbox_id, "account_id": account_id},
     )
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " raw_source, is_truncated) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, :subject, "
-            " :raw_source, :is_truncated)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": inbox_id,
-            "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-            "subject": subject, "raw_source": raw_source, "is_truncated": is_truncated,
-        },
+    await insert_sealed(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=inbox_id, imap_uid=1,
+        thread_id=message_id, message_id=f"<{message_id}@example.com>", subject=subject,
+        raw_source=raw_source, is_truncated=is_truncated,
     )
     return account_id, message_id
 
@@ -109,15 +105,10 @@ async def test_attachment_download_with_non_latin1_filename_does_not_raise(
     async with migrated_db.session() as session:
         _, message_id = await _seed_account_inbox_and_message(session, raw_source=None)
         attachment_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-                "VALUES (:id, :message_id, :filename, 'application/pdf', :data)"
-            ),
-            {
-                "id": attachment_id, "message_id": message_id,
-                "filename": "请假条_😀.pdf", "data": b"%PDF-1.4 fake",
-            },
+        await insert_sealed(
+            session, Attachment,
+            id=attachment_id, message_id=message_id, filename="请假条_😀.pdf",
+            content_type="application/pdf", data=b"%PDF-1.4 fake",
         )
 
     response = await get_attachment(message_id, attachment_id)

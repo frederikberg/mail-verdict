@@ -17,6 +17,10 @@ nothing about it depends on the old ids surviving at all.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from mail_verdict.database.models import GlacierMessage
+from tests.helpers.sealed_pg import insert_sealed
+
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -77,25 +81,15 @@ async def _seed_visible_glacier_message(
     """A fully glaciered (terminal) row -- state='glaciered', raw_source
     populated, still naming the pre-resync origin ids as stale hints."""
     glacier_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO glacier_messages "
-            "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-            " raw_source, size_bytes, received_at, msg_key, state, visible_at, "
-            " glaciered_at, origin_message_id, origin_folder_id, origin_imap_name) "
-            "VALUES (:id, :account_id, :folder_id, :thread_id, :message_id_hdr, "
-            " 'Survives resync', 'sender@example.com', :raw_source, :size_bytes, "
-            " :received_at, :msg_key, 'glaciered', now(), now(), "
-            " :origin_message_id, :origin_folder_id, 'Archive')"
-        ),
-        {
-            "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-            "thread_id": glacier_id, "message_id_hdr": f"<{glacier_id}@example.com>",
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            "msg_key": f"msg-{glacier_id}",
-            "origin_message_id": origin_message_id, "origin_folder_id": origin_folder_id,
-        },
+    await insert_sealed(
+        session, GlacierMessage,
+        id=glacier_id, account_id=account_id, folder_id=glacier_folder_id, thread_id=glacier_id,
+        message_id=f"<{glacier_id}@example.com>", subject="Survives resync",
+        from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        received_at=datetime.now(timezone.utc) - timedelta(days=400), msg_key=f"msg-{glacier_id}",
+        state="glaciered", visible_at=datetime.now(timezone.utc),
+        glaciered_at=datetime.now(timezone.utc), origin_message_id=origin_message_id,
+        origin_folder_id=origin_folder_id, origin_imap_name="Archive",
     )
     return glacier_id
 

@@ -1267,7 +1267,9 @@ async def reply_mail(
         recipients_cc = merge_addresses([], cc, exclude=recipients_to)
         async with db.session() as attachment_session:
             source_attachments = (
-                await list_attachments_for_mails(attachment_session, [source.id])
+                await list_attachments_for_mails(
+                    attachment_session, [source.id], with_data=True,
+                )
             )[source.id]
         outbox_attachments = [
             (a.filename or "attachment", a.content_type, a.data or b"") for a in source_attachments

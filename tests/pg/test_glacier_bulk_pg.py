@@ -9,6 +9,9 @@ tests/pg/test_glacier_api_pg.py does -- see that file's own docstring.
 
 from __future__ import annotations
 
+from mail_verdict.database.models import GlacierMessage, Message
+from tests.helpers.sealed_pg import insert_sealed
+
 import types
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -79,21 +82,13 @@ async def _seed_account_with_messages(
     )
     message_ids = [uuid.uuid4() for _ in range(count)]
     for message_id in message_ids:
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id_hdr, "
-                " 'Bulk test', 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "uid": message_ids.index(message_id) + 1,
-                "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_sealed(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id,
+            imap_uid=message_ids.index(message_id) + 1, thread_id=message_id,
+            message_id=f"<{message_id}@example.com>", subject="Bulk test",
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
     return account_id, folder_id, glacier_folder_id, message_ids
 
@@ -147,23 +142,14 @@ async def _seed_glacier_messages(
     ids = [uuid.uuid4() for _ in range(count)]
     now = datetime.now(timezone.utc)
     for glacier_id in ids:
-        await session.execute(
-            text(
-                "INSERT INTO glacier_messages "
-                "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-                " to_addrs, body_text, raw_source, size_bytes, received_at, is_seen, "
-                " msg_key, state, visible_at, glaciered_at) "
-                "VALUES (:id, :account_id, :folder_id, :thread_id, :message_id_hdr, "
-                " 'Bulk glacier test', 'sender@example.com', '[\"me@example.com\"]', "
-                " 'Body', :raw_source, :size_bytes, :received_at, false, "
-                " :msg_key, 'glaciered', :visible_at, :visible_at)"
-            ),
-            {
-                "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-                "thread_id": glacier_id, "message_id_hdr": f"<{glacier_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE), "received_at": now,
-                "msg_key": f"msg-{glacier_id}", "visible_at": now,
-            },
+        await insert_sealed(
+            session, GlacierMessage,
+            id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+            thread_id=glacier_id, message_id=f"<{glacier_id}@example.com>",
+            subject="Bulk glacier test", from_addr="sender@example.com",
+            to_addrs="["me@example.com"]", body_text="Body", raw_source=_RAW_SOURCE,
+            size_bytes=len(_RAW_SOURCE), received_at=now, is_seen=False,
+            msg_key=f"msg-{glacier_id}", state="glaciered", visible_at=now, glaciered_at=now,
         )
     return ids
 
@@ -629,21 +615,14 @@ async def test_a_partial_bulk_move_names_which_id_failed_and_why(
         # glaciered first, different bytes entirely -- the identity guard
         # must refuse this one, never silently expunge it.
         forged_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, 50, :thread_id, :message_id_hdr, "
-                " 'Forged', 'attacker@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": forged_id, "account_id": account_id, "folder_id": folder_id,
-                "thread_id": forged_id, "message_id_hdr": shared_hdr,
-                "raw_source": b"forged content, not the same message at all",
-                "size_bytes": len(b"forged content, not the same message at all"),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_sealed(
+            session, Message,
+            id=forged_id, account_id=account_id, folder_id=folder_id, imap_uid=50,
+            thread_id=forged_id, message_id=shared_hdr, subject="Forged",
+            from_addr="attacker@example.com",
+            raw_source=b"forged content, not the same message at all",
+            size_bytes=len(b"forged content, not the same message at all"),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
         new_id_1, new_id_2 = (
             await _seed_two_more_messages(session, account_id=account_id, folder_id=folder_id)
@@ -695,20 +674,12 @@ async def _seed_two_more_messages(
 ) -> tuple[uuid.UUID, uuid.UUID]:
     ids = [uuid.uuid4(), uuid.uuid4()]
     for message_id in ids:
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id_hdr, "
-                " 'Bulk test', 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "uid": 100 + ids.index(message_id),
-                "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_sealed(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id,
+            imap_uid=100 + ids.index(message_id), thread_id=message_id,
+            message_id=f"<{message_id}@example.com>", subject="Bulk test",
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
     return ids[0], ids[1]

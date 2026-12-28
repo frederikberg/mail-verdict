@@ -11,6 +11,9 @@ at all.
 
 from __future__ import annotations
 
+from mail_verdict.database.models import Message
+from tests.helpers.sealed_pg import insert_sealed
+
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -89,21 +92,13 @@ async def _seed_message(
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id_hdr, "
-                " 'Test', 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "uid": imap_uid if imap_uid is not None else uid,
-                "thread_id": message_id, "message_id_hdr": message_id_hdr,
-                "raw_source": raw_source, "size_bytes": len(raw_source),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_sealed(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id,
+            imap_uid=imap_uid if imap_uid is not None else uid, thread_id=message_id,
+            message_id=message_id_hdr, subject="Test", from_addr="sender@example.com",
+            raw_source=raw_source, size_bytes=len(raw_source),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
     return message_id
 

@@ -17,7 +17,11 @@ from mail_verdict.api.mails import list_messages
 from mail_verdict.api.unified import list_unified_messages
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from tests.helpers.auth import owner_owns_everything as _owner_scope
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -52,17 +56,10 @@ async def _seed_message(
     uid: int,
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, received_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, :received_at)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": uid, "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-            "received_at": received_at,
-        },
+    await insert_sealed(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
+        thread_id=message_id, message_id=f"<{message_id}@example.com>", received_at=received_at,
     )
     return message_id
 

@@ -26,6 +26,9 @@ no special image arrangement needed.
 
 from __future__ import annotations
 
+from mail_verdict.database.models import Message
+from tests.helpers.sealed_pg import insert_sealed
+
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -99,20 +102,12 @@ async def _seed_ready_message(
             ),
             {"id": folder_id, "account_id": account_id},
         )
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id_hdr, "
-                " 'Test', 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_sealed(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+            thread_id=message_id, message_id=f"<{message_id}@example.com>", subject="Test",
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
         await session.execute(
             text(

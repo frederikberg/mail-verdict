@@ -10,6 +10,9 @@ substituted.
 
 from __future__ import annotations
 
+from mail_verdict.database.models import Attachment, Message
+from tests.helpers.sealed_pg import insert_sealed
+
 import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -80,22 +83,13 @@ async def _seed_message(
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
     hdr = message_id_hdr if message_id_hdr is not None else f"<{message_id}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, from_addr, "
-            " raw_source, is_truncated, is_draft, size_bytes, received_at) "
-            "VALUES (:id, :account_id, :folder_id, :imap_uid, :thread_id, :message_id_hdr, "
-            " 'Test', 'sender@example.com', :raw_source, :is_truncated, :is_draft, "
-            " :size_bytes, :received_at)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "imap_uid": imap_uid, "thread_id": message_id, "message_id_hdr": hdr,
-            "raw_source": raw_source, "is_truncated": is_truncated, "is_draft": is_draft,
-            "size_bytes": len(raw_source) if raw_source is not None else None,
-            "received_at": received_at or (datetime.now(timezone.utc) - timedelta(days=400)),
-        },
+    await insert_sealed(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=imap_uid,
+        thread_id=message_id, message_id=hdr, subject="Test", from_addr="sender@example.com",
+        raw_source=raw_source, is_truncated=is_truncated, is_draft=is_draft,
+        size_bytes=len(raw_source) if raw_source is not None else None,
+        received_at=received_at or (datetime.now(timezone.utc) - timedelta(days=400)),
     )
     return message_id
 
@@ -592,15 +586,10 @@ async def test_attachments_and_content_hash_survive_the_copy(
     account_id, folder_id, message_id = await _seed_ready_message(migrated_db)
     attachment_data = b"PDF bytes here"
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO attachments (id, message_id, filename, content_type, size_bytes, "
-                "data) VALUES (:id, :message_id, 'file.pdf', 'application/pdf', :size, :data)"
-            ),
-            {
-                "id": uuid.uuid4(), "message_id": message_id, "size": len(attachment_data),
-                "data": attachment_data,
-            },
+        await insert_sealed(
+            session, Attachment,
+            id=uuid.uuid4(), message_id=message_id, filename="file.pdf",
+            content_type="application/pdf", size_bytes=len(attachment_data), data=attachment_data,
         )
 
     outcome = await copy_message(migrated_db, message_id)

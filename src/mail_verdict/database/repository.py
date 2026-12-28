@@ -33,7 +33,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, defer
 
 from mail_verdict.alerts.audience import account_owner_of, alert_visible_to
 from mail_verdict.auth.scope import ADMIN_RING_KEY, Scope, admin_user_ids
@@ -1176,6 +1176,7 @@ class VerdictRepository:
                 message_id_hdr=message_id_hdr,
                 msg_key=msg_key,
                 from_addr=from_addr,
+                from_hash=from_addr,
                 is_spam=is_spam,
                 source=source,
                 model_used=model_used,
@@ -1499,11 +1500,14 @@ async def list_tags_for_mails(
 
 
 async def list_attachments_for_mails(
-    session: AsyncSession, message_ids: Sequence[uuid.UUID],
+    session: AsyncSession, message_ids: Sequence[uuid.UUID], *, with_data: bool = False,
 ) -> dict[uuid.UUID, list[Attachment | GlacierAttachment]]:
     """Every attachment for a set of messages, in one query per table. See
     list_tags_for_mails for why this exists alongside AttachmentRepository's
     own per-message get_by_message_id.
+
+    The bytes are left out unless `with_data` asks for them (a forward):
+    loading a row opens every sealed column it carries, on the event loop.
 
     ids mixes live and glacier message ids indiscriminately (a caller
     cannot tell which is which without checking both tables) -- a
@@ -1513,13 +1517,16 @@ async def list_attachments_for_mails(
     ids = list(message_ids)
     if not ids:
         return {}
-    result = await session.execute(select(Attachment).where(Attachment.message_id.in_(ids)))
+    live = select(Attachment).where(Attachment.message_id.in_(ids))
+    glacier = select(GlacierAttachment).where(GlacierAttachment.glacier_message_id.in_(ids))
+    if not with_data:
+        live = live.options(defer(Attachment.data))
+        glacier = glacier.options(defer(GlacierAttachment.data))
+    result = await session.execute(live)
     grouped: dict[uuid.UUID, list[Attachment | GlacierAttachment]] = {mid: [] for mid in ids}
     for attachment in result.scalars().all():
         grouped[attachment.message_id].append(attachment)
-    glacier_result = await session.execute(
-        select(GlacierAttachment).where(GlacierAttachment.glacier_message_id.in_(ids))
-    )
+    glacier_result = await session.execute(glacier)
     for glacier_attachment in glacier_result.scalars().all():
         grouped[glacier_attachment.glacier_message_id].append(glacier_attachment)
     return grouped

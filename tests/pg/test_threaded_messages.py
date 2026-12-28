@@ -18,6 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mails import _list_messages_threaded
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -56,19 +60,11 @@ async def _seed_message(
 ) -> uuid.UUID:
     """Insert one message row, returning its id."""
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            " received_at, is_seen) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, "
-            " :received_at, :is_seen)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": uid, "thread_id": thread_id, "msg_id": f"<{message_id}@example.com>",
-            "received_at": received_at, "is_seen": is_seen,
-        },
+    await insert_sealed(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
+        thread_id=thread_id, message_id=f"<{message_id}@example.com>", received_at=received_at,
+        is_seen=is_seen,
     )
     return message_id
 
