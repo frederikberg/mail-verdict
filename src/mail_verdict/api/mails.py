@@ -19,6 +19,7 @@ propagate them to IMAP, and postimap/listener.py fans them out to SSE.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import logging
 import uuid
@@ -62,7 +63,7 @@ from mail_verdict.config import get_config
 from mail_verdict.core.appearance import AppearanceError, adapt_body
 from mail_verdict.core.content_disposition import content_disposition
 from mail_verdict.core.cursor import after_cursor, before_cursor
-from mail_verdict.core.envelope_sender import envelope_sender, return_path_option
+from mail_verdict.core.envelope_sender import header_envelope_sender
 from mail_verdict.core.folder_roles import archive_target
 from mail_verdict.core.image_sanitizer import restore_remote_images, strip_remote_images
 from mail_verdict.core.outbound_sanitizer import (
@@ -155,15 +156,13 @@ _LIST_DEFERRED_COLUMNS = (
 )
 
 # MessageDetail renders body_text/body_html but never raw_source (the
-# entire RFC822 bytea, its own GET .../raw endpoint) or raw_headers -- only
-# its Return-Path, extracted in SQL for envelope_sender. Without
+# entire RFC822 bytea, its own GET .../raw endpoint). raw_headers is read for
+# its Return-Path (envelope_sender). Without
 # this, get_message and get_thread pull the full raw message for every
 # row just to produce about a kilobyte of JSON -- the thread endpoint
 # doing it once per message in the conversation.
 _DETAIL_DEFERRED_COLUMNS = (
     defer(Message.raw_source),
-    defer(Message.raw_headers),
-    return_path_option(Message),
 )
 
 
@@ -1021,7 +1020,7 @@ def _to_message_detail(
         cc_addrs=m.cc_addrs,
         bcc_addrs=m.bcc_addrs,
         reply_to=m.reply_to,
-        envelope_sender=envelope_sender(m.return_path),
+        envelope_sender=header_envelope_sender(m.raw_headers),
         in_reply_to=m.in_reply_to,
         references=m.msg_references,
         body_text=m.body_text,
@@ -1137,7 +1136,7 @@ async def get_message(
             if glacier_id is not None:
                 glacier_result = await session.execute(
                     select(GlacierMessage)
-                    .options(return_path_option(GlacierMessage))
+                    .options(defer(GlacierMessage.raw_source))
                     .where(GlacierMessage.id == glacier_id)
                 )
                 msg = glacier_result.scalar_one_or_none()
@@ -1330,7 +1329,7 @@ async def get_thread(
         live_messages: list[Message | GlacierMessage] = list(live_result.scalars().all())
         glacier_result = await session.execute(
             select(GlacierMessage)
-            .options(return_path_option(GlacierMessage))
+            .options(defer(GlacierMessage.raw_source))
             .where(
                 GlacierMessage.thread_id == thread_id,
                 GlacierMessage.account_id == account_id,
@@ -1553,8 +1552,8 @@ async def get_message_quote(
             )
         )
         row = result.one_or_none()
-        content_id_query = select(Attachment.content_id, func.sha256(Attachment.data)).where(
-            Attachment.message_id == message_id,
+        content_id_query = select(Attachment.content_id, Attachment.data).where(
+            Attachment.message_id == message_id, Attachment.content_id.is_not(None),
         )
         if row is None:
             glacier_id = await resolve_glacier_id(session, message_id)
@@ -1567,17 +1566,20 @@ async def get_message_quote(
                 )
                 row = glacier_result.one_or_none()
                 content_id_query = select(
-                    GlacierAttachment.content_id, func.sha256(GlacierAttachment.data),
-                ).where(GlacierAttachment.glacier_message_id == glacier_id)
-        # Hashed in the database, so no attachment bytes travel.
+                    GlacierAttachment.content_id, GlacierAttachment.data,
+                ).where(
+                    GlacierAttachment.glacier_message_id == glacier_id,
+                    GlacierAttachment.content_id.is_not(None),
+                )
         cid_by_sha256: dict[bytes, str] = {}
         content_ids: set[str] = set()
         if row is not None and row[0] and keep_inline_images:
-            for cid, digest in (await session.execute(content_id_query)).all():
+            for cid, data in (await session.execute(content_id_query)).all():
                 if cid:
                     content_ids.add(cid.strip("<>"))
-                    if digest is not None:
-                        cid_by_sha256[bytes(digest)] = cid.strip("<>")
+                    if data is not None:
+                        digest = await asyncio.to_thread(hashlib.sha256, data)
+                        cid_by_sha256[digest.digest()] = cid.strip("<>")
 
     if row is None:
         raise HTTPException(status_code=404, detail="Message not found")

@@ -1324,7 +1324,9 @@ async def compose(ctx: ToolContext, args: DraftMailArgs) -> Composition:
         to = merge_addresses([], args.to)
         cc = merge_addresses([], args.cc, exclude=to)
         async with ctx.db.session() as session:
-            found = (await list_attachments_for_mails(session, [source.id]))[source.id]
+            found = (
+                await list_attachments_for_mails(session, [source.id], with_data=True)
+            )[source.id]
         attachments = [(a.filename or "attachment", a.content_type, a.data or b"") for a in found]
         subject, quoted_text = forward.subject, forward.quoted_text
         attribution = forward.attribution

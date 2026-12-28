@@ -40,6 +40,7 @@ require_calendar_write(), require_addressbook_write(), forbid_scheduling().
 from __future__ import annotations
 
 import uuid
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 
 from fastapi import HTTPException
@@ -50,6 +51,7 @@ from mail_verdict.auth.grants import CALENDAR_READ, CONTACTS_READ, Grant
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import AccountOwner, DavAccountOwner, User
+from mail_verdict.seal.keys import KeyRing, ring_for, unsealed
 
 # The event-ring key admin-only events go to (see ring_keys()).
 ADMIN_RING_KEY = "admin"
@@ -77,6 +79,8 @@ class Scope:
         account_ids: Mail accounts the user owns.
         dav_account_ids: CalDAV/CardDAV accounts the user owns.
         grant: The grant of a scoped access key; None for full access.
+        keys: The user's unlocked keys for exactly these accounts; None while
+            the user is locked.
     """
 
     user_id: uuid.UUID | None
@@ -84,6 +88,7 @@ class Scope:
     account_ids: frozenset[uuid.UUID] = field(default_factory=frozenset)
     dav_account_ids: frozenset[uuid.UUID] = field(default_factory=frozenset)
     grant: Grant | None = None
+    keys: KeyRing | None = field(default=None, repr=False, compare=False)
 
     @property
     def is_system(self) -> bool:
@@ -157,6 +162,11 @@ class Scope:
             return self.account_ids
         return frozenset({account_id}) & self.account_ids
 
+    def unsealed(self, account_id: uuid.UUID | None = None) -> AbstractContextManager[None]:
+        """Open the user's sealed content for a block of background work.
+        `account_id` names the account the block writes mail content for."""
+        return unsealed(self.keys, account_id)
+
     def ring_keys(self) -> frozenset[str]:
         """The live-update keys this scope may receive: each owned account
         and DAV account, the user's own key, the admin key for admins, and
@@ -191,6 +201,7 @@ class Scope:
             account_ids=account_ids,
             dav_account_ids=dav_account_ids,
             grant=grant,
+            keys=ring_for(principal.user_id, account_ids),
         )
 
     @classmethod
@@ -207,6 +218,7 @@ class Scope:
             is_admin=is_admin or user_id == OWNER_USER_ID,
             account_ids=account_ids,
             dav_account_ids=dav_account_ids,
+            keys=ring_for(user_id, account_ids),
         )
 
     @classmethod

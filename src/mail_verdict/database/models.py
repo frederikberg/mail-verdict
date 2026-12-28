@@ -55,7 +55,9 @@ from sqlalchemy import (
 )
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, query_expression
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from mail_verdict.seal.types import BlindIndex, ContentDigest, Sealed
 
 
 class Base(DeclarativeBase):
@@ -251,24 +253,39 @@ class Message(Base):
     folder_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     imap_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    message_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    subject: Mapped[str | None] = mapped_column(Text, nullable=True)
-    from_addr: Mapped[str | None] = mapped_column(Text, nullable=True)
-    to_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    cc_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    bcc_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    reply_to: Mapped[str | None] = mapped_column(Text, nullable=True)
-    in_reply_to: Mapped[str | None] = mapped_column(Text, nullable=True)
-    msg_references: Mapped[list[str] | None] = mapped_column(
-        "references", ARRAY(Text), nullable=True,
+    message_id: Mapped[str | None] = mapped_column(
+        Sealed("message.message_id", blind="message_id_hash"), nullable=True,
     )
-    body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
-    raw_headers: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    # The Return-Path header value, loaded only where a query asks for it
-    # (core/envelope_sender.py's return_path_option) -- never the whole raw_headers.
-    return_path: Mapped[str | None] = query_expression()
-    raw_source: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    message_id_hash: Mapped[bytes | None] = mapped_column(
+        BlindIndex("message.message_id"), nullable=True,
+    )
+    subject: Mapped[str | None] = mapped_column(Sealed("message.subject"), nullable=True)
+    from_addr: Mapped[str | None] = mapped_column(Sealed("message.from_addr"), nullable=True)
+    to_addrs: Mapped[list[Any] | None] = mapped_column(
+        Sealed("message.to_addrs", "json"), nullable=True,
+    )
+    cc_addrs: Mapped[list[Any] | None] = mapped_column(
+        Sealed("message.cc_addrs", "json"), nullable=True,
+    )
+    bcc_addrs: Mapped[list[Any] | None] = mapped_column(
+        Sealed("message.bcc_addrs", "json"), nullable=True,
+    )
+    reply_to: Mapped[str | None] = mapped_column(Sealed("message.reply_to"), nullable=True)
+    in_reply_to: Mapped[str | None] = mapped_column(Sealed("message.in_reply_to"), nullable=True)
+    msg_references: Mapped[list[str] | None] = mapped_column(
+        "references", Sealed("message.references", "json"), nullable=True,
+    )
+    body_text: Mapped[str | None] = mapped_column(Sealed("message.body_text"), nullable=True)
+    body_html: Mapped[str | None] = mapped_column(Sealed("message.body_html"), nullable=True)
+    raw_headers: Mapped[dict[str, Any] | None] = mapped_column(
+        Sealed("message.raw_headers", "json"), nullable=True,
+    )
+    raw_source: Mapped[bytes | None] = mapped_column(
+        Sealed("message.raw_source", "bytes"), nullable=True,
+    )
+    raw_source_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("message.raw_source"), nullable=True,
+    )
     is_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     received_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
@@ -296,7 +313,7 @@ class Message(Base):
 
     __table_args__ = (
         Index("idx_messages_folder_uid", "folder_id", "imap_uid"),
-        Index("idx_messages_message_id", "message_id"),
+        Index("idx_messages_message_id_hash", "account_id", "message_id_hash"),
         Index(
             "idx_messages_folder_received",
             "folder_id",
@@ -339,11 +356,16 @@ class Attachment(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
+    filename: Mapped[str | None] = mapped_column(Sealed("attachment.filename"), nullable=True)
     content_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    content_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_id: Mapped[str | None] = mapped_column(Sealed("attachment.content_id"), nullable=True)
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    data: Mapped[bytes | None] = mapped_column(
+        Sealed("attachment.data", "bytes", compress=False), nullable=True,
+    )
+    data_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("attachment.data"), nullable=True,
+    )
 
     __table_args__ = (Index("idx_attachments_message_id", "message_id"),)
 
@@ -1038,24 +1060,39 @@ class GlacierMessage(Base):
     folder_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     imap_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    message_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    subject: Mapped[str | None] = mapped_column(Text, nullable=True)
-    from_addr: Mapped[str | None] = mapped_column(Text, nullable=True)
-    to_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    cc_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    bcc_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    reply_to: Mapped[str | None] = mapped_column(Text, nullable=True)
-    in_reply_to: Mapped[str | None] = mapped_column(Text, nullable=True)
-    msg_references: Mapped[list[str] | None] = mapped_column(
-        "references", ARRAY(Text), nullable=True,
+    message_id: Mapped[str | None] = mapped_column(
+        Sealed("message.message_id", blind="message_id_hash"), nullable=True,
     )
-    body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
-    raw_headers: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    # The Return-Path header value, loaded only where a query asks for it
-    # (core/envelope_sender.py's return_path_option) -- never the whole raw_headers.
-    return_path: Mapped[str | None] = query_expression()
-    raw_source: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    message_id_hash: Mapped[bytes | None] = mapped_column(
+        BlindIndex("message.message_id"), nullable=True,
+    )
+    subject: Mapped[str | None] = mapped_column(Sealed("message.subject"), nullable=True)
+    from_addr: Mapped[str | None] = mapped_column(Sealed("message.from_addr"), nullable=True)
+    to_addrs: Mapped[list[Any] | None] = mapped_column(
+        Sealed("message.to_addrs", "json"), nullable=True,
+    )
+    cc_addrs: Mapped[list[Any] | None] = mapped_column(
+        Sealed("message.cc_addrs", "json"), nullable=True,
+    )
+    bcc_addrs: Mapped[list[Any] | None] = mapped_column(
+        Sealed("message.bcc_addrs", "json"), nullable=True,
+    )
+    reply_to: Mapped[str | None] = mapped_column(Sealed("message.reply_to"), nullable=True)
+    in_reply_to: Mapped[str | None] = mapped_column(Sealed("message.in_reply_to"), nullable=True)
+    msg_references: Mapped[list[str] | None] = mapped_column(
+        "references", Sealed("message.references", "json"), nullable=True,
+    )
+    body_text: Mapped[str | None] = mapped_column(Sealed("message.body_text"), nullable=True)
+    body_html: Mapped[str | None] = mapped_column(Sealed("message.body_html"), nullable=True)
+    raw_headers: Mapped[dict[str, Any] | None] = mapped_column(
+        Sealed("message.raw_headers", "json"), nullable=True,
+    )
+    raw_source: Mapped[bytes | None] = mapped_column(
+        Sealed("message.raw_source", "bytes"), nullable=True,
+    )
+    raw_source_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("message.raw_source"), nullable=True,
+    )
     is_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     received_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
@@ -1083,7 +1120,9 @@ class GlacierMessage(Base):
     # The durable identity (database/msg_key.py) -- the dedup gate, and
     # what makes every step in glacier/operations.py idempotent.
     msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    # sha256(raw_source) as recorded at copy time. The verify step
+    # sha256 of the stored, sealed raw_source as recorded at copy time: it
+    # tells whether this row's bytes changed since, not what they say
+    # (raw_source_digest does). The verify step
     # (glacier/operations.py) re-reads both sides fresh rather than
     # trusting this alone -- see that module's own warning about the
     # comparison that looks correct and proves nothing.
@@ -1180,11 +1219,16 @@ class GlacierAttachment(Base):
         ForeignKey("glacier_messages.id", ondelete="CASCADE"), nullable=False,
     )
     source_attachment_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
+    filename: Mapped[str | None] = mapped_column(Sealed("attachment.filename"), nullable=True)
     content_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    content_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_id: Mapped[str | None] = mapped_column(Sealed("attachment.content_id"), nullable=True)
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    data: Mapped[bytes | None] = mapped_column(
+        Sealed("attachment.data", "bytes", compress=False), nullable=True,
+    )
+    data_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("attachment.data"), nullable=True,
+    )
 
     __table_args__ = (Index("idx_glacier_attachments_message_id", "glacier_message_id"),)
 
@@ -1357,12 +1401,21 @@ class Verdict(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     mail_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    message_id_hdr: Mapped[str | None] = mapped_column(Text, nullable=True)
+    message_id_hdr: Mapped[str | None] = mapped_column(
+        Sealed("verdict.message_id_hdr", keyed_by="person"), nullable=True,
+    )
     msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    from_addr: Mapped[str | None] = mapped_column(Text, nullable=True)
+    from_addr: Mapped[str | None] = mapped_column(
+        Sealed("verdict.from_addr", keyed_by="person", blind="from_hash"), nullable=True,
+    )
+    from_hash: Mapped[bytes | None] = mapped_column(
+        BlindIndex("verdict.from_addr", keyed_by="person"), nullable=True,
+    )
     is_spam: Mapped[bool] = mapped_column(Boolean, nullable=False)
     model_used: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reasoning: Mapped[str | None] = mapped_column(
+        Sealed("verdict.reasoning", keyed_by="person"), nullable=True,
+    )
     source: Mapped[VerdictSource] = mapped_column(
         _value_enum(VerdictSource), nullable=False,
     )
@@ -1790,7 +1843,12 @@ class PipelineRun(Base):
     message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     sweep_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     dedup_key: Mapped[str] = mapped_column(Text, nullable=False)
-    from_addr: Mapped[str | None] = mapped_column(Text, nullable=True)
+    from_addr: Mapped[str | None] = mapped_column(
+        Sealed("run.from_addr", keyed_by="person", blind="from_hash"), nullable=True,
+    )
+    from_hash: Mapped[bytes | None] = mapped_column(
+        BlindIndex("run.from_addr", keyed_by="person"), nullable=True,
+    )
     origin: Mapped[str] = mapped_column(Text, nullable=False)
     apply: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
@@ -1809,7 +1867,9 @@ class PipelineRun(Base):
     halted_at_stage: Mapped[str | None] = mapped_column(Text, nullable=True)
     failed_stage: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    trace: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    trace: Mapped[list[Any] | None] = mapped_column(
+        Sealed("run.trace", "json", keyed_by="person"), nullable=True,
+    )
     model_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

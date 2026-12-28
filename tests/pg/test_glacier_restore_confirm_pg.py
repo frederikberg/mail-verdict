@@ -19,9 +19,14 @@ from sqlalchemy import text
 
 from mail_verdict.api.mails import locate_message
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage, Message
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing, glacier_message_now
 from mail_verdict.glacier.restore import confirm_restores, fail_stale_restores, start_restore
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from mail_verdict.seal.types import opened
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 # Same length as _RAW_SOURCE, different bytes -- a message that would
@@ -89,21 +94,13 @@ async def _seed_message(
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id_hdr, "
-                " 'Test', 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "uid": imap_uid if imap_uid is not None else uid,
-                "thread_id": message_id, "message_id_hdr": message_id_hdr,
-                "raw_source": raw_source, "size_bytes": len(raw_source),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_sealed(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id,
+            imap_uid=imap_uid if imap_uid is not None else uid, thread_id=message_id,
+            message_id=message_id_hdr, subject="Test", from_addr="sender@example.com",
+            raw_source=raw_source, size_bytes=len(raw_source),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
     return message_id
 
@@ -166,7 +163,10 @@ async def test_restore_is_not_confirmed_while_the_outbox_entry_is_still_pending(
     async with migrated_db.session() as session:
         row = (
             await session.execute(
-                text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
+                opened(
+                    text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
+                    GlacierMessage.raw_source,
+                ),
                 {"id": glacier_id},
             )
         ).mappings().one()
@@ -204,7 +204,10 @@ async def test_restore_is_not_confirmed_by_a_same_size_different_content_lookali
     async with migrated_db.session() as session:
         row = (
             await session.execute(
-                text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
+                opened(
+                    text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
+                    GlacierMessage.raw_source,
+                ),
                 {"id": glacier_id},
             )
         ).mappings().one()
@@ -241,10 +244,10 @@ async def test_restore_confirms_once_a_byte_identical_live_row_exists_and_the_ou
     async with migrated_db.session() as session:
         row = (
             await session.execute(
-                text(
+                opened(text(
                     "SELECT restored_at, visible_at, raw_source FROM glacier_messages "
                     "WHERE id = :id"
-                ),
+                ), GlacierMessage.raw_source),
                 {"id": glacier_id},
             )
         ).mappings().one()

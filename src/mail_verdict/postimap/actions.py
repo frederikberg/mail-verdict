@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import any_, delete, func, insert, or_, text, update
+from sqlalchemy import LargeBinary, any_, delete, insert, or_, text, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
@@ -1253,7 +1253,7 @@ async def expunge_if_matches(
     message_id: uuid.UUID,
     *,
     account_id: uuid.UUID,
-    message_id_hdr: str | None,
+    message_id_hash: bytes | None,
     size_bytes: int | None,
     received_at: datetime | None,
 ) -> int:
@@ -1273,18 +1273,17 @@ async def expunge_if_matches(
     copied and verified: a mismatch on any field touches zero rows
     rather than expunging the wrong message.
 
-    `coalesce(message_id, '') = coalesce(:message_id_hdr, '')` treats two
-    absent headers as equal rather than NULL <> NULL failing to match a
-    message against itself; size_bytes/received_at use IS NOT DISTINCT
-    FROM for the same reason -- either can legitimately be NULL and must
-    still compare equal to another NULL.
+    The header is compared by its blind index, which the copy took over
+    from the live row. All three use IS NOT DISTINCT FROM: each can
+    legitimately be NULL and must still compare equal to another NULL
+    rather than fail to match a message against itself.
 
     Args:
         session: Active AsyncSession (caller commits)
         message_id: The live messages.id believed to be the source of a
             verified glacier copy
         account_id: The account the copy was made under
-        message_id_hdr: The Message-ID header value recorded at copy time
+        message_id_hash: The Message-ID's blind index recorded at copy time
         size_bytes: The size recorded at copy time
         received_at: The received_at recorded at copy time
 
@@ -1299,7 +1298,9 @@ async def expunge_if_matches(
             Message.id == message_id,
             Message.account_id == account_id,
             Message.expunged_at.is_(None),
-            func.coalesce(Message.message_id, "") == func.coalesce(message_id_hdr, ""),
+            type_coerce(Message.message_id_hash, LargeBinary).is_not_distinct_from(
+                message_id_hash,
+            ),
             Message.size_bytes.is_not_distinct_from(size_bytes),
             Message.received_at.is_not_distinct_from(received_at),
         )

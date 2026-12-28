@@ -30,8 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.accounts import get_account
 from mail_verdict.config.loader import GlacierConfig
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage, Message
 from mail_verdict.glacier.sweep import _sweep_account_once, _sweep_guard_reason, _sweep_once
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -115,21 +119,13 @@ async def _seed_sweepable_account(
     received_at = datetime.now(timezone.utc) - timedelta(days=archive_received_days_ago)
     for _ in range(archive_message_count):
         message_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, 'Test', "
-                " 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": archive_folder_id,
-                "uid": next(_imap_uid_counter),
-                "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "received_at": received_at,
-            },
+        await insert_sealed(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=archive_folder_id,
+            imap_uid=next(_imap_uid_counter), thread_id=message_id,
+            message_id=f"<{message_id}@example.com>", subject="Test",
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=received_at,
         )
     return account_id, archive_folder_id
 
@@ -345,19 +341,12 @@ async def test_a_pending_move_anywhere_on_the_account_refuses(
     async with migrated_db.session() as session:
         account_id, archive_folder_id = await _seed_sweepable_account(session)
         pending_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, NULL, :thread_id, :msg_id, 'Pending', "
-                " 'sender@example.com', :raw_source, :size_bytes, now())"
-            ),
-            {
-                "id": pending_id, "account_id": account_id, "folder_id": archive_folder_id,
-                "thread_id": pending_id, "msg_id": f"<{pending_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            },
+        await insert_sealed(
+            session, Message,
+            id=pending_id, account_id=account_id, folder_id=archive_folder_id, imap_uid=None,
+            thread_id=pending_id, message_id=f"<{pending_id}@example.com>", subject="Pending",
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc),
         )
         await session.commit()
 
@@ -411,22 +400,13 @@ async def test_too_many_unconfirmed_removing_rows_refuses(
             )
         ).scalar_one()
         glacier_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO glacier_messages "
-                "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-                " raw_source, size_bytes, received_at, msg_key, state, "
-                " expunge_requested_at) "
-                "VALUES (:id, :account_id, :folder_id, :thread_id, :msg_id, 'Stuck', "
-                " 'sender@example.com', :raw_source, :size_bytes, now(), :msg_key, "
-                " 'removing', now())"
-            ),
-            {
-                "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-                "thread_id": glacier_id, "msg_id": f"<{glacier_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "msg_key": f"msg-{glacier_id}",
-            },
+        await insert_sealed(
+            session, GlacierMessage,
+            id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+            thread_id=glacier_id, message_id=f"<{glacier_id}@example.com>", subject="Stuck",
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc), msg_key=f"msg-{glacier_id}", state="removing",
+            expunge_requested_at=datetime.now(timezone.utc),
         )
         await session.commit()
 
@@ -543,21 +523,12 @@ async def _seed_verified_row_with_pending_move(
     origin_id = uuid.uuid4()
     origin_message_id_hdr = f"<{origin_id}@example.com>"
     received_at = datetime.now(timezone.utc) - timedelta(days=400)
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, raw_source, size_bytes, received_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, 'Origin', "
-            " 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-        ),
-        {
-            "id": origin_id, "account_id": account_id, "folder_id": archive_folder_id,
-            "uid": next(_imap_uid_counter),
-            "thread_id": origin_id, "msg_id": origin_message_id_hdr,
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            "received_at": received_at,
-        },
+    await insert_sealed(
+        session, Message,
+        id=origin_id, account_id=account_id, folder_id=archive_folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=origin_id, message_id=origin_message_id_hdr,
+        subject="Origin", from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+        size_bytes=len(_RAW_SOURCE), received_at=received_at,
     )
     glacier_folder_id = (
         await session.execute(
@@ -566,40 +537,24 @@ async def _seed_verified_row_with_pending_move(
         )
     ).scalar_one()
     glacier_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO glacier_messages "
-            "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-            " raw_source, size_bytes, received_at, msg_key, state, origin_message_id, "
-            " origin_folder_id, origin_imap_name, origin_imap_uid) "
-            "VALUES (:id, :account_id, :folder_id, :thread_id, :msg_id, 'Stuck at verified', "
-            " 'sender@example.com', :raw_source, :size_bytes, :received_at, :msg_key, "
-            " 'verified', :origin_id, :origin_folder_id, 'Archive', 1)"
-        ),
-        {
-            "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-            "thread_id": glacier_id, "msg_id": origin_message_id_hdr,
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            "received_at": received_at, "msg_key": f"msg-{glacier_id}", "origin_id": origin_id,
-            "origin_folder_id": archive_folder_id,
-        },
+    await insert_sealed(
+        session, GlacierMessage,
+        id=glacier_id, account_id=account_id, folder_id=glacier_folder_id, thread_id=glacier_id,
+        message_id=origin_message_id_hdr, subject="Stuck at verified",
+        from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        received_at=received_at, msg_key=f"msg-{glacier_id}", state="verified",
+        origin_message_id=origin_id, origin_folder_id=archive_folder_id,
+        origin_imap_name="Archive", origin_imap_uid=1,
     )
     # Account-wide, not scoped to the archive folder -- a pending move on
     # any message means the mirror as a whole is untrustworthy.
     pending_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, raw_source, size_bytes, received_at) "
-            "VALUES (:id, :account_id, :folder_id, NULL, :thread_id, :msg_id, 'Pending', "
-            " 'sender@example.com', :raw_source, :size_bytes, now())"
-        ),
-        {
-            "id": pending_id, "account_id": account_id, "folder_id": archive_folder_id,
-            "thread_id": pending_id, "msg_id": f"<{pending_id}@example.com>",
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-        },
+    await insert_sealed(
+        session, Message,
+        id=pending_id, account_id=account_id, folder_id=archive_folder_id, imap_uid=None,
+        thread_id=pending_id, message_id=f"<{pending_id}@example.com>", subject="Pending",
+        from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        received_at=datetime.now(timezone.utc),
     )
     return origin_id, glacier_id, pending_id
 
@@ -777,38 +732,23 @@ async def _seed_duplicate_conflict(
         )
     ).scalar_one()
     existing_glacier_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO glacier_messages "
-            "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-            " raw_source, size_bytes, received_at, msg_key, content_sha256, state) "
-            "VALUES (:id, :account_id, :folder_id, :thread_id, :msg_id, 'Conflicting', "
-            " 'other@example.com', :raw_source, :size_bytes, now(), :msg_key, "
-            " sha256(:raw_source), 'glaciered')"
-        ),
-        {
-            "id": existing_glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-            "thread_id": existing_glacier_id, "msg_id": shared_header,
-            "raw_source": conflicting_raw_source, "size_bytes": len(conflicting_raw_source),
-            "msg_key": shared_header,
-        },
+    await insert_sealed(
+        session, GlacierMessage,
+        id=existing_glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+        thread_id=existing_glacier_id, message_id=shared_header, subject="Conflicting",
+        from_addr="other@example.com", raw_source=conflicting_raw_source,
+        size_bytes=len(conflicting_raw_source), received_at=datetime.now(timezone.utc),
+        msg_key=shared_header, state="glaciered",
     )
 
     live_message_id = uuid.uuid4()
     received_at = datetime.now(timezone.utc) - timedelta(days=400)
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, raw_source, size_bytes, received_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, 'Live', "
-            " 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-        ),
-        {
-            "id": live_message_id, "account_id": account_id, "folder_id": archive_folder_id,
-            "uid": next(_imap_uid_counter), "thread_id": live_message_id, "msg_id": shared_header,
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE), "received_at": received_at,
-        },
+    await insert_sealed(
+        session, Message,
+        id=live_message_id, account_id=account_id, folder_id=archive_folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=live_message_id, message_id=shared_header,
+        subject="Live", from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+        size_bytes=len(_RAW_SOURCE), received_at=received_at,
     )
     return live_message_id, shared_header
 

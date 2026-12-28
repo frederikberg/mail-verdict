@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import desc, select, tuple_
+from sqlalchemy import desc, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -154,12 +154,13 @@ async def resolve_live_by_msg_keys(
     rows = (
         await session.execute(
             select(Message.account_id, Message.message_id, Message.id, Message.folder_id)
-            .ext(distinct_on(Message.account_id, Message.message_id))
+            .ext(distinct_on(Message.account_id, Message.message_id_hash))
             .where(
-                tuple_(Message.account_id, Message.message_id).in_(headers),
+                Message.account_id.in_({account_id for account_id, _ in headers}),
+                Message.message_id.in_({header for _, header in headers}),
                 Message.expunged_at.is_(None),
             )
-            .order_by(Message.account_id, Message.message_id, desc(Message.created_at))
+            .order_by(Message.account_id, Message.message_id_hash, desc(Message.created_at))
         )
     ).all()
     return {
@@ -167,4 +168,5 @@ async def resolve_live_by_msg_keys(
             kind="live", id=row.id, folder_id=row.folder_id,
         )
         for row in rows
+        if (row.account_id, row.message_id) in headers
     }

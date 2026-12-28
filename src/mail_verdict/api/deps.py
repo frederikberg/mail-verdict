@@ -27,6 +27,7 @@ from mail_verdict.database.repository import (
     TagRepository,
     VerdictRepository,
 )
+from mail_verdict.seal.keys import bind_keys
 
 
 def get_message_repo() -> MessageRepository:
@@ -94,9 +95,12 @@ async def current_scope() -> Scope:
     The caller's Scope: who they are and which accounts they own.
 
     A FastAPI dependency (`scope: Scope = Depends(current_scope)`), resolved
-    once per request; MCP tools await it directly.
+    once per request; MCP tools await it directly. It also binds the caller's
+    keys, so what the rest of the request reads of theirs comes back opened.
     """
-    return await Scope.for_principal(get_db_connection(), require_principal())
+    scope = await Scope.for_principal(get_db_connection(), require_principal())
+    bind_keys(scope.keys)
+    return scope
 
 
 async def require_admin(scope: Scope = Depends(current_scope)) -> Scope:

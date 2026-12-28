@@ -41,13 +41,19 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
+from mail_verdict.auth.scope import Scope
+from mail_verdict.database.models import Message, PipelineRun
 from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.pipeline.scope import FOLDER_IN_PIPELINE_SCOPE_SQL
 from mail_verdict.queue.notify import ReconciliationTimer, WorkQueueNotifier
+from mail_verdict.seal.errors import PersonLocked
+from mail_verdict.seal.keys import unlocked_accounts
+from mail_verdict.seal.types import opened, sealed_param
 from mail_verdict.settings.defaults import SETTING_DEFAULTS, SettingCategory
 
 if TYPE_CHECKING:
@@ -66,6 +72,22 @@ _RECONCILE_LOCK_KEY = 761_034_331
 
 _DEFAULT_RECONCILE_INTERVAL_S = 30.0
 _RECONCILE_BATCH_SIZE = 200
+
+# What a msg_key is computed from.
+_ENVELOPE = (Message.message_id, Message.from_addr, Message.subject)
+
+_INSERT_LIVE_RUN = text(
+    """
+    INSERT INTO pipeline_runs
+        (account_id, msg_key, message_id, from_addr, from_hash, dedup_key, origin,
+         apply, priority)
+    VALUES (:account_id, :msg_key, :message_id, :from_addr, :from_hash, 'live', 'live', true, 0)
+    ON CONFLICT (account_id, msg_key, dedup_key, (coalesce(from_hash, ''::bytea))) DO UPDATE
+        SET message_id = EXCLUDED.message_id
+        WHERE pipeline_runs.message_id IS DISTINCT FROM EXCLUDED.message_id
+    RETURNING (xmax = 0) AS was_inserted
+    """
+).bindparams(sealed_param(PipelineRun.from_addr), sealed_param(PipelineRun.from_hash))
 
 
 async def enqueue_live_arrival(
@@ -147,14 +169,14 @@ async def _select_live_eligible_row(
     caller of this.
     """
     row = await session.execute(
-        text(
+        opened(text(
             f"""
-            SELECT m.id, m.message_id AS message_id_hdr, m.from_addr, m.subject,
+            SELECT m.id, m.message_id, m.from_addr, m.subject,
                    m.received_at, m.size_bytes
             FROM messages src
             JOIN messages m ON m.account_id = src.account_id
                 AND (m.id = src.id
-                     OR (src.message_id IS NOT NULL AND m.message_id = src.message_id))
+                     OR m.message_id_hash = src.message_id_hash)
             JOIN folders f ON f.id = m.folder_id
             JOIN pipeline_folder_state s ON s.folder_id = f.id
             LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
@@ -167,7 +189,7 @@ async def _select_live_eligible_row(
             ORDER BY (m.id = src.id) DESC, m.received_at, m.id
             LIMIT 1
             """
-        ),
+        ), *_ENVELOPE),
         {"message_id": message_id, "account_id": account_id, "max_age_days": max_age_days},
     )
     return row.one_or_none()
@@ -246,7 +268,7 @@ async def enqueue_pipeline_run_if_live_eligible(
         return False
 
     msg_key = compute_msg_key(
-        account_id=account_id, message_id_hdr=result.message_id_hdr, from_addr=result.from_addr,
+        account_id=account_id, message_id_hdr=result.message_id, from_addr=result.from_addr,
         subject=result.subject, received_at=result.received_at, size_bytes=result.size_bytes,
     )
 
@@ -257,23 +279,10 @@ async def enqueue_pipeline_run_if_live_eligible(
     # ON CONFLICT still finds the existing row; DO UPDATE repoints its
     # message_id at the new one instead of DO NOTHING silently leaving it
     # stale, which is what GET /api/mails/{id}/runs joins on.
-    insert_result = await session.execute(
-        text(
-            """
-            INSERT INTO pipeline_runs
-                (account_id, msg_key, message_id, from_addr, dedup_key, origin, apply, priority)
-            VALUES (:account_id, :msg_key, :message_id, :from_addr, 'live', 'live', true, 0)
-            ON CONFLICT (account_id, msg_key, dedup_key, (coalesce(from_addr, ''))) DO UPDATE
-                SET message_id = EXCLUDED.message_id
-                WHERE pipeline_runs.message_id IS DISTINCT FROM EXCLUDED.message_id
-            RETURNING (xmax = 0) AS was_inserted
-            """
-        ),
-        {
-            "account_id": account_id, "msg_key": msg_key, "message_id": result.id,
-            "from_addr": result.from_addr,
-        },
-    )
+    insert_result = await session.execute(_INSERT_LIVE_RUN, {
+        "account_id": account_id, "msg_key": msg_key, "message_id": result.id,
+        "from_addr": result.from_addr, "from_hash": result.from_addr,
+    })
     row_result = insert_result.one_or_none()
     return bool(row_result is not None and row_result.was_inserted)
 
@@ -371,8 +380,7 @@ async def _reconcile_once(db: DatabaseConnection, settings_service: SettingsServ
         rows = await session.execute(
             text(
                 f"""
-                SELECT m.id, m.account_id, m.message_id, m.from_addr, m.subject,
-                       m.received_at, m.size_bytes
+                SELECT m.id, m.account_id
                 FROM messages m
                 JOIN folders f ON f.id = m.folder_id
                 JOIN pipeline_folder_state s ON s.folder_id = f.id
@@ -380,7 +388,8 @@ async def _reconcile_once(db: DatabaseConnection, settings_service: SettingsServ
                     AND me.message_id = m.id AND me.model = :embedding_model
                     AND me.status IN ('done', 'failed')
                 LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
-                WHERE m.expunged_at IS NULL
+                WHERE m.account_id = ANY(:unlocked)
+                  AND m.expunged_at IS NULL
                   AND m.is_draft = false
                   AND f.deleted_at IS NULL
                   AND {FOLDER_IN_PIPELINE_SCOPE_SQL}
@@ -398,61 +407,66 @@ async def _reconcile_once(db: DatabaseConnection, settings_service: SettingsServ
             ),
             {
                 "max_age_days": max_age_days, "embedding_model": embedding_model,
-                "batch": _RECONCILE_BATCH_SIZE,
+                "batch": _RECONCILE_BATCH_SIZE, "unlocked": unlocked_accounts(),
             },
         )
-        candidates = rows.all()
-        if not candidates:
-            return
+        candidates: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+        for row in rows:
+            candidates[row.account_id].append(row.id)
 
-        # The anti-join above is on message_id, which is cheap but wrong
-        # for the resync case: msg_key is the durable identity, not
-        # message_id, and computing it requires the hash fallback's exact
-        # Python algorithm for a message with no Message-ID header (see
-        # database/msg_key.py) -- reimplementing that in SQL would be a
-        # second, driftable definition of the same key. So the candidate
-        # set is filtered cheaply in SQL, then msg_key is computed in
-        # Python per candidate and the real dedup happens at the INSERT's
-        # ON CONFLICT. A conflict here means this candidate already has a
-        # run under a different message_id (the UIDVALIDITY case): DO
-        # UPDATE repoints it, which is what makes this query's anti-join
-        # converge on the next tick instead of reselecting the row forever.
-        newly_inserted = 0
-        for row in candidates:
+    newly_inserted = 0
+    for account_id, message_ids in candidates.items():
+        scope = await Scope.for_account_owner(db, account_id)
+        try:
+            with scope.unsealed(account_id):
+                newly_inserted += await _enqueue_candidates(db, message_ids)
+        except PersonLocked:
+            continue  # locked since the query above; a later pass finds them again
+    if candidates:
+        logger.info(
+            "Reconciliation pass",
+            extra={
+                "candidates": sum(map(len, candidates.values())), "newly_enqueued": newly_inserted,
+            },
+        )
+
+
+async def _enqueue_candidates(db: DatabaseConnection, message_ids: list[uuid.UUID]) -> int:
+    """
+    Enqueue one account's candidates, returning how many got a new run.
+
+    The candidate query's anti-join is on message_id, which is cheap but
+    wrong for the resync case: msg_key is the durable identity, and
+    computing it needs content, which only the owner's scope opens. So the
+    candidates are found by id, msg_key is computed here per message and the
+    real dedup happens at the INSERT's ON CONFLICT. A conflict means this
+    message already has a run under a different message_id (the UIDVALIDITY
+    case): DO UPDATE repoints it, which is what makes the anti-join converge
+    on the next tick instead of reselecting the row forever.
+    """
+    newly_inserted = 0
+    async with db.session() as session:
+        rows = await session.execute(
+            select(
+                Message.id, Message.account_id, *_ENVELOPE, Message.received_at,
+                Message.size_bytes,
+            ).where(Message.id.in_(message_ids)).order_by(Message.received_at)
+        )
+        for row in rows.all():
             msg_key = compute_msg_key(
                 account_id=row.account_id, message_id_hdr=row.message_id,
                 from_addr=row.from_addr, subject=row.subject,
                 received_at=row.received_at, size_bytes=row.size_bytes,
             )
-            result = await session.execute(
-                text(
-                    """
-                    INSERT INTO pipeline_runs
-                        (account_id, msg_key, message_id, from_addr, dedup_key, origin,
-                         apply, priority)
-                    VALUES (:account_id, :msg_key, :message_id, :from_addr, 'live', 'live',
-                            true, 0)
-                    ON CONFLICT (account_id, msg_key, dedup_key, (coalesce(from_addr, '')))
-                        DO UPDATE SET message_id = EXCLUDED.message_id
-                        WHERE pipeline_runs.message_id IS DISTINCT FROM EXCLUDED.message_id
-                    RETURNING (xmax = 0) AS was_inserted
-                    """
-                ),
-                {
-                    "account_id": row.account_id, "msg_key": msg_key, "message_id": row.id,
-                    "from_addr": row.from_addr,
-                },
-            )
-            row_result = result.one_or_none()
-            if row_result is not None and row_result.was_inserted:
+            result = (await session.execute(_INSERT_LIVE_RUN, {
+                "account_id": row.account_id, "msg_key": msg_key, "message_id": row.id,
+                "from_addr": row.from_addr, "from_hash": row.from_addr,
+            })).one_or_none()
+            if result is not None and result.was_inserted:
                 newly_inserted += 1
-
         if newly_inserted:
             await WorkQueueNotifier.notify(session, "pipeline")
-        logger.info(
-            "Reconciliation pass",
-            extra={"candidates": len(candidates), "newly_enqueued": newly_inserted},
-        )
+    return newly_inserted
 
 
 def build_reconciliation_timer(
