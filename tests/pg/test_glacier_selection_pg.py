@@ -16,17 +16,18 @@ never called from anywhere in the codebase.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from mail_verdict.database.models import GlacierMessage
-from tests.helpers.sealed_pg import insert_sealed
-
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import text
 
 from mail_verdict.api.mails import mint_selection
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -62,7 +63,7 @@ async def _seed_glacier_messages(
                 id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
                 thread_id=glacier_id, message_id=f"<{glacier_id}@example.com>",
                 subject="Selection test", from_addr="sender@example.com",
-                to_addrs="["me@example.com"]", body_text="Body", raw_source=_RAW_SOURCE,
+                to_addrs=["me@example.com"], body_text="Body", raw_source=_RAW_SOURCE,
                 size_bytes=len(_RAW_SOURCE), received_at=datetime.now(timezone.utc),
                 is_seen=i >= unread_count, msg_key=f"msg-{glacier_id}", state="glaciered",
                 visible_at=datetime.now(timezone.utc), glaciered_at=datetime.now(timezone.utc),

@@ -17,10 +17,6 @@ nothing about it depends on the old ids surviving at all.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from mail_verdict.database.models import GlacierMessage
-from tests.helpers.sealed_pg import insert_sealed
-
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -30,6 +26,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mails import get_message, list_message_page
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage
+from mail_verdict.seal.types import opened
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -143,10 +144,10 @@ async def test_a_fully_glaciered_message_survives_a_uidvalidity_resync(
     async with migrated_db.session() as session:
         row = (
             await session.execute(
-                text(
+                opened(text(
                     "SELECT state, visible_at, raw_source, subject, folder_id "
                     "FROM glacier_messages WHERE id = :id"
-                ),
+                ), GlacierMessage.raw_source, GlacierMessage.subject),
                 {"id": glacier_id},
             )
         ).mappings().one()

@@ -10,9 +10,6 @@ substituted.
 
 from __future__ import annotations
 
-from mail_verdict.database.models import Attachment, Message
-from tests.helpers.sealed_pg import insert_sealed
-
 import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -22,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, GlacierAttachment, GlacierMessage, Message
 from mail_verdict.glacier.operations import (
     confirm_or_withdraw_removing,
     copy_message,
@@ -33,6 +31,10 @@ from mail_verdict.glacier.operations import (
     verify_message,
 )
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from mail_verdict.seal.types import opened
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -151,10 +153,10 @@ async def test_copy_verify_expunge_round_trip(migrated_db: DatabaseConnection) -
 
         glacier_row = (
             await session.execute(
-                text(
+                opened(text(
                     "SELECT state, visible_at, raw_source, folder_id FROM glacier_messages "
                     "WHERE id = :id"
-                ),
+                ), GlacierMessage.raw_source),
                 {"id": glacier_id},
             )
         ).mappings().one()
@@ -302,9 +304,9 @@ async def test_reresolve_after_uidvalidity_style_id_change(
         # id with the same envelope identity (Message-ID, size, date).
         old_row = (
             await session.execute(
-                text(
+                opened(text(
                     "SELECT message_id, size_bytes, received_at FROM messages WHERE id = :id"
-                ),
+                ), Message.message_id),
                 {"id": message_id},
             )
         ).mappings().one()
@@ -608,12 +610,15 @@ async def test_attachments_and_content_hash_survive_the_copy(
             )
         ).mappings().one()
         assert glacier_row["attachment_count"] == 1
-        assert glacier_row["content_sha256"] == hashlib.sha256(_RAW_SOURCE).digest()
+        stored_bytes = await session.scalar(
+            text("SELECT raw_source FROM glacier_messages WHERE id = :id"), {"id": glacier_id},
+        )
+        assert glacier_row["content_sha256"] == hashlib.sha256(stored_bytes).digest()
         att = (
             await session.execute(
-                text(
+                opened(text(
                     "SELECT data, filename FROM glacier_attachments WHERE glacier_message_id = :id"
-                ),
+                ), GlacierAttachment.data, GlacierAttachment.filename),
                 {"id": glacier_id},
             )
         ).mappings().one()
@@ -675,7 +680,10 @@ async def test_stale_acknowledged_notification_does_not_withdraw_a_successful_ex
     async with migrated_db.session() as session:
         row = (
             await session.execute(
-                text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
+                opened(
+                    text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
+                    GlacierMessage.raw_source,
+                ),
                 {"id": glacier_id},
             )
         ).mappings().one()
@@ -781,7 +789,10 @@ async def test_fresh_notification_without_a_landed_revert_is_left_pending(
     async with migrated_db.session() as session:
         row = (
             await session.execute(
-                text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
+                opened(
+                    text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
+                    GlacierMessage.raw_source,
+                ),
                 {"id": glacier_id},
             )
         ).mappings().one()

@@ -17,10 +17,6 @@ proven that never ran.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from mail_verdict.database.models import GlacierMessage, Message
-from tests.helpers.sealed_pg import insert_sealed
-
 import itertools
 import logging
 import uuid
@@ -34,8 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.accounts import get_account
 from mail_verdict.config.loader import GlacierConfig
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage, Message
 from mail_verdict.glacier.sweep import _sweep_account_once, _sweep_guard_reason, _sweep_once
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -738,7 +738,7 @@ async def _seed_duplicate_conflict(
         thread_id=existing_glacier_id, message_id=shared_header, subject="Conflicting",
         from_addr="other@example.com", raw_source=conflicting_raw_source,
         size_bytes=len(conflicting_raw_source), received_at=datetime.now(timezone.utc),
-        msg_key=shared_header, content_sha256=..., state="glaciered",
+        msg_key=shared_header, state="glaciered",
     )
 
     live_message_id = uuid.uuid4()

@@ -11,27 +11,30 @@ recoverable by the next sweep tick rather than by a human -- see the
 module-level table in this feature's design for the full failure-mode
 enumeration this follows.
 
-The copy, the hash and the verify never load message bytes into Python:
-every statement below that touches `raw_source` or attachment `data`
-does so entirely in SQL. Hashing hundreds of megabytes inside an
-`async def` would block the event loop for every other request in the
-process for as long as it ran -- see the repo's own note on exactly
-this failure shape.
+The copy never loads message bytes into Python: a sealed value is copied
+in SQL as it is. The verify opens the stored copy, on a worker thread --
+hashing hundreds of megabytes inside an `async def` would block the event
+loop for every other request in the process for as long as it ran.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.database.models import GlacierAttachment, GlacierMessage, Message
 from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.glacier.restore import require_message_append_support
 from mail_verdict.postimap.actions import expunge_if_matches
+from mail_verdict.seal.errors import ForeignValue, NotSealed, SealBroken
+from mail_verdict.seal.types import digest_of_stored, opened, stored
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
@@ -73,10 +76,10 @@ _ELIGIBILITY_SQL = """
 _GLACIER_ATTACHMENT_COPY_SQL = """
     INSERT INTO glacier_attachments (
         id, glacier_message_id, source_attachment_id, filename,
-        content_type, content_id, size_bytes, data
+        content_type, content_id, size_bytes, data, data_digest
     )
     SELECT gen_random_uuid(), :gid, a.id, a.filename, a.content_type,
-           a.content_id, a.size_bytes, a.data
+           a.content_id, a.size_bytes, a.data, a.data_digest
     FROM attachments a WHERE a.message_id = :origin_id
 """
 
@@ -171,7 +174,7 @@ async def _handle_existing_glacier_row(
     existing = (
         await session.execute(
             text(
-                "SELECT id, content_sha256, restored_at FROM glacier_messages "
+                "SELECT id, raw_source_digest, restored_at FROM glacier_messages "
                 "WHERE account_id = :account_id AND msg_key = :msg_key"
             ),
             {"account_id": account_id, "msg_key": msg_key},
@@ -180,13 +183,12 @@ async def _handle_existing_glacier_row(
     if existing is None or existing["restored_at"] is not None:
         return CopyOutcome("ineligible", None, account_id, "message state changed, try again")
 
-    live_hash = (
+    live_digest = (
         await session.execute(
-            text("SELECT sha256(raw_source) AS h FROM messages WHERE id = :id"),
-            {"id": message_id},
+            text("SELECT raw_source_digest FROM messages WHERE id = :id"), {"id": message_id},
         )
-    ).mappings().one_or_none()
-    if live_hash is not None and live_hash["h"] == existing["content_sha256"]:
+    ).scalar_one_or_none()
+    if live_digest is not None and live_digest == existing["raw_source_digest"]:
         return CopyOutcome("duplicate_removable", existing["id"], account_id)
     return CopyOutcome(
         "duplicate_conflict", existing["id"], account_id,
@@ -212,7 +214,7 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
     async with db.session() as session:
         envelope = (
             await session.execute(
-                text(
+                opened(text(
                     f"""
                     SELECT m.id, m.account_id, m.folder_id, m.message_id, m.from_addr,
                            m.subject, m.received_at, m.size_bytes, m.imap_uid, f.imap_name,
@@ -224,7 +226,7 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                            ON ap.account_id = m.account_id AND ap.glacier_enabled = true
                     WHERE m.id = :id AND {_ELIGIBILITY_SQL}
                     """
-                ),
+                ), Message.message_id, Message.from_addr, Message.subject),
                 {"id": message_id},
             )
         ).mappings().one_or_none()
@@ -251,7 +253,8 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                 text(
                     f"""
                     INSERT INTO glacier_messages (
-                        id, account_id, folder_id, imap_uid, thread_id, message_id, subject,
+                        id, account_id, folder_id, imap_uid, thread_id, message_id,
+                        message_id_hash, raw_source_digest, subject,
                         from_addr, to_addrs, cc_addrs, bcc_addrs, reply_to, in_reply_to,
                         "references", body_text, body_html, raw_headers, raw_source,
                         is_truncated, received_at, size_bytes, modseq, is_seen, is_flagged,
@@ -262,7 +265,8 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                     )
                     SELECT
                         :glacier_id, m.account_id, :glacier_folder_id, NULL, m.thread_id,
-                        m.message_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs,
+                        m.message_id, m.message_id_hash, m.raw_source_digest,
+                        m.subject, m.from_addr, m.to_addrs, m.cc_addrs,
                         m.bcc_addrs, m.reply_to, m.in_reply_to, m.references, m.body_text,
                         m.body_html, m.raw_headers, m.raw_source, false, m.received_at,
                         m.size_bytes, m.modseq, m.is_seen, m.is_flagged, m.is_answered,
@@ -276,6 +280,8 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                     ON CONFLICT (account_id, msg_key) DO UPDATE SET
                         folder_id = EXCLUDED.folder_id, imap_uid = NULL,
                         thread_id = EXCLUDED.thread_id, message_id = EXCLUDED.message_id,
+                        message_id_hash = EXCLUDED.message_id_hash,
+                        raw_source_digest = EXCLUDED.raw_source_digest,
                         subject = EXCLUDED.subject, from_addr = EXCLUDED.from_addr,
                         to_addrs = EXCLUDED.to_addrs, cc_addrs = EXCLUDED.cc_addrs,
                         bcc_addrs = EXCLUDED.bcc_addrs, reply_to = EXCLUDED.reply_to,
@@ -376,7 +382,7 @@ async def resolve_duplicate(
         existing = (
             await session.execute(
                 text(
-                    "SELECT account_id, message_id, size_bytes, received_at "
+                    "SELECT account_id, message_id_hash, size_bytes, received_at "
                     "FROM glacier_messages "
                     "WHERE id = :gid AND state IN ('verified', 'removing', 'glaciered') "
                     "  AND sha256(raw_source) = content_sha256"
@@ -384,14 +390,58 @@ async def resolve_duplicate(
                 {"gid": existing_glacier_id},
             )
         ).mappings().one_or_none()
-        if existing is None:
+        if existing is None or not await _copy_opens(session, existing_glacier_id):
             return False
         rowcount = await expunge_if_matches(
             session, message_id, account_id=existing["account_id"],
-            message_id_hdr=existing["message_id"], size_bytes=existing["size_bytes"],
+            message_id_hash=existing["message_id_hash"], size_bytes=existing["size_bytes"],
             received_at=existing["received_at"],
         )
         return rowcount == 1
+
+
+async def _copy_opens(session: AsyncSession, glacier_id: uuid.UUID) -> bool:
+    """
+    Whether everything stored for a glacier row opens with the owner's keys
+    and is the content its digests name. Opened on a worker thread, one value
+    at a time: a message can be tens of megabytes.
+    """
+    source = (
+        await session.execute(
+            select(stored(GlacierMessage.raw_source), stored(GlacierMessage.raw_source_digest))
+            .where(GlacierMessage.id == glacier_id, GlacierMessage.raw_source.is_not(None))
+        )
+    ).one_or_none()
+    if source is None or not await _opens_to(GlacierMessage.raw_source, *source):
+        return False
+    attachment_ids = (
+        await session.execute(
+            select(GlacierAttachment.id).where(
+                GlacierAttachment.glacier_message_id == glacier_id,
+                GlacierAttachment.data.is_not(None),
+            )
+        )
+    ).scalars().all()
+    for attachment_id in attachment_ids:
+        row = (
+            await session.execute(
+                select(stored(GlacierAttachment.data), stored(GlacierAttachment.data_digest))
+                .where(GlacierAttachment.id == attachment_id)
+            )
+        ).one()
+        if not await _opens_to(GlacierAttachment.data, *row):
+            return False
+    return True
+
+
+async def _opens_to(column: Any, sealed: bytes, digest: bytes | None) -> bool:
+    """Whether stored bytes of `column` open to the content `digest` names."""
+    try:
+        found = await asyncio.to_thread(digest_of_stored, column, sealed)
+    except (NotSealed, SealBroken, ForeignValue) as exc:
+        logger.error("A glacier copy does not open", extra={"cause": str(exc)})
+        return False
+    return digest is not None and hmac.compare_digest(found, digest)
 
 
 async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
@@ -408,6 +458,13 @@ async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
     was computed from the same bytes that got corrupted, so it agrees
     with itself no matter what.
 
+    Two sealed copies of one message share no bytes, so the comparison is
+    between keyed digests of the content. A digest is copied along like any
+    column and proves nothing about the bytes beside it, so the stored copy
+    is opened first and its digest computed from what comes out
+    (_copy_opens): what is about to become the only copy is known to be
+    readable, with a key that exists.
+
     Args:
         db: Database connection
         glacier_id: The glacier row to verify
@@ -418,6 +475,8 @@ async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
         in the "copied" state to begin with
     """
     async with db.session() as session:
+        if not await _copy_opens(session, glacier_id):
+            return False
         result = await session.execute(
             text(
                 """
@@ -426,9 +485,8 @@ async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
                   AND EXISTS (
                     SELECT 1 FROM messages m WHERE m.id = g.origin_message_id
                       AND m.expunged_at IS NULL
-                      AND sha256(g.raw_source) = sha256(m.raw_source)
+                      AND g.raw_source_digest = m.raw_source_digest
                       AND sha256(g.raw_source) = g.content_sha256
-                      AND octet_length(g.raw_source) = octet_length(m.raw_source)
                   )
                   AND g.attachment_count = (
                         SELECT count(*) FROM attachments a
@@ -442,8 +500,7 @@ async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
                         WHERE a.message_id = g.origin_message_id
                           AND (
                             ga.id IS NULL
-                            OR sha256(coalesce(ga.data, '')) IS DISTINCT FROM
-                               sha256(coalesce(a.data, ''))
+                            OR ga.data_digest IS DISTINCT FROM a.data_digest
                           )
                   )
                 RETURNING g.id
@@ -484,7 +541,7 @@ async def expunge_message(
                     UPDATE glacier_messages
                     SET state = 'removing', expunge_requested_at = now(), visible_at = now()
                     WHERE id = :gid AND state = 'verified' AND origin_message_id IS NOT NULL
-                    RETURNING origin_message_id, account_id, message_id, size_bytes,
+                    RETURNING origin_message_id, account_id, message_id_hash, size_bytes,
                               received_at, folder_id, origin_folder_id
                     """
                 ),
@@ -496,7 +553,7 @@ async def expunge_message(
 
         expunged = await expunge_if_matches(
             session, claimed["origin_message_id"], account_id=claimed["account_id"],
-            message_id_hdr=claimed["message_id"], size_bytes=claimed["size_bytes"],
+            message_id_hash=claimed["message_id_hash"], size_bytes=claimed["size_bytes"],
             received_at=claimed["received_at"],
         )
         if expunged == 0:
@@ -724,7 +781,7 @@ async def reresolve_origins(
             await session.execute(
                 text(
                     """
-                    SELECT g.id, g.origin_message_id AS old_origin_id, g.message_id,
+                    SELECT g.id, g.origin_message_id AS old_origin_id, g.message_id_hash,
                            g.size_bytes, g.received_at
                     FROM glacier_messages g
                     LEFT JOIN messages m
@@ -743,14 +800,14 @@ async def reresolve_origins(
                         """
                         SELECT id FROM messages
                         WHERE account_id = :account_id AND expunged_at IS NULL
-                          AND coalesce(message_id, '') = coalesce(:message_id_hdr, '')
+                          AND message_id_hash IS NOT DISTINCT FROM :message_id_hash
                           AND size_bytes IS NOT DISTINCT FROM :size_bytes
                           AND received_at IS NOT DISTINCT FROM :received_at
                         LIMIT 1
                         """
                     ),
                     {
-                        "account_id": account_id, "message_id_hdr": row["message_id"],
+                        "account_id": account_id, "message_id_hash": row["message_id_hash"],
                         "size_bytes": row["size_bytes"], "received_at": row["received_at"],
                     },
                 )
@@ -809,7 +866,7 @@ async def repair_thread_ids(
     async with db.session() as session:
         orphans = (
             await session.execute(
-                text(
+                opened(text(
                     """
                     SELECT g.id, g.thread_id, g."references" AS refs, g.in_reply_to
                     FROM glacier_messages g
@@ -821,7 +878,7 @@ async def repair_thread_ids(
                       )
                     LIMIT :batch
                     """
-                ),
+                ), Message.msg_references.label("refs"), Message.in_reply_to),
                 {"account_id": account_id, "batch": batch_size},
             )
         ).mappings().all()
@@ -833,11 +890,10 @@ async def repair_thread_ids(
             for ref in candidates:
                 match = (
                     await session.execute(
-                        text(
-                            "SELECT thread_id FROM messages WHERE account_id = :account_id "
-                            "AND message_id = :ref AND expunged_at IS NULL LIMIT 1"
-                        ),
-                        {"account_id": account_id, "ref": ref},
+                        select(Message.thread_id).where(
+                            Message.account_id == account_id, Message.message_id == ref,
+                            Message.expunged_at.is_(None),
+                        ).limit(1)
                     )
                 ).scalar_one_or_none()
                 if match is not None:

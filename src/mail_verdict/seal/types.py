@@ -24,13 +24,13 @@ import json
 from collections.abc import Sequence
 from typing import Any, Literal
 
-from sqlalchemy import ARRAY, Column, LargeBinary, any_, bindparam
+from sqlalchemy import ARRAY, Column, LargeBinary, any_, bindparam, type_coerce
 from sqlalchemy.engine import Dialect
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import ColumnElement, Null, TextClause
 from sqlalchemy.types import TypeDecorator
 
-from mail_verdict.seal.codec import key_id_of
+from mail_verdict.seal.codec import BLIND_HASH_LEN, DIGEST_LEN, key_id_of
 from mail_verdict.seal.errors import SealedExpression
 from mail_verdict.seal.keys import KeyedBy, current_ring, lookup_keys, writing_key
 
@@ -154,22 +154,32 @@ class Sealed(TypeDecorator[Any]):
 
 
 class BlindIndex(TypeDecorator[Any]):
-    """The keyed hash of a sealed column's text. Written from that text; read
-    back as the hash, which says only whether two rows hold the same value."""
+    """The keyed hash of a sealed column's content. Written from that content;
+    read back as the hash, which says only whether two rows hold the same."""
 
     impl = LargeBinary
     cache_ok = True
+    length = BLIND_HASH_LEN
 
     def __init__(self, domain: str, *, keyed_by: KeyedBy = "account") -> None:
         super().__init__()
         self.domain = domain
         self.keyed_by = keyed_by
 
-    def process_bind_param(self, value: str | None, dialect: Dialect) -> bytes | None:
-        """Hash the text for the account or person being written for."""
+    def process_bind_param(self, value: str | bytes | None, dialect: Dialect) -> bytes | None:
+        """Hash the content for the account or person being written for."""
         if value is None:
             return None
-        return writing_key(self.keyed_by).blind_hash(value, self.domain)
+        return writing_key(self.keyed_by).blind_hash(value, self.domain, self.length)
+
+
+class ContentDigest(BlindIndex):
+    """A BlindIndex at full length, beside content whose identity decides
+    something that cannot be undone. Two sealed copies of one message differ in
+    every byte; their digests are equal."""
+
+    cache_ok = True
+    length = DIGEST_LEN
 
 
 class BlindProbe(TypeDecorator[Any]):
@@ -209,3 +219,17 @@ def opened(statement: TextClause, *columns: Any) -> TextClause:
     """A `text()` query with the sealed columns it returns named, so they come
     back opened. A column the query renamed is passed as `column.label(name)`."""
     return statement.columns(**{column.key: column.type for column in columns})  # type: ignore[return-value]
+
+
+def stored(column: Any) -> ColumnElement[Any]:
+    """The column's bytes as they are stored, for code that opens them itself
+    (`digest_of_stored`) or compares a hash it already holds."""
+    return type_coerce(column, LargeBinary)
+
+
+def digest_of_stored(column: Any, sealed: bytes) -> bytes:
+    """Open stored bytes of `column` and compute the ContentDigest of what is
+    in them. CPU-bound in proportion to the size: call it off the event loop."""
+    domain = column.type.domain
+    key = current_ring().key_with_id(key_id_of(sealed, domain), domain)
+    return key.blind_hash(key.open(sealed, domain), domain, DIGEST_LEN)

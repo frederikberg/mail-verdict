@@ -9,9 +9,6 @@ resolution_pg.py); the per-message and bulk ACTION paths did not.
 
 from __future__ import annotations
 
-from mail_verdict.database.models import Message
-from tests.helpers.sealed_pg import insert_sealed
-
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -23,9 +20,13 @@ from mail_verdict.api.mails import bulk_action as _bulk_action
 from mail_verdict.api.mails import message_action as _message_action
 from mail_verdict.api.schemas import BulkActionRequest, MessageActionRequest
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_scope
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 api_bulk_action = partial(_bulk_action, scope=owner_scope())
 api_message_action = partial(_message_action, scope=owner_scope())

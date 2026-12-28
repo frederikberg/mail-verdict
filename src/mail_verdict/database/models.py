@@ -57,7 +57,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from mail_verdict.seal.types import BlindIndex, Sealed
+from mail_verdict.seal.types import BlindIndex, ContentDigest, Sealed
 
 
 class Base(DeclarativeBase):
@@ -283,6 +283,9 @@ class Message(Base):
     raw_source: Mapped[bytes | None] = mapped_column(
         Sealed("message.raw_source", "bytes"), nullable=True,
     )
+    raw_source_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("message.raw_source"), nullable=True,
+    )
     is_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     received_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
@@ -359,6 +362,9 @@ class Attachment(Base):
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     data: Mapped[bytes | None] = mapped_column(
         Sealed("attachment.data", "bytes", compress=False), nullable=True,
+    )
+    data_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("attachment.data"), nullable=True,
     )
 
     __table_args__ = (Index("idx_attachments_message_id", "message_id"),)
@@ -1084,6 +1090,9 @@ class GlacierMessage(Base):
     raw_source: Mapped[bytes | None] = mapped_column(
         Sealed("message.raw_source", "bytes"), nullable=True,
     )
+    raw_source_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("message.raw_source"), nullable=True,
+    )
     is_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     received_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
@@ -1111,7 +1120,9 @@ class GlacierMessage(Base):
     # The durable identity (database/msg_key.py) -- the dedup gate, and
     # what makes every step in glacier/operations.py idempotent.
     msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    # sha256(raw_source) as recorded at copy time. The verify step
+    # sha256 of the stored, sealed raw_source as recorded at copy time: it
+    # tells whether this row's bytes changed since, not what they say
+    # (raw_source_digest does). The verify step
     # (glacier/operations.py) re-reads both sides fresh rather than
     # trusting this alone -- see that module's own warning about the
     # comparison that looks correct and proves nothing.
@@ -1214,6 +1225,9 @@ class GlacierAttachment(Base):
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     data: Mapped[bytes | None] = mapped_column(
         Sealed("attachment.data", "bytes", compress=False), nullable=True,
+    )
+    data_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("attachment.data"), nullable=True,
     )
 
     __table_args__ = (Index("idx_glacier_attachments_message_id", "glacier_message_id"),)

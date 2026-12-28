@@ -17,8 +17,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Message, PipelineRun
 from mail_verdict.pipeline.enqueue import enqueue_pipeline_run_if_live_eligible
+from mail_verdict.seal.types import opened
 from tests.helpers.sealed_pg import insert_sealed
 from tests.pg.test_embedding_gate import _seed_synced_account_and_inbox, _settings
 
@@ -89,10 +90,10 @@ async def test_two_different_senders_reusing_a_message_id_each_get_a_run(
         async with migrated_db.session() as session:
             rows = (
                 await session.execute(
-                    text(
+                    opened(text(
                         "SELECT message_id, from_addr FROM pipeline_runs "
                         "WHERE account_id = :a"
-                    ),
+                    ), PipelineRun.from_addr),
                     {"a": account_id},
                 )
             ).all()

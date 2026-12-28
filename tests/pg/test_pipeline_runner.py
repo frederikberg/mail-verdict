@@ -24,21 +24,22 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Message, PipelineRun
 from mail_verdict.database.repository import AccountPrefsRepository, VerdictRepository
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository, build_migrated_definition
 from mail_verdict.pipeline.runner import QUEUE_NAME, PipelineRunner
 from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.queue.manager import QueueManager
+from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.pipeline_pg import insert_user, own_account
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.sealed_pg import TEST_KEYS, insert_sealed
 
 
 async def _seed_account_and_folders(
@@ -197,7 +198,8 @@ async def test_live_message_is_classified_and_moved_to_junk(
     assert msg_row.is_seen is True
 
     verdict_repo = VerdictRepository(migrated_db)
-    verdict = await verdict_repo.get_latest_for_mail(mail_id)
+    with unsealed(TEST_KEYS.ring_of_everything()):
+        verdict = await verdict_repo.get_latest_for_mail(mail_id)
     assert verdict is not None
     assert verdict.is_spam is True
     assert verdict.source.value == "ai"
@@ -222,7 +224,8 @@ async def test_a_message_is_never_classified_twice(migrated_db: DatabaseConnecti
     # A second execution of the very same claimed row -- idempotency, not
     # queue mechanics (the row is already 'done'; this calls the runner
     # directly the way a crash-and-re-execute would).
-    await runner._execute_run(row)
+    with unsealed(TEST_KEYS.ring_of_everything(), account_id):
+        await runner._execute_run(row)
 
     async with migrated_db.session() as session:
         count = (
@@ -396,13 +399,12 @@ async def test_a_mail_runs_its_account_owners_document_only(
         )
 
     async with migrated_db.session() as session:
-        runs = {
-            name: (await session.execute(
-                text("SELECT trace FROM pipeline_runs WHERE message_id = :id"),
-                {"id": mail_id},
-            )).scalar_one()
-            for name, (_a, mail_id, _j, _h) in seeded.items()
-        }
+        runs = {}
+        for name, user in (("a", user_a), ("b", user_b)):
+            with unsealed(TEST_KEYS.ring_of_everything(user)):
+                runs[name] = await session.scalar(
+                    select(PipelineRun.trace).where(PipelineRun.message_id == seeded[name][1])
+                )
         folder_of = {
             name: (await session.execute(
                 text("SELECT folder_id FROM messages WHERE id = :id"), {"id": mail_id},

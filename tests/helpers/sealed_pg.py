@@ -6,7 +6,7 @@ turned to bytea, and the writer that stands in for PostIMAP.
   a key per account that was seeded and one per user; `lock(user_id)` locks a
   person until `unlock(user_id)`.
 - `insert_sealed` writes a mirrored row the way the sync service does: content
-  sealed with the account's key, the Message-ID's blind index filled in.
+  sealed with the account's key, blind indexes and digests filled in.
 - `seal_schema` turns a freshly migrated database into one with sealed columns.
 - the `owner_keys` fixture (conftest.py) opens content for tests that call
   an endpoint function directly, with no request to carry a scope.
@@ -110,6 +110,9 @@ async def insert_sealed(session: AsyncSession, model: type[Base], **values: Any)
     TEST_KEYS.account_key(account_id)
     if model in (Message, GlacierMessage):
         values["message_id_hash"] = values.get("message_id")
+        values["raw_source_digest"] = values.get("raw_source")
+    else:
+        values["data_digest"] = values.get("data")
     table = model.__table__
     assert isinstance(table, Table)
     with unsealed(TEST_KEYS.ring_of_everything(), account_id):

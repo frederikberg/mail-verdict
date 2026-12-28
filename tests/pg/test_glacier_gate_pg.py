@@ -26,9 +26,6 @@ no special image arrangement needed.
 
 from __future__ import annotations
 
-from mail_verdict.database.models import Message
-from tests.helpers.sealed_pg import insert_sealed
-
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -41,10 +38,14 @@ from sqlalchemy import text
 from mail_verdict.api.mails import message_action as _message_action
 from mail_verdict.api.schemas import MessageActionRequest
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.glacier.restore import require_message_append_support
 from mail_verdict.postimap.contract import MIN_MESSAGE_APPEND_SERVICE_VERSION
 from tests.helpers.auth import owner_scope
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 api_message_action = partial(_message_action, scope=owner_scope())
 

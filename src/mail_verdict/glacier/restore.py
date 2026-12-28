@@ -34,8 +34,10 @@ from typing import TYPE_CHECKING
 from sqlalchemy import text
 
 from mail_verdict.config import get_config
+from mail_verdict.database.models import GlacierMessage
 from mail_verdict.postimap.actions import insert_outbox_append
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from mail_verdict.seal.types import opened
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
@@ -107,13 +109,13 @@ async def start_restore(
     async with db.session() as session:
         row = (
             await session.execute(
-                text(
+                opened(text(
                     """
                     SELECT account_id, raw_source, is_seen, is_flagged, is_answered, keywords,
-                           received_at, message_id, state, expunge_requested_at
+                           received_at, state, expunge_requested_at
                     FROM glacier_messages WHERE id = :id
                     """
-                ),
+                ), GlacierMessage.raw_source),
                 {"id": glacier_id},
             )
         ).mappings().one_or_none()
@@ -170,10 +172,11 @@ async def confirm_restores(
     it created, never by matching a look-alike message. Only once
     PostIMAP itself reports the APPEND landed (`outbox.status = 'sent'`)
     is a live row even considered, and the live row that confirms it is
-    the one whose bytes are byte-identical to the glacier's own stored
-    `raw_source` -- proof of identity that needs no Message-ID at all,
-    since a stored copy compared against its own bytes can never be
-    ambiguous about which live row is "the same message" the way
+    the one whose content is byte-identical to the glacier's own stored
+    `raw_source` -- compared by keyed digest, since the stored bytes are
+    sealed and never equal. That is proof of identity that needs no
+    Message-ID at all: a stored copy compared against its own content can
+    never be ambiguous about which live row is "the same message" the way
     matching on a shallow attribute (a header, a size) can.
 
     🚨 The first version of this fix matched on `outbox.sent_message_id`,
@@ -221,7 +224,7 @@ async def confirm_restores(
                      AND m.folder_id = o.target_folder_id
                      AND m.expunged_at IS NULL
                      AND m.imap_uid IS NOT NULL
-                     AND sha256(m.raw_source) = sha256(g.raw_source)
+                     AND m.raw_source_digest = g.raw_source_digest
                     WHERE g.account_id = :account_id AND g.state = 'restoring'
                       AND o.status = 'sent'
                     ORDER BY g.id, m.id

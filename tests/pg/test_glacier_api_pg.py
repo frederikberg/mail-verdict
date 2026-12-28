@@ -16,9 +16,6 @@ tests/setup/images.py) at a capable build to run this file for real.
 
 from __future__ import annotations
 
-from mail_verdict.database.models import Attachment, GlacierMessage, Message
-from tests.helpers.sealed_pg import insert_sealed
-
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -40,9 +37,14 @@ from mail_verdict.api.mails import (
 from mail_verdict.api.mails import message_action as _message_action
 from mail_verdict.api.schemas import AccountUpdateRequest, MessageActionRequest
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, GlacierMessage, Message
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from mail_verdict.seal.types import opened
 from tests.helpers.auth import owner_scope
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 api_message_action = partial(_message_action, scope=owner_scope())
 
@@ -285,9 +287,9 @@ async def test_expunge_on_a_glaciered_message_requires_confirmation(
         # and refused rather than falling through to a stale live row.
         gone = (
             await session.execute(
-                text(
+                opened(text(
                     "SELECT state, visible_at, raw_source FROM glacier_messages WHERE id = :id"
-                ),
+                ), GlacierMessage.raw_source),
                 {"id": glacier_id},
             )
         ).mappings().one()
@@ -340,7 +342,7 @@ async def test_disabling_glacier_while_a_row_is_still_mid_flight_is_refused(
             id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
             origin_message_id=message_id, thread_id=glacier_id,
             message_id=f"<{glacier_id}@example.com>", subject="Mid-flight",
-            from_addr="sender@example.com", to_addrs="["me@example.com"]", body_text="Body",
+            from_addr="sender@example.com", to_addrs=["me@example.com"], body_text="Body",
             raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
             received_at=datetime.now(timezone.utc), is_seen=False, msg_key=f"msg-{glacier_id}",
             state="copied",
@@ -474,7 +476,11 @@ async def test_duplicate_identity_refusal_answers_applied_false(
         glacier_folder_id = await _glacier_folder_id(session, account_id)
         message_id_hdr = (
             await session.execute(
-                text("SELECT message_id FROM messages WHERE id = :id"), {"id": message_id},
+                opened(
+                    text("SELECT message_id FROM messages WHERE id = :id"),
+                    Message.message_id,
+                ),
+                {"id": message_id},
             )
         ).scalar_one()
     await api_message_action(
@@ -643,7 +649,11 @@ async def test_permanently_deleted_message_is_gone_under_its_old_id_too(
     async with migrated_db.session() as session:
         stale_row = (
             await session.execute(
-                text("SELECT raw_source FROM messages WHERE id = :id"), {"id": message_id},
+                opened(
+                    text("SELECT raw_source FROM messages WHERE id = :id"),
+                    Message.raw_source,
+                ),
+                {"id": message_id},
             )
         ).mappings().one()
         # The stale row itself is PostIMAP-owned and outside this

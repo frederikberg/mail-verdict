@@ -43,6 +43,9 @@ _RAW, _ZSTD = b"\x00", b"\x01"
 _COMPRESS_FROM = 128
 
 BLIND_HASH_LEN = 16
+# A digest stands for the content itself -- deleting the original is decided on
+# it -- so it keeps its full length.
+DIGEST_LEN = 32
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,11 +96,13 @@ class SealKey:
             raise SealBroken(f"a value of {domain} does not authenticate") from None
         return zstd.decompress(memoryview(body)[1:]) if body[:1] == _ZSTD else body[1:]
 
-    def blind_hash(self, value: str, domain: str) -> bytes:
-        """The keyed hash a sealed column is looked up by. Equal values of one
-        account give equal hashes, and those of two accounts never do."""
-        message = domain.encode() + b"\x00" + value.encode()
-        return hmac.digest(self._blind, message, "sha256")[:BLIND_HASH_LEN]
+    def blind_hash(self, value: str | bytes, domain: str, length: int = BLIND_HASH_LEN) -> bytes:
+        """The keyed hash a sealed column is looked up or compared by. Equal
+        values of one account give equal hashes, and those of two accounts
+        never do."""
+        mac = hmac.new(self._blind, domain.encode() + b"\x00", "sha256")
+        mac.update(value.encode() if isinstance(value, str) else value)
+        return mac.digest()[:length]
 
 
 def key_id_of(sealed: bytes, domain: str) -> bytes:
