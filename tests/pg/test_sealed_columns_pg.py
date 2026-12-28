@@ -25,6 +25,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Attachment, Message, PipelineRun, Verdict
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.glacier.operations import copy_message, verify_message
+from mail_verdict.pipeline.enqueue import _reconcile_once
 from mail_verdict.seal.errors import (
     ForeignValue,
     NoKeysBound,
@@ -33,6 +34,7 @@ from mail_verdict.seal.errors import (
     SealBroken,
     SealedExpression,
 )
+from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.pipeline_pg import insert_user, own_account
 from tests.helpers.sealed_pg import TEST_KEYS, insert_sealed
@@ -312,3 +314,49 @@ class TestWritingTheSameContentAgain:
                 "FROM messages WHERE id = :id"
             ), {"id": message_id})
         assert moved is False
+
+
+@pytest.mark.asyncio
+async def test_a_pass_over_everybodys_mail_opens_each_persons_and_leaves_the_locked(
+    migrated_db: DatabaseConnection, person: uuid.UUID,
+) -> None:
+    """The reconciliation pass finds two people's mail in one query. Each is
+    enqueued with their own keys; the locked one's waits for a later pass."""
+    other = await insert_user(migrated_db)
+    settings = SettingsService(migrated_db)
+    await settings.load()
+    model = str(settings.get("semantic")["model"])
+    seeded = {}
+    for user in (person, other):
+        account_id, message_id = await _seed_mail(migrated_db, user)
+        seeded[user] = message_id
+        async with migrated_db.session() as session:
+            await session.execute(text(
+                "INSERT INTO pipeline_folder_state (folder_id, account_id, backfill_completed_at) "
+                "SELECT folder_id, account_id, now() - interval '1 hour' FROM messages "
+                "WHERE id = :m"
+            ), {"m": message_id})
+            await session.execute(text(
+                "INSERT INTO message_embeddings (account_id, msg_key, message_id, model, status) "
+                "VALUES (:a, :k, :m, :model, 'failed')"
+            ), {"a": account_id, "k": str(message_id), "m": message_id, "model": model})
+
+    async def enqueued() -> set[uuid.UUID]:
+        async with migrated_db.session() as session:
+            return set((await session.execute(
+                select(PipelineRun.message_id).where(PipelineRun.message_id.in_(seeded.values()))
+            )).scalars())
+
+    TEST_KEYS.lock(other)
+    try:
+        await _reconcile_once(migrated_db, settings)
+        assert await enqueued() == {seeded[person]}
+    finally:
+        TEST_KEYS.unlock(other)
+    await _reconcile_once(migrated_db, settings)
+    assert await enqueued() == set(seeded.values())
+    async with migrated_db.session() as session:
+        await session.execute(
+            text("DELETE FROM pipeline_runs WHERE message_id = ANY(:m)"),
+            {"m": list(seeded.values())},
+        )

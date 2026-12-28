@@ -45,7 +45,7 @@ class SealedComparator(TypeDecorator.Comparator[Any]):
         self, op: operators.OperatorType, *other: Any, **kwargs: Any,
     ) -> ColumnElement[Any]:
         """Rewrite equality to the blind index; refuse everything else."""
-        operand = other[0] if other else None
+        operand: Any = other[0] if other else None
         if hasattr(operand, "__clause_element__"):
             operand = operand.__clause_element__()
         if op in (operators.is_, operators.is_not) or (
