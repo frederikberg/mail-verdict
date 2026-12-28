@@ -24,9 +24,11 @@ from sqlalchemy.sql.dml import Insert, Update
 from sqlalchemy.sql.elements import (
     BinaryExpression,
     BindParameter,
+    ClauseList,
     ColumnElement,
     Grouping,
     Label,
+    TypeCoerce,
 )
 from sqlalchemy.sql.functions import count
 from sqlalchemy.sql.selectable import CompoundSelect, ScalarSelect, Select
@@ -34,7 +36,7 @@ from sqlalchemy.sql.selectable import CompoundSelect, ScalarSelect, Select
 from mail_verdict.seal.types import Sealed
 
 # Wrapping a column in one of these computes nothing on it.
-_TRANSPARENT = (Label, Grouping, BindParameter, ScalarSelect, count)
+_TRANSPARENT = (Label, Grouping, TypeCoerce, BindParameter, ScalarSelect, count)
 _DEDUPLICATING = ("UNION", "EXCEPT", "EXCEPT ALL", "INTERSECT", "INTERSECT ALL")
 
 
@@ -64,7 +66,10 @@ def _walk(statement: Any) -> Iterator[str]:
                 ("DISTINCT ON", node._distinct_on),
             ):
                 yield from (f"{clause} {name}" for name in _sealed_among(columns))
-            if node._distinct and not node._distinct_on:
+            on_some = node._distinct_on or any(
+                isinstance(child, DistinctOnClause) for child in node.get_children()
+            )
+            if node._distinct and not on_some:
                 yield from (f"DISTINCT {name}" for name in _sealed_among(node.selected_columns))
         elif isinstance(node, DistinctOnClause):
             yield from (f"DISTINCT ON {name}" for name in _sealed_among(node.get_children()))
@@ -84,20 +89,19 @@ def _walk(statement: Any) -> Iterator[str]:
 
 
 def _operands(node: Any) -> Iterator[Any]:
-    """A node's direct operands, through the lists and groupings SQLAlchemy
+    """A node's direct operands, through the lists and parentheses SQLAlchemy
     puts in between."""
     for child in node.get_children():
-        if isinstance(child, ColumnElement):
+        if isinstance(child, (ClauseList, Grouping)):
+            yield from _operands(child)
+        elif isinstance(child, ColumnElement):
             yield child
-        else:
-            if type(child).__name__ in ("ClauseList", "ExpressionClauseList"):
-                yield from child.get_children()
 
 
 def _sealed_among(columns: Any) -> Iterator[str]:
     for column in columns:
-        while isinstance(column, (Label, Grouping)):
-            column = column.element
+        while isinstance(column, (Label, Grouping, TypeCoerce)):
+            column = column.clause if isinstance(column, TypeCoerce) else column.element
         kind = getattr(column, "type", None)
         if isinstance(kind, Sealed) and not isinstance(column, BindParameter):
             yield kind.domain

@@ -30,6 +30,7 @@ from mail_verdict.config.loader import reset_config
 from mail_verdict.database.connection import DatabaseConnection, close_database, init_database
 from mail_verdict.orders import model_calls
 from mail_verdict.orders.documents import close_extraction_pool
+from mail_verdict.seal.guard import watch
 from mail_verdict.seal.keys import set_key_source, unsealed
 from tests.helpers.orders_pg import ModelStub
 from tests.helpers.sealed_pg import TEST_KEYS, seal_schema
@@ -62,11 +63,14 @@ async def migrated_db(
 
     db = await init_database_for_url(postgres_url)
     set_key_source(TEST_KEYS)
+    computed_on: list[str] = []
+    watch(db.engine.sync_engine, lambda offence, _statement: computed_on.append(offence))
     try:
         yield db
     finally:
         await close_database()
         reset_config()
+    assert not computed_on, f"the database was asked to compute on sealed columns: {computed_on}"
 
 
 @pytest.fixture()
