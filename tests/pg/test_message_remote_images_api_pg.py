@@ -13,11 +13,12 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from mail_verdict.api.mails import router
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.sealed_pg import insert_sealed
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 
 _REMOTE_IMG = '<img src="https://tracker.example.com/pixel.png" alt="">'
@@ -41,20 +42,11 @@ async def _seed_message_from_untrusted_sender(
     async with migrated_db.session() as session:
         account_id, inbox_id, _junk_id = await _seed_account_two_folders(session)
         message_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, "
-                "from_addr, body_html) "
-                "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, "
-                ":from_addr, :body_html)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": inbox_id,
-                "thread_id": uuid.uuid4(), "msg_id": f"<{message_id}@example.com>",
-                "from_addr": "newsletter@untrusted.example.com",
-                "body_html": f"<p>Hello</p>{_REMOTE_IMG}",
-            },
+        await insert_sealed(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=inbox_id, imap_uid=1,
+            thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
+            from_addr="newsletter@untrusted.example.com", body_html=f"<p>Hello</p>{_REMOTE_IMG}",
         )
         await session.commit()
     return message_id

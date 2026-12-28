@@ -19,6 +19,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from mail_verdict.seal.wire import guard_connections
+
 if TYPE_CHECKING:
     from mail_verdict.config import DatabaseConfig
 
@@ -76,7 +78,11 @@ class DatabaseConnection:
             pool_size=self._config.pool_size,
             max_overflow=self._config.max_overflow,
             pool_pre_ping=True,
+            # A database error is logged with its message, which otherwise quotes
+            # the statement's parameters.
+            hide_parameters=True,
         )
+        guard_connections(self._engine.sync_engine)
         # Session-level advisory locks (queue/notify.py) are held for as long
         # as their connection is open. Taking them from the pool above would
         # let the many timers that fire together at startup hold every

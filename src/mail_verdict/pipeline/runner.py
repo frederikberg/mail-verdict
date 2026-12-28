@@ -21,7 +21,6 @@ and there is no per-stage checkpoint to reconstruct.
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from collections.abc import Mapping
@@ -32,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from sqlalchemy import Table, select, text
 
 from mail_verdict.auth.ownership import owner_of_account
+from mail_verdict.auth.scope import Scope
 from mail_verdict.core.retry import RetryConfig
 from mail_verdict.database.models import Message, PipelineRun, VerdictSource
 from mail_verdict.orders.lookup import OrderLookup
@@ -64,6 +64,8 @@ from mail_verdict.queue.backoff import compute_backoff
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.queue.work_queue import WorkQueue
 from mail_verdict.queue.worker_loop import default_worker_loop
+from mail_verdict.seal.errors import PersonLocked
+from mail_verdict.seal.types import sealed_param
 
 if TYPE_CHECKING:
     import asyncio
@@ -264,6 +266,19 @@ class PipelineRunner:
         )
 
     async def _handle_item(self, row: Mapping[str, Any]) -> None:
+        """Run a claimed row as the owner of its account. A row whose owner is
+        locked goes back untouched: it spends no attempt and waits."""
+        scope = await Scope.for_account_owner(self._db, row["account_id"])
+        try:
+            with scope.unsealed(row["account_id"]):
+                await self._handle_opened(row)
+        except PersonLocked:
+            settings = self._pipeline_settings()
+            delay = float(settings.get("unavailable_probe_seconds", _DEFAULT_UNAVAILABLE_DELAY_S))
+            await self._work_queue.release_untouched(row["id"], worker_id=str(row["claimed_by"]))
+            await self._push_next_attempt(row["id"], delay)
+
+    async def _handle_opened(self, row: Mapping[str, Any]) -> None:
         item_id = row["id"]
         worker_id = str(row["claimed_by"])
         settings = self._pipeline_settings()
@@ -289,6 +304,8 @@ class PipelineRunner:
         except StageTransient as exc:
             await self._retry_transient(row, str(exc))
             return
+        except PersonLocked:
+            raise
         except Exception as exc:  # noqa: BLE001 -- unknown failure, same retry-then-fail path
             await self._retry_transient(row, f"unexpected: {exc}")
             return
@@ -476,15 +493,17 @@ class PipelineRunner:
         async with self._db.session() as session:
             await session.execute(
                 text(
-                    "UPDATE pipeline_runs SET trace = CAST(:trace AS jsonb), "
+                    "UPDATE pipeline_runs SET trace = :trace, "
                     "skip_reason = :skip_reason, "
                     "pipeline_rev = :pipeline_rev, halted_at_stage = :halted_at_stage, "
                     "model_calls = model_calls + :model_calls, "
                     "started_at = COALESCE(started_at, now()), finished_at = now() "
                     "WHERE id = :id"
-                ),
+                ).bindparams(sealed_param(PipelineRun.trace)),
                 {
-                    "id": row["id"], "trace": json.dumps(list(outcome.trace)),
+                    # NULL for a run that never started: it may have no owner
+                    # whose key could seal even an empty trace.
+                    "id": row["id"], "trace": list(outcome.trace) or None,
                     "skip_reason": outcome.skip_reason, "pipeline_rev": outcome.pipeline_rev,
                     "halted_at_stage": outcome.halted_at_stage, "model_calls": outcome.model_calls,
                 },

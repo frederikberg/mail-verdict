@@ -38,10 +38,14 @@ from sqlalchemy import text
 from mail_verdict.api.mails import message_action as _message_action
 from mail_verdict.api.schemas import MessageActionRequest
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.glacier.restore import require_message_append_support
 from mail_verdict.postimap.contract import MIN_MESSAGE_APPEND_SERVICE_VERSION
 from tests.helpers.auth import owner_scope
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 api_message_action = partial(_message_action, scope=owner_scope())
 
@@ -99,20 +103,12 @@ async def _seed_ready_message(
             ),
             {"id": folder_id, "account_id": account_id},
         )
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id_hdr, "
-                " 'Test', 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_sealed(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+            thread_id=message_id, message_id=f"<{message_id}@example.com>", subject="Test",
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
         await session.execute(
             text(

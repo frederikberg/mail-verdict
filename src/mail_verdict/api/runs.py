@@ -14,13 +14,15 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 
 from mail_verdict.api.access import ensure_message_access
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.schemas import PipelineRunResponse
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
+from mail_verdict.database.models import PipelineRun
+from mail_verdict.seal.types import opened
 
 router = APIRouter(tags=["runs"])
 
@@ -29,6 +31,11 @@ _LIST_COLUMNS = (
     "pipeline_rev, halted_at_stage, failed_stage, last_error, trace, model_calls, "
     "started_at, finished_at, created_at"
 )
+
+
+def _runs(sql: str) -> TextClause:
+    """A statement returning _LIST_COLUMNS, with the sealed ones opened."""
+    return opened(text(sql), PipelineRun.trace)
 
 
 def _to_response(row: Any) -> PipelineRunResponse:
@@ -63,7 +70,7 @@ async def list_runs(
 
     async with db.session() as session:
         result = await session.execute(
-            text(
+            _runs(
                 f"SELECT {_LIST_COLUMNS} FROM pipeline_runs {where} "
                 "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
             ),
@@ -80,7 +87,7 @@ async def get_run(
     db = get_db_connection()
     async with db.session() as session:
         result = await session.execute(
-            text(f"SELECT {_LIST_COLUMNS} FROM pipeline_runs WHERE id = :id"), {"id": run_id},
+            _runs(f"SELECT {_LIST_COLUMNS} FROM pipeline_runs WHERE id = :id"), {"id": run_id},
         )
         row = result.one_or_none()
     if row is None:
@@ -105,7 +112,7 @@ async def retry_run(
         if owner_account is not None:
             scope.require_account(owner_account)
         result = await session.execute(
-            text(
+            _runs(
                 "UPDATE pipeline_runs SET status = 'pending', attempts = 0, last_error = NULL, "
                 "failed_stage = NULL, next_attempt_at = now() "
                 "WHERE id = :id AND status = 'failed' "
@@ -129,7 +136,7 @@ async def list_runs_for_mail(
     async with db.session() as session:
         await ensure_message_access(session, scope, mail_id)
         result = await session.execute(
-            text(
+            _runs(
                 f"SELECT {_LIST_COLUMNS} FROM pipeline_runs "
                 "WHERE message_id = :mail_id AND account_id = ANY(:account_ids) "
                 "ORDER BY created_at DESC"

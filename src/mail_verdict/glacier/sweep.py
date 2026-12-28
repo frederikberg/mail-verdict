@@ -27,10 +27,12 @@ import logging
 import uuid
 from typing import TYPE_CHECKING
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from mail_verdict.alerts.dispatch import deliver_alert
+from mail_verdict.auth.scope import Scope
 from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
+from mail_verdict.database.models import Message
 from mail_verdict.database.repository import AlertRepository
 from mail_verdict.glacier.operations import (
     _ELIGIBILITY_SQL,
@@ -48,6 +50,8 @@ from mail_verdict.glacier.restore import (
     require_message_append_support,
 )
 from mail_verdict.queue.notify import ReconciliationTimer
+from mail_verdict.seal.errors import PersonLocked
+from mail_verdict.seal.keys import unlocked_accounts
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
@@ -291,7 +295,7 @@ async def _raise_glacier_conflict_alert(
     async with db.session() as session:
         subject = (
             await session.execute(
-                text("SELECT subject FROM messages WHERE id = :id"), {"id": message_id},
+                select(Message.subject).where(Message.id == message_id)
             )
         ).scalar_one_or_none()
     alert = await AlertRepository(db).create_glacier_conflict_alert(
@@ -398,13 +402,22 @@ async def _sweep_once(
     async with db.session() as session:
         account_ids = (
             await session.execute(
-                text("SELECT account_id FROM account_prefs WHERE glacier_folder_id IS NOT NULL")
+                text(
+                    "SELECT account_id FROM account_prefs "
+                    "WHERE glacier_folder_id IS NOT NULL AND account_id = ANY(:unlocked)"
+                ),
+                {"unlocked": unlocked_accounts()},
             )
         ).scalars().all()
     for account_id in account_ids:
-        await _sweep_account_once(
-            db, account_id, event_ring=event_ring, cfg=cfg, vapid_repo=vapid_repo,
-        )
+        scope = await Scope.for_account_owner(db, account_id)
+        try:
+            with scope.unsealed(account_id):
+                await _sweep_account_once(
+                    db, account_id, event_ring=event_ring, cfg=cfg, vapid_repo=vapid_repo,
+                )
+        except PersonLocked:
+            continue  # locked meanwhile: every step resumes from its own state
 
 
 def build_glacier_sweep_timer(

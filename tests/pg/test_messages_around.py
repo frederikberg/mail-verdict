@@ -37,6 +37,8 @@ from mail_verdict.database.connection import DatabaseConnection
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.pg.test_threaded_messages import _seed_account_and_inbox, _seed_message
 
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 _MAILS_TARGET = "mail_verdict.api.mails.get_db_connection"

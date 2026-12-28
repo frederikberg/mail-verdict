@@ -29,6 +29,7 @@ from mail_verdict.auth.principal import OWNER_USER_ID, Principal, bind_principal
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection, get_db_connection
 from mail_verdict.database.models import Account, DavAccount
+from mail_verdict.seal.keys import bind_keys, ring_for
 
 
 def owner_scope(
@@ -61,7 +62,12 @@ def act_as(app: FastAPI, scope: Scope) -> None:
     principal = Principal(
         user_id=scope.require_user(), subject=f"test:{scope.user_id}", is_admin=scope.is_admin,
     )
-    app.dependency_overrides[current_scope] = lambda: scope
+
+    async def bound() -> Scope:
+        bind_keys(ring_for(scope.require_user(), scope.account_ids))
+        return scope
+
+    app.dependency_overrides[current_scope] = bound
     app.dependency_overrides[require_principal] = lambda: principal
 
 
@@ -77,7 +83,9 @@ def act_as_owner_of_everything(app: FastAPI, db: DatabaseConnection) -> None:
         async with db.session() as session:
             accounts = (await session.execute(select(Account.id))).scalars().all()
             dav_accounts = (await session.execute(select(DavAccount.id))).scalars().all()
-        return owner_scope(accounts, dav_accounts)
+        scope = owner_scope(accounts, dav_accounts)
+        bind_keys(ring_for(OWNER_USER_ID, scope.account_ids))
+        return scope
 
     app.dependency_overrides[current_scope] = everything
     app.dependency_overrides[require_principal] = lambda: principal

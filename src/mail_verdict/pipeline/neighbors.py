@@ -35,6 +35,8 @@ from sqlalchemy import text
 
 from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
+from mail_verdict.seal.types import opened
 
 # How many candidates to pull by raw similarity before label-based
 # filtering narrows them down to at most `k` -- generous enough that a
@@ -87,7 +89,7 @@ class NeighborService:
             return []
         async with self._db.session() as session:
             rows = await session.execute(
-                text(
+                opened(text(
                     f"""
                     WITH query_vec AS (
                         SELECT embedding FROM message_embeddings
@@ -123,7 +125,7 @@ class NeighborService:
                           NOT IN ('sent', 'drafts')
                     ORDER BY c.similarity DESC
                     """
-                ),
+                ), Message.from_addr, Message.subject),
                 {
                     "account_id": self._account_id, "msg_key": msg_key, "model": model,
                     "pool_size": k * _CANDIDATE_POOL_MULTIPLIER, "min_similarity": min_similarity,
