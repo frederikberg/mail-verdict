@@ -235,3 +235,14 @@ def digest_of_stored(column: Any, sealed: bytes) -> bytes:
     domain = column.type.domain
     key = current_ring().key_with_id(key_id_of(sealed, domain), domain)
     return key.blind_hash(key.open(sealed, domain), domain, DIGEST_LEN)
+
+
+def blind_of(column: str) -> Any:
+    """The default of a blind column: the content of the column it stands for,
+    from the row being inserted. A row whose blind column was forgotten looks
+    like one without content, and its lookups miss without an error."""
+
+    def content(context: Any) -> Any:
+        return context.get_current_parameters().get(column)
+
+    return content

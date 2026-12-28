@@ -57,7 +57,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from mail_verdict.seal.types import BlindIndex, ContentDigest, Sealed
+from mail_verdict.seal.types import BlindIndex, ContentDigest, Sealed, blind_of
 
 
 class Base(DeclarativeBase):
@@ -257,7 +257,7 @@ class Message(Base):
         Sealed("message.message_id", blind="message_id_hash"), nullable=True,
     )
     message_id_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("message.message_id"), nullable=True,
+        BlindIndex("message.message_id"), nullable=True, default=blind_of("message_id"),
     )
     subject: Mapped[str | None] = mapped_column(Sealed("message.subject"), nullable=True)
     from_addr: Mapped[str | None] = mapped_column(Sealed("message.from_addr"), nullable=True)
@@ -284,7 +284,7 @@ class Message(Base):
         Sealed("message.raw_source", "bytes"), nullable=True,
     )
     raw_source_digest: Mapped[bytes | None] = mapped_column(
-        ContentDigest("message.raw_source"), nullable=True,
+        ContentDigest("message.raw_source"), nullable=True, default=blind_of("raw_source"),
     )
     is_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     received_at: Mapped[datetime | None] = mapped_column(
@@ -364,7 +364,7 @@ class Attachment(Base):
         Sealed("attachment.data", "bytes", compress=False), nullable=True,
     )
     data_digest: Mapped[bytes | None] = mapped_column(
-        ContentDigest("attachment.data"), nullable=True,
+        ContentDigest("attachment.data"), nullable=True, default=blind_of("data"),
     )
 
     __table_args__ = (Index("idx_attachments_message_id", "message_id"),)
@@ -1064,7 +1064,7 @@ class GlacierMessage(Base):
         Sealed("message.message_id", blind="message_id_hash"), nullable=True,
     )
     message_id_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("message.message_id"), nullable=True,
+        BlindIndex("message.message_id"), nullable=True, default=blind_of("message_id"),
     )
     subject: Mapped[str | None] = mapped_column(Sealed("message.subject"), nullable=True)
     from_addr: Mapped[str | None] = mapped_column(Sealed("message.from_addr"), nullable=True)
@@ -1091,7 +1091,7 @@ class GlacierMessage(Base):
         Sealed("message.raw_source", "bytes"), nullable=True,
     )
     raw_source_digest: Mapped[bytes | None] = mapped_column(
-        ContentDigest("message.raw_source"), nullable=True,
+        ContentDigest("message.raw_source"), nullable=True, default=blind_of("raw_source"),
     )
     is_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     received_at: Mapped[datetime | None] = mapped_column(
@@ -1227,7 +1227,7 @@ class GlacierAttachment(Base):
         Sealed("attachment.data", "bytes", compress=False), nullable=True,
     )
     data_digest: Mapped[bytes | None] = mapped_column(
-        ContentDigest("attachment.data"), nullable=True,
+        ContentDigest("attachment.data"), nullable=True, default=blind_of("data"),
     )
 
     __table_args__ = (Index("idx_glacier_attachments_message_id", "glacier_message_id"),)
@@ -1410,6 +1410,7 @@ class Verdict(Base):
     )
     from_hash: Mapped[bytes | None] = mapped_column(
         BlindIndex("verdict.from_addr", keyed_by="person"), nullable=True,
+        default=blind_of("from_addr"),
     )
     is_spam: Mapped[bool] = mapped_column(Boolean, nullable=False)
     model_used: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -1848,6 +1849,7 @@ class PipelineRun(Base):
     )
     from_hash: Mapped[bytes | None] = mapped_column(
         BlindIndex("run.from_addr", keyed_by="person"), nullable=True,
+        default=blind_of("from_addr"),
     )
     origin: Mapped[str] = mapped_column(Text, nullable=False)
     apply: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

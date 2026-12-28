@@ -108,11 +108,6 @@ async def insert_sealed(session: AsyncSession, model: type[Base], **values: Any)
         account_id = await session.scalar(owner)
         assert account_id is not None
     TEST_KEYS.account_key(account_id)
-    if model in (Message, GlacierMessage):
-        values["message_id_hash"] = values.get("message_id")
-        values["raw_source_digest"] = values.get("raw_source")
-    else:
-        values["data_digest"] = values.get("data")
     table = model.__table__
     assert isinstance(table, Table)
     with unsealed(TEST_KEYS.ring_of_everything(), account_id):
