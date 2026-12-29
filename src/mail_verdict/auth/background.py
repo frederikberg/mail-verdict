@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 _CUSTODY_LOCK_KEY = 761_038_000
 _SETTLE_LOCK_KEY = 761_038_001
 _RESEAL_LOCK_KEY = 761_038_002
+_OPEN_LOCK_KEY = 761_038_003
 
 
 def register(background: Background) -> None:
@@ -25,12 +26,16 @@ def register(background: Background) -> None:
     gone; a visit that is over and a custody that may end are settled, and what
     an access key was refused while its person was locked is told; and content
     is sealed again after somebody changed all their locks, at once and then
-    until no retired key is left."""
+    until no retired key is left. Every minute it is written down whose mail is
+    open, which is how an outage knows its beginning."""
     db = background.services.db
     running: set[asyncio.Task[None]] = set()
 
     async def keep_custody_open() -> None:
         await get_ways_in().keep_custody_open()
+
+    async def note_open() -> None:
+        await get_ways_in().note_open()
 
     async def settle(scope: Scope) -> None:
         await get_ways_in().settle(scope.require_user())
@@ -56,6 +61,7 @@ def register(background: Background) -> None:
         task.add_done_callback(running.discard)
 
     background.timer(_CUSTODY_LOCK_KEY, keep_custody_open, every_seconds=5)
+    background.timer(_OPEN_LOCK_KEY, note_open, every_seconds=60)
     background.person_timer("ways-in", _SETTLE_LOCK_KEY, settle, every_seconds=3600)
     background.person_timer("reseal", _RESEAL_LOCK_KEY, seal_again, every_seconds=600)
     if background.process == "web":

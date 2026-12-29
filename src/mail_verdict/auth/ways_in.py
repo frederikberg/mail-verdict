@@ -71,6 +71,7 @@ from mail_verdict.database.models import (
     PushSubscription,
     SignIn,
     UnlockEvent,
+    User,
     UserIdentity,
 )
 from mail_verdict.seal.codec import KEY_ID_LEN
@@ -92,6 +93,8 @@ AGENT_KEY_PREFIX = "mvk1"
 _SECRET_BYTES = 32
 _CHANGED = re.compile(r"^(?:way in|entry) '([0-9a-f-]{36})' was changed$")
 _CHANGE_ATTEMPTS = 6
+# What a second set-up of the same person, or of the same device, runs into.
+_ONE_PERSON = ("key_holders_pkey", "uq_person_keys_current", "openers_pkey")
 
 
 class Refused(Exception):
@@ -353,15 +356,43 @@ class WaysIn:
         if event_ring is not None:
             await event_ring.add(user_id, "devices.changed", {})
 
-    def note(self, user_id: uuid.UUID, locked: bool) -> None:
+    async def note(self, user_id: uuid.UUID, locked: bool) -> None:
         """The key service's word that somebody was locked or unlocked here."""
         if locked:
             self._locked_since.setdefault(user_id, _now())
         else:
             self._locked_since.pop(user_id, None)
+            await self._note_open([user_id])
+
+    async def note_open(self) -> None:
+        """Write down that everybody who is unlocked still is, every minute:
+        what is left of it after an outage is when work on their mail stopped."""
+        await self._note_open(unlocked().people())
+
+    async def _note_open(self, people: Sequence[uuid.UUID]) -> None:
+        if people:
+            async with self._db.session() as session:
+                await session.execute(
+                    update(User).where(User.id.in_(people)).values(last_open_at=_now())
+                    .execution_options(synchronize_session=False)
+                )
+
+    async def recall_locked_since(self) -> None:
+        """At start: since when those are locked whom no keeper could give
+        back. Nobody told this process, it was not running."""
+        async with self._db.session() as session:
+            rows = (await session.execute(
+                select(User.id, User.last_open_at).join(KeyHolder, KeyHolder.id == User.id)
+                .where(User.last_open_at.is_not(None))
+            )).tuples().all()
+        for user_id, last_open in rows:
+            if last_open is not None and unlocked().vault_of(user_id) is None:
+                self._locked_since.setdefault(user_id, last_open)
 
     def locked_since(self, user_id: uuid.UUID) -> datetime | None:
-        """Since when this server is without the person's keys."""
+        """Since when nothing was done with the person's mail, while they are
+        locked: the last moment this server had their keys, across a restart
+        to the minute."""
         return self._locked_since.get(user_id)
 
     def wanted(self, user_id: uuid.UUID) -> bool:
@@ -464,6 +495,8 @@ class WaysIn:
                     user_id=user_id, opener_id=opener_id, opener_kind=kind, cause="enrolment",
                 ))
         except IntegrityError as error:
+            if not _violates(error, *_ONE_PERSON):
+                raise
             raise AlreadySetUp from error
         await self._in_step(user_id)
         await self._label(user_id, opener_id, label)
@@ -695,6 +728,8 @@ class WaysIn:
                         .values(proven_at=_now(), last_used_at=_now())
                     )
         except IntegrityError as error:
+            if not _violates(error, "openers_pkey"):
+                raise
             raise Refused from error
         await self._in_step(user_id)
         await self._label(user_id, opener_id, label)
@@ -752,6 +787,8 @@ class WaysIn:
                     secret=unb64(sealed.secret), is_classic=sealed.classic, expires_at=expires,
                 ))
         except IntegrityError as error:
+            if not _violates(error, "device_approvals_pkey"):
+                raise
             raise Refused from error
         event_ring = self._events
         if event_ring is not None:
@@ -1227,6 +1264,8 @@ class WaysIn:
                     held_secret=encrypt(base64.b64encode(secret).decode(), self._instance_key),
                 ))
         except IntegrityError as error:
+            if not _violates(error, *_ONE_PERSON):
+                raise
             raise AlreadySetUp from error
         await self._in_step(user_id)
 
@@ -1310,6 +1349,13 @@ def _opener(
         id=opener_id, user_id=user_id, kind=kind, public=unb64(entry["public"]),
         sealed=unb64(entry["sealed"]), tag=unb64(entry["tag"]), **more,
     )
+
+
+def _violates(error: IntegrityError, *constraints: str) -> bool:
+    """Whether it was one of these that refused a row. Any other one is a
+    defect, which is not to be told as a wrong key."""
+    refused = getattr(getattr(error.orig, "__cause__", None), "constraint_name", None)
+    return refused in constraints
 
 
 def _ended(way: Opener) -> bool:

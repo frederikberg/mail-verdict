@@ -29,6 +29,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import ColumnElement, select
+from sqlalchemy.orm import defer
 
 from mail_verdict.api.deps import require_admin, require_principal
 from mail_verdict.auth.principal import Principal
@@ -36,6 +37,7 @@ from mail_verdict.auth.sign_ins import revoke_sign_ins
 from mail_verdict.auth.ways_in import get_ways_in
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import Opener, SignIn, User
+from mail_verdict.seal.keys import ring_for, unsealed
 
 me_router = APIRouter(prefix="/me/sign-ins", tags=["sign-ins"])
 admin_router = APIRouter(prefix="/admin", tags=["sign-ins"], dependencies=[Depends(require_admin)])
@@ -62,39 +64,49 @@ class SignOutResponse(BaseModel):
     revoked: int
 
 
-def _response(row: SignIn, principal: Principal) -> SignInResponse:
+def _response(
+    row: SignIn, principal: Principal, names: dict[uuid.UUID, str | None],
+) -> SignInResponse:
     return SignInResponse(
         id=row.id, user_id=row.user_id, kind=row.kind,  # type: ignore[arg-type]
-        name=row.name, subject=row.subject, first_seen_at=row.first_seen_at,
+        name=names.get(row.id), subject=row.subject, first_seen_at=row.first_seen_at,
         last_seen_at=row.last_seen_at, revoked_at=row.revoked_at,
         current=row.id == principal.sign_in_id,
     )
 
 
 async def _list(principal: Principal, *conditions: ColumnElement[bool]) -> list[SignInResponse]:
+    """The matching sign-ins. A name is sealed for the person it belongs to,
+    so an admin sees other people's sign-ins without one."""
+    mine = ring_for(principal.user_id, frozenset())
     async with get_db_connection().session() as session:
+        names: dict[uuid.UUID, str | None] = {}
+        if mine is not None:
+            with unsealed(mine):
+                names = dict((await session.execute(
+                    select(SignIn.id, SignIn.name)
+                    .where(*conditions, SignIn.user_id == principal.user_id)
+                )).tuples().all())
         rows = (
             await session.execute(
-                select(SignIn).where(*conditions).order_by(
+                select(SignIn).options(defer(SignIn.name, raiseload=True))
+                .where(*conditions).order_by(
                     SignIn.revoked_at.is_not(None), SignIn.last_seen_at.desc(), SignIn.id,
                 )
             )
         ).scalars().all()
-    return [_response(row, principal) for row in rows]
+    return [_response(row, principal, names) for row in rows]
 
 
 async def _revoke_one(sign_in_id: uuid.UUID, principal: Principal, *, own: bool) -> SignInResponse:
     async with get_db_connection().session() as session:
-        row = await session.get(SignIn, sign_in_id)
-        if row is None:
+        whose = await session.scalar(select(SignIn.user_id).where(SignIn.id == sign_in_id))
+        if whose is None:
             raise HTTPException(status_code=404, detail="Sign-in not found")
-        if own and row.user_id != principal.user_id:
+        if own and whose != principal.user_id:
             raise HTTPException(status_code=403, detail="Not your sign-in")
     await revoke_sign_ins(SignIn.id == sign_in_id, actor_user_id=principal.user_id)
-    async with get_db_connection().session() as session:
-        row = await session.get(SignIn, sign_in_id)
-        assert row is not None
-        return _response(row, principal)
+    return (await _list(principal, SignIn.id == sign_in_id))[0]
 
 
 @me_router.get("", response_model=list[SignInResponse])

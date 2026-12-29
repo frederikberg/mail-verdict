@@ -12,6 +12,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -223,6 +224,58 @@ async def test_what_an_access_key_was_refused_is_told_at_once_or_after_the_unloc
         while not await alerted(keys[1]):
             await asyncio.sleep(0.2)
     assert await _rows(db, events, s=keys[1]) == [False]
+
+
+async def test_after_an_outage_a_device_learns_since_when_nothing_was_done(
+    server: ServerProcess, keeper: RunningKeeper, auth_issuer: TestIssuer, subject: str,
+) -> None:
+    phone, _ = await _set_up_phone(server, _phone_sign_in(auth_issuer, subject))
+    server.stop()
+    keeper.forget()
+    down = datetime.now(UTC)
+    since = []
+    for _ in range(2):
+        # Restarted once more while still locked: the outage began when it began.
+        server.start()
+        state = (await phone.call("GET", "/api/unlock/state")).json()
+        assert state["locked"]
+        since.append(state["locked_since"])
+        server.stop()
+    server.start()
+    assert since[0] is not None and since[0] == since[1]
+    assert down - timedelta(minutes=2) < datetime.fromisoformat(since[0]) < down
+
+    assert (await phone.unlock()).status_code == 200
+    assert (await phone.call("GET", "/api/unlock/state")).json()["locked_since"] is None
+    latest = (await phone.call("GET", "/api/unlock/history")).json()[0]
+    assert (latest["cause"], latest["locked_since"]) == ("cold_start", since[0])
+
+
+async def test_an_admin_manages_somebody_s_access_key_whose_name_only_they_can_read(
+    server: ServerProcess, auth_issuer: TestIssuer, subject: str, owner: Phone,
+) -> None:
+    phone, _ = await _set_up_phone(server, _phone_sign_in(auth_issuer, subject))
+    key = f"key-{uuid.uuid4()}"
+    subjects = f"/api/admin/users/{phone.user_id}/subjects"
+    made = await owner.call("POST", subjects, {
+        "subject": key, "label": "Kitchen tablet", "access": "scoped",
+        "scopes": ["calendar:read"],
+    })
+    assert made.status_code == 201, made.text
+    changed = await owner.call("PATCH", f"{subjects}/{key}", {"scopes": ["contacts:read"]})
+    assert changed.status_code == 200, changed.text
+
+    async def label(device: Phone, path: str) -> str | None:
+        reply = await device.call("GET", path)
+        assert reply.status_code == 200, reply.text
+        return next(str(k["label"]) if k["label"] else None
+                    for k in reply.json() if k["subject"] == key)
+
+    assert await label(phone, "/api/me/access-keys") == "Kitchen tablet"
+    assert await label(owner, "/api/admin/access-keys") is None
+    for path in ("/api/admin/users", "/api/admin/sign-ins"):
+        assert (await owner.call("GET", path)).status_code == 200, path
+    assert (await owner.call("DELETE", f"{subjects}/{key}")).status_code == 200
 
 
 async def test_the_page_about_the_operator_says_when_the_server_itself_holds_a_key(

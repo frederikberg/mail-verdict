@@ -71,7 +71,7 @@ class Runtime:
 
         async def on_change(user_id: uuid.UUID, locked: bool) -> None:
             if is_web:
-                ways_in.note(user_id, locked)
+                await ways_in.note(user_id, locked)
             if locked:
                 settings.forget_user(user_id)
             if event_ring is not None:
@@ -113,6 +113,8 @@ class Runtime:
         # Before the first request and the first job, so that a restart locks
         # nobody out for a moment.
         await keys.start()
+        if is_web:
+            await ways_in.recall_locked_since()
         await background.start()
         logger.info("Process ready", extra={"role": process})
         return cls(services, keys, background)
