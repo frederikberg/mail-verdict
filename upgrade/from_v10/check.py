@@ -34,6 +34,7 @@ Fields = Mapping[str, Any]
 SHOWN = 10
 # Columns of the new side that hold what several columns of the old side held.
 _RESHAPED = frozenset({
+    "content_type", "color",
     "envelope", "connection", "draft", "meta", "headline", "content", "snapshot", "name",
     "keywords", "references", "embedding",
 })
@@ -143,6 +144,23 @@ def _meta(row: Any) -> Fields:
 
 
 _META = {name: f"t.{name}" for name in ("filename", "content_type", "content_id")}
+# A kind of file is kept as a media type without parameters; whatever else a
+# sender wrote counts as a file nothing is known of (docs of PostIMAP 2).
+_BARE = "lower(btrim(split_part(t.content_type, ';', 1)))"
+_MEDIA = "'^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'"
+_KIND = (
+    f"CASE WHEN t.content_type IS NULL THEN NULL WHEN {_BARE} ~ {_MEDIA} THEN {_BARE} "
+    "ELSE 'application/octet-stream' END"
+)
+_KIND_OR_NONE = (
+    f"CASE WHEN t.content_type = '' THEN '' WHEN {_BARE} ~ {_MEDIA} THEN {_BARE} "
+    "ELSE 'application/octet-stream' END"
+)
+_TYPED = frozenset({"content_type"})
+
+
+def _kind(row: Any) -> Fields:
+    return {"kind_of_file": row.content_type}
 _ACCOUNT_OWNER = "(SELECT user_id FROM account_owners WHERE account_id = {})"
 _DAV_OWNER = "(SELECT user_id FROM dav_account_owners WHERE dav_account_id = {})"
 _OF_MESSAGE = "(SELECT account_id FROM messages WHERE id = t.message_id)"
@@ -165,14 +183,16 @@ KINDS: tuple[Kind, ...] = (
          skip=frozenset({"total_count", "unread_count", "sync_error", "updated_at"})),
     Kind("messages", m.Message, skip=_MAIL_SKIP, old=_ENVELOPE, new=_envelope,
          bucket=("t.folder_id", "folder_id")),
-    Kind("attachments", m.Attachment, bucket=(_OF_MESSAGE, ""),
+    Kind("attachments", m.Attachment, bucket=(_OF_MESSAGE, ""), skip=_TYPED,
+         old={"kind_of_file": _KIND}, new=_kind,
          alive="EXISTS (SELECT 1 FROM messages e WHERE e.id = t.message_id)"),
     Kind("outbox", m.Outbox, skip=frozenset({"error", "updated_at"}), old=_DRAFT, new=_draft,
          bucket=("t.account_id", "account_id")),
     Kind("outbox_attachments", m.OutboxAttachment, old=_META, new=_meta),
     Kind("glacier_messages", m.GlacierMessage, skip=_MAIL_SKIP | {"last_error"},
          old=_ENVELOPE, new=_envelope, bucket=("t.folder_id", "folder_id")),
-    Kind("glacier_attachments", m.GlacierAttachment),
+    Kind("glacier_attachments", m.GlacierAttachment, skip=_TYPED,
+         old={"kind_of_file": _KIND}, new=_kind),
     Kind("dav_accounts", m.DavAccount,
          skip=frozenset({"name", "state", "state_error", "error_count", "updated_at"}),
          old={"url": "t.url", "username": "t.username", "_name": "t.name",
@@ -180,7 +200,10 @@ KINDS: tuple[Kind, ...] = (
          new=lambda row: {"url": row.connection["url"], "username": row.connection["username"],
                           "_name": row.name, "_password": row.connection["password"]}),
     Kind("dav_collections", m.DavCollection, bucket=("t.account_id", "account_id"),
-         skip=frozenset({"total_count", "sync_error", "updated_at"})),
+         skip=frozenset({"total_count", "sync_error", "updated_at", "color",
+                         "supported_components"}),
+         old={"colour": "CASE WHEN btrim(t.color) ~ '^#[0-9A-Fa-f]{3,8}$' THEN btrim(t.color) END"},
+         new=lambda row: {"colour": row.color}),
     Kind("dav_objects", m.DavObject, bucket=("t.collection_id", "collection_id"),
          skip=frozenset({"updated_at"}),
          old={"uid": "t.uid", "summary": "t.summary", "tz": "t.dtstart_tz",
@@ -224,8 +247,10 @@ KINDS: tuple[Kind, ...] = (
               "preview": "t.summary_preview"},
          new=lambda row: {name: row.headline.get(name) for name in (
              "merchant", "subject", "status", "preview")}),
-    Kind("order_files", m.OrderFile),
-    Kind("order_documents", m.OrderDocument, skip=frozenset({"msg_key"})),
+    Kind("order_files", m.OrderFile, skip=_TYPED, old={"kind_of_file": _KIND_OR_NONE},
+         new=_kind),
+    Kind("order_documents", m.OrderDocument, skip=frozenset({"msg_key", "content_type"}),
+         old={"kind_of_file": _KIND_OR_NONE}, new=_kind),
     Kind("order_facts", m.OrderFact,
          old={"label": "t.label", "value": "t.value", "carrier": "t.carrier"},
          new=lambda row: {name: row.content.get(name) for name in ("label", "value", "carrier")}),
@@ -241,7 +266,8 @@ KINDS: tuple[Kind, ...] = (
     Kind("assistant_items", m.AssistantItem),
     Kind("assistant_model_messages", m.AssistantModelMessage),
     Kind("assistant_runs", m.AssistantRun),
-    Kind("assistant_attachments", m.AssistantAttachment),
+    Kind("assistant_attachments", m.AssistantAttachment, skip=_TYPED,
+         old={"kind_of_file": _KIND_OR_NONE}, new=_kind),
     Kind("assistant_notes", m.AssistantNotes, key=("user_id",)),
     Kind("settings", m.Setting, key=("category",)),
     Kind("llm_usage", m.LlmUsage),

@@ -38,10 +38,13 @@ from upgrade.from_v10.source import Row, Source
 
 MSG_KEY = "message.msg_key"
 SNIPPET_LENGTH = 200
-# What JavaScript's \s matches: the sync service folds white space with it.
-_SPACE = re.compile(
-    "[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+"
-)
+# What JavaScript's \s matches: the sync service folds and trims white space with it.
+_EDGES = "".join(map(chr, (
+    9, 10, 11, 12, 13, 32, 0xA0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F,
+    0x205F, 0x3000, 0xFEFF,
+)))
+_S = f"[{re.escape(_EDGES)}]"
+_SPACE = re.compile(f"{_S}+")
 _CODE = re.compile(r"[^a-z0-9_]+")
 _SECRET_IDS = uuid.UUID("6f1d0c1e-8c58-4d0e-9d0b-2a51d8c7a0e1")
 
@@ -194,7 +197,7 @@ _NOT_WRITTEN = (
     re.compile(r"^[_\-=]{3,}.{0,60}[_\-=]{3,}$"),
     re.compile(
         r"^\*?(?:Von|From|Gesendet|Sent|Date|Datum|An|To|Cc|Kopie|Betreff|Subject|Reply-To|"
-        r"Antwort an)[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*:",
+        rf"Antwort an){_S}*:",
         re.I,
     ),
     re.compile(
@@ -202,10 +205,9 @@ _NOT_WRITTEN = (
         re.I,
     ),
     re.compile(r"im browser (?:lesen|ansehen|anzeigen|öffnen)", re.I),
-    re.compile(r"^[(<]?https?://[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[)>]?$", re.I),
+    re.compile(rf"^[(<]?https?://[^{re.escape(_EDGES)}]+[)>]?$", re.I),
 )
 _LINE_END = re.compile(r"\r\n|[\r\n]")
-_EDGES = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
 
 def _units(text: str, count: int) -> str:

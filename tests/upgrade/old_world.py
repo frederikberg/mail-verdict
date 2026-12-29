@@ -49,12 +49,13 @@ from tests.setup.dav_helpers import (
     sample_contact,
     sample_event,
 )
-from tests.setup.images import POSTGRES_IMAGE
 from tests.setup.mail_delivery import deliver_message
 from tests.setup.runtime import free_port, last_words, owner_labels
 
 SERVER_IMAGE = "ghcr.io/frederikberg/mail-verdict:10.9.2"
 POSTIMAP_IMAGE = "ghcr.io/frederikberg/postimap:1.13.7"
+# Version 10 searched inside PostgreSQL and needs its vector extension.
+POSTGRES_IMAGE = "pgvector/pgvector:pg18"
 OLD_ALIAS = "postgres-old"
 PASSWORD = "old-world"  # noqa: S105 -- throwaway, container-local only
 POSTIMAP_KEY, SERVER_KEY = "11" * 32, "22" * 32

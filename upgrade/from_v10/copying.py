@@ -16,7 +16,7 @@ version, so that each value is sealed by the same code that will open it.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from itertools import groupby
 from typing import Any
@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import Table as SqlTable
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from mail_verdict.auth.principal import OWNER_USER_ID
@@ -202,7 +203,7 @@ class Copy:
     async def users(self) -> list[uuid.UUID]:
         """Write everybody's `users` row, without what is sealed. Returns their ids."""
         rows = await self.source.all("SELECT * FROM users ORDER BY created_at, id")
-        statement = pg_insert(m.User.__table__)
+        statement = pg_insert(_table(m.User))
         statement = statement.on_conflict_do_update(
             index_elements=["id"],
             set_={name: statement.excluded[name] for name in _USER_COLUMNS if name != "id"},
@@ -252,7 +253,7 @@ class Copy:
             with unsealed(self.people.ring(row["id"])):
                 async with self.people.db.engine.begin() as connection:
                     await connection.execute(
-                        update(m.User.__table__)
+                        update(_table(m.User))
                         .where(m.User.id == row["id"], m.User.assistant_api_key.is_(None))
                         .values(assistant_api_key=key)
                     )
@@ -282,8 +283,8 @@ class Copy:
             async with self.owner_engine.begin() as connection:
                 await connection.execute(text(f"ALTER TABLE {name} DISABLE TRIGGER USER"))
                 with made.unsealed():
-                    await connection.execute(pg_insert(model.__table__), [values])
-                await connection.execute(pg_insert(m.AccountKey.__table__), [
+                    await connection.execute(pg_insert(_table(model)), [values])
+                await connection.execute(pg_insert(_table(m.AccountKey)), [
                     {
                         "id": key.id or uuid.uuid4(), "account_id": key.account_id,
                         "dav_account_id": key.dav_account_id, "purpose": key.purpose,
@@ -351,7 +352,7 @@ class Copy:
         """
         ctx = await self.context()
         ctx.table = table.name
-        target: SqlTable = table.model.__table__
+        target = _table(table.model)
         counted = self.counted.setdefault(table.name, Counted())
         counted.old = await self.source.value(f'SELECT count(*) FROM "{table.name}"')
         key_columns = [target.c[name] for name in table.key]
@@ -430,7 +431,7 @@ class Copy:
         self, table: Table, batch: Sequence[tuple[uuid.UUID | None, uuid.UUID | None, Any]],
     ) -> None:
         """One transaction: the rows, sealed with their person's keys."""
-        target: SqlTable = table.model.__table__
+        target = _table(table.model)
         statement = pg_insert(target)
         if table.replace:
             statement = statement.on_conflict_do_update(
@@ -450,7 +451,17 @@ class Copy:
             for (user, account), rows in groupby(batch, key=lambda entry: entry[:2]):
                 ring = None if user is None else self.people.ring(user)
                 with unsealed(ring, account):
-                    await connection.execute(statement, [values for _, _, values in rows])
+                    try:
+                        await connection.execute(statement, [values for _, _, values in rows])
+                    except IntegrityError as error:
+                        rule = getattr(
+                            getattr(error.orig, "__cause__", None), "constraint_name", None,
+                        )
+                        raise Refused(
+                            f"{table.name}: a row of the old database breaks the rule {rule} "
+                            "of the new one. Nothing of this batch was written; the rows "
+                            "before it are there"
+                        ) from None
             if generated:
                 await connection.execute(text(
                     f"ALTER TABLE {table.name} ALTER COLUMN {generated} SET GENERATED ALWAYS"
@@ -462,7 +473,7 @@ class Copy:
         """Every row counted as written is there."""
         async with self._engine(table).connect() as connection:
             now = await connection.scalar(
-                select(func.count()).select_from(table.model.__table__)
+                select(func.count()).select_from(_table(table.model))
             )
         if now != counted.there + counted.written:
             raise Refused(
@@ -531,11 +542,16 @@ class Copy:
         self.say("finished: counts set, journal empty, nothing queued, every trigger on")
 
 
+def _table(model: Any) -> SqlTable:
+    """The table behind a model."""
+    table = model.__table__
+    assert isinstance(table, SqlTable)
+    return table
+
+
 async def _unwatched(connection: AsyncConnection, table: str, statement: str) -> None:
     """One statement on a table of PostIMAP's without its triggers."""
     await connection.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
     await connection.execute(text(statement))
     await connection.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
 
-
-Step = Callable[[], Awaitable[None]]
