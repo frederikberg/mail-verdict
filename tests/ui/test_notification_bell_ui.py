@@ -346,9 +346,9 @@ def _open_bell(page: Page) -> Locator:
 
 class TestNotificationBell:
     def test_a_delivered_alert_shows_in_the_badge_and_dismissing_clears_it(
-        self, page: Page, app_server_with_encryption_key: str, postgres_url: str,
+        self, page: Page, app_server: str, postgres_url: str,
     ) -> None:
-        # Shares app_server_with_encryption_key with the push tests below
+        # Shares app_server with the push tests below
         # rather than the plain app_server every other module uses --
         # this file would otherwise bootstrap the whole app twice per
         # invocation (once per distinct fixture), which is both slower
@@ -357,7 +357,7 @@ class TestNotificationBell:
         alert_title = f"notification-bell-test-{uuid.uuid4().hex[:8]}"
         _seed_alert(postgres_url, alert_title)
 
-        page.goto(app_server_with_encryption_key)
+        page.goto(app_server)
         # A `title` attribute selector, not a role/accessible-name query:
         # the button's own visible content (an icon plus a conditional
         # unseen badge) is what actually decides its accessible name,
@@ -379,14 +379,14 @@ class TestNotificationBell:
         page.keyboard.press("Escape")
 
     def test_the_badge_sums_both_kinds_and_each_tab_lists_its_own(
-        self, page: Page, app_server_with_encryption_key: str, postgres_url: str,
+        self, page: Page, app_server: str, postgres_url: str,
     ) -> None:
         _email, alert_titles, error_text = _seed_alerts_and_a_notification(postgres_url)
 
         # Neither of the bell's lists is account-scoped, so no account is
         # selected first: driving the switcher right after load races the
         # page's hydration and asserts nothing about the bell.
-        page.goto(app_server_with_encryption_key)
+        page.goto(app_server)
         _open_bell(page)
 
         popover = _popover(page)
@@ -423,7 +423,7 @@ class TestNotificationBell:
         page.keyboard.press("Escape")
 
     def test_a_write_failure_is_visible_in_unified_view(
-        self, page: Page, app_server_with_encryption_key: str, postgres_url: str,
+        self, page: Page, app_server: str, postgres_url: str,
     ) -> None:
         """The regression this guards: the write-failure kind used to be
         gated on a single selected account and rendered nothing at all
@@ -431,7 +431,7 @@ class TestNotificationBell:
         silently stopped seeing failed writes."""
         _, error_text = _seed_second_account_with_a_notification(postgres_url)
 
-        page.goto(app_server_with_encryption_key)
+        page.goto(app_server)
         select_unified_view(page)
 
         _open_bell(page)
@@ -445,9 +445,9 @@ class TestNotificationBell:
 
 class TestBadgeSetting:
     def test_turning_new_mail_off_leaves_only_system_notifications_in_the_badge(
-        self, page: Page, app_server_with_encryption_key: str, postgres_url: str,
+        self, page: Page, app_server: str, postgres_url: str,
     ) -> None:
-        base = app_server_with_encryption_key
+        base = app_server
         _put_mail_settings(base, {"bell_badge_counts_new_mail": True})
         try:
             _clear_the_bell(postgres_url)
@@ -496,11 +496,11 @@ class TestBadgeSetting:
 
 class TestOpeningAMessageDismissesItsAlert:
     def test_clicking_the_row_dismisses_the_messages_own_alert(
-        self, page: Page, app_server_with_encryption_key: str, postgres_url: str,
+        self, page: Page, app_server: str, postgres_url: str,
     ) -> None:
         email, folder_id, message_id, alert_title = _seed_message_with_alert(postgres_url)
 
-        page.goto(app_server_with_encryption_key)
+        page.goto(app_server)
         select_account(page, {"name": email})
 
         _open_bell(page)
@@ -526,7 +526,7 @@ class TestOpeningAMessageDismissesItsAlert:
         page.keyboard.press("Escape")
 
     def test_arriving_from_a_message_url_dismisses_the_messages_own_alert(
-        self, page: Page, app_server_with_encryption_key: str, postgres_url: str,
+        self, page: Page, app_server: str, postgres_url: str,
     ) -> None:
         """The other route into an open message -- a clicked system
         notification lands on the same ?message= URL the reading pane's
@@ -534,7 +534,7 @@ class TestOpeningAMessageDismissesItsAlert:
         selected."""
         _, _folder_id, message_id, alert_title = _seed_message_with_alert(postgres_url)
 
-        page.goto(f"{app_server_with_encryption_key}/?message={message_id}")
+        page.goto(f"{app_server}/?message={message_id}")
 
         _open_bell(page)
         popover = _popover(page)
@@ -574,7 +574,7 @@ class TestPushSubscriptionSettings:
     module docstring) so this never depends on a real push service."""
 
     def test_enabling_registers_a_device_and_disabling_removes_it(
-        self, browser: Browser, app_server_with_encryption_key: str,
+        self, browser: Browser, app_server: str,
     ) -> None:
         context = browser.new_context()
         page = context.new_page()
@@ -594,7 +594,7 @@ class TestPushSubscriptionSettings:
                 lambda resp: "/api/alerts/subscriptions" in resp.url
                 and resp.request.method == "GET",
             ):
-                page.goto(f"{app_server_with_encryption_key}/settings/notifications")
+                page.goto(f"{app_server}/settings/notifications")
 
             enable = page.get_by_role("button", name="Enable", exact=True)
             expect(enable).to_be_visible(timeout=15_000)
@@ -632,7 +632,7 @@ class TestPushSubscriptionSettings:
             context.close()
 
     def test_toggling_a_folder_writes_the_subscriptions_own_scope(
-        self, browser: Browser, app_server_with_encryption_key: str, postgres_url: str,
+        self, browser: Browser, app_server: str, postgres_url: str,
     ) -> None:
         """The regression this guards: a subscribed device's folder scope
         must move onto its push_subscriptions row rather than staying in
@@ -657,7 +657,7 @@ class TestPushSubscriptionSettings:
                 lambda resp: "/api/alerts/subscriptions" in resp.url
                 and resp.request.method == "GET",
             ):
-                page.goto(f"{app_server_with_encryption_key}/settings/notifications")
+                page.goto(f"{app_server}/settings/notifications")
 
             # Waits on the registration response itself rather than
             # polling the DOM for the "Disable" button it eventually
@@ -699,7 +699,7 @@ class TestPushSubscriptionSettings:
             context.close()
 
     def test_a_phone_is_listed_as_one_and_muting_a_channel_writes_it(
-        self, browser: Browser, app_server_with_encryption_key: str, postgres_url: str,
+        self, browser: Browser, app_server: str, postgres_url: str,
     ) -> None:
         label = f"iPhone {uuid.uuid4().hex[:6]}"
         _seed_native_device(postgres_url, label)
@@ -707,7 +707,7 @@ class TestPushSubscriptionSettings:
         context = browser.new_context()
         page = context.new_page()
         try:
-            page.goto(f"{app_server_with_encryption_key}/settings/notifications")
+            page.goto(f"{app_server}/settings/notifications")
             row = page.get_by_test_id("push-device").filter(has_text=label)
             expect(row).to_be_visible(timeout=15_000)
             expect(row.get_by_text("Phone", exact=True)).to_be_visible()
@@ -729,7 +729,7 @@ class TestPushSubscriptionSettings:
             context.close()
 
     def test_the_default_scope_ticks_inbox_and_leaves_sent_unticked(
-        self, browser: Browser, app_server_with_encryption_key: str, postgres_url: str,
+        self, browser: Browser, app_server: str, postgres_url: str,
     ) -> None:
         """A device that has never touched this checklist gets a scope of
         the folders mail actually arrives in -- not literally every
@@ -741,7 +741,7 @@ class TestPushSubscriptionSettings:
         page = context.new_page()
         try:
             page.add_init_script(_STUB_SERVICE_WORKER_SCRIPT)
-            page.goto(f"{app_server_with_encryption_key}/settings/notifications")
+            page.goto(f"{app_server}/settings/notifications")
 
             # An earlier test in this module seeded its own Inbox/Sent
             # pair under a different account, so "Inbox" alone is
