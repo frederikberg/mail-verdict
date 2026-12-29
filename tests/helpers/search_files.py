@@ -16,6 +16,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
+from mail_verdict.api.schemas import SearchRequest, SearchResponse
+from mail_verdict.api.search import search_messages
 from mail_verdict.auth.scope import Scope
 from mail_verdict.background.registry import SearchOperation
 from mail_verdict.database.connection import DatabaseConnection
@@ -29,6 +31,11 @@ from mail_verdict.settings.defaults import SETTING_DEFAULTS, SettingCategory
 from mail_verdict.settings.service import SettingsService
 
 TEST_LOCK_KEY = 761_040_900
+
+
+async def searched(*, scope: Scope, **asked: Any) -> SearchResponse:
+    """The text search route, asked with the parts of its body."""
+    return await search_messages(SearchRequest(**asked), scope)
 
 
 class SemanticSettings:

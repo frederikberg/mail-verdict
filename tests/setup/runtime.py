@@ -177,6 +177,8 @@ def sweep_orphaned_containers() -> list[str]:
     removed = []
     containers = client.containers.list(
         all=True, filters={"label": f"{LABEL_ROLE}={ROLE_TEST}"},
+        # Another session's container may go between being listed and looked at.
+        ignore_removed=True,
     )
     for container in containers:
         owner_pid = container.labels.get(LABEL_OWNER_PID)

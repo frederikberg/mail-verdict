@@ -462,7 +462,7 @@ it keeps its position in `usage_export_state`, stops at the first refused docume
 only a minute after it was written (an id becomes visible at commit, not in id order), sends
 nothing without `usage_export.elasticsearch_url` and the `elastic_usage` credential, and deletes rows past `usage_export.retention_days`.
 
-Search (`GET /api/embeddings/search`, MCP `semantic_search_mail`, one function behind both:
+Search (`POST /api/embeddings/search`, MCP `semantic_search_mail`, one function behind both:
 `embeddings/service.py`) embeds the query text and takes the 400 nearest messages by cosine
 similarity from the person's search file (next section). Raw scores mean little across queries,
 so the pool is tiered by its own spread (`assign_tiers` in `embeddings/search.py`): a hit's
@@ -485,7 +485,7 @@ locked meanwhile goes on with the old one until theirs is ready. With
 `search.prune_superseded_models` their old vectors are then deleted. The instance's `active_model`,
 which says how to reach the provider before, follows once everybody is ready.
 
-Semantic search complements the text search at `GET /api/search` rather than replacing it: text
+Semantic search complements the text search at `POST /api/search` rather than replacing it: text
 search wins on a known sender or an exact phrase, semantic search on a half-remembered topic with
 none of the same words. Both enforce `folder_ids` where the hits are picked rather than on the
 answer, which would turn a scoped search into an unscoped one with a smaller page.

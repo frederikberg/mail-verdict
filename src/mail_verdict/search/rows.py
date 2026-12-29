@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import re
+import logging
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
     from mail_verdict.postimap.journal import Position
 
+logger = logging.getLogger(__name__)
+
 # More of one message's text is not indexed: what follows is an attachment
 # pasted in, not something written.
 _BODY_CHARACTERS = 1_000_000
@@ -38,7 +40,6 @@ _BODY_CHARACTERS = 1_000_000
 _BATCH_BYTES = 16 * 1024 * 1024
 # Mail here says nothing about whom the person writes with.
 _NOT_EXCHANGED = frozenset({"drafts", "trash", "junk"})
-_UID = re.compile(r"^UID(?:;[^:\r\n]*)?:(.*?)\r?$", re.MULTILINE | re.IGNORECASE)
 
 
 class Placed(NamedTuple):
@@ -322,19 +323,31 @@ async def contact_entries(
 
 
 def _card(data: str, envelope: dict[str, Any] | None) -> dict[str, Any]:
+    """`_parts_of`, or no more than the envelope says for a card nobody can
+    read: one odd contact must not keep the others out."""
+    try:
+        return _parts_of(data, envelope)
+    except Exception as exc:
+        logger.warning("A contact's card could not be read", extra={"error": exc})
+        known = envelope or {}
+        return {
+            "name": known.get("summary") or "", "emails": known.get("emails") or [],
+            "is_group": False, "members": 0, "categories": [], "photo": None,
+        }
+
+
+def _parts_of(data: str, envelope: dict[str, Any] | None) -> dict[str, Any]:
     """A card's parts. `envelope` is what PostIMAP read from it, None while a
     change of ours has not come back yet: then the card itself is read."""
     if envelope is None or not envelope.get("summary"):
         parsed = vcard.parse_contact(data, decode_photo=False)
-        uid = _UID.search(data)
         envelope = {
-            "uid": uid.group(1).strip() if uid else None, "summary": parsed.summary,
-            "emails": [email.email for email in parsed.emails],
+            "summary": parsed.summary, "emails": [email.email for email in parsed.emails],
         }
     photo = vcard.detect_photo(data)
     is_group = vcard.is_group(data)
     return {
-        "uid": envelope.get("uid"), "name": envelope.get("summary") or "",
+        "name": envelope.get("summary") or "",
         "emails": envelope.get("emails") or [], "is_group": is_group,
         "members": len(vcard.detect_group_members(data)) if is_group else 0,
         "categories": vcard.detect_categories(data),

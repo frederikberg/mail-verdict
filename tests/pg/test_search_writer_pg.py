@@ -19,7 +19,6 @@ import apsw
 import pytest
 from sqlalchemy import text
 
-from mail_verdict.api.search import search_messages
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -44,7 +43,7 @@ from tests.helpers import writer_process
 from tests.helpers.auth import user_scope
 from tests.helpers.mail_rows import insert_row, msg_key_named, set_owner
 from tests.helpers.sealed_pg import TEST_KEYS
-from tests.helpers.search_files import TEST_LOCK_KEY, SearchFiles
+from tests.helpers.search_files import TEST_LOCK_KEY, SearchFiles, searched
 from tests.pg.test_message_embeddings import _unique_model
 
 pytestmark = pytest.mark.asyncio
@@ -317,7 +316,7 @@ async def test_an_answer_says_when_mail_can_be_missing(
 
     async def says() -> tuple[int, bool]:
         with unsealed(TEST_KEYS.ring_of_everything(person.user_id)):
-            page = await search_messages(
+            page = await searched(
                 q="wombat", account_id=None, folder_ids=None, fields=None, before=None, limit=50,
                 scope=person.scope,
             )
@@ -491,34 +490,33 @@ async def test_a_contact_just_saved_waits_for_the_writer(
     async with migrated_db.session() as session:
         await insert_row(session, DavAccount, id=dav, key_holder_id=person.user_id, name="Dav")
         await insert_row(
-            session, DavCollection, id=book, account_id=dav, kind="addressbook", href="/b/",
+            session, DavCollection, id=book, account_id=dav, kind="addressbook",
             slug="b", display_name="B", initial_sync_done=True,
         )
     scope = user_scope(person.user_id, [], [dav])
     await search_files.writer.settle([dav])
     search_files.follows = False
 
-    async def save() -> uuid.UUID:
-        contact = uuid.uuid4()
+    async def save() -> None:
         async with migrated_db.session() as session:
             await insert_row(
-                session, DavObject, id=contact, account_id=dav, collection_id=book,
-                kind="addressbook", data="BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEND:VCARD\r\n",
+                session, DavObject, id=uuid.uuid4(), account_id=dav, collection_id=book,
+                kind="addressbook",
+                data="BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nCATEGORIES:C\r\nEND:VCARD\r\n",
             )
-        return contact
 
     async def late() -> None:
         await asyncio.sleep(0.3)
         await search_files.writer.settle([dav])
 
-    contact = await save()
+    await save()
     with unsealed(TEST_KEYS.ring_of_everything(person.user_id)):
-        page, _ = await asyncio.gather(
-            contacts.list_contacts(migrated_db, scope, [book], limit=5), late(),
+        groups, _ = await asyncio.gather(
+            contacts.contact_groups(migrated_db, scope, [book]), late(),
         )
-        assert (page.ids, page.catching_up) == ([contact], False)
+        assert (groups.categories, groups.catching_up) == ({"C": 1}, False)
         await save()
         started = time.monotonic()
-        page = await contacts.list_contacts(migrated_db, scope, [book], limit=5)
+        groups = await contacts.contact_groups(migrated_db, scope, [book])
         # Nobody writes: it waits about a second and answers with what is there.
-        assert page.ids == [contact] and time.monotonic() - started < 5
+        assert groups.categories == {"C": 1} and time.monotonic() - started < 5

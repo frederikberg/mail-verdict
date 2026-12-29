@@ -483,13 +483,51 @@ _CATCHING_UP = (
 )
 
 
+class SearchScope(BaseModel, extra="forbid"):
+    """Which mail a search looks at. Asked for in a body and never in the
+    address of a request, which proxies on the way write into their logs."""
+
+    q: str = Field(min_length=1)
+    account_id: uuid.UUID | None = None
+    folder_ids: list[uuid.UUID] | None = Field(
+        default=None, description="Restrict to these folders; omit for no restriction",
+    )
+    # Named apart from `before`, the place in a list: one bounds the search, the
+    # other goes on with it.
+    received_after: datetime | None = Field(
+        default=None, description="Only messages received at or after this instant",
+    )
+    received_before: datetime | None = Field(
+        default=None, description="Only messages received at or before this instant",
+    )
+
+
+class SearchRequest(SearchScope):
+    """A text search."""
+
+    fields: list[SearchField] | None = Field(
+        default=None, description="Which parts to search; omit for all four",
+    )
+    is_seen: bool | None = Field(
+        default=None, description="Only read (true) or only unread (false) messages",
+    )
+    before: uuid.UUID | None = Field(
+        default=None, description="Cursor: `next_cursor` of the previous page",
+    )
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class SemanticSearchRequest(SearchScope):
+    """A search by meaning."""
+
+
 class SearchResult(MessageSummary):
     """One search hit: MessageSummary's full shape (so a result carries
     the same row actions a mail-list row does -- flag, archive, spam,
     trash, not just read/flagged display) plus how the query matched it.
 
-    Shared by both search endpoints: GET /api/search (match_tier
-    meaningful -- search/words.py says what each value means) and GET
+    Shared by both search endpoints: POST /api/search (match_tier
+    meaningful -- search/words.py says what each value means) and POST
     /api/embeddings/search (match_tier always its default -- a semantic
     hit has no field-tier concept of its own; see SemanticSearchHit).
     """

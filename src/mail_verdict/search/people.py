@@ -1,4 +1,4 @@
-"""Contacts, and the people mail was exchanged with, from one person's search
+"""How contacts are grouped, and the people mail was exchanged with, from one person's search
 file."""
 
 from __future__ import annotations
@@ -13,68 +13,8 @@ import apsw
 from mail_verdict.search.file import marks, query
 from mail_verdict.search.text import fold
 
-# A contact somebody could write to or call: in one of these address books,
-# and not a group.
+# A contact in one of these address books that is not a group.
 _LISTED = "book IN ({books}) AND NOT is_group"
-
-
-def contacts(
-    connection: apsw.Connection, books: Sequence[uuid.UUID], *, text: str | None,
-    uids: Sequence[str] | None, category: str | None, after: tuple[str, uuid.UUID] | None,
-    limit: int,
-) -> dict[str, Any]:
-    """
-    One page of the contacts in these address books, by name.
-
-    Returns:
-        `ids`; `total` without paging; `last`, the place to go on after, None
-        when no more follow
-    """
-    where = [_LISTED.format(books=marks(books))]
-    values: list[Any] = [book.bytes for book in books]
-    if text:
-        # The parts of the text, wherever they are in the name or an address.
-        where.append("(instr(sort, ?) OR instr(lower(emails), ?))")
-        values += [fold(text), text.lower()]
-    if uids is not None:
-        where.append("uid IN (SELECT value FROM json_each(?))")
-        values.append(json.dumps(list(uids)))
-    if category is not None:
-        where.append("? IN (SELECT value FROM json_each(categories))")
-        values.append(category)
-    condition = " AND ".join(where)
-    (total,) = query(
-        connection, f"SELECT count(*) FROM contact WHERE {condition}", values,
-    ).fetchone()
-    if after is not None:
-        condition += " AND (sort, id) > (?, ?)"
-        values += [after[0], after[1].bytes]
-    rows = query(
-        connection, f"SELECT id, sort FROM contact WHERE {condition} ORDER BY sort, id LIMIT ?",
-        (*values, limit + 1),
-    ).fetchall()
-    shown = rows[:limit]
-    return {
-        "ids": [_id(row[0]) for row in shown], "total": total,
-        "last": [shown[-1][1], _id(shown[-1][0])] if len(rows) > limit else None,
-    }
-
-
-def contacts_with(
-    connection: apsw.Connection, books: Sequence[uuid.UUID], addresses: Sequence[str],
-) -> dict[str, list[str]]:
-    """For each address the contacts carrying it, by name."""
-    found: dict[str, list[str]] = {address: [] for address in addresses}
-    wanted = [address.strip().lower() for address in addresses]
-    by_address = dict(zip(wanted, addresses, strict=True))
-    for email, contact_id in connection.execute(
-        "SELECT e.email, c.id FROM contact_email e JOIN contact c ON c.id = e.contact "
-        f"WHERE e.email IN ({marks(wanted)}) AND {_LISTED.format(books=marks(books))} "
-        "ORDER BY c.sort, c.id",
-        (*wanted, *(book.bytes for book in books)),
-    ):
-        found[by_address[email]].append(_id(contact_id))
-    return found
 
 
 def groups(connection: apsw.Connection, books: Sequence[uuid.UUID]) -> dict[str, Any]:

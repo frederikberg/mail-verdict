@@ -54,7 +54,6 @@ class ContactEntry:
     id: uuid.UUID
     account_id: uuid.UUID
     book_id: uuid.UUID
-    uid: str | None
     name: str
     emails: Sequence[str]
     is_group: bool
@@ -190,9 +189,9 @@ def put_contacts(connection: apsw.Connection, entries: Iterable[ContactEntry]) -
         remove_contacts(connection, [entry.id])
         emails = [email.strip() for email in entry.emails if email and email.strip()]
         connection.execute(
-            f"INSERT INTO contact VALUES ({marks(range(12))})",
+            f"INSERT INTO contact VALUES ({marks(range(11))})",
             (
-                entry.id.bytes, entry.account_id.bytes, entry.book_id.bytes, entry.uid, entry.name,
+                entry.id.bytes, entry.account_id.bytes, entry.book_id.bytes, entry.name,
                 fold(entry.name), json.dumps(emails), entry.is_group, entry.members,
                 json.dumps(list(entry.categories)),
                 None if entry.photo is None else json.dumps(entry.photo),

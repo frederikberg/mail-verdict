@@ -25,7 +25,6 @@ import bisect
 import concurrent.futures
 import json
 import logging
-import time
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
@@ -63,7 +62,6 @@ from mail_verdict.calendar import vcard
 from mail_verdict.calendar.contact_repository import (
     ContactEntry,
     ContactRepository,
-    ContactRow,
     order_key,
 )
 from mail_verdict.calendar.repository import CollectionRepository, DavObjectRepository
@@ -72,6 +70,7 @@ from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import DavCollection, DavObject
 from mail_verdict.postimap.actions import create_object, delete_object, replace_object_data
 from mail_verdict.postimap.contract import read_postimap_info, supports_dav
+from mail_verdict.search.contacts import contact_groups, contact_photos
 
 logger = logging.getLogger(__name__)
 
@@ -419,126 +418,6 @@ _CARD_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="contacts-cards",
 )
 
-# The photo scan stops itself at this point and reports what it has. The
-# outer wait below is a backstop for a thread that never reaches its own
-# deadline check at all, and only that path can produce nothing.
-_PHOTO_SCAN_BUDGET_SECONDS = 8.0
-_PHOTO_SCAN_TIMEOUT_SECONDS = 10.0
-_DEADLINE_CHECK_EVERY = 32
-
-# A url-kind photo's own candidate emails, deferred out of the thread pool
-# since resolving them needs an awaited, per-account allowlist check that
-# has to run back on the event loop.
-_UrlPhotoCandidate = tuple[uuid.UUID, str, list[str]]
-
-
-def _scan_photos_sync(
-    rows: list[ContactRow], deadline: float,
-) -> tuple[dict[str, ContactPhotoIndexEntry], list[_UrlPhotoCandidate], bool]:
-    """Whether each card carries a photo and which addresses it is
-    reachable at -- never a full parse. A card is mostly its embedded
-    photo, and a general parser's cost is proportional to what it is
-    handed, so asking `detect_photo`/`is_group` the two questions this
-    scan actually has is an order of magnitude cheaper over an address
-    book of any size.
-
-    Returns what it read plus whether it stopped early."""
-    embedded: dict[str, ContactPhotoIndexEntry] = {}
-    url_candidates: list[_UrlPhotoCandidate] = []
-    for index, row in enumerate(rows):
-        if index % _DEADLINE_CHECK_EVERY == 0 and time.monotonic() >= deadline:
-            return embedded, url_candidates, True
-        try:
-            photo = vcard.detect_photo(row.data)
-            if photo is None or not row.emails:
-                continue
-        except Exception:
-            # A single malformed vCard must never take the whole index
-            # down with it -- catch broadly, the same reasoning
-            # calendar_events.py's own _expand_all_sync applies to a
-            # parse failure there.
-            logger.warning("Skipping contact %s in photo index", row.id, exc_info=True)
-            continue
-        if photo.kind == "embedded":
-            entry = ContactPhotoIndexEntry(
-                contact_id=row.id, photo_url=f"/api/contacts/{row.id}/photo",
-                version=photo.version,
-            )
-            for email in row.emails:
-                embedded[email.strip().lower()] = entry
-        else:
-            url_candidates.append((row.id, photo.url, list(row.emails)))
-    return embedded, url_candidates, False
-
-
-async def _scan_photos(
-    rows: list[ContactRow],
-) -> tuple[dict[str, ContactPhotoIndexEntry], list[_UrlPhotoCandidate], bool]:
-    loop = asyncio.get_running_loop()
-    deadline = time.monotonic() + _PHOTO_SCAN_BUDGET_SECONDS
-    try:
-        return await asyncio.wait_for(
-            loop.run_in_executor(_CARD_EXECUTOR, _scan_photos_sync, rows, deadline),
-            timeout=_PHOTO_SCAN_TIMEOUT_SECONDS,
-        )
-    except TimeoutError:
-        logger.warning(
-            "Photo index scan exceeded %.0fs for %d contacts; returning none of them",
-            _PHOTO_SCAN_TIMEOUT_SECONDS, len(rows),
-        )
-        return {}, [], True
-
-
-def _scan_groups_sync(
-    contacts: list[ContactRow], groups: list[ContactRow], deadline: float,
-) -> tuple[dict[str, int], list[tuple[uuid.UUID, str, int]], bool]:
-    """Every CATEGORIES value found across the contacts and every group card,
-    with a category's contact count and a group card's own member count --
-    the same "no general parse, proportional to the card's own text" shape
-    `_scan_photos_sync` above uses, for the same reason: neither is in what
-    a list knows of a contact, and this reads a whole address book at once.
-
-    Returns (category name -> contact count, [(card id, display name,
-    member count)] for each group card), plus whether the scan stopped
-    before finishing."""
-    categories: dict[str, int] = {}
-    group_cards: list[tuple[uuid.UUID, str, int]] = []
-    for index, row in enumerate([*groups, *contacts]):
-        if index % _DEADLINE_CHECK_EVERY == 0 and time.monotonic() >= deadline:
-            return categories, group_cards, True
-        try:
-            if index < len(groups):
-                members = vcard.detect_group_members(row.data)
-                group_cards.append((row.id, row.name or "Group", len(members)))
-                continue
-            for category in vcard.detect_categories(row.data):
-                categories[category] = categories.get(category, 0) + 1
-        except Exception:
-            # Same reasoning as the photo scan: one malformed card must
-            # never take the whole index down with it.
-            logger.warning("Skipping contact %s in groups index", row.id, exc_info=True)
-            continue
-    return categories, group_cards, False
-
-
-async def _scan_groups(
-    contacts: list[ContactRow], groups: list[ContactRow],
-) -> tuple[dict[str, int], list[tuple[uuid.UUID, str, int]], bool]:
-    loop = asyncio.get_running_loop()
-    deadline = time.monotonic() + _PHOTO_SCAN_BUDGET_SECONDS
-    try:
-        return await asyncio.wait_for(
-            loop.run_in_executor(_CARD_EXECUTOR, _scan_groups_sync, contacts, groups, deadline),
-            timeout=_PHOTO_SCAN_TIMEOUT_SECONDS,
-        )
-    except TimeoutError:
-        logger.warning(
-            "Groups scan exceeded %.0fs for %d contacts; returning none of them",
-            _PHOTO_SCAN_TIMEOUT_SECONDS, len(contacts),
-        )
-        return {}, [], True
-
-
 @router.get("/groups", response_model=ContactGroupsResponse)
 async def get_contact_groups(
     addressbook_id: uuid.UUID | None = Query(default=None),
@@ -550,29 +429,25 @@ async def get_contact_groups(
     rather than one being treated as the only kind that exists. `id` on
     each entry is what `list_contacts`'s own `group` param takes back.
 
-    Scoped to `addressbook_id` when given; the whole mirror otherwise,
-    the same default `GET /contacts/photo-index` already uses. `partial`
-    carries the same meaning as that endpoint's: the scan ran out of
-    budget, so an address book with more groups than shown may still
-    have them."""
+    Scoped to `addressbook_id` when given; every address book of the
+    caller's otherwise. Read from the search file, which no card has to be
+    opened for; `partial` says that it does not hold every contact yet."""
     await _require_support()
-    repo = ContactRepository(get_db_connection())
-    addressbook_ids = [addressbook_id] if addressbook_id is not None else None
-    contacts, cards = [
-        await repo.rows(
-            await repo.entries(scope, addressbook_ids=addressbook_ids, groups=groups)
-        )
-        for groups in (False, True)
-    ]
-    categories, group_cards, partial = await _scan_groups(contacts, cards)
+    books = await _live_address_books(scope)
+    if addressbook_id is not None:
+        books = [book for book in books if book == addressbook_id]
+    found = await contact_groups(get_db_connection(), scope, books)
     groups = [
         ContactGroupOut(id=f"category:{name}", name=name, kind="category", count=count)
-        for name, count in sorted(categories.items())
+        for name, count in sorted(found.categories.items())
     ] + [
-        ContactGroupOut(id=f"group_card:{card_id}", name=name, kind="group_card", count=count)
-        for card_id, name, count in sorted(group_cards, key=lambda g: g[1])
+        ContactGroupOut(
+            id=f"group_card:{card.id}", name=card.name or "Group", kind="group_card",
+            count=card.members,
+        )
+        for card in found.cards
     ]
-    return ContactGroupsResponse(groups=groups, partial=partial)
+    return ContactGroupsResponse(groups=groups, partial=found.catching_up)
 
 
 def _parse_page_sync(
@@ -596,7 +471,7 @@ def _parse_page_sync(
 async def _parse_page(
     rows: list[tuple[uuid.UUID, uuid.UUID, str]],
 ) -> list[tuple[uuid.UUID, uuid.UUID, vcard.ParsedContact]]:
-    """No budget, unlike the photo scan: a page is bounded by its own
+    """No budget: a page is bounded by its own
     limit, and cutting one short would hand back fewer rows than were
     asked for -- exactly what the paging loop above exists to avoid."""
     loop = asyncio.get_running_loop()
@@ -626,28 +501,29 @@ async def get_photo_index(
     check a message's own remote images are gated by; omitted otherwise,
     the same as a contact with no photo at all.
 
-    The address book is read whole -- there is no cheaper affordance
-    upstream to page it with -- but scanning it for photos runs off the
-    event loop with a bounded budget (`_scan_photos`), so a large one
-    slows this request rather than every request the server is
-    currently handling. A scan that runs out of budget returns the part
-    of the book it did read and says so in `partial`, because a caller
-    cannot otherwise tell an address book with no photos from one whose
-    photos were never looked at.
+    Read from the search file, which knows where each contact's photo is
+    without any card being opened. `partial` says that it does not hold every
+    contact yet, because a caller cannot otherwise tell an address book with
+    no photos from one whose photos are not known yet.
     """
     await _require_support()
     if account_id is not None:
         scope.require_account(account_id)
-    repo = ContactRepository(get_db_connection())
-    rows = await repo.rows(await repo.entries(scope))
-    by_email, url_candidates, partial = await _scan_photos(rows)
-    if account_id is not None:
-        for contact_id, url, emails in url_candidates:
-            entry = ContactPhotoIndexEntry(contact_id=contact_id, photo_url=url)
-            for email in emails:
-                if await is_sender_image_allowed(account_id, email):
-                    by_email[email.strip().lower()] = entry
-    return ContactPhotoIndexResponse(by_email=by_email, partial=partial)
+    db = get_db_connection()
+    photos, catching_up = await contact_photos(db, scope, await _live_address_books(scope))
+    by_email: dict[str, ContactPhotoIndexEntry] = {}
+    for photo in photos:
+        embedded = photo.kind == "embedded"
+        entry = ContactPhotoIndexEntry(
+            contact_id=photo.contact_id, version=photo.version if embedded else None,
+            photo_url=f"/api/contacts/{photo.contact_id}/photo" if embedded else photo.url or "",
+        )
+        for email in photo.emails:
+            if embedded or (
+                account_id is not None and await is_sender_image_allowed(account_id, email)
+            ):
+                by_email[email.strip().lower()] = entry
+    return ContactPhotoIndexResponse(by_email=by_email, partial=catching_up)
 
 
 def _matches(if_none_match: str | None, etag: str) -> bool:

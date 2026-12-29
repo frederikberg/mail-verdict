@@ -131,7 +131,7 @@ open is refused with 403 `scope_required`.
 | `GET /api/docs` | full access only |
 | `GET /api/docs/oauth2-redirect` | full access only |
 | `POST /api/embeddings/backfill` | full access only |
-| `GET /api/embeddings/search` | full access only |
+| `POST /api/embeddings/search` | full access only |
 | `GET /api/embeddings/status` | full access only |
 | `GET /api/events` | full access only |
 | `DELETE /api/folders/{folder_id}` | full access only |
@@ -197,7 +197,7 @@ open is refused with 403 `scope_required`.
 | `GET /api/runs` | full access only |
 | `GET /api/runs/{run_id}` | full access only |
 | `POST /api/runs/{run_id}/retry` | full access only |
-| `GET /api/search` | full access only |
+| `POST /api/search` | full access only |
 | `GET /api/secrets` | full access only |
 | `DELETE /api/secrets/{name}` | full access only |
 | `PUT /api/secrets/{name}` | full access only |

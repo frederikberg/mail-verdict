@@ -15,13 +15,12 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mail_verdict.api.search import search_messages
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message
 from mail_verdict.search.words import FALLBACK_MATCH_TIER
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row
-from tests.helpers.search_files import SearchFiles
+from tests.helpers.search_files import SearchFiles, searched
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 from tests.setup.large_mailbox import seed_large_mailbox_account
 
@@ -76,7 +75,7 @@ class TestFieldScoping:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="quarterly", account_id=account_id, folder_ids=None,
             fields=["body"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -103,13 +102,13 @@ class TestFieldScoping:
             )
             await session.commit()
 
-        by_name_page = await search_messages(
+        by_name_page = await searched(
             q="Alice", account_id=account_id, folder_ids=None, fields=["to"], before=None, limit=50,
             scope=owner_scope([account_id]),
         )
         assert {r.id for r in by_name_page.results} == {by_name}
 
-        by_addr_page = await search_messages(
+        by_addr_page = await searched(
             q="bob@example.com", account_id=account_id, folder_ids=None,
             fields=["to"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -130,7 +129,7 @@ class TestFuzzyMatching:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             # "reimbursment" -- one letter dropped
             q="reimbursment", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
@@ -146,7 +145,7 @@ class TestFuzzyMatching:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="zzqqxxvv", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -166,13 +165,13 @@ class TestFolderScoping:
             junk_hit = await _seed_message(session, account_id, junk_id, uid=1, subject="invoice")
             await session.commit()
 
-        inbox_only = await search_messages(
+        inbox_only = await searched(
             q="invoice", account_id=account_id, folder_ids=[inbox_id],
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
         assert {r.id for r in inbox_only.results} == {inbox_hit}
 
-        both = await search_messages(
+        both = await searched(
             q="invoice", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -191,7 +190,7 @@ class TestOrderingAndPagination:
             newer = await _seed_message(session, account_id, inbox_id, uid=2, subject="invoice")
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="invoice", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -212,7 +211,7 @@ class TestOrderingAndPagination:
         seen: list[uuid.UUID] = []
         cursor: uuid.UUID | None = None
         for _ in range(20):
-            page = await search_messages(
+            page = await searched(
                 q="invoice", account_id=account_id, folder_ids=None,
                 fields=["subject"], before=cursor, limit=3, scope=owner_scope([account_id])
             )
@@ -248,14 +247,14 @@ class TestOrderingAndPagination:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="invoice", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=1, scope=owner_scope([account_id])
         )
         assert [r.id for r in page.results] == [dated]
         assert page.has_more and page.next_cursor is not None
 
-        next_page = await search_messages(
+        next_page = await searched(
             q="invoice", account_id=account_id, folder_ids=None,
             fields=["subject"], before=uuid.UUID(page.next_cursor), limit=1,
             scope=owner_scope([account_id]),
@@ -276,7 +275,7 @@ class TestAccountScoping:
             await _seed_message(session, account_b, inbox_b, uid=1, subject="invoice")
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="invoice", account_id=account_a, folder_ids=None,
             fields=["subject"], before=None, limit=50,
             scope=owner_scope([account_a, account_b]),
@@ -329,7 +328,7 @@ class TestScale:
         await search_files.writer.settle([account_id])
         search_files.follows = False
         started = time.monotonic()
-        page = await search_messages(
+        page = await searched(
             q="zzxqvantage", account_id=account_id, folder_ids=None,
             fields=["body"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -388,7 +387,7 @@ class TestDateRangeAtScale:
         await search_files.writer.settle([account_id])
         search_files.follows = False
         started = time.monotonic()
-        page = await search_messages(
+        page = await searched(
             q=marker, account_id=None, folder_ids=None,
             fields=["subject", "body"], before=None, limit=50,
             received_after=window_start, received_before=window_end, scope=owner_scope([account_id])
@@ -428,7 +427,7 @@ class TestTierRanking:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="zzqtierword", account_id=account_id, folder_ids=None,
             fields=["subject", "from", "to", "body"], before=None, limit=50,
             scope=owner_scope([account_id]),
@@ -458,7 +457,7 @@ class TestFallbackTier:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="invoice", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -478,7 +477,7 @@ class TestFallbackTier:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="reimbursment", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -531,7 +530,7 @@ class TestADecoyDoesNotSurfaceBesideTheRealMatch:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="climbing", account_id=account_id, folder_ids=None,
             fields=["subject", "from", "to", "body"], before=None, limit=50,
             scope=owner_scope([account_id]),
@@ -572,7 +571,7 @@ class TestWholeWordOutranksPrefix:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="zzqterm", account_id=account_id, folder_ids=None,
             fields=["subject", "from", "to", "body"], before=None, limit=50,
             scope=owner_scope([account_id]),
@@ -599,7 +598,7 @@ class TestTsqueryInjection:
             await _seed_message(session, account_id, inbox_id, uid=1, subject="invoice")
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="!!!", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -619,7 +618,7 @@ class TestTsqueryInjection:
         # has none of d/e/f -- an empty, error-free result is the correct
         # answer, not a crash from a raw '&', '|', '!', ':' or "'"
         # reaching tsquery syntax directly.
-        page = await search_messages(
+        page = await searched(
             q="a&b | c ! d:e ' f", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -641,7 +640,7 @@ class TestTotalCount:
                 await _seed_message(session, account_id, inbox_id, uid=i + 1, subject="invoice")
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="invoice", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=2, scope=owner_scope([account_id])
         )
@@ -673,7 +672,7 @@ class TestDateRangeFilter:
             )
             await session.commit()
 
-        page = await search_messages(
+        page = await searched(
             q="zzqrange", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50,
             received_after=datetime(2026, 2, 1, tzinfo=UTC),
@@ -703,13 +702,13 @@ class TestDateRangeFilter:
             )
             await session.commit()
 
-        unranged = await search_messages(
+        unranged = await searched(
             q="zzqdateless", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
         assert {r.id for r in unranged.results} == {dated, undated}
 
-        ranged = await search_messages(
+        ranged = await searched(
             q="zzqdateless", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50,
             received_after=datetime(2026, 1, 1, tzinfo=UTC), scope=owner_scope([account_id])
@@ -753,7 +752,7 @@ class TestKeysetAcrossTiers:
         seen: list[uuid.UUID] = []
         cursor: uuid.UUID | None = None
         for _ in range(20):
-            page = await search_messages(
+            page = await searched(
                 q="zzqcross", account_id=account_id, folder_ids=None,
                 fields=["subject", "from", "body"], before=cursor, limit=2,
                 scope=owner_scope([account_id]),
@@ -790,14 +789,14 @@ class TestReadStateFilter:
             )
             await session.commit()
 
-        unread_only = await search_messages(
+        unread_only = await searched(
             q="budget", account_id=account_id, folder_ids=None,
             fields=None, before=None, limit=50, is_seen=False, scope=owner_scope([account_id])
         )
         assert {r.id for r in unread_only.results} == {unread}
         assert unread_only.total == 1
 
-        everything = await search_messages(
+        everything = await searched(
             q="budget", account_id=account_id, folder_ids=None,
             fields=None, before=None, limit=50, scope=owner_scope([account_id])
         )

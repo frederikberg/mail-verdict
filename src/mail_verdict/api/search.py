@@ -1,7 +1,7 @@
 """
 Search API endpoint.
 
-GET /api/search -- the caller's own mail, answered from their search file by
+POST /api/search -- the caller's own mail, answered from their search file by
 the search processes (search/).
 """
 
@@ -9,14 +9,12 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.schemas import (
-    SearchField,
+    SearchRequest,
     SearchResponse,
     SearchResult,
 )
@@ -64,47 +62,14 @@ def _to_search_result(
     )
 
 
-@router.get("", response_model=SearchResponse)
+@router.post("", response_model=SearchResponse)
 async def search_messages(
-    q: str = Query(min_length=1),
-    account_id: uuid.UUID | None = Query(default=None),
-    folder_ids: list[uuid.UUID] | None = Query(
-        default=None, description="Restrict to these folders; omit for no restriction",
-    ),
-    fields: list[SearchField] | None = Query(
-        default=None, description="Which parts to search; omit for all four",
-    ),
-    before: uuid.UUID | None = Query(
-        default=None, description="Cursor: `next_cursor` of the previous page",
-    ),
-    limit: int = Query(default=50, ge=1, le=200),
-    # Annotated, not `= Query(default=...)` -- the tests in tests/pg call
-    # this function directly rather than through the app, and a bare
-    # `= Query(default=X)` default is a FastAPI descriptor object, only
-    # ever resolved to X by the request-handling path. Annotated keeps the
-    # real Python default (X) as the default while still attaching Query's
-    # OpenAPI metadata, so a direct call that omits the parameter behaves
-    # like an ordinary Python default rather than passing that descriptor
-    # straight through to the repository layer.
-    received_after: Annotated[
-        datetime | None, Query(description="Only messages received at or after this instant"),
-    ] = None,
-    received_before: Annotated[
-        datetime | None, Query(description="Only messages received at or before this instant"),
-    ] = None,
-    is_seen: Annotated[
-        bool | None, Query(description="Only read (true) or only unread (false) messages"),
-    ] = None,
-    scope: Scope = Depends(current_scope),
+    request: SearchRequest, scope: Scope = Depends(current_scope),
 ) -> SearchResponse:
     """
     Search the caller's mail by its words: the ones matching best first
     (`match_tier`, search/words.py), then newest first. A first page that finds
     nothing tolerates typos in subject and sender instead.
-
-    received_after/received_before are named distinctly from `before` (the
-    pagination cursor) deliberately -- both are dates, but one bounds the
-    search and the other continues it, and the two must never be confused.
 
     Only the caller's own accounts are searched: `account_id` narrows to one
     of them, and one that is not theirs matches nothing -- as does a
@@ -113,17 +78,20 @@ async def search_messages(
     `catching_up` says that the search file does not hold everything yet, so
     mail can be missing from the answer.
     """
-    if before is not None:
+    if request.before is not None:
         try:
-            read_cursor(before)
+            read_cursor(request.before)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid cursor") from None
     db = get_db_connection()
     try:
         page = await search_mail(
-            db, scope, q,
-            MailFilter(account_id, folder_ids, received_after, received_before, is_seen),
-            fields=fields or SEARCH_FIELDS, after=before, limit=limit,
+            db, scope, request.q,
+            MailFilter(
+                request.account_id, request.folder_ids, request.received_after,
+                request.received_before, request.is_seen,
+            ),
+            fields=request.fields or SEARCH_FIELDS, after=request.before, limit=request.limit,
         )
     except SearchUnavailable as exc:
         raise HTTPException(status_code=503, detail="search_unavailable") from exc
@@ -134,6 +102,6 @@ async def search_messages(
             _to_search_result(hit.message, hit.snippet, hit.tier, marks) for hit in page.hits
         ],
         has_more=page.cursor is not None,
-        next_cursor=str(page.cursor) if page.cursor else None, query=q, total=page.total,
+        next_cursor=str(page.cursor) if page.cursor else None, query=request.q, total=page.total,
         catching_up=page.catching_up,
     )

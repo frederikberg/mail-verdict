@@ -1,17 +1,19 @@
 """
-The contact list: sorted, paged, counted and searched over a person's search
-file, since the database cannot read a name. Each function takes the live
-address books to look in (`books`), whose cards the caller then loads by id;
-a contact saved a moment ago is in the answer.
+What takes opening every contact's card is kept in the search file: how
+contacts are grouped, who has a photo, and with whom mail was last exchanged.
+Each function takes the live address books to look in (`books`); a contact saved
+a moment ago is in the answer. The list itself, its order and its search read
+the rows (calendar/contact_repository.py): a phone keeps its first page for
+good, so it may never be short.
 
-`catching_up` on an answer: the file does not hold every contact yet.
-All of them raise SearchUnavailable when no search process answers.
+`catching_up`: the file does not hold every contact yet. All of them raise
+SearchUnavailable when no search process answers.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -21,21 +23,6 @@ from mail_verdict.search.client import ask_about_people
 if TYPE_CHECKING:
     from mail_verdict.auth.scope import Scope
     from mail_verdict.database.connection import DatabaseConnection
-
-# A place in the list: how the name sorts, and the contact's id.
-Place = tuple[str, uuid.UUID]
-
-
-class ContactPage(NamedTuple):
-    """One page of the list."""
-
-    ids: list[uuid.UUID]
-    # Without paging.
-    total: int
-    # Where the next page starts; None on the last one.
-    last: Place | None
-    catching_up: bool
-
 
 class GroupCard(NamedTuple):
     """A card that lists contacts."""
@@ -65,49 +52,6 @@ class ContactPhoto(NamedTuple):
     version: str | None
 
 
-async def list_contacts(
-    db: DatabaseConnection, scope: Scope, books: Iterable[uuid.UUID], *, query: str | None = None,
-    uids: Sequence[str] | None = None, category: str | None = None, after: Place | None = None,
-    limit: int,
-) -> ContactPage:
-    """
-    One page of contacts by name, groups left out.
-
-    Args:
-        db: Database connection
-        scope: Whose contacts
-        books: The live address books to look in
-        query: Part of a name or address
-        uids: Only these, by the UID in the card: a group card's members
-        category: Only contacts of this category
-        after: `ContactPage.last` of the page before
-        limit: Contacts on a page
-    """
-    found = await ask_about_people(
-        db, scope, "contacts", books=_texts(books), query=query,
-        uids=list(uids) if uids is not None else None, category=category,
-        after=[after[0], str(after[1])] if after else None, limit=limit,
-    )
-    if found.answer is None:
-        return ContactPage([], 0, None, found.catching_up)
-    last = found.answer["last"]
-    return ContactPage(
-        [uuid.UUID(i) for i in found.answer["ids"]], found.answer["total"],
-        (last[0], uuid.UUID(last[1])) if last else None, found.catching_up,
-    )
-
-
-async def contacts_with(
-    db: DatabaseConnection, scope: Scope, books: Iterable[uuid.UUID], addresses: Sequence[str],
-) -> dict[str, list[uuid.UUID]]:
-    """For each address, as given, the contacts carrying it, by name."""
-    found = await ask_about_people(
-        db, scope, "contacts_with", books=_texts(books), addresses=list(addresses),
-    )
-    theirs = found.answer["contacts"] if found.answer else {}
-    return {a: [uuid.UUID(i) for i in theirs.get(a, [])] for a in addresses}
-
-
 async def contact_groups(
     db: DatabaseConnection, scope: Scope, books: Iterable[uuid.UUID],
 ) -> ContactGroups:
@@ -124,13 +68,13 @@ async def contact_groups(
 
 async def contact_photos(
     db: DatabaseConnection, scope: Scope, books: Iterable[uuid.UUID],
-) -> list[ContactPhoto]:
-    """Every contact with a photo and an address, by name."""
+) -> tuple[list[ContactPhoto], bool]:
+    """Every contact with a photo and an address, by name, and `catching_up`."""
     found = await ask_about_people(db, scope, "contact_photos", books=_texts(books))
     return [
         ContactPhoto(uuid.UUID(row["id"]), row["emails"], **row["photo"])
         for row in (found.answer["photos"] if found.answer else [])
-    ]
+    ], found.catching_up
 
 
 async def recent_contacts(

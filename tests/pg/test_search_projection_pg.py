@@ -14,11 +14,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import event
 
-from mail_verdict.api.search import search_messages
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.projection import DISPLAY_COLUMNS, display_statement
 from tests.helpers.auth import owner_scope
-from tests.helpers.search_files import SearchFiles
+from tests.helpers.search_files import SearchFiles, searched
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 from tests.pg.test_message_embeddings import (
     _SPREAD,
@@ -92,7 +91,7 @@ async def test_a_full_text_search_never_reads_a_raw_source_html_or_headers(
     await search_files.writer.settle([account_id])
     search_files.follows = False
     with _captured_statements(migrated_db) as statements:
-        page = await search_messages(
+        page = await searched(
             q="zzprojection", account_id=account_id, folder_ids=None,
             fields=["subject", "body"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -117,7 +116,7 @@ async def test_a_full_text_search_over_subject_alone_reads_no_body_for_its_page(
     await search_files.writer.settle([account_id])
     search_files.follows = False
     with _captured_statements(migrated_db) as statements:
-        page = await search_messages(
+        page = await searched(
             q="zzsubjectonly", account_id=account_id, folder_ids=None,
             fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
         )
@@ -136,7 +135,7 @@ async def test_the_projection_returns_what_a_result_row_shows(
             session, account_id, inbox_id, uid=7, subject="zzshown", from_addr="a@example.com",
         )
 
-    page = await search_messages(
+    page = await searched(
         q="zzshown", account_id=account_id, folder_ids=None, fields=["subject"], before=None,
         limit=5, scope=owner_scope([account_id])
     )

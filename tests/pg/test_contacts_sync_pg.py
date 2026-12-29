@@ -29,7 +29,14 @@ from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import contact_repository
 from mail_verdict.config.loader import reset_config
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account, DavAccount, DavCollection, Identity
+from mail_verdict.database.models import (
+    Account,
+    DavAccount,
+    DavCollection,
+    Folder,
+    Identity,
+    Message,
+)
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.dav_rows import mirror
 from tests.helpers.mail_rows import insert_row
@@ -57,23 +64,30 @@ class Book:
         return self.test_client
 
 
-async def _seed_book(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, str]:
+async def _seed_book(
+    db: DatabaseConnection, user_id: uuid.UUID,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, str]:
     """An inactive mail account with an identity, and an inactive DAV account
     with one address book -- PostIMAP leaves inactive accounts alone."""
     account_id, dav_account_id, addressbook_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     own = f"me-{uuid.uuid4().hex[:8]}@example.org"
     async with db.session() as session:
+        await session.execute(
+            text("INSERT INTO users (id, display_name, content_version) VALUES (:id, 'P', 1)"),
+            {"id": user_id},
+        )
         await insert_row(
-            session, Account, id=account_id, name=f"acct-{account_id}",
+            session, Account, id=account_id, key_holder_id=user_id, name=f"acct-{account_id}",
             imap_host="imap.example.com", imap_port=993, imap_user=own, imap_password="pw",
             is_active=False,
         )
         await insert_row(
-            session, Identity, id=uuid.uuid4(), account_id=account_id, email=f"Alias.{own}",
-            display_name="Me", is_default=True,
+            session, Identity, id=uuid.uuid4(), user_id=user_id, account_id=account_id,
+            email=f"Alias.{own}", display_name="Me", is_default=True,
         )
         await insert_row(
-            session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+            session, DavAccount, id=dav_account_id, key_holder_id=user_id,
+            name=f"dav-{dav_account_id}",
             url="https://dav.example.com/", username="user@example.com", password="pw",
             is_active=False,
         )
@@ -106,8 +120,10 @@ def app_client(migrated_db: DatabaseConnection) -> Iterator[tuple[FastAPI, TestC
 
 def _book(app_client: tuple[FastAPI, TestClient], db: DatabaseConnection) -> Book:
     app, client = app_client
-    account_id, dav_account_id, addressbook_id, own = client.portal.call(_seed_book, db)
-    scope = user_scope(uuid.uuid4(), [account_id], [dav_account_id])
+    user_id = uuid.uuid4()
+    account_id, dav_account_id, addressbook_id, own = client.portal.call(_seed_book, db, user_id)
+    TEST_KEYS.vault_of(user_id)
+    scope = user_scope(user_id, [account_id], [dav_account_id])
     return Book(app, client, scope, account_id, dav_account_id, addressbook_id, own)
 
 
@@ -142,15 +158,18 @@ async def _insert_contact(
 async def _exchanged(
     db: DatabaseConnection, account_id: uuid.UUID, address: str, at: datetime,
 ) -> None:
+    """A message from this address arrived."""
+    message_id, folder_id = uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO correspondents (account_id, address, sent_count, received_count, "
-                "last_received_at) VALUES (:account, :address, 0, 1, :at)"
-            ),
-            {"account": account_id, "address": address, "at": at},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name=f"F{folder_id}",
+            initial_sync_done=True,
         )
-        await session.commit()
+        await insert_row(
+            session, Message, id=message_id, account_id=account_id, folder_id=folder_id,
+            imap_uid=1, thread_id=message_id, message_id=f"<{message_id}@example.org>",
+            from_addr=address, received_at=at,
+        )
 
 
 def _ids(contacts: list[dict[str, str]]) -> list[str]:

@@ -314,10 +314,14 @@ All three cover the deliveries of the caller's own accounts; retrying another us
 ### Search semantically
 
 ```bash
-curl 'https://mail.example.com/api/embeddings/search?q=that+invoice+about+the+conference+trip&received_after=2026-01-01T00:00:00Z'
+curl https://mail.example.com/api/embeddings/search -H 'Content-Type: application/json' \
+  -d '{"q": "that invoice about the conference trip", "received_after": "2026-01-01T00:00:00Z"}'
 ```
 
-Complements `GET /api/search` (field- and folder-scoped text matching, ranked by field tier then
+What is searched for goes in the body, for both searches: a proxy on the way writes addresses of
+requests into its log. A search changes nothing on the server and can be repeated.
+
+Complements `POST /api/search` (field- and folder-scoped text matching, ranked by field tier then
 newest first, cursor-paginated with `folder_ids`/`fields`/`before`, plus an exact `total`) rather
 than replacing it — semantic search wins on a half-remembered topic with none of the same words,
 full-text wins on a known sender or an exact phrase; both accept `folder_ids` to scope to a set of
