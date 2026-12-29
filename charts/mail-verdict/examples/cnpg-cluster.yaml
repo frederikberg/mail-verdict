@@ -61,6 +61,7 @@ spec:
       postInitApplicationSQL:
         - CREATE ROLE postimap_app NOLOGIN
         - CREATE ROLE mailverdict LOGIN IN ROLE postimap_app
+        - GRANT CONNECT ON DATABASE postimap TO mailverdict
         - GRANT CREATE ON SCHEMA public TO mailverdict
   managed:
     roles:
