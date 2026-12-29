@@ -56,7 +56,10 @@ def live_events(
     """The stream as `client` sees it, or as `headers` say, connected."""
     events = LiveEvents()
     left = threading.Event()
-    own = httpx.Client(base_url=client.base_url, headers=client.headers, timeout=None)
+    own = httpx.Client(
+        base_url=client.base_url, headers=client.headers, timeout=None,
+        event_hooks=client.event_hooks,
+    )
     own.headers.update(headers or {})
 
     def read() -> None:

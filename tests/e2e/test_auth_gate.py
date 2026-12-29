@@ -220,10 +220,10 @@ class TestUsers:
         assert back.status_code == 200
 
     def test_disabling_a_user_ends_their_open_event_stream(
-        self, app_client: httpx.Client, auth_issuer: TestIssuer,
+        self, stack: Stack, app_client: httpx.Client, auth_issuer: TestIssuer,
     ) -> None:
-        token = auth_issuer.mint(f"streaming-{uuid.uuid4()}")
-        user_id = app_client.get("/api/me", headers=bearer(token)).json()["user_id"]
+        person = stack.person(f"streaming-{uuid.uuid4()}")
+        token, user_id = person.token, str(person.user_id)
 
         try:
             with live_events(app_client, bearer(token)) as stream:
@@ -293,7 +293,8 @@ class TestUsers:
             row[0] for row in asyncio.run(_rows(
                 postgres_url,
                 "SELECT conrelid::regclass::text FROM pg_constraint "
-                "WHERE contype = 'f' AND confrelid = 'users'::regclass",
+                "WHERE contype = 'f' AND confrelid = 'users'::regclass "
+                "AND conrelid <> confrelid",
             ))
         ]
         left = {
@@ -352,15 +353,19 @@ class TestSignIns:
         assert app_client.get("/api/me", headers=bearer(century)).status_code == 401
 
     def test_a_phone_is_listed_under_its_name_and_revoked_alone(
-        self, app_client: httpx.Client, auth_issuer: TestIssuer,
+        self, stack: Stack, app_client: httpx.Client, auth_issuer: TestIssuer,
     ) -> None:
-        subject = f"phone-owner-{uuid.uuid4()}"
+        subject = stack.person(f"phone-owner-{uuid.uuid4()}").subject
         pixel = _phone_token(auth_issuer, subject, "V2_101")
         iphone = _phone_token(auth_issuer, subject, "V2_102")
         app_client.get("/api/me", headers={**bearer(pixel), "X-Device-Name": "Pixel 8"})
         app_client.get("/api/me", headers={**bearer(iphone), "X-Device-Name": "iPhone"})
 
-        listed = app_client.get("/api/me/sign-ins", headers=bearer(pixel)).json()
+        # The sign-in that set the person up is there too.
+        listed = [
+            row for row in app_client.get("/api/me/sign-ins", headers=bearer(pixel)).json()
+            if row["kind"] == "phone"
+        ]
         by_name = {row["name"]: row for row in listed}
         revoked = app_client.post(
             f"/api/me/sign-ins/{by_name['iPhone']['id']}/revoke", headers=bearer(pixel),
@@ -373,7 +378,6 @@ class TestSignIns:
         )
 
         assert set(by_name) == {"Pixel 8", "iPhone"}
-        assert {row["kind"] for row in listed} == {"phone"}
         assert by_name["Pixel 8"]["current"] and not by_name["iPhone"]["current"]
         assert revoked.status_code == 200 and revoked.json()["revoked_at"] is not None
         assert refused.status_code == 401
@@ -394,12 +398,16 @@ class TestSignIns:
         assert response.json() == {"detail": "device_unrecognised"}
 
     def test_nobody_revokes_someone_elses_sign_in_but_an_admin(
-        self, app_client: httpx.Client, auth_issuer: TestIssuer,
+        self, stack: Stack, app_client: httpx.Client, auth_issuer: TestIssuer,
     ) -> None:
-        victim = _phone_token(auth_issuer, f"victim-{uuid.uuid4()}", "V2_201")
-        other = auth_issuer.mint(f"other-{uuid.uuid4()}")
+        whose = stack.person(f"victim-{uuid.uuid4()}").subject
+        victim = _phone_token(auth_issuer, whose, "V2_201")
+        other = stack.person(f"other-{uuid.uuid4()}").token
         app_client.get("/api/me", headers=bearer(victim))
-        sign_in = app_client.get("/api/me/sign-ins", headers=bearer(victim)).json()[0]
+        sign_in = next(
+            row for row in app_client.get("/api/me/sign-ins", headers=bearer(victim)).json()
+            if row["current"]
+        )
 
         foreign = app_client.post(
             f"/api/me/sign-ins/{sign_in['id']}/revoke", headers=bearer(other),
@@ -514,11 +522,14 @@ class TestSignIns:
         assert app_client.get("/api/me", headers=bearer(key)).status_code == 200
 
     def test_revoking_a_sign_in_ends_its_open_event_stream(
-        self, app_client: httpx.Client, auth_issuer: TestIssuer,
+        self, stack: Stack, app_client: httpx.Client, auth_issuer: TestIssuer,
     ) -> None:
-        token = _phone_token(auth_issuer, f"streaming-phone-{uuid.uuid4()}", "V2_401")
-        sign_in_id = (
-            app_client.get("/api/me/sign-ins", headers=bearer(token)).json()[0]["id"]
+        whose = stack.person(f"streaming-phone-{uuid.uuid4()}").subject
+        token = _phone_token(auth_issuer, whose, "V2_401")
+        sign_in_id = next(
+            row["id"]
+            for row in app_client.get("/api/me/sign-ins", headers=bearer(token)).json()
+            if row["current"]
         )
 
         with live_events(app_client, bearer(token)) as stream:

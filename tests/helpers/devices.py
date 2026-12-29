@@ -62,8 +62,13 @@ class Phone(Device):
         self.user_id: str | None = None
         self.session: str | None = None
 
-    def _headers(self, path: str) -> dict[str, str]:
+    @property
+    def headers(self) -> dict[str, str]:
+        """What it sends beside its sign-in."""
         return {"X-Device-Session": self.session} if self.session else {}
+
+    def _headers(self, path: str) -> dict[str, str]:
+        return self.headers
 
     async def sealed(self, copy: str | None = None, *, classic: bool = False) -> dict[str, Any]:
         """Its way in and its secret, sealed to the keeper's transport key."""

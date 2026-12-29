@@ -40,6 +40,7 @@ from tests.setup.containers import (
     RADICALE_PORT,
 )
 from tests.setup.dav_helpers import create_calendar, discover
+from tests.setup.stack import Stack
 
 OWNER = str(OWNER_USER_ID)
 
@@ -86,8 +87,9 @@ def mail_account(app_client: httpx.Client) -> str:
 class Keys:
     """Attaches keys to the owner and calls the app as them."""
 
-    def __init__(self, client: httpx.Client, issuer: TestIssuer) -> None:
-        self.client = client
+    def __init__(self, stack: Stack, issuer: TestIssuer) -> None:
+        self.owner = stack.owner
+        self.client = self.owner.client
         self.issuer = issuer
 
     def attach(self, **grant: Any) -> str:
@@ -97,6 +99,7 @@ class Keys:
             f"/api/admin/users/{OWNER}/subjects", json={"subject": subject, **grant},
         )
         assert response.status_code == 201, response.text
+        self.owner.agent_key(subject)
         return subject
 
     def headers(self, subject: str) -> dict[str, str]:
@@ -110,8 +113,8 @@ class Keys:
 
 
 @pytest.fixture()
-def keys(app_client: httpx.Client, auth_issuer: TestIssuer) -> Keys:
-    return Keys(app_client, auth_issuer)
+def keys(stack: Stack, auth_issuer: TestIssuer) -> Keys:
+    return Keys(stack, auth_issuer)
 
 
 def _refusal(response: Any, scope: str | None) -> bool:

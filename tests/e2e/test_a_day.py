@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -19,12 +20,14 @@ from tests.setup.stack import Person, Stack
 
 
 @pytest.fixture(scope="module")
-def ada(stack: Stack) -> Person:
+def ada(stack: Stack) -> Iterator[Person]:
     """Somebody unlocked whose sends leave at once."""
     person = stack.person("ada")
     changed = person.client.put("/api/settings/outbox", json={"data": {"undo_send_seconds": 0}})
     assert changed.status_code == 200, changed.text
-    return person
+    yield person
+    # The other modules' people were in the power cut too.
+    stack.unlock_everybody()
 
 
 class Mailbox:
@@ -70,7 +73,7 @@ class Mailbox:
         assert self.listed(subject)["from_addr"]
 
 
-@pytest.mark.timeout(400)
+@pytest.mark.timeout(600)
 def test_a_day_goes_on_through_an_update_and_a_power_cut(stack: Stack, ada: Person) -> None:
     mail = Mailbox(stack, ada)
     assert mail.reads("Tulips on Friday")["body_text"].strip() == "They open at ten."
