@@ -1,16 +1,56 @@
+# MailVerdict on one machine: the app, PostIMAP, the keeper and their database.
+# docs/operating.md is the way through it, updating, backing up and restoring included.
+#
+#   cp .prod.env.example .prod.env      # and fill it in
+#   docker compose --env-file .prod.env up -d
+#
+# None of the three services has a health check: a command run inside their containers is what
+# they watch for. From outside: curl -k https://localhost:8080/api/health
 name: mail-verdict
+
+x-service: &service
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+x-keeper: &keeper
+  <<: *service
+  # Written out, not `latest`: a release of the app leaves the keeper running. When this line
+  # changes, `up -d` replaces the two copies one after the other.
+  image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+  # A user id of its own: locked memory, where keys lie, is counted per user id.
+  user: "10001:10001"
+  environment:
+    KEEPER_GATE: secrets
+    KEEPER_SECRETS: /run/keeper
+    KEEPER_COPIES: "2"
+    KEEPER_PEERS: keepers:8090
+  volumes:
+    - keeper-secrets:/run/keeper:ro
+  networks:
+    default:
+      aliases: [keepers]
 
 services:
   app:
+    <<: *service
     image: ghcr.io/frederikberg/mail-verdict:latest
     container_name: mv-app
     ports:
-      - "8080:8080"
+      # TLS with a certificate the app makes itself. For the sign-in proxy on this machine; people
+      # reach the proxy, never this port.
+      - "${MAIL_VERDICT_LISTEN:-127.0.0.1:8080}:8080"
+    tmpfs: [/tmp]
     volumes:
-      - ./config-custom:/app/config-custom:ro,Z
+      - ./config-custom:/app/config-custom:ro,z
+      - app-secret:/run/keeper:ro
+      # People's search files: encrypted, made from the database, no backup needed.
+      - mv-data:/app/data
     environment:
-      MAIL_VERDICT_DATABASE_URL: "postgresql+asyncpg://mailverdict:${POSTGRES_PASSWORD}@postgres:5432/mail_verdict"
-      ENCRYPTION_KEY: "${ENCRYPTION_KEY:-}"
+      MAIL_VERDICT_DATABASE_URL: "postgresql+asyncpg://mailverdict:${APP_DB_PASSWORD:?set it in .prod.env}@postgres:5432/mail_verdict"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:?set it in .prod.env}"
+      MAIL_VERDICT_KEEPER_ADDRESSES: keepers:8090
       MAIL_VERDICT_AUTH_ISSUER: "${MAIL_VERDICT_AUTH_ISSUER:-}"
       MAIL_VERDICT_AUTH_JWKS_URL: "${MAIL_VERDICT_AUTH_JWKS_URL:-}"
       MAIL_VERDICT_AUTH_AUDIENCES: "${MAIL_VERDICT_AUTH_AUDIENCES:-}"
@@ -20,54 +60,142 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      keeper-secrets:
+        condition: service_completed_successfully
+      keeper:
+        condition: service_started
       postimap:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-    restart: unless-stopped
+        condition: service_started
 
   postimap:
-    image: ghcr.io/frederikberg/postimap:1.13.0
+    <<: *service
+    image: ghcr.io/frederikberg/postimap:2.0.0
     container_name: mv-postimap
+    user: "10002:10002"
+    tmpfs: [/tmp]
+    volumes:
+      - sync-secret:/run/keeper:ro
     environment:
       POSTIMAP_DATABASE_HOST: postgres
-      POSTIMAP_DATABASE_PORT: "5432"
       POSTIMAP_DATABASE_NAME: mail_verdict
-      POSTIMAP_DATABASE_USER: mailverdict
-      DB_PASSWORD: "${POSTGRES_PASSWORD}"
-      ENCRYPTION_KEY: "${ENCRYPTION_KEY:-}"
+      POSTIMAP_DATABASE_USER: postimap
+      POSTIMAP_KEEPER_HOST: keepers
+      DB_PASSWORD: "${POSTGRES_PASSWORD:?set it in .prod.env}"
     depends_on:
       postgres:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8090/healthz"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    restart: unless-stopped
+      keeper-secrets:
+        condition: service_completed_successfully
+
+  # Two copies of the keeper, which holds people's unlocked keys in memory only and hands them from
+  # one copy to the other. While one runs, nobody is locked. A shell in one of these containers
+  # ends that copy.
+  keeper:
+    <<: *keeper
+    container_name: mv-keeper
+    depends_on:
+      keeper-secrets:
+        condition: service_completed_successfully
+
+  keeper-spare:
+    <<: *keeper
+    container_name: mv-keeper-spare
+    depends_on:
+      keeper-handover:
+        condition: service_completed_successfully
+
+  # Lets the second copy be replaced only once the first holds everybody's keys again.
+  keeper-handover:
+    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - python
+      - -c
+      - |
+        import sys, time, urllib.request
+        for _ in range(120):
+            try:
+                urllib.request.urlopen("http://keeper:8090/ready", timeout=2)
+                sys.exit()
+            except OSError:
+                time.sleep(0.5)
+        sys.exit("the keeper did not become ready: see docker logs mv-keeper")
+    depends_on:
+      keeper:
+        condition: service_started
+    restart: "no"
+
+  # Makes, once, the secrets with which the services prove themselves to the keeper. They open
+  # nothing by themselves and need no backup: without these volumes new ones are made.
+  keeper-secrets:
+    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+    user: "0:0"
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    command:
+      - python
+      - -c
+      - |
+        import os, pathlib, secrets
+        made = pathlib.Path("/made")
+        for role in ("keeper", "app", "sync"):
+            file = made / "keeper" / role
+            if not file.exists():
+                file.write_text(secrets.token_urlsafe(48))
+            os.chown(file, 10001, 10001)
+            file.chmod(0o400)
+        for role, user in (("app", 1000), ("sync", 10002)):
+            file = made / role / role
+            file.write_text((made / "keeper" / role).read_text())
+            os.chown(file, user, user)
+            file.chmod(0o400)
+    volumes:
+      - keeper-secrets:/made/keeper
+      - app-secret:/made/app
+      - sync-secret:/made/sync
+    restart: "no"
 
   postgres:
-    image: docker.io/pgvector/pgvector:pg18
+    image: docker.io/postgres:18-alpine
     container_name: mv-postgres
     environment:
       POSTGRES_DB: mail_verdict
-      POSTGRES_USER: mailverdict
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_USER: postimap
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .prod.env}"
+      APP_DB_PASSWORD: "${APP_DB_PASSWORD:?set it in .prod.env}"
+    configs:
+      - source: app-role
+        target: /docker-entrypoint-initdb.d/app-role.sh
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mailverdict -d mail_verdict"]
+      # Over the network: while a new database is being prepared it listens on its socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postimap -d mail_verdict"]
       interval: 30s
       timeout: 5s
       retries: 5
       start_period: 30s
       start_interval: 2s
     volumes:
-      - mv-pgdata:/var/lib/postgresql:Z
+      - mv-pgdata:/var/lib/postgresql
     restart: unless-stopped
+
+configs:
+  # Run once, in a new database. The app is a role of its own: it reads and writes PostIMAP's
+  # tables only as far as `postimap_app` allows.
+  app-role:
+    content: |
+      psql -v ON_ERROR_STOP=1 -v password="$$APP_DB_PASSWORD" -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" <<'SQL'
+      CREATE ROLE postimap_app NOLOGIN;
+      CREATE ROLE mailverdict LOGIN PASSWORD :'password' IN ROLE postimap_app;
+      GRANT CREATE ON SCHEMA public TO mailverdict;
+      SQL
 
 volumes:
   mv-pgdata:
+  mv-data:
+  keeper-secrets:
+  app-secret:
+  sync-secret:

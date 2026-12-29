@@ -10,8 +10,41 @@ spec:
     matchLabels:
       {{- include "mail-verdict.selectorLabels" . | nindent 6 }}
   policyTypes:
+    - Ingress
+    {{- if .Values.networkPolicy.restrictEgress }}
     - Egress
+    {{- end }}
+  ingress:
+    # The app itself, for the ingress controller. Every request needs a sign-in and a device.
+    - ports:
+        - protocol: TCP
+          port: https
+      {{- with .Values.networkPolicy.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
+        - protocol: TCP
+          port: liveness
+    # Where the keeper reads the keys it seals to, one port per process of the app.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "mail-verdict.keeper.selectorLabels" . | nindent 14 }}
+      ports:
+        {{- range .Values.recipientPorts }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+  {{- if .Values.networkPolicy.restrictEgress }}
   egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "mail-verdict.keeper.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.keeper.port }}
     {{- if .Values.networkPolicy.allowDNS }}
     - to:
         - namespaceSelector: {}
@@ -24,4 +57,34 @@ spec:
     {{- with .Values.networkPolicy.egress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+  {{- end }}
+---
+# Only the app, the sync service and the copies themselves reach a keeper. Every request from
+# anybody else would also cost the API server a token review.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mail-verdict.keeper.fullname" . }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mail-verdict.keeper.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "mail-verdict.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.keeper.syncPodLabels | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "mail-verdict.keeper.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.keeper.port }}
 {{- end }}

@@ -29,5 +29,44 @@ spec:
               service:
                 name: {{ include "mail-verdict.fullname" . }}
                 port:
-                  name: http
+                  name: https
+{{- if .Values.ingress.publicPaths }}
+---
+# Reached without a sign-in, so without the annotations that put the sign-in proxy in front. A
+# device unlocks the server in the background with its own secret as the proof; an app reads where
+# to sign in; a browser fetches an installed app's icons without cookies.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "mail-verdict.fullname" . }}-public
+  labels:
+    {{- include "mail-verdict.labels" . | nindent 4 }}
+  {{- with .Values.ingress.publicAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host | quote }}
+      secretName: {{ .Values.ingress.tls.secretName | default (printf "%s-tls" (include "mail-verdict.fullname" .)) }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          {{- range .Values.ingress.publicPaths }}
+          - path: {{ . }}
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "mail-verdict.fullname" $ }}
+                port:
+                  name: https
+          {{- end }}
+{{- end }}
 {{- end }}

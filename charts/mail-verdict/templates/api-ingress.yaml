@@ -29,5 +29,5 @@ spec:
               service:
                 name: {{ include "mail-verdict.fullname" . }}
                 port:
-                  name: http
+                  name: https
 {{- end }}

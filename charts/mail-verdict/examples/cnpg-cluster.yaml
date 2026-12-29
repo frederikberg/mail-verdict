@@ -1,55 +1,17 @@
-# Example CloudNativePG Cluster providing the PostgreSQL database MailVerdict
-# and PostIMAP share. Not applied by this chart -- PostgreSQL is deliberately
-# not a chart dependency, and PostIMAP is not a subchart (see the chart
-# README). Apply this yourself, once, before installing either chart. See the
-# CloudNativePG operator's docs: https://cloudnative-pg.io/documentation/
+# The PostgreSQL database MailVerdict and PostIMAP share, as a CloudNativePG Cluster. Not applied by
+# this chart: apply it yourself, once, before installing the charts. The operator's documentation:
+# https://cloudnative-pg.io/documentation/
 #
-# This creates one CNPG Cluster with two login roles: `postimap` (schema
-# owner -- runs PostIMAP's migrations, needs CREATEDB/schema-owner-equivalent
-# privileges within its own database) and `mailverdict` (MailVerdict's own
-# role -- runs MailVerdict's migrations to create its owned tables, and is
-# separately granted the `postimap_app` role below to read and write
-# PostIMAP's tables within the columns its contract permits).
+#   kubectl create namespace mail
+#   kubectl apply -n mail -f cnpg-cluster.yaml
 #
-# `postimap_app` itself is NOT created here: PostIMAP's own migrations create
-# it as a NOLOGIN, grants-only role the first time PostIMAP starts against
-# this database (see PostIMAP's consumer-contract.md). Run the GRANT below
-# only after that has happened -- see the ordering note at the bottom.
-# MailVerdict's semantic search needs the `vector` extension, which is not
-# a trusted extension -- an unprivileged role cannot install it, and the
-# stock CNPG PostgreSQL image does not ship it at all. CloudNativePG's own
-# docs describe mounting a pgvector extension image via
-# `spec.postgresql.extensions` (https://cloudnative-pg.io/docs/devel/imagevolume_extensions/);
-# check the current image reference and CNPG operator version required
-# before relying on this example verbatim. Without it, MailVerdict's own
-# migration fails at startup with an actionable message rather than
-# silently running without semantic search.
-apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
-metadata:
-  name: mail-postgres
-spec:
-  instances: 3
-  storage:
-    size: 10Gi
-  bootstrap:
-    initdb:
-      database: postimap
-      owner: postimap
-      secret:
-        name: postimap-db-owner-credentials
-  managed:
-    roles:
-      - name: mailverdict
-        ensure: present
-        login: true
-        passwordSecret:
-          name: mailverdict-db-credentials
----
-# CNPG generates the `postimap` owner role's password itself when the
-# secret referenced by `bootstrap.initdb.secret.name` doesn't already exist
-# -- create it up front instead if you want a known password to feed into
-# the postimap chart's `secret.dbPassword` / `existingSecret`.
+# Two login roles. `postimap` owns the database and runs PostIMAP's migrations. `mailverdict` is the
+# app's: it makes its own tables, and reads and writes PostIMAP's only as far as the role
+# `postimap_app` allows, which PostgreSQL enforces column by column
+# (PostIMAP's docs/consumer-contract.md).
+#
+# The three passwords are examples: replace each with one of its own (openssl rand -hex 32), and
+# the instance key as well.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -66,35 +28,47 @@ metadata:
 type: kubernetes.io/basic-auth
 stringData:
   username: mailverdict
-  password: replace-with-a-generated-password
+  password: replace-with-another-generated-password
 ---
-# Run once, after PostIMAP's first startup has created its schema AND its
-# `postimap_app` role (its migrations run automatically on container start
-# -- see the postimap chart README). Running this before that point fails:
-# `postimap_app` does not exist yet.
-#
-#   GRANT CONNECT ON DATABASE postimap TO mailverdict;
-#   GRANT USAGE ON SCHEMA public TO mailverdict;
-#   -- MailVerdict's own Alembic migrations create its owned tables in
-#   -- this schema; CREATE is what lets those migrations run.
-#   GRANT CREATE ON SCHEMA public TO mailverdict;
-#   -- The contract grant: read/write on exactly the PostIMAP-owned columns
-#   -- documented in docs/consumer-contract.md, enforced by PostgreSQL, not
-#   -- by application code.
-#   GRANT postimap_app TO mailverdict;
-#
-# Also once, as a superuser, if the extension image above is mounted but the
-# extension itself is not yet created in this database:
-#
-#   CREATE EXTENSION IF NOT EXISTS vector;
-#
-# And once, as a superuser, for fuzzy search:
-#
-#   CREATE EXTENSION IF NOT EXISTS pg_trgm;
-#
-# pg_trgm is trusted and ships with the stock image, so a role holding plain
-# CREATE on the database can install it itself and this step is unnecessary.
-# The role this chart connects as does not need that privilege for anything
-# else, so installing the extension once as a superuser is the narrower of
-# the two ways to satisfy the migration. Without either, MailVerdict's
-# migration fails at startup and the pod restarts rather than serving.
+# What values-production.yaml of this directory reads: the same password once more inside the
+# address, and the instance key. Keep a copy of the instance key outside the cluster.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mail-verdict-secrets
+stringData:
+  MAIL_VERDICT_DATABASE_URL: postgresql+asyncpg://mailverdict:replace-with-another-generated-password@mail-postgres-rw:5432/postimap
+  ENCRYPTION_KEY: replace-with-64-hex-characters
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: mail-postgres
+spec:
+  # Three copies on three nodes; 1 on a single node.
+  instances: 3
+  storage:
+    # Everything is in here, attachments included: about 1.5 times the size of the mailboxes.
+    size: 20Gi
+  bootstrap:
+    initdb:
+      database: postimap
+      owner: postimap
+      secret:
+        name: postimap-db-owner-credentials
+      # Run in the new database, not in `postgres`. Made here, the roles exist before either
+      # service starts, and PostIMAP needs no right to create roles.
+      postInitApplicationSQL:
+        - CREATE ROLE postimap_app NOLOGIN
+        - CREATE ROLE mailverdict LOGIN IN ROLE postimap_app
+        - GRANT CREATE ON SCHEMA public TO mailverdict
+  managed:
+    roles:
+      # Gives the role its password.
+      - name: mailverdict
+        ensure: present
+        login: true
+        inRoles:
+          - postimap_app
+        passwordSecret:
+          name: mailverdict-db-credentials

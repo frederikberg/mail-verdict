@@ -58,9 +58,6 @@
         "create": {
           "type": "boolean"
         },
-        "automount": {
-          "type": "boolean"
-        },
         "annotations": {
           "type": "object"
         },
@@ -100,6 +97,9 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
+        },
+        "annotations": {
+          "type": "object"
         }
       }
     },
@@ -187,13 +187,30 @@
         },
         "egress": {
           "type": "array"
+        },
+        "ingressFrom": {
+          "type": "array"
+        },
+        "restrictEgress": {
+          "type": "boolean"
         }
       }
     },
     "config": {
       "type": "object",
-      "description": "Freeform, deep-merged onto config/config.yaml in the image. Mirrors that file's structure so new sections can be added without chart changes. No required key: the image's own default config already resolves the database URL and API key from the Secret via ${VAR} placeholders.",
-      "additionalProperties": true
+      "description": "Freeform, deep-merged onto config/config.yaml in the image. Mirrors that file's structure so new sections can be added without chart changes.",
+      "additionalProperties": true,
+      "properties": {
+        "server": {
+          "type": "object",
+          "properties": {
+            "tls": {
+              "const": true,
+              "description": "The app's port always speaks TLS in a cluster."
+            }
+          }
+        }
+      }
     },
     "configOverridePath": {
       "type": "string",
@@ -289,6 +306,16 @@
               "type": "string"
             }
           }
+        },
+        "publicPaths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          }
+        },
+        "publicAnnotations": {
+          "type": "object"
         }
       }
     },
@@ -332,6 +359,167 @@
               "type": "string"
             }
           }
+        }
+      }
+    },
+    "recipientPorts": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+      },
+      "minItems": 4,
+      "maxItems": 4,
+      "uniqueItems": true
+    },
+    "tls": {
+      "type": "object",
+      "required": [
+        "secretName"
+      ],
+      "properties": {
+        "secretName": {
+          "type": "string"
+        }
+      }
+    },
+    "databaseTls": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "caSecret"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "caSecret": {
+          "type": "object",
+          "required": [
+            "name",
+            "key"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "keeper": {
+      "type": "object",
+      "required": [
+        "replicas",
+        "image",
+        "port",
+        "audience",
+        "syncShape",
+        "syncPodLabels",
+        "podSecurityContext"
+      ],
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        "image": {
+          "type": "object",
+          "required": [
+            "repository",
+            "tag"
+          ],
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pullPolicy": {
+              "type": "string",
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "syncShape": {
+          "type": "string",
+          "minLength": 1
+        },
+        "syncPodLabels": {
+          "type": "object",
+          "minProperties": 1
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "required": [
+            "runAsUser"
+          ],
+          "properties": {
+            "runAsUser": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "resources": {
+          "type": "object"
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "nodeSelector": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array"
+        }
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1
+        },
+        "storageClass": {
+          "type": "string"
+        },
+        "existingClaim": {
+          "type": "string"
         }
       }
     }
