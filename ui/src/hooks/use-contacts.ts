@@ -6,6 +6,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { useAtom } from "jotai";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -47,11 +48,20 @@ export function useContacts(addressbookId?: string, q?: string, group?: string) 
   });
 }
 
+/** After contacts changed here or on another device: every screen that shows
+ * one, the groups they are in and the pictures beside mail included. */
+export function refreshContacts(qc: QueryClient): void {
+  for (const shown of [
+    "contacts", "contact", "contact-groups", "contact-by-email", "contact-photo-index",
+  ]) {
+    void qc.invalidateQueries({ queryKey: [shown] });
+  }
+}
+
 /** Every group the currently selected address book's contacts are
  * actually in -- what the groups filter chips render. Re-fetches when
  * `addressbookId` changes since a group card and most categories belong
- * to one address book. A long staleTime: this only needs to be current
- * enough to populate a filter, not to reflect an edit made seconds ago. */
+ * to one address book. */
 export function useContactGroups(addressbookId?: string) {
   return useQuery({
     queryKey: ["contact-groups", addressbookId ?? "all"],
@@ -187,7 +197,7 @@ export function useCreateContact() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: ContactCreateRequest) => api.contacts.create(data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["contacts"] }),
+    onSuccess: () => refreshContacts(qc),
   });
 }
 
@@ -196,10 +206,7 @@ export function useUpdateContact() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: ContactUpdateRequest }) =>
       api.contacts.update(id, data),
-    onSuccess: (_result, { id }) => {
-      qc.invalidateQueries({ queryKey: ["contacts"] });
-      qc.invalidateQueries({ queryKey: contactKeys.detail(id) });
-    },
+    onSuccess: () => refreshContacts(qc),
   });
 }
 
@@ -207,6 +214,6 @@ export function useDeleteContact() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.contacts.delete(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["contacts"] }),
+    onSuccess: () => refreshContacts(qc),
   });
 }
