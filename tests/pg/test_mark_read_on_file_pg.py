@@ -22,9 +22,11 @@ from mail_verdict.auth.ownership import set_account_owner
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Folder, Message
+from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.sealed_pg import TEST_KEYS
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders, _seed_messages
 
 
@@ -51,9 +53,11 @@ async def _settings(db: DatabaseConnection, *, mark_read: bool = True) -> Settin
     test's outcome depend on file order."""
     service = SettingsService(db)
     await service.load()
-    await service.update_for_user(
-        "mail", OWNER_USER_ID, {"mark_read_on_file_to_archive_or_junk": mark_read}, is_admin=True,
-    )
+    with unsealed(TEST_KEYS.seeding_ring(OWNER_USER_ID)):
+        await service.update_for_user(
+            "mail", OWNER_USER_ID, {"mark_read_on_file_to_archive_or_junk": mark_read},
+            is_admin=True,
+        )
     return service
 
 
