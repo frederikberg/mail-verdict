@@ -102,6 +102,8 @@ interface ComposeFormProps {
   replacesMessageId?: string;
   /** Pre-attached files, e.g. a forward carrying the original's attachments. */
   initialAttachments?: File[];
+  /** Takes up what this composer held when it was last left, without asking. */
+  continues?: boolean;
   /** Pasted images `defaultBodyHtml` references by content id -- see
    * MailEditor's own prop of the same name. */
   initialInlineImages?: ReadonlyArray<{ contentId: string; file: File }>;
@@ -140,6 +142,7 @@ export function ComposeForm({
   references,
   replacesMessageId,
   initialAttachments = [],
+  continues = false,
   initialInlineImages,
   unrestoredAttachments = [],
   compact = false,
@@ -261,23 +264,23 @@ export function ComposeForm({
   useEffect(() => {
     const recovered = readComposeRecovery(recoveryKey);
     if (!recovered) return;
-    pushToast(
-      "Recovered unsaved text from an earlier session.",
-      "info",
-      0,
-      {
-        label: "Restore",
-        onClick: () => {
-          setTo(recovered.to);
-          setCc(recovered.cc);
-          setBcc(recovered.bcc);
-          if (recovered.cc.length > 0 || recovered.bcc.length > 0) setShowCcBcc(true);
-          setSubject(recovered.subject);
-          setRecoveredBodyHtml(recovered.bodyHtml);
-          setJustRestored(true);
-        },
-      },
-    );
+    const restore = () => {
+      setTo(recovered.to);
+      setCc(recovered.cc);
+      setBcc(recovered.bcc);
+      if (recovered.cc.length > 0 || recovered.bcc.length > 0) setShowCcBcc(true);
+      setSubject(recovered.subject);
+      setRecoveredBodyHtml(recovered.bodyHtml);
+      setJustRestored(true);
+    };
+    if (continues) {
+      restore();
+      return;
+    }
+    pushToast("Recovered unsaved text from an earlier session.", "info", 0, {
+      label: "Restore",
+      onClick: restore,
+    });
     // Deliberately mount-only -- recoveryKey does not change across this
     // component's lifetime (it is derived from props that identify which
     // composer this is, not from anything this effect itself writes).

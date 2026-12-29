@@ -11,7 +11,9 @@ A package of this server that does something without being asked has a module
 
 `load_areas` finds every such module, so nothing is listed anywhere. It is
 called in each process of the server (`processes/`) and each registration
-names the process it runs in; in the others it does nothing.
+names the process it runs in; in the others it does nothing. The processes
+beside the web process are search's alone and load only that area: the others
+would keep them from answering for several seconds of a CPU.
 """
 
 from __future__ import annotations
@@ -56,6 +58,9 @@ logger = logging.getLogger(__name__)
 
 Process = Literal["web", "search", "writer"]
 SearchOperation = Callable[[Scope, dict[str, Any]], Awaitable[Any]]
+
+# The area whose work the search processes and the writer do.
+_BESIDE_THE_WEB_PROCESS = "search"
 
 # One lock per process that reads the journal; only `web` and `writer` do.
 _WEB_JOURNAL_LOCK_KEY = 761_036_700
@@ -201,8 +206,10 @@ class Background:
 
 
 def load_areas(background: Background) -> None:
-    """Let every area register its background work."""
+    """Let the areas that have work in this process register it."""
     for package in pkgutil.iter_modules(mail_verdict.__path__):
+        if background.process != "web" and package.name != _BESIDE_THE_WEB_PROCESS:
+            continue
         name = f"mail_verdict.{package.name}.background"
         if package.ispkg and importlib.util.find_spec(name) is not None:
             importlib.import_module(name).register(background)

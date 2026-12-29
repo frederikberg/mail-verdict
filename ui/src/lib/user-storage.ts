@@ -32,6 +32,7 @@ const DISCARD_FOR_OTHER_USERS = [QUERY_CACHE_KEY];
 
 let boundUserId: string | null = null;
 let visiting = false;
+let forgotten = false;
 
 /** On a borrowed computer everything of the person lives in the tab: closing
  * it is enough, and no other visitor finds anything. Said before `bindUser`. */
@@ -48,10 +49,24 @@ export function personStorage(): Storage {
   return visiting ? window.sessionStorage : window.localStorage;
 }
 
+/** Where the copy of the server's answers is kept. It is written a moment after
+ * they came in, which must not bring anything back once the person is forgotten. */
+export function answersStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
+  const storage = personStorage();
+  return {
+    getItem: (key) => storage.getItem(key),
+    setItem: (key, value) => {
+      if (!forgotten) storage.setItem(key, value);
+    },
+    removeItem: (key) => storage.removeItem(key),
+  };
+}
+
 /** Drops what this browser holds of a person who is not let in here any
  * more: everything of a visit, the copies of server state otherwise. What
  * they typed and did not send stays for when they are let in again. */
 export function forgetPerson(): void {
+  forgotten = true;
   try {
     if (visiting) window.sessionStorage.clear();
     for (const key of Object.keys(window.localStorage)) {
@@ -111,6 +126,7 @@ export function sweepStorage(storage: KeyedStorage, userId: string): string[] {
 /** Makes `userId` the owner of every scoped key from now on. The sweep is
  * best effort: a browser with storage disabled has nothing to leak. */
 export function bindUser(userId: string, storage?: KeyedStorage): void {
+  forgotten = false;
   if (boundUserId === userId) return;
   boundUserId = userId;
   try {

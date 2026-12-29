@@ -24,7 +24,7 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import KeyHolder, Message, Opener, PersonKey
 from mail_verdict.seal.keeper import KeyService
-from mail_verdict.seal.keys import KeyRing, Unlocked, unsealed
+from mail_verdict.seal.keys import KeyRing, Unlocked, unsealed, writing_key
 from tests.helpers.enrolment import WayIn, device_session, enrol, key_service, mailbox
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user
@@ -234,3 +234,21 @@ async def test_a_person_whose_key_changed_while_the_keeper_knew_nothing_is_locke
             )
         await _until(lambda: held.vault_of(person) is None)
         assert isinstance(held, Unlocked) and way_in.opener_id
+
+
+@pytest.mark.timeout(600)
+@pytest.mark.asyncio
+async def test_an_account_can_be_written_while_the_keys_are_read_again(
+    db: DatabaseConnection, database_url: str, keeper: RunningKeeper,
+) -> None:
+    """Two accounts added one after the other: the round the first one sets off
+    ends while the second one is being written."""
+    async with key_service(db, database_url, keeper) as (keys, held):
+        person = await insert_user(db)
+        await enrol(keys, person)
+        second = await keys.new_account(person, uuid.uuid4())
+        await mailbox(db, keys, held, person)
+        await keys.refresh()
+
+        with second.unsealed():
+            assert writing_key("account") is not None
