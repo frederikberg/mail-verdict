@@ -6,21 +6,16 @@ independently of the compose files' own image pins.
 
 from __future__ import annotations
 
-import os
-
 # renovate: datasource=docker depName=pgvector/pgvector versioning=docker
 POSTGRES_IMAGE = "pgvector/pgvector:pg18"
 
-# renovate: datasource=docker depName=ghcr.io/frederikberg/postimap versioning=docker
-#
-# Overridable via MAIL_VERDICT_TEST_POSTIMAP_IMAGE for a local run against a
-# PostIMAP build the pinned tag does not carry yet -- a capability still on
-# an upstream branch, say. Never set in CI or in any committed config: the
-# pinned default is what every ordinary run, and Renovate's own tracking,
-# uses.
-POSTIMAP_IMAGE = os.environ.get(
-    "MAIL_VERDICT_TEST_POSTIMAP_IMAGE", "ghcr.io/frederikberg/postimap:1.13.0",
-)
+# PostIMAP. No published image carries contract version 2, so the tests build one from
+# POSTIMAP_REF of its repository (tests/setup/built_images.py). With a release, POSTIMAP_IMAGE
+# names it, `ghcr.io/frederikberg/postimap:<version>`, below the line
+#   renovate: datasource=docker depName=ghcr.io/frederikberg/postimap versioning=docker
+# and POSTIMAP_REF is its tag, `v<version>`: the contract copies are compared with that.
+POSTIMAP_IMAGE = ""
+POSTIMAP_REF = "v2"
 
 # renovate: datasource=docker depName=dovecot/dovecot versioning=docker
 DOVECOT_IMAGE = "dovecot/dovecot:2.4.5"

@@ -1,6 +1,6 @@
--- PostIMAP's schema, contract version 2, as its migration installs it.
--- Written by pg_dump --schema-only --no-owner after PostIMAP's `npm run migrate` on an empty
--- database, without its migration bookkeeping tables. tests/setup/postimap_schema.py installs it.
+-- PostIMAP's schema, contract version 2, as its migration installs it, without the
+-- migration's own bookkeeping tables. Written by scripts/update_postimap_contract.py;
+-- tests/setup/postimap_schema.py installs it.
 SET check_function_bodies = false;
 
 CREATE DOMAIN public.blind_hash AS bytea
@@ -10,7 +10,7 @@ CREATE DOMAIN public.digest AS bytea
 	CONSTRAINT digest_check CHECK (((VALUE IS NULL) OR (octet_length(VALUE) = 32)));
 
 CREATE DOMAIN public.error_class AS text
-	CONSTRAINT error_class_check CHECK ((VALUE = ANY (ARRAY['sign_in_refused'::text, 'host_unreachable'::text, 'tls_failed'::text, 'timeout'::text, 'server_refused'::text, 'not_found'::text, 'conflict'::text, 'too_large'::text, 'internal'::text])));
+	CONSTRAINT error_class_check CHECK ((VALUE = ANY (ARRAY['sign_in_refused'::text, 'host_unreachable'::text, 'tls_failed'::text, 'timeout'::text, 'server_refused'::text, 'not_found'::text, 'conflict'::text, 'too_large'::text, 'unconfirmed'::text, 'internal'::text])));
 
 CREATE DOMAIN public.sealed AS bytea
 	CONSTRAINT sealed_check CHECK (((VALUE IS NULL) OR ((octet_length(VALUE) >= 40) AND (SUBSTRING(VALUE FROM 1 FOR 2) = '\xa55e'::bytea))));
@@ -23,6 +23,9 @@ CREATE FUNCTION public.account_key_guard() RETURNS trigger
          OR EXISTS (SELECT 1 FROM dav_accounts WHERE id = OLD.dav_account_id) THEN
         IF OLD.retired_at IS NULL OR OLD.resealed_at IS NULL THEN
           RAISE EXCEPTION 'key % is still in use', OLD.wrap_id USING ERRCODE = 'check_violation';
+        END IF;
+        IF seal_key_in_use(COALESCE(OLD.account_id, OLD.dav_account_id), OLD.key_id) THEN
+          RAISE EXCEPTION 'values under key % remain', OLD.wrap_id USING ERRCODE = 'check_violation';
         END IF;
       END IF;
       RETURN OLD;
@@ -419,6 +422,35 @@ CREATE FUNCTION public.notify_sync_queue_insert() RETURNS trigger
       RETURN NEW;
     END
     $$;
+
+CREATE FUNCTION public.seal_key_in_use(of_account uuid, of_key bytea) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    AS $_$
+    DECLARE
+      item record;
+      found_one boolean;
+    BEGIN
+      FOR item IN
+        SELECT a.attrelid::regclass AS name,
+               string_agg(format('substring(%I FROM 4 FOR 8) = $2', a.attname), ' OR ') AS named,
+               EXISTS (SELECT 1 FROM pg_attribute o
+                       WHERE o.attrelid = a.attrelid AND o.attname = 'account_id') AS by_account
+        FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind = 'r'
+        WHERE a.atttypid = 'sealed'::regtype AND NOT a.attisdropped
+        GROUP BY a.attrelid
+      LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s WHERE (%s)%s)', item.name, item.named,
+                       CASE WHEN item.by_account THEN ' AND account_id = $1' ELSE ' AND $1 IS NOT NULL' END)
+          INTO found_one USING of_account, of_key;
+        IF found_one THEN RETURN true; END IF;
+      END LOOP;
+      RETURN EXISTS (SELECT 1 FROM sync_queue WHERE account_id = of_account
+                       AND position('a55e01' || encode(of_key, 'hex') IN payload::text) > 0)
+          OR EXISTS (SELECT 1 FROM dav_sync_queue WHERE account_id = of_account
+                       AND position('a55e01' || encode(of_key, 'hex') IN payload::text) > 0);
+    END
+    $_$;
 
 CREATE FUNCTION public.set_updated_at() RETURNS trigger
     LANGUAGE plpgsql
@@ -870,6 +902,11 @@ ALTER TABLE public.dav_sync_queue ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTI
     CACHE 1
 );
 
+CREATE TABLE public.folder_replays (
+    folder_id uuid NOT NULL,
+    msg_key public.blind_hash NOT NULL
+);
+
 CREATE TABLE public.folders (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     account_id uuid NOT NULL,
@@ -1154,6 +1191,9 @@ ALTER TABLE ONLY public.dav_objects
 ALTER TABLE ONLY public.dav_sync_queue
     ADD CONSTRAINT dav_sync_queue_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.folder_replays
+    ADD CONSTRAINT folder_replays_pkey PRIMARY KEY (folder_id, msg_key);
+
 ALTER TABLE ONLY public.folders
     ADD CONSTRAINT folders_pkey PRIMARY KEY (id);
 
@@ -1395,6 +1435,9 @@ ALTER TABLE ONLY public.dav_sync_queue
 
 ALTER TABLE ONLY public.dav_sync_queue
     ADD CONSTRAINT dav_sync_queue_object_id_fkey FOREIGN KEY (object_id) REFERENCES public.dav_objects(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.folder_replays
+    ADD CONSTRAINT folder_replays_folder_id_fkey FOREIGN KEY (folder_id) REFERENCES public.folders(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.folders
     ADD CONSTRAINT folders_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
@@ -1666,4 +1709,3 @@ GRANT SELECT ON TABLE public.sync_notifications TO postimap_app;
 GRANT UPDATE(acknowledged_at) ON TABLE public.sync_notifications TO postimap_app;
 
 GRANT SELECT ON TABLE public.sync_state TO postimap_app;
-

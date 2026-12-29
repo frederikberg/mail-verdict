@@ -55,9 +55,7 @@
       "json": {
         "subject": "Zwei Karten für Samstag",
         "from": "Ada <ada@example.org>",
-        "to": [
-          "me@example.com"
-        ],
+        "to": ["me@example.com"],
         "cc": [],
         "bcc": [],
         "reply_to": null,
@@ -68,19 +66,13 @@
     {
       "name": "keywords",
       "domain": "message.keywords",
-      "json": [
-        "Reise",
-        "$label1"
-      ],
+      "json": ["Reise", "$label1"],
       "sealed": "a55e01010203040506070867de0d1080d64e93b9f301956f25b70481e4900d0c064a28256eca3a46c41a5826fcf92ac3e4d11df0c6664458cb254b"
     },
     {
       "name": "references",
       "domain": "message.references",
-      "json": [
-        "<a@example.org>",
-        "<b@example.org>"
-      ],
+      "json": ["<a@example.org>", "<b@example.org>"],
       "sealed": "a55e01010203040506070807a0b0962107485c3c1375cfe39db45407be715aa42718da1cefa48f5065309c32d5fefb1d33c56cefa38bcc0817b878b2acea037f5af932f4470b5875fdd6b199d6"
     }
   ],
@@ -215,12 +207,7 @@
     }
   ],
   "keywords": {
-    "keywords": [
-      "Reise",
-      "$label1",
-      "Büro",
-      "Reise"
-    ],
+    "keywords": ["Reise", "$label1", "Büro", "Reise"],
     "domain": "message.keyword",
     "hashes": [
       "6315aec0c49b79816937fefb4ea3c8d2",

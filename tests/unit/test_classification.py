@@ -25,8 +25,8 @@ from mail_verdict.seal.types import BlindIndex, BlindSet, ContentDigest, HashByt
 ROOT = Path(__file__).resolve().parents[2]
 POSTIMAP = json.loads((ROOT / "src/mail_verdict/postimap/classification.json").read_text())
 OWNED = owned_tables(Base, POSTIMAP)
-# PostIMAP's tables this server never reads: its two queues and its audit log.
-NOT_MIRRORED = {"sync_queue", "dav_sync_queue", "sync_audit"}
+# PostIMAP's tables this server never reads: its queues, its audit log, its own notes.
+NOT_MIRRORED = {"sync_queue", "dav_sync_queue", "sync_audit", "folder_replays"}
 
 
 @pytest.fixture(scope="module")

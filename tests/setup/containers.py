@@ -26,11 +26,11 @@ from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 
+from tests.setup.built_images import postimap_image
 from tests.setup.images import (
     DOVECOT_IMAGE,
     MAILPIT_IMAGE,
     POSTGRES_IMAGE,
-    POSTIMAP_IMAGE,
     RADICALE_IMAGE,
 )
 from tests.setup.runtime import bootstrap_container_runtime, owner_labels
@@ -120,6 +120,17 @@ def build_postgres_container(network: Network) -> PostgresContainer:
     )
 
 
+def postimap_database_environment() -> dict[str, str]:
+    """Where PostIMAP finds the database, as its environment."""
+    return {
+        "DB_PASSWORD": POSTGRES_PASSWORD,
+        "POSTIMAP_DATABASE_HOST": POSTGRES_ALIAS,
+        "POSTIMAP_DATABASE_PORT": "5432",
+        "POSTIMAP_DATABASE_NAME": POSTGRES_DB,
+        "POSTIMAP_DATABASE_USER": POSTGRES_USER,
+    }
+
+
 def build_postimap_container(network: Network) -> DockerContainer:
     """
     A PostIMAP container on the shared network, not yet started.
@@ -133,13 +144,9 @@ def build_postimap_container(network: Network) -> DockerContainer:
     creates an account with real IMAP settings.
     """
     return (
-        DockerContainer(POSTIMAP_IMAGE)
+        DockerContainer(postimap_image())
         .with_network(network)
-        .with_env("DB_PASSWORD", POSTGRES_PASSWORD)
-        .with_env("POSTIMAP_DATABASE_HOST", POSTGRES_ALIAS)
-        .with_env("POSTIMAP_DATABASE_PORT", "5432")
-        .with_env("POSTIMAP_DATABASE_NAME", POSTGRES_DB)
-        .with_env("POSTIMAP_DATABASE_USER", POSTGRES_USER)
+        .with_envs(**postimap_database_environment())
         .with_env("POSTIMAP_IMAP_TLS_REJECT_UNAUTHORIZED", "false")
         .with_env("POSTIMAP_SMTP_TLS_REJECT_UNAUTHORIZED", "false")
         .with_env("POSTIMAP_SYNC_INTERVAL_SECONDS", str(POSTIMAP_SYNC_INTERVAL_S))
