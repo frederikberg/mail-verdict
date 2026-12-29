@@ -30,6 +30,16 @@ def test_a_key_is_handed_out_only_under_the_version_it_was_unlocked_for(store: S
     assert store.get("p", Version(5, version.key_id)) is None
 
 
+def test_a_changed_key_is_not_handed_out_under_the_generation_before_its_commit(
+    store: Store,
+) -> None:
+    changed, key = fresh(store, 5)
+    store.put("p", changed, key)
+
+    assert store.get("p", Version(4, changed.key_id)) is None
+    assert store.get("p", changed) is key
+
+
 def test_a_copy_that_missed_a_change_drops_the_old_key_and_refuses_the_old_version(
     store: Store,
 ) -> None:
