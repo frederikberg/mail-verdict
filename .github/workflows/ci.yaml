@@ -159,7 +159,7 @@ jobs:
         run: |
           files=$(ls -S tests/pg/test_*.py | awk 'NR % 4 == ${{ matrix.shard }} % 4')
           [ -n "$files" ] || exit 0
-          pytest $files -v --tb=short
+          pytest $files -v --tb=short --continue-on-collection-errors
 
   e2e:
     name: End-to-end tests
@@ -192,7 +192,7 @@ jobs:
         run: |
           files=$(ls -S tests/e2e/test_*.py | awk 'NR % 4 == ${{ matrix.shard }} % 4')
           [ -n "$files" ] || exit 0
-          pytest $files -v --tb=short
+          pytest $files -v --tb=short --continue-on-collection-errors
 
   ui:
     name: UI type check + build
