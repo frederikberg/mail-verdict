@@ -40,6 +40,10 @@ def upgrade() -> None:
         sa.CheckConstraint(
             "reason IS NULL OR reason ~ '^[a-z0-9_]{1,40}$'", name="ck_circuit_breakers_reason"
         ),
+        sa.CheckConstraint(
+            "state IN ('closed', 'open', 'suspended')",
+            name="ck_circuit_breakers_state",
+        ),
         sa.PrimaryKeyConstraint("name"),
     )
     op.create_table(
@@ -65,6 +69,8 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
+        sa.CheckConstraint("concurrency >= 0", name="ck_queue_state_concurrency"),
+        sa.CheckConstraint("state IN ('running', 'paused')", name="ck_queue_state_state"),
         sa.PrimaryKeyConstraint("name"),
     )
     op.create_table(
@@ -219,6 +225,13 @@ def upgrade() -> None:
             "user_id IS NOT NULL OR (title IS NULL AND body IS NULL AND url IS NULL)",
             name="ck_alerts_ownerless_has_no_text",
         ),
+        sa.CheckConstraint(
+            "kind IN ('mail', 'mail_summary', 'mail_in_summary', 'reminder', 'invitation', "
+            "'outbox_stalled', 'glacier_conflict', 'webhook_failed', 'provider_unavailable', "
+            "'account_unowned', 'access_key_refused', 'encryption_key_missing', "
+            "'assistant_waiting', 'device_approval')",
+            name="ck_alerts_kind",
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("dedupe_key"),
@@ -304,6 +317,7 @@ def upgrade() -> None:
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("account_id", sa.Uuid(), nullable=False),
         sa.Column("email", sa.LargeBinary(), nullable=False),
+        sa.Column("email_hash", sa.LargeBinary(), nullable=False),
         sa.Column("display_name", sa.LargeBinary(), nullable=True),
         sa.Column("is_default", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column(
@@ -318,6 +332,15 @@ def upgrade() -> None:
     with op.batch_alter_table("identities", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_identities_account_id"), ["account_id"], unique=False)
         batch_op.create_index(batch_op.f("ix_identities_user_id"), ["user_id"], unique=False)
+        batch_op.create_index(
+            "uq_identities_account_email", ["account_id", "email_hash"], unique=True
+        )
+        batch_op.create_index(
+            "uq_identities_default",
+            ["account_id"],
+            unique=True,
+            postgresql_where=sa.text("is_default"),
+        )
 
     op.create_table(
         "calendar_event_sources",
@@ -553,9 +576,20 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
+        sa.CheckConstraint(
+            "state IN ('copied', 'verified', 'removing', 'glaciered', 'restoring', "
+            "'expunge_failed', 'restore_failed', 'restored', 'expunged')",
+            name="ck_glacier_messages_state",
+        ),
         sa.UniqueConstraint("account_id", "msg_key", name="uq_glacier_messages_account_msg_key"),
     )
     with op.batch_alter_table("glacier_messages", schema=None) as batch_op:
+        batch_op.create_index(
+            "idx_glacier_messages_account_received",
+            ["account_id", "received_at"],
+            unique=False,
+            postgresql_where=sa.text("visible_at IS NOT NULL"),
+        )
         batch_op.create_index(
             "idx_glacier_messages_account_thread",
             ["account_id", "thread_id"],
@@ -607,6 +641,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("value", sa.LargeBinary(), nullable=False),
+        sa.Column("value_hash", sa.LargeBinary(), nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -615,6 +650,9 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint(
+            "account_id", "exception_type", "value_hash", name="uq_image_exception"
+        ),
     )
     with op.batch_alter_table("image_exceptions", schema=None) as batch_op:
         batch_op.create_index(
@@ -780,6 +818,12 @@ def upgrade() -> None:
             "error_class IS NULL OR error_class ~ '^[a-z0-9_]{1,40}$'",
             name="ck_message_embeddings_error_class",
         ),
+        sa.CheckConstraint(
+            "status IN ('pending', 'claimed', 'done', 'failed', 'skipped')",
+            name="ck_message_embeddings_status",
+        ),
+        sa.CheckConstraint("content_level IN ('full', 'envelope')", name="ck_message_embeddings_content_level"),
+        sa.CheckConstraint("status <> 'done' OR embedding IS NOT NULL", name="ck_message_embeddings_done_has_vector"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint(
@@ -792,6 +836,12 @@ def upgrade() -> None:
             ["priority", "next_attempt_at"],
             unique=False,
             postgresql_where=sa.text("status = 'pending'"),
+        )
+        batch_op.create_index(
+            "ix_message_embeddings_lease",
+            ["lease_expires_at"],
+            unique=False,
+            postgresql_where=sa.text("status = 'claimed'"),
         )
         batch_op.create_index(
             batch_op.f("ix_message_embeddings_message_id"), ["message_id"], unique=False
@@ -1132,18 +1182,40 @@ def upgrade() -> None:
             "skip_reason IS NULL OR skip_reason ~ '^[a-z0-9_]{1,40}$'",
             name="ck_pipeline_runs_skip_reason",
         ),
+        sa.CheckConstraint("origin IN ('live', 'historical')", name="ck_pipeline_run_origin"),
+        sa.CheckConstraint(
+            "status IN ('pending', 'waiting', 'claimed', 'done', 'skipped', 'failed', "
+            "'cancelled')",
+            name="ck_pipeline_run_status",
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
     with op.batch_alter_table("pipeline_runs", schema=None) as batch_op:
         batch_op.create_index(
-            "idx_pipeline_run_claim", ["priority", "next_attempt_at"], unique=False
+            "idx_pipeline_run_claim",
+            ["priority", "next_attempt_at"],
+            unique=False,
+            postgresql_where=sa.text("status = 'pending'"),
         )
         batch_op.create_index(
-            "idx_pipeline_run_failed", ["account_id", "finished_at"], unique=False
+            "idx_pipeline_run_failed",
+            ["account_id", "finished_at"],
+            unique=False,
+            postgresql_where=sa.text("status = 'failed'"),
         )
-        batch_op.create_index("idx_pipeline_run_lease", ["lease_expires_at"], unique=False)
-        batch_op.create_index(batch_op.f("ix_pipeline_runs_sweep_id"), ["sweep_id"], unique=False)
+        batch_op.create_index(
+            "idx_pipeline_run_lease",
+            ["lease_expires_at"],
+            unique=False,
+            postgresql_where=sa.text("status = 'claimed'"),
+        )
+        batch_op.create_index(
+            batch_op.f("ix_pipeline_runs_sweep_id"),
+            ["sweep_id"],
+            unique=False,
+            postgresql_where=sa.text("sweep_id IS NOT NULL"),
+        )
         batch_op.create_index(batch_op.f("ix_pipeline_runs_user_id"), ["user_id"], unique=False)
         batch_op.create_index(
             "uq_pipeline_run", ["account_id", "msg_key", "dedup_key"], unique=True

@@ -1228,6 +1228,11 @@
           "domain": "identity.email",
           "holds": "text"
         },
+        "email_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "identity.email"
+        },
         "display_name": {
           "form": "sealed",
           "key": "person",
@@ -1268,6 +1273,11 @@
           "key": "person",
           "domain": "image_exception.value",
           "holds": "text"
+        },
+        "value_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "image_exception.value"
         },
         "created_at": {
           "form": "readable",
