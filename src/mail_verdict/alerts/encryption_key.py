@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import String, cast, update
 
 from mail_verdict.alerts.dispatch import deliver_alert
+from mail_verdict.alerts.instance_text import ENCRYPTION_KEY_MISSING
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
 from mail_verdict.database.models import Alert
 from mail_verdict.database.repository import AlertRepository
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-ALERT_KIND = "encryption_key_missing"
+ALERT_KIND = ENCRYPTION_KEY_MISSING
 DEDUPE_KEY = "encryption-key-missing"
 
 
@@ -66,12 +67,6 @@ async def check_encryption_key_once(
     alert = await AlertRepository(db).create_instance_alert(
         kind=ALERT_KIND,
         dedupe_key=DEDUPE_KEY,
-        title="Accounts cannot be added through the assistant",
-        body=(
-            "This server has no encryption key, so the assistant cannot keep the passwords "
-            "typed into it and adding an account falls back to the form. Set ENCRYPTION_KEY "
-            "(security.encryption_key) and restart."
-        ),
     )
     if alert is None:
         return

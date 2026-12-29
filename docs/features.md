@@ -344,6 +344,12 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - An alert resolves itself once its mail is read anywhere, or deleted or moved away unread with no
   copy left, and a setting keeps new-mail alerts out of the bell's badge so it counts only system
   notifications.
+- After a pause -- the server was down, or your mail was locked -- nothing is missed and nothing
+  floods in: mail that is older than half an hour by then is one line per account ("12 new
+  messages"), without spam and without what you read elsewhere, and it goes away once you read it.
+- After a full restart the server wakes your devices to unlock it by themselves. Only if none did
+  within a quarter of an hour, one notification asks you to open MailVerdict.
+- When a new device asks to be let in, your other devices are told, also with the app closed.
 - Calendar reminders are delivered as alerts at their time, to a phone or browser that switched
   event reminders on (a browser under Settings → Notifications, once it has notifications on): the
   event's title, then its date, time and place. One that moves before or after

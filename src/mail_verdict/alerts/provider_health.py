@@ -23,6 +23,7 @@ account.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
@@ -30,6 +31,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import or_, select, update
 
 from mail_verdict.alerts.dispatch import deliver_alert
+from mail_verdict.alerts.instance_text import PROVIDER_UNAVAILABLE
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
 from mail_verdict.database.models import Alert, CircuitBreakerState
 from mail_verdict.database.repository import AlertRepository
@@ -49,12 +51,18 @@ _PROVIDER_ALERT_LOCK_KEY = 761_035_500
 
 _POLL_INTERVAL_SECONDS = 60.0
 
-ALERT_KIND = "provider_unavailable"
+ALERT_KIND = PROVIDER_UNAVAILABLE
 DEDUPE_PREFIX = "provider-suspended:"
 
 
 def _dedupe_key(name: str, since: datetime) -> str:
     return f"{DEDUPE_PREFIX}{name}:{int(since.timestamp())}"
+
+
+def _code(name: str, reason: str | None) -> str:
+    """The breaker and why it is suspended, in the form `alerts.code` takes."""
+    code = f"{name}:{reason or 'no_reason_recorded'}".lower()
+    return re.sub(r"[^a-z0-9_.:-]", "_", code)[:80]
 
 
 async def _suspended(db: DatabaseConnection) -> list[tuple[str, str | None, datetime]]:
@@ -123,8 +131,7 @@ async def raise_provider_alerts_once(
         alert = await repo.create_instance_alert(
             kind=ALERT_KIND,
             dedupe_key=_dedupe_key(name, since),
-            title="AI provider unavailable",
-            body=f"{name} has been suspended for {minutes} min: {reason or 'no reason recorded'}",
+            code=_code(name, reason),
         )
         if alert is None:
             continue

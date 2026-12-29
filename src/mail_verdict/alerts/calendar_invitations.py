@@ -238,9 +238,9 @@ def push_fields(
 # ---------------------------------------------------------------- the database side
 
 
-def _msg_key_of(mail_alert: Alert) -> str:
+def _msg_key_of(mail_alert: Alert) -> bytes:
     """The mail's msg_key, which its mail alert's dedupe_key carries."""
-    return mail_alert.dedupe_key.removeprefix(f"mail:{mail_alert.account_id}:")
+    return bytes.fromhex(mail_alert.dedupe_key.removeprefix(f"mail:{mail_alert.account_id}:"))
 
 
 async def _overlap(scope: Scope, notification: Notification, item: InvitationItemOut) -> str | None:
@@ -371,7 +371,9 @@ async def settle_user(
             id=row.id, object_id=row.object_id, created_at=row.created_at,
             intake=await intakes.get_by_account_msg_key(
                 row.account_id,
-                row.dedupe_key.removeprefix(f"{INVITATION_DEDUPE_PREFIX}{row.account_id}:"),
+                bytes.fromhex(
+                    row.dedupe_key.removeprefix(f"{INVITATION_DEDUPE_PREFIX}{row.account_id}:")
+                ),
             ),
         )
         for row in rows

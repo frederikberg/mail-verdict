@@ -165,7 +165,7 @@
         },
         "object_id": {
           "form": "readable",
-          "reason": "Which event it is about."
+          "reason": "Which event, chat or waiting device it is about."
         },
         "recurrence_id": {
           "form": "readable",
@@ -2888,6 +2888,10 @@
         "parked_at": {
           "form": "readable",
           "reason": "When the mailbox was set aside."
+        },
+        "asked_to_open_at": {
+          "form": "readable",
+          "reason": "When the person was asked by a notification to open the app, because the server is waiting for one of their devices. Empty once it has their keys again."
         },
         "assistant_enabled": {
           "form": "readable",

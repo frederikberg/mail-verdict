@@ -61,7 +61,10 @@ async def badge_count(
     )
     mail_settings = settings_service.get_for_user("mail", scope.user_id)
     counts_new_mail = bool(mail_settings["bell_badge_counts_new_mail"])
-    count = sum(n for kind, n in by_kind.items() if counts_new_mail or kind != "mail")
+    count = sum(
+        n for kind, n in by_kind.items()
+        if counts_new_mail or kind not in ("mail", "mail_summary")
+    )
 
     async with db.session() as session:
         info = await read_postimap_info(session)

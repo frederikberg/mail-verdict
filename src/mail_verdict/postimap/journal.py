@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Literal, NamedTuple
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mail_verdict.database.models import JournalCursor, JournalLine
+from mail_verdict.database.models import JournalCursor, JournalLine, Message
+from mail_verdict.postimap.listener import PostimapEvent
 
 CursorState = Literal["current", "gap", "stale"]
 
@@ -124,9 +126,45 @@ async def store_position(
     position: Position,
 ) -> None:
     """Remember how far `consumer` has come."""
-    values = {"user_id": user_id, **position._asdict()}
+    values = {"user_id": user_id, **position._asdict(), "updated_at": func.now()}
     await session.execute(
         pg_insert(JournalCursor)
         .values(consumer=consumer, account_id=account_id, **values)
         .on_conflict_do_update(index_elements=["consumer", "account_id"], set_=values)
     )
+
+
+# Mail reaches the tables a little after it arrived; how far before a reader's
+# last look a gap is searched for it. Readers handle a mail twice without harm.
+_ARRIVAL_MARGIN = timedelta(hours=1)
+
+
+async def arrivals_since(
+    session: AsyncSession, consumer: str, account_id: uuid.UUID,
+) -> list[PostimapEvent]:
+    """
+    The mail that arrived in a gap of a reader's journal, oldest first, each as
+    the line that is gone would have announced it. Told by when the mail itself
+    arrived, so mail mirrored again during the gap is not among it.
+    """
+    looked = await session.scalar(
+        select(JournalCursor.updated_at).where(
+            JournalCursor.consumer == consumer, JournalCursor.account_id == account_id,
+        )
+    )
+    if looked is None:
+        return []
+    rows = await session.execute(
+        select(Message.id, Message.folder_id, Message.received_at, Message.msg_key).where(
+            Message.account_id == account_id, Message.expunged_at.is_(None),
+            Message.received_at > looked - _ARRIVAL_MARGIN,
+        ).order_by(Message.received_at)
+    )
+    return [
+        PostimapEvent(
+            v=2, type="message", op="insert", id=str(row.id), account_id=str(account_id),
+            folder_id=str(row.folder_id), origin="sync", at=row.received_at,
+            msg_key=row.msg_key,
+        )
+        for row in rows
+    ]

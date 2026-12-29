@@ -10,8 +10,8 @@ nothing else would ever say so.
 This pass alerts the admins once per such account, mail or DAV, and
 dismisses the alert once the account has an owner or is gone. The alert is
 the instance's (no account, no user: alerts/audience.py), since an alert
-naming the account would reach its owner, and there is none; the account is
-named in the text and in the dedupe key, which is what makes it fire once.
+naming the account would reach its owner, and there is none; the account's id
+is in its code and in the dedupe key, which is what makes it fire once.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select, update
 
 from mail_verdict.alerts.dispatch import deliver_alert
+from mail_verdict.alerts.instance_text import ACCOUNT_UNOWNED
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
 from mail_verdict.database.models import (
     Account,
@@ -51,33 +52,32 @@ _OWNERLESS_ALERT_LOCK_KEY = 761_035_700
 # each of which holds two pooled connections while it runs.
 _POLL_INTERVAL_SECONDS = 300.0
 
-ALERT_KIND = "account_unowned"
+ALERT_KIND = ACCOUNT_UNOWNED
 DEDUPE_PREFIX = "account-unowned:"
 
 
-async def _ownerless(db: DatabaseConnection) -> dict[str, tuple[str, bool]]:
-    """dedupe key -> (display name, is a DAV account) of every account
-    without an owner."""
+async def _ownerless(db: DatabaseConnection) -> dict[str, str]:
+    """dedupe key -> the alert's code, `mail:<id>` or `dav:<id>`, of every
+    account without an owner. Its name is sealed for whoever holds its keys."""
     async with db.session() as session:
         mail = (
-            await session.execute(
-                select(Account.id, Account.name)
+            await session.scalars(
+                select(Account.id)
                 .outerjoin(AccountOwner, AccountOwner.account_id == Account.id)
                 .where(AccountOwner.account_id.is_(None))
             )
         ).all()
         dav = (
-            await session.execute(
-                select(DavAccount.id, DavAccount.name)
+            await session.scalars(
+                select(DavAccount.id)
                 .outerjoin(DavAccountOwner, DavAccountOwner.dav_account_id == DavAccount.id)
                 .where(DavAccountOwner.dav_account_id.is_(None))
             )
         ).all()
-    found = {f"{DEDUPE_PREFIX}{row.id}": (row.name, False) for row in mail}
-    found.update(
-        {f"{DEDUPE_PREFIX}{row.id}": (row.name, True) for row in dav}
-    )
-    return found
+    return {
+        **{f"{DEDUPE_PREFIX}{account_id}": f"mail:{account_id}" for account_id in mail},
+        **{f"{DEDUPE_PREFIX}{account_id}": f"dav:{account_id}" for account_id in dav},
+    }
 
 
 async def _resolve_owned(db: DatabaseConnection, ownerless: set[str]) -> list[uuid.UUID]:
@@ -114,17 +114,11 @@ async def raise_ownerless_alerts_once(
         await announce_alerts_dismissed(db, event_ring, resolved)
 
     repo = AlertRepository(db)
-    for dedupe_key, (name, is_dav) in ownerless.items():
-        what = "calendars and contacts" if is_dav else "mail"
+    for dedupe_key, code in ownerless.items():
         alert = await repo.create_instance_alert(
             kind=ALERT_KIND,
             dedupe_key=dedupe_key,
-            title="Account without an owner",
-            body=(
-                f"“{name}” belongs to nobody, so nobody sees its {what}"
-                + ("" if is_dav else ", and it is not classified and raises no alerts")
-                + ". Give it to someone in Administration › Users."
-            ),
+            code=code,
         )
         if alert is None:
             continue

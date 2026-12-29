@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from mail_verdict.alerts.instance_text import words
+
 if TYPE_CHECKING:
     from mail_verdict.database.models import Alert
 
@@ -129,12 +131,13 @@ def alert_payload(
     def _id(value: uuid.UUID | None) -> str | None:
         return str(value) if value is not None else None
 
+    title, body = words(alert)
     payload: dict[str, Any] = {
         "v": ENVELOPE_VERSION,
         "alert_id": str(alert.id),
         "kind": alert.kind,
-        "title": _clip(alert.title, MAX_TITLE_CHARS) or "",
-        "body": _clip(alert.body, MAX_BODY_CHARS),
+        "title": _clip(title, MAX_TITLE_CHARS) or "",
+        "body": _clip(body, MAX_BODY_CHARS),
         "account_id": _id(alert.account_id),
         "message_id": _id(alert.message_id),
         "folder_id": _id(alert.folder_id),

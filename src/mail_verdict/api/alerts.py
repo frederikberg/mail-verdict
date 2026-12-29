@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from mail_verdict.alerts.badge import badge_count
 from mail_verdict.alerts.calendar_reminders import get_reminder_producer_if_ready
+from mail_verdict.alerts.instance_text import words
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
 from mail_verdict.api.deps import current_scope, get_alert_repo, get_push_subscription_repo
 from mail_verdict.api.events import get_event_ring
@@ -59,6 +60,7 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.principal import current_principal
 from mail_verdict.auth.scope import Scope, ScopeDenied
+from mail_verdict.config.loader import get_config
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import Alert, PushSubscription
 from mail_verdict.push.endpoint_guard import EndpointRefused, check_push_endpoint
@@ -102,7 +104,7 @@ async def list_alerts(
         scope, limit=limit, folder_ids=folder_ids if folder_scoped else None,
         unseen_only=unseen_only,
     )
-    return [AlertResponse.model_validate(row) for row in rows]
+    return [_shown(row) for row in rows]
 
 
 @router.get("/unseen-count", response_model=AlertUnseenCountResponse)
@@ -119,6 +121,12 @@ async def get_unseen_count(
         scope, folder_ids=folder_ids if folder_scoped else None,
     )
     return AlertUnseenCountResponse(unseen=sum(by_kind.values()), by_kind=by_kind)
+
+
+def _shown(alert: Alert) -> AlertResponse:
+    """An alert as a client lists it."""
+    title, body = words(alert)
+    return AlertResponse.model_validate(alert).model_copy(update={"title": title, "body": body})
 
 
 async def _announce_alerts_changed(alert_ids: list[uuid.UUID]) -> None:
@@ -213,6 +221,10 @@ async def register_push_subscription(
         await check_push_endpoint(body.endpoint)
     except EndpointRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not get_config().security.encryption_key:
+        raise HTTPException(
+            status_code=503, detail="ENCRYPTION_KEY is not configured on this server",
+        )
     repo = get_push_subscription_repo()
     row = await repo.upsert(
         scope.require_user(), endpoint=body.endpoint, p256dh=body.keys.p256dh, auth=body.keys.auth,
@@ -297,12 +309,10 @@ async def register_native_subscription(
             status_code=400,
             detail=f"relay_url is not a relay this server allows: {relay.relay_urls}",
         )
-    encrypted_ticket, encrypted_key = relay.seal_credentials(
-        body.ticket, body.content_key_bytes(),
-    )
     row = await get_push_subscription_repo().upsert_native(
         scope.require_user(), installation_id=body.installation_id, relay_url=body.relay_url,
-        encrypted_relay_ticket=encrypted_ticket, encrypted_content_key=encrypted_key,
+        encrypted_relay_ticket=relay.seal_ticket(body.ticket),
+        content_key=body.content_key_bytes(),
         label=body.label,
         muted_channels=list(body.muted_channels) if body.muted_channels is not None else None,
         sign_in_id=_caller_sign_in(), time_zone=body.time_zone,
@@ -345,7 +355,7 @@ async def lookup_alerts(
     not -- a device drops a shown notification that is missing or
     dismissed here."""
     rows = await get_alert_repo().lookup(scope, body.ids)
-    return [AlertResponse.model_validate(row) for row in rows]
+    return [_shown(row) for row in rows]
 
 
 @router.get("/badge", response_model=AlertBadgeResponse)

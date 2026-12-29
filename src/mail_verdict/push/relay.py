@@ -9,8 +9,9 @@ the relay forwards ciphertext it cannot read. A relay refuses a ticket
 issued for another app. The relay's HTTP API:
 https://github.com/frederikberg/push-relay/blob/main/docs/api.md
 
-The ticket and content key are stored encrypted under ENCRYPTION_KEY and
-decrypted per send. A relay missing from push.relay_urls is never
+The ticket is stored encrypted under ENCRYPTION_KEY and decrypted per send,
+so a phone can be woken while its person is locked; the content key is sealed
+for the person. A relay missing from push.relay_urls is never
 sent to, so emptying that list stops all traffic to relays.
 
 Read-sync: when alerts are dismissed or resolved, every native device of
@@ -108,25 +109,20 @@ class RelayClient:
         """Whether this relay is one a device may use and this server sends to."""
         return self.unavailable_reason() is None and relay_url in self._relay_urls
 
-    def seal_credentials(self, ticket: str, content_key: bytes) -> tuple[bytes, bytes]:
-        """Encrypt a device's relay ticket and content key for storage."""
-        return (
-            encrypt(ticket, self._encryption_key),
-            encrypt(content_key.hex(), self._encryption_key),
-        )
+    def seal_ticket(self, ticket: str) -> bytes:
+        """Encrypt a device's relay ticket for storage."""
+        return encrypt(ticket, self._encryption_key)
 
-    def open_credentials(self, sub: PushSubscription) -> tuple[str, bytes]:
+    def open_ticket(self, sub: PushSubscription) -> str:
         """
-        Decrypt a native row's ticket and content key.
+        Decrypt a native row's ticket.
 
         Raises:
-            EncryptionError: They were stored under a different ENCRYPTION_KEY
+            EncryptionError: It was stored under a different ENCRYPTION_KEY
         """
-        if sub.encrypted_relay_ticket is None or sub.encrypted_content_key is None:
+        if sub.encrypted_relay_ticket is None:
             raise EncryptionError("not a native subscription")
-        ticket = decrypt(sub.encrypted_relay_ticket, self._encryption_key)
-        key = bytes.fromhex(decrypt(sub.encrypted_content_key, self._encryption_key))
-        return ticket, key
+        return decrypt(sub.encrypted_relay_ticket, self._encryption_key)
 
     async def send_alert(
         self, sub: PushSubscription, *, ticket: str, blob: str, collapse_id: str,
@@ -138,16 +134,27 @@ class RelayClient:
             "collapse_id": collapse_id, "ttl_seconds": ttl_seconds,
         })
 
-    async def send_background(self, sub: PushSubscription) -> RelayOutcome:
-        """Post one silent wake to the device's relay."""
+    async def send_wake(
+        self, sub: PushSubscription, *, blob: str | None, collapse_id: str, ttl_seconds: int,
+    ) -> RelayOutcome:
+        """Post a push that needs no key of the device's person: a silent one,
+        or with `blob` a notification whose content names nobody."""
         try:
-            ticket, _key = self.open_credentials(sub)
+            ticket = self.open_ticket(sub)
         except EncryptionError:
             return RelayOutcome.GONE
-        return await self._post(sub, {
-            "app": self._app, "ticket": ticket, "type": "background",
-            "collapse_id": _READ_SYNC_COLLAPSE_ID, "ttl_seconds": _READ_SYNC_TTL_SECONDS,
-        })
+        body = {
+            "app": self._app, "ticket": ticket, "type": "background" if blob is None else "alert",
+            "collapse_id": collapse_id, "ttl_seconds": ttl_seconds,
+        }
+        return await self._post(sub, body if blob is None else {**body, "blob": blob})
+
+    async def send_background(self, sub: PushSubscription) -> RelayOutcome:
+        """Post one silent read-sync to the device's relay."""
+        return await self.send_wake(
+            sub, blob=None, collapse_id=_READ_SYNC_COLLAPSE_ID,
+            ttl_seconds=_READ_SYNC_TTL_SECONDS,
+        )
 
     async def _post(self, sub: PushSubscription, body: dict[str, Any]) -> RelayOutcome:
         assert sub.relay_url is not None

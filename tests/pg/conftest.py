@@ -31,7 +31,7 @@ from sqlalchemy.exc import ProgrammingError
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 
-from mail_verdict.config.loader import DatabaseConfig, reset_config
+from mail_verdict.config.loader import DatabaseConfig, get_config, reset_config
 from mail_verdict.database.connection import DatabaseConnection, close_database, init_database
 from mail_verdict.orders import model_calls
 from mail_verdict.orders.documents import close_extraction_pool
@@ -101,6 +101,15 @@ def owner_keys() -> Iterator[None]:
     function directly, where no request resolves a scope."""
     with unsealed(TEST_KEYS.ring_of_everything()):
         yield
+
+
+@pytest.fixture()
+def instance_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    """This server's own encryption key, which a device's push address is
+    stored under."""
+    key = "00" * 32
+    monkeypatch.setattr(get_config().security, "encryption_key", key)
+    return key
 
 
 async def init_database_for_url(database_url: str) -> DatabaseConnection:

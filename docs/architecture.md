@@ -769,8 +769,8 @@ the SSE ring is what lets an open page raise a browser notification and refresh 
 without polling.
 
 Every alert is one user's. One about an account's mail, a send, a webhook or the glacier carries
-its account's owner in `user_id`, stamped from `account_owners` by the statement that writes it,
-and moves with the account when an admin gives it to someone else; one about the instance itself
+its account's owner in `user_id`, stamped from `account_owners` by the statement that writes it;
+one about the instance itself
 (`provider_unavailable`, `account_unowned`) has neither account nor user and is the admins'; an
 `access_key_refused` alert is its key's user's, about no account, and so is an
 `assistant_waiting` alert (`alerts/assistant_waiting.py`), raised when a chat's status turns
@@ -778,8 +778,9 @@ and moves with the account when an admin gives it to someone else; one about the
 sees every such change -- or when the chat is deleted; its chat id is its `object_id`. An
 alert of an account with no owner reaches nobody, so `alerts/ownerless.py` raises an
 `account_unowned` alert once for every mail or DAV account without an owner -- one created
-directly in PostIMAP, say -- naming it in its text, and dismisses it once the account has an
-owner or is gone. `alerts/audience.py` names that audience the way the event stream
+directly in PostIMAP, say -- naming its id, and dismisses it once the account has an
+owner or is gone. An alert of the instance holds no text, since nobody's key could seal it:
+`alerts/instance_text.py` makes the words from its `kind` and `code` whenever it is shown. `alerts/audience.py` names that audience the way the event stream
 names its keys, and every path addresses it the same way: the list, counts, lookup and dismissal
 read only the caller's alerts (`alert_visible_to`), `alert.new` and `alert.dismissed` go on the
 owner's key, and a push goes only to the owner's devices.
@@ -800,9 +801,18 @@ longer reach one, or once a bounded wait (the owner's `settings.mail.notify_wait
 `folder_id` with wherever the message actually is by then. That is what keeps a message a rule
 files elsewhere from announcing itself against the folder it merely arrived in.
 
+New mail is read from PostIMAP's journal (`alerts/background.py`), so mail that came while the server
+was down or its person locked is announced afterwards; where lines of the journal are gone, the
+reader compares with the tables by when the mail itself arrived (`arrivals_since`). What is older
+than half an hour by then is not announced one by one: `alerts/summary.py` makes it one line per
+account ("12 new messages", kind `mail_summary`), sent once no more is coming, raised when more
+turns up, and dismissed with the last unread mail it stands for. Each of those mails keeps its row
+as a record (`mail_in_summary`) that is shown nowhere and keeps it from being announced again. Old
+mail another client moved is known by its `msg_key` and announces nothing.
+
 A mail alert resolves itself once its mail is read, by any path — `alerts/resolve.py` holds the one
-predicate: the alert's own message row, or a live row in the same account with the same Message-ID
-header, is read, or no live row of that mail is left at all (deleted or moved away unread, or the alert's row purged). No live row counts only once the newest expunged copy is older than `alerts.no_live_copy_grace_seconds`, because the header half is what follows a move made in another client, which PostIMAP
+predicate: the alert's own message row, or a live row in the same account with the same `msg_key`
+(Message-ID and sender), is read, or no live row of that mail is left at all (deleted or moved away unread, or the alert's row purged). No live row counts only once the newest expunged copy is older than `alerts.no_live_copy_grace_seconds`, because the key half is what follows a move made in another client, which PostIMAP
 mirrors as an expunge plus a fresh row, each on its own folder's sync. It is checked on every message insert and read-state
 event, before an immediate alert is announced, before a staged one is delivered, and by the
 periodic read-state pass below as the net for a lost event. What a badge counts is decided in one
@@ -911,8 +921,9 @@ this server ──sealed envelope + ticket──► relay ──► APNs or FCM 
 - **Registration.** The phone registers its device token (APNs on an iPhone, FCM on an Android
   phone with Google Play services) with the relay, which returns a sealed,
   expiring ticket only the relay can open. The phone hands that ticket and a content key it
-  generated to this server (`POST /api/alerts/subscriptions/native`); both are stored encrypted
-  under `ENCRYPTION_KEY`, never returned, and refreshed by the app at least daily.
+  generated to this server (`POST /api/alerts/subscriptions/native`). The ticket is stored
+  encrypted under `ENCRYPTION_KEY`, so that a locked person's phone can be woken (as a browser's
+  push address is, `push/browser.py`), the content key with the person's key; neither is returned, and refreshed by the app at least daily.
 - **Sending.** `push/send.py` branches per row: a browser gets Web Push, a phone gets an envelope
   (`push/envelope.py`) sealed with its content key, posted to its relay by `push/relay.py`. The
   envelope carries the alert, the badge of the device's user and the ids of their mail,
@@ -922,6 +933,9 @@ this server ──sealed envelope + ticket──► relay ──► APNs or FCM 
   switch for that kind is on (`repository.withdrawn_kinds`): an app build that predates reminders
   cannot open an envelope whose `resolved` holds a reminder id. The relay forwards ciphertext; it never sees subject,
   sender or account. `401`/`410` from the relay delete the row, anything else stamps `failed_at`.
+- **Waking.** `push/wake.py` wakes the devices of people whose keys are gone after everything
+  restarted at once, in three steps (`docs/unlock.md`, *Wake pushes*), and `alerts/device_approvals.py`
+  tells them of a device that asks to be let in.
 - **Channels.** `muted_channels` (`mail`, `system`, see `push/channels.py`) is a per-device
   opt-out, filtered in `list_for_alert` alongside the folder scope. An `invitation` rides `mail`
   and takes the mail folder scope; a `reminder` rides no channel, only its own switch.

@@ -31,17 +31,33 @@ from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import ical
 from mail_verdict.calendar.repository import InvitationSetAsideRepository, event_item
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert, Attachment, Message, PushSubscription
+from mail_verdict.database.models import (
+    Account,
+    Alert,
+    Attachment,
+    CalendarIntake,
+    CalendarPrefs,
+    DavAccount,
+    DavCollection,
+    DavObject,
+    Folder,
+    Identity,
+    Message,
+    PushSubscription,
+    Verdict,
+)
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.postimap.actions import create_object, replace_object_data
 from mail_verdict.push import send
 from mail_verdict.push.relay import RelayOutcome
 from mail_verdict.push.vapid import VapidKeyRepository
+from mail_verdict.seal.keys import bind_keys, sealing_for
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_row
-from tests.helpers.pipeline_pg import insert_user, own_account
+from tests.helpers.pipeline_pg import insert_user
+from tests.helpers.sealed_pg import TEST_KEYS
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys", "instance_key")]
 
 _ADDRESS = "sam@example.com"
 _STAMP = "%Y%m%dT%H%M%SZ"
@@ -97,48 +113,37 @@ async def _person(db: DatabaseConnection, *, devices: bool = True) -> _Person:
         calendar_id=uuid.uuid4(), dav_account_id=uuid.uuid4(),
     )
     identity_id = uuid.uuid4()
-    await _execute(
-        db,
-        "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-        "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'sam@example.com', "
-        "'\\x00' || convert_to('pw', 'UTF8'), false)",
-        {"id": person.account_id, "name": f"acct-{person.account_id}"},
-    )
-    await own_account(db, person.account_id, user_id)
-    for folder_id, name, role in (
-        (person.inbox_id, "INBOX", None), (person.junk_id, "Junk", "junk"),
-    ):
-        await _execute(
-            db,
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, :name, :role)",
-            {"id": folder_id, "account_id": person.account_id, "name": name, "role": role},
+    # The rest of the test acts as this person.
+    bind_keys(TEST_KEYS.ring_of_everything(user_id))
+    async with db.session() as session:
+        await insert_row(
+            session, Account, id=person.account_id, name=f"acct-{person.account_id}",
+            is_active=False, key_holder_id=user_id,
         )
-    await _execute(
-        db, "INSERT INTO identities (id, account_id, email) VALUES (:id, :account_id, :email)",
-        {"id": identity_id, "account_id": person.account_id, "email": _ADDRESS},
-    )
-    await _execute(
-        db,
-        "INSERT INTO dav_accounts (id, name, url, username, password, is_active) "
-        "VALUES (:id, :name, 'https://dav.example.com/', 'sam@example.com', "
-        "'\\x00' || convert_to('pw', 'UTF8'), false)",
-        {"id": person.dav_account_id, "name": f"dav-{person.dav_account_id}"},
-    )
-    await _execute(
-        db, "INSERT INTO dav_account_owners (dav_account_id, user_id) VALUES (:d, :u)",
-        {"d": person.dav_account_id, "u": user_id},
-    )
-    await _execute(
-        db,
-        "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-        "VALUES (:id, :account_id, 'calendar', 'work', 'Work')",
-        {"id": person.calendar_id, "account_id": person.dav_account_id},
-    )
-    await _execute(
-        db, "INSERT INTO calendar_prefs (collection_id, identity_id) VALUES (:c, :i)",
-        {"c": person.calendar_id, "i": identity_id},
-    )
+        for folder_id, name, role in (
+            (person.inbox_id, "INBOX", None), (person.junk_id, "Junk", "junk"),
+        ):
+            await insert_row(
+                session, Folder, id=folder_id, account_id=person.account_id, imap_name=name,
+                special_use=role,
+            )
+        await insert_row(
+            session, Identity, id=identity_id, account_id=person.account_id, email=_ADDRESS,
+            user_id=user_id,
+        )
+        await insert_row(
+            session, DavAccount, id=person.dav_account_id, name=f"dav-{person.dav_account_id}",
+            url="https://dav.example.com/", username="sam@example.com", password="pw",
+            is_active=False, key_holder_id=user_id,
+        )
+        await insert_row(
+            session, DavCollection, id=person.calendar_id, account_id=person.dav_account_id,
+            kind="calendar", slug="work", display_name="Work",
+        )
+        await insert_row(
+            session, CalendarPrefs, collection_id=person.calendar_id, identity_id=identity_id,
+            user_id=user_id,
+        )
     if devices:
         repo = PushSubscriptionRepository(db)
         for attribute, takes_invitations in (("with_invitations", True), ("without", False)):
@@ -213,22 +218,18 @@ async def _invitation_mail(
             id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
             content_type="text/calendar", data=data.encode(),
         )
-    await _execute(
-        db,
-        "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, sequence, "
-        "object_id, status) VALUES (:id, :a, :k, :u, :m, 0, :o, :s)",
-        {
-            "id": uuid.uuid4(), "a": person.account_id, "k": msg_key, "u": uid, "m": method,
-            "o": object_id, "s": status,
-        },
-    )
-    if spam_verdict:
-        await _execute(
-            db,
-            "INSERT INTO verdicts (mail_id, account_id, msg_key, is_spam, source) "
-            "VALUES (:mail_id, :account_id, :msg_key, true, 'ai')",
-            {"mail_id": message_id, "account_id": person.account_id, "msg_key": msg_key},
+    async with db.session() as session:
+        msg_key = await session.scalar(select(Message.msg_key).where(Message.id == message_id))
+        await insert_row(
+            session, CalendarIntake, id=uuid.uuid4(), account_id=person.account_id,
+            msg_key=msg_key, ical_uid=uid, method=method, sequence=0, object_id=object_id,
+            status=status, user_id=person.user_id,
         )
+        if spam_verdict:
+            await insert_row(
+                session, Verdict, mail_id=message_id, account_id=person.account_id,
+                msg_key=msg_key, is_spam=True, source="ai", user_id=person.user_id,
+            )
     return message_id, msg_key
 
 
@@ -499,13 +500,11 @@ class TestWithdrawn:
         person = await _person(migrated_db)
         row, object_id, *_ = await self._raised(migrated_db, person)
         async with migrated_db.session() as session:
-            data = (
-                await session.execute(text("SELECT data FROM dav_objects WHERE id = :id"),
-                                      {"id": object_id})
-            ).scalar_one()
-            await replace_object_data(
-                session, object_id, ical.set_partstat(data, _ADDRESS, "ACCEPTED"),
-            )
+            data = await _object_data(migrated_db, object_id)
+            with sealing_for(person.dav_account_id):
+                await replace_object_data(
+                    session, object_id, ical.set_partstat(data, _ADDRESS, "ACCEPTED"),
+                )
 
         assert await ci.settle_user(migrated_db, person.user_id) == [row.id]
         await self._withdrawn(migrated_db, person, row)
@@ -609,8 +608,6 @@ class TestWithdrawn:
 
 async def _object_data(db: DatabaseConnection, object_id: uuid.UUID) -> str:
     async with db.session() as session:
-        return str((
-            await session.execute(
-                text("SELECT data FROM dav_objects WHERE id = :id"), {"id": object_id},
-            )
-        ).scalar_one())
+        data = await session.scalar(select(DavObject.data).where(DavObject.id == object_id))
+    assert data is not None
+    return data
