@@ -46,8 +46,10 @@ docker run -e KEEPER_GATE=secrets -e KEEPER_SECRETS=/run/keeper -e KEEPER_COPIES
     -e KEEPER_PEERS= -v ./secrets:/run/keeper:ro ghcr.io/frederikberg/mail-verdict-keeper
 ```
 
-A container health check that runs a command inside the container trips the tripwire; use
-`GET /ready`.
+The image runs as user 10001, who has to be able to read those files. A container health check that
+runs a command inside the container trips the tripwire; use `GET /ready`. The repository's
+[`compose.yaml`](../compose.yaml) runs two copies, makes the secrets and has the commands that replace
+one copy after the other.
 
 ## Developing
 
@@ -68,3 +70,6 @@ open.
 A tag `keeper-v<version>` matching `pyproject.toml` publishes the image. Copies of two releases
 hand over to each other only while their requests are compatible: a copy that is not understood
 stays not ready and the rolling update stops, with the old copies still serving.
+
+The chart (`keeper.image.tag`) and `compose.yaml` name the version they run;
+`scripts/check_release_versions.py` holds both to `pyproject.toml`.

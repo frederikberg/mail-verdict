@@ -197,9 +197,10 @@ class Cluster:
 
 
 def _pod(name: str, container: dict[str, Any], **spec: Any) -> dict[str, Any]:
+    container = {"name": name, "imagePullPolicy": "IfNotPresent", **container}
     return {
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "labels": {"app": name}},
-        "spec": {"containers": [{"name": name, "imagePullPolicy": "Never", **container}], **spec},
+        "spec": {"containers": [container], **spec},
     }
 
 
@@ -223,8 +224,10 @@ def cluster(
     server, keeper = server_image(), keeper_image()
     made.remove()
     try:
+        # Only what was built here: `kind load` fails on a pulled image of which this machine has
+        # one platform, and the node can pull those itself.
         made.create([server, next_release(server), keeper, next_release(keeper),
-                     postimap_image(), DOVECOT_IMAGE])
+                     postimap_image()])
         REPORTS.append(made.report)
         made.kubectl("apply", "--server-side", "-f", "-",
                      stdin=httpx.get(OPERATOR, follow_redirects=True, timeout=60).content)
@@ -326,6 +329,8 @@ def test_a_backup_restored_into_a_fresh_install_is_opened_by_a_device(
     backup = cluster.kubectl(
         "exec", "-n", "mail", *database, "pg_dump", "-U", "postgres", "-d", "postimap", "-Fc",
     )
+    # Everything is gone but the backup and the instance key, and the mail server.
+    cluster.kubectl("delete", "namespace", "mail", "--timeout=5m")
 
     cluster.database("again")
     cluster.kubectl(

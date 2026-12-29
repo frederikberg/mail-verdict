@@ -16,9 +16,11 @@ services:
       - ./alembic:/app/alembic:ro,Z
       - ./alembic.ini:/app/alembic.ini:ro,Z
       - ./ui/build:/app/ui/build:ro,Z
+      - keeper-secrets:/run/keeper:ro
     environment:
       MAIL_VERDICT_DATABASE_URL: "postgresql+asyncpg://devuser:${POSTGRES_PASSWORD}@postgres:5432/mail_verdict_dev"
       ENCRYPTION_KEY: "${ENCRYPTION_KEY:-}"
+      MAIL_VERDICT_KEEPER_ADDRESSES: keeper:8090
       MAIL_VERDICT_AUTH_ISSUER: "${MAIL_VERDICT_AUTH_ISSUER:-}"
       MAIL_VERDICT_AUTH_JWKS_URL: "${MAIL_VERDICT_AUTH_JWKS_URL:-}"
       MAIL_VERDICT_AUTH_AUDIENCES: "${MAIL_VERDICT_AUTH_AUDIENCES:-}"
@@ -29,34 +31,17 @@ services:
       postgres:
         condition: service_healthy
       postimap:
-        condition: service_healthy
+        condition: service_started
+      keeper:
+        condition: service_started
       dovecot:
         condition: service_started
       mailpit:
         condition: service_started
-    # --reload pre-binds the listening socket once in the reloader
-    # process and hands it to each worker generation, so it stays open
-    # and accepting connections across a restart -- if the worker that
-    # reload just spawned dies at startup, a TCP connect against 8080
-    # still succeeds (nothing readable serves it, curl's own request
-    # never gets a response) and stays open until the next file change
-    # respawns a worker. Without --max-time, curl -sf would hang on
-    # exactly that dangling connection rather than reporting failure --
-    # a passing check would then be proving the reloader's socket is
-    # still bound, not that the application answered. retries/interval
-    # are tighter than the prod image's, since a worker in this state
-    # can otherwise sit reported "healthy" for minutes before enough
-    # consecutive failures flip the status.
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "--max-time", "3", "http://localhost:8080/api/health"]
-      interval: 5s
-      timeout: 5s
-      retries: 6
-      start_period: 45s
     restart: "no"
 
   postimap:
-    image: ghcr.io/frederikberg/postimap:1.13.0
+    image: ghcr.io/frederikberg/postimap:2.0.0
     container_name: mv-postimap-dev
     environment:
       POSTIMAP_DATABASE_HOST: postgres
@@ -67,21 +52,47 @@ services:
       # must never set these -- it is why compose.yaml has no equivalent.
       POSTIMAP_IMAP_TLS_REJECT_UNAUTHORIZED: "false"
       POSTIMAP_SMTP_TLS_REJECT_UNAUTHORIZED: "false"
+      POSTIMAP_KEEPER_HOST: keeper
       DB_PASSWORD: "${POSTGRES_PASSWORD}"
-      ENCRYPTION_KEY: "${ENCRYPTION_KEY:-}"
+    volumes:
+      - keeper-secrets:/run/keeper:ro
     depends_on:
       postgres:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8090/healthz"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
+      keeper-secrets:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # One copy: restarting it locks everybody, which is a way to look at that.
+  keeper:
+    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+    container_name: mv-keeper-dev
+    environment:
+      KEEPER_GATE: secrets
+      KEEPER_SECRETS: /run/keeper
+      KEEPER_COPIES: "1"
+      KEEPER_PEERS: ""
+    volumes:
+      - keeper-secrets:/run/keeper:ro
+    depends_on:
+      keeper-secrets:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # One folder with all three secrets, for every service to read: development only.
+  keeper-secrets:
+    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+    user: "0:0"
+    command:
+      - sh
+      - -c
+      - for role in keeper app sync; do [ -s /made/$$role ] || head -c 32 /dev/urandom | base64 > /made/$$role; done
+    volumes:
+      - keeper-secrets:/made
     restart: "no"
 
   postgres:
-    image: docker.io/pgvector/pgvector:pg18
+    image: docker.io/postgres:18-alpine
     container_name: mv-postgres-dev
     ports:
       - "15433:5432"
@@ -140,3 +151,6 @@ services:
     ports:
       - "15232:5232"
     restart: "no"
+
+volumes:
+  keeper-secrets:
