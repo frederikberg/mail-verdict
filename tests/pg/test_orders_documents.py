@@ -26,6 +26,7 @@ from mail_verdict.database.models import (
     Order,
     OrderDocument,
     OrderFact,
+    OrderFile,
     OrderMail,
 )
 from mail_verdict.orders import documents as order_documents
@@ -55,7 +56,7 @@ from tests.pg.test_orders_worker import (
     _settings_service,
 )
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
 _STUB_ENDPOINT = {"base_url": "http://models.invalid/v1", "model": "stub-model"}
 _NEW_DECISION = {"mail_kind": "ticket", "reason": "r", "target": "new", "identifiers": []}
@@ -89,7 +90,7 @@ async def _mail_with_pdf(
     db: DatabaseConnection, number: str, *, subject: str = "Your tickets", pdf: bytes | None = None,
     body: str = "Tickets attached.", account_id: uuid.UUID | None = None,
     received_at: datetime = _NOW,
-) -> tuple[uuid.UUID, uuid.UUID, str, uuid.UUID, dict[str, object]]:
+) -> tuple[uuid.UUID, uuid.UUID, bytes, uuid.UUID, dict[str, object]]:
     """A mail with one PDF attachment and its queued job: (account, message,
     msg_key, attachment, job row)."""
     async with db.session() as session:
@@ -129,9 +130,8 @@ async def _documents(db: DatabaseConnection, order_id: uuid.UUID) -> list[OrderD
     async with db.session() as session:
         result = await session.execute(
             select(OrderDocument).where(OrderDocument.order_id == order_id)
-            .order_by(OrderDocument.filename)
         )
-        return list(result.scalars().all())
+        return sorted(result.scalars().all(), key=lambda d: d.filename)
 
 
 async def _facts(db: DatabaseConnection, order_id: uuid.UUID) -> list[OrderFact]:
@@ -354,8 +354,8 @@ class TestTheWriteCallStoresKindAndFacts:
             )
             for source, value in (("ai", "Old station"), ("user", "Typed by hand")):
                 await insert_row(
-                    session, OrderFact, order_id=order_id, kind="place", label="Place",
-                    value=value, source=source,
+                    session, OrderFact, order_id=order_id, kind="place",
+                    content={"label": "Place", "value": value}, source=source,
                 )
 
         await _run_write(migrated_db, service, order_id)
@@ -386,7 +386,7 @@ class TestTheWriteCallStoresKindAndFacts:
 class TestARewriteRepairsAnOldOrder:
     async def _old_order(
         self, db: DatabaseConnection, number: str,
-    ) -> tuple[uuid.UUID, uuid.UUID, str, uuid.UUID]:
+    ) -> tuple[uuid.UUID, uuid.UUID, bytes, uuid.UUID]:
         """An order written before documents existed: its mail is attached,
         its attachment is in PostIMAP's table, nothing else."""
         async with db.session() as session:
@@ -437,6 +437,7 @@ class TestARewriteRepairsAnOldOrder:
             await session.execute(
                 update(OrderDocument).where(OrderDocument.id == first.id)
                 .values(extractor_version=EXTRACTOR_VERSION - 1, text="read badly")
+                .execution_options(synchronize_session=False)
             )
 
         await _run_write(migrated_db, service, order_id)
@@ -462,6 +463,7 @@ class TestARewriteRepairsAnOldOrder:
             await session.execute(
                 update(OrderDocument).where(OrderDocument.id == first.id)
                 .values(text="kept as it was")
+                .execution_options(synchronize_session=False)
             )
 
         await _run_write(migrated_db, service, order_id)
@@ -519,7 +521,7 @@ class TestARewriteRepairsAnOldOrder:
             await insert_row(
                 session, GlacierMessage,
                 id=glacier_id, account_id=account_id, folder_id=uuid.uuid4(),
-                thread_id=live.thread_id, message_id=key, subject="Ticket",
+                thread_id=live.thread_id, message_id="<moved@example.com>", subject="Ticket",
                 from_addr="shop@example.com",
                 body_text="Thanks for your order. See you soon.",
                 raw_source=b"From: a@b\r\n\r\nx", size_bytes=10, received_at=_NOW,
@@ -561,6 +563,7 @@ class TestARewriteRepairsAnOldOrder:
             await session.execute(
                 update(OrderDocument).where(OrderDocument.id == first.id)
                 .values(method="failed", text="", barcodes=[], text_chars_total=0)
+                .execution_options(synchronize_session=False)
             )
 
         await _run_write(migrated_db, service, order_id)
@@ -573,6 +576,7 @@ class TestARewriteRepairsAnOldOrder:
             await session.execute(
                 update(OrderDocument).where(OrderDocument.id == first.id)
                 .values(method="failed", text="", size_bytes=limit + 1)
+                .execution_options(synchronize_session=False)
             )
 
         await _run_write(migrated_db, service, order_id)
@@ -586,14 +590,12 @@ class TestARewriteRepairsAnOldOrder:
         service = await _settings_service(migrated_db)
         async with migrated_db.session() as session:
             order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
-            file_id = (await session.execute(
-                text(
-                    "INSERT INTO order_files (order_id, filename, content_type, size_bytes, "
-                    "sha256, data, status, user_id) VALUES (:o, 'ticket.pdf', "
-                    "'application/pdf', 1, :h, :d, 'attached', :user) RETURNING id"
-                ),
-                {"o": order_id, "h": number, "d": ticket_pdf(number), "user": OWNER_USER_ID},
-            )).scalar_one()
+            file_id = uuid.uuid4()
+            await insert_row(
+                session, OrderFile, id=file_id, order_id=order_id, filename="ticket.pdf",
+                content_type="application/pdf", size_bytes=1, data=ticket_pdf(number),
+                status="attached",
+            )
             await insert_row(
                 session, OrderDocument, order_id=order_id, source="file", file_id=file_id,
                 filename="ticket.pdf", content_type="application/pdf", size_bytes=1000,
@@ -619,11 +621,11 @@ class TestReadingLimits:
             [read] = await read_mail_documents(session, [ref])
             order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
             await store_mail_documents(
-                session, order_id=order_id, account_id=uuid.uuid4(), msg_key="k", reads=[read],
+                session, order_id=order_id, account_id=uuid.uuid4(), msg_key=b"k", reads=[read],
             )
         [document] = await _documents(migrated_db, order_id)
         assert (document.method, document.text, document.barcodes) == ("failed", "", [])
-        assert document.sha256 is None
+        assert document.content_digest is None
 
 
 class TestReadingOrder:
@@ -692,7 +694,7 @@ class TestStoringWhatWasRead:
         async with migrated_db.session() as session:
             order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
             await store_mail_documents(
-                session, order_id=order_id, account_id=uuid.uuid4(), msg_key="k",
+                session, order_id=order_id, account_id=uuid.uuid4(), msg_key=b"k",
                 reads=[order_documents.ReadDocument(uuid.uuid4(), None, document)],
             )
         [stored] = await _documents(migrated_db, order_id)
