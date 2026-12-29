@@ -45,6 +45,8 @@ export function pageRaisesAlert(alert: {
   takesInvitations: boolean;
 }): boolean {
   if (alert.kind === "reminder" || alert.kind === "invitation") return false;
+  // The page asks about a waiting device by itself, over whatever is open.
+  if (alert.kind === "device_approval" && document.visibilityState === "visible") return false;
   if (alert.takesInvitations && (alert.kind ?? "mail") === "mail") return false;
   return alert.folderAllowed;
 }
@@ -87,6 +89,15 @@ export function alertIsOnScreen(url: string | null | undefined): boolean {
   if (!url || typeof document === "undefined") return false;
   if (document.visibilityState !== "visible" || !document.hasFocus()) return false;
   return window.location.pathname + window.location.search === url || urlIsDockChat(url, dockChatId);
+}
+
+/** The one notification a browser shows for a server that waits for a device
+ * (public/sw.js). The server cannot take it back from a browser, so the page
+ * does once it knows that the server is unlocked. */
+const WAKE_TAG = "mv-unlock";
+
+export function closeWakeNotice(): void {
+  void closeNotifications(new Set([WAKE_TAG]));
 }
 
 /** What an alert needs to become a system notification. The id is the

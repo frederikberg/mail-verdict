@@ -1,6 +1,6 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
+import { useState } from "react";
 import { SearchPage } from "@/components/search/search-page";
 import { ClientOnly } from "@/components/client-only";
 
@@ -12,13 +12,11 @@ export default function SearchRoute() {
   );
 }
 
-/**
- * useSearchParams() calls in here, guarded by ClientOnly above the same
- * way app/page.tsx's own MailView is -- next's static export refuses to
- * prerender it without a Suspense boundary, and nothing renders during
- * the build's prerender pass, so it is never actually called then.
- */
+/** Reads the address on mount, which ClientOnly above keeps out of the
+ * build's prerender pass. */
 function SearchRouteInner() {
-  const searchParams = useSearchParams();
-  return <SearchPage initialQuery={searchParams.get("q")} />;
+  const [initialQuery] = useState(() =>
+    new URLSearchParams(window.location.hash.slice(1)).get("q"),
+  );
+  return <SearchPage initialQuery={initialQuery} />;
 }

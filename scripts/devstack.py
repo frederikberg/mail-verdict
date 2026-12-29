@@ -87,7 +87,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from mail_verdict.accounts.provision import create_mail_account  # noqa: E402
-from mail_verdict.auth.ownership import owned_account_name, set_dav_account_owner  # noqa: E402
+from mail_verdict.auth.ownership import set_dav_account_owner  # noqa: E402
 from mail_verdict.database.models import CalendarPrefs, DavCollection, Identity  # noqa: E402
 from mail_verdict.postimap.actions import create_dav_account  # noqa: E402
 from mail_verdict.seal.keeper import KeyService, set_key_service  # noqa: E402
@@ -367,7 +367,7 @@ async def _add_calendars(stack: Stack, keys: KeyService, owner: uuid.UUID, addre
         async with db.session() as session:
             with new.unsealed():
                 await create_dav_account(
-                    session, new, owner=owner, name=owned_account_name(owner, DEFAULT_DAV_USER),
+                    session, new, owner=owner, name=DEFAULT_DAV_USER,
                     url=f"http://{RADICALE_ALIAS}:{RADICALE_PORT}/", username=DEFAULT_DAV_USER,
                     password="unused",  # noqa: S106
                 )
