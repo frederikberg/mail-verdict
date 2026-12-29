@@ -389,10 +389,11 @@ async def _handle_one(
         is_truncated=is_truncated, content_chars=content_chars,
     )
 
+    agreed = await agreements.agreed_by(db, row["user_id"])
     try:
         provider = resolve_embedding_provider_for_model(
             settings, cred_repo, provider_name=provider_name, base_url=base_url, model=model,
-            agreed=await agreements.agreed_by(db, row["user_id"]),
+            agreed=agreed,
             usage=UsageRecorder(db, EMBEDDING_PURPOSE),
         )
         vectors = await provider.embed_batch([embedding_input.text], model=model)

@@ -46,7 +46,9 @@ async def mcp_client(migrated_db: DatabaseConnection) -> AsyncIterator[Client]:
 
 
 def _embedding_as(model: str):  # type: ignore[no-untyped-def]
-    async def embed(text: str, _model: str | None) -> tuple[str, list[float]]:
+    async def embed(
+        _user_id: uuid.UUID, _text: str, _model: str | None,
+    ) -> tuple[str, list[float]]:
         return model, _QUERY_VECTOR
 
     return patch("mail_verdict.embeddings.service.embed_search_query", embed)
