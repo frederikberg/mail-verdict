@@ -327,7 +327,8 @@ async def test_reconciliation_only_enqueues_messages_with_a_terminal_embedding(
         for mail_id, status in ((embedded_id, "done"), (unembedded_id, "pending")):
             await insert_row(
                 session, MessageEmbedding, account_id=account_id, message_id=mail_id, model=model,
-                status=status, msg_key=await session.scalar(
+                status=status, embedding=b"vector" if status == "done" else None,
+                msg_key=await session.scalar(
                     select(Message.msg_key).where(Message.id == mail_id)
                 ),
             )
