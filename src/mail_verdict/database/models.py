@@ -613,7 +613,7 @@ class DavCollection(Base):
         server_default=FetchedValue(),
     )
     href_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("dav_collection.href"), nullable=True, default=blind_of("href")
+        BlindIndex("dav_collection.href"), nullable=True, server_default=FetchedValue()
     )
     slug: Mapped[str] = mapped_column(Sealed("dav_collection.slug"), nullable=False)
     display_name: Mapped[str | None] = mapped_column(
@@ -686,7 +686,7 @@ class DavObject(HasDavEnvelope, Base):
         Sealed("dav_object.href", blind="href_hash"), nullable=True, server_default=FetchedValue()
     )
     href_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("dav_object.href"), nullable=True, default=blind_of("href")
+        BlindIndex("dav_object.href"), nullable=True, server_default=FetchedValue()
     )
     etag: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
     data: Mapped[str] = mapped_column(Sealed("dav_object.data"), nullable=False)
