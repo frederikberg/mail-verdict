@@ -8,21 +8,30 @@ arrival path itself.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import json
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
 import httpx
+import pytest
 from playwright.sync_api import Browser, Locator, Page, expect
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from mail_verdict.auth.principal import OWNER_USER_ID
-from mail_verdict.database.models import Account, Folder, Message
-from tests.helpers.mail_rows import insert_row
-from tests.ui.helpers import mail_row, select_account, select_unified_view, unique_email
+from mail_verdict.database.models import Alert, PushSubscription, SyncNotification
+from tests.setup.mail_delivery import build_eml
+from tests.setup.stack import Stack
+from tests.ui.helpers import (
+    create_account,
+    folder_button,
+    mail_row,
+    seed,
+    select_account,
+    select_unified_view,
+    unique_email,
+    wait_for,
+    wait_for_folder,
+)
 
 # Stubs navigator.serviceWorker and Notification.permission before any
 # page script runs, so registering push here never reaches a real
@@ -80,248 +89,79 @@ _STUB_SERVICE_WORKER_SCRIPT = """
 """
 
 
-def _run_seed(coro):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+def _mail_alert(title: str, **more: Any) -> Alert:
+    """An alert as an arrival leaves it, delivered and not dismissed."""
+    now, alert_id = datetime.now(timezone.utc), uuid.uuid4()
+    return Alert(**{
+        "id": alert_id, "user_id": OWNER_USER_ID, "kind": "mail", "deliver_at": now,
+        "delivered_at": now, "title": title, "body": "sender@example.com",
+        "url": "/?message=nonexistent", "dedupe_key": f"test:{alert_id}", **more,
+    })
 
 
-async def _insert_account(conn, name_prefix: str) -> tuple[uuid.UUID, str]:
-    account_id = uuid.uuid4()
-    email = unique_email(name_prefix)
-    await insert_row(
-        conn, Account, id=account_id, name=email, imap_host="imap.example.com", imap_port=993,
-        imap_user=email, imap_password="pw", is_active=True,
-    )
-    await conn.execute(
-        text(
-            "INSERT INTO account_owners (account_id, user_id) "
-            "VALUES (:id, '00000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING"
+def _seed_alerts_and_a_notification(
+    stack: Stack, account: dict[str, Any],
+) -> tuple[list[str], str]:
+    """Two undismissed mail alerts and one unacknowledged write failure -- the
+    fixture for the merged badge and its two tabs. Returns the alerts' titles
+    and the notification's own error text."""
+    titles = [f"combined-badge-{uuid.uuid4().hex[:8]}" for _ in range(2)]
+    error = f"combined-badge-failure-{uuid.uuid4().hex[:8]}"
+    # The alerts name no account: one that does and has no message is withdrawn
+    # the next time anything happens in that account.
+    seed(
+        stack, *(_mail_alert(title) for title in titles),
+        SyncNotification(
+            account_id=uuid.UUID(account["id"]), action="send", error=error,
+            error_class="server_refused",
         ),
-        {"id": account_id},
+        account=account,
     )
-    return account_id, email
+    return titles, error
 
 
-def _seed_alert(postgres_url: str, title: str) -> str:
-    """One account (a page with none at all destabilises the sidebar --
-    the account switcher itself never settles) plus the alert row an
-    arrival would have produced. Returns the account's own name/email."""
-
-    async def _run() -> str:
-        engine = create_async_engine(postgres_url)
-        async with engine.begin() as conn:
-            _account_id, email = await _insert_account(conn, "notification-bell")
-            alert_id = uuid.uuid4()
-            await conn.execute(
-                text(
-                    "INSERT INTO alerts (id, kind, deliver_at, delivered_at, title, body, url, "
-                    "dedupe_key) "
-                    "VALUES (:id, 'mail', now(), now(), :title, 'sender@example.com', "
-                    "'/?message=nonexistent', :dedupe_key)"
-                ),
-                {"id": alert_id, "title": title, "dedupe_key": f"mail:test:{alert_id}"},
-            )
-        await engine.dispose()
-        return email
-
-    return _run_seed(_run())
-
-
-def _seed_account_with_inbox(postgres_url: str) -> str:
-    """An account with an Inbox and a Sent folder, so the folder checklist
-    has both an arrival folder and an outgoing one to actually check --
-    with none seeded it renders "No folders yet" and there would be
-    nothing to prove. Returns the account's own name/email, which is the
-    only thing distinguishing its folder rows from another seeded
-    account's identically-named Inbox and Sent once more than one test in
-    this module has called this."""
-
-    async def _run() -> str:
-        engine = create_async_engine(postgres_url)
-        async with engine.begin() as conn:
-            account_id, email = await _insert_account(conn, "push-settings")
-            await insert_row(
-                conn, Folder, id=uuid.uuid4(), account_id=account_id, imap_name="INBOX",
-            )
-            await insert_row(
-                conn, Folder, id=uuid.uuid4(), account_id=account_id, imap_name="Sent",
-                special_use="sent",
-            )
-        await engine.dispose()
-        return email
-
-    return _run_seed(_run())
-
-
-def _seed_message_with_alert(postgres_url: str) -> tuple[str, str, str, str]:
-    """One account, one folder, one message, and an undismissed 'mail'
-    alert pointing at it -- the arrival path a real inbox produces,
-    without needing IMAP: seeded directly, as several other tests/ui/
-    modules already do for the message half. Returns
-    (account email, folder id, message id, alert title)."""
-
-    async def _run() -> tuple[str, str, str, str]:
-        engine = create_async_engine(postgres_url)
-        folder_id = uuid.uuid4()
-        message_id = uuid.uuid4()
-        alert_title = f"dismiss-on-open-{uuid.uuid4().hex[:8]}"
-        async with engine.begin() as conn:
-            account_id, email = await _insert_account(conn, "dismiss-on-open")
-            await insert_row(
-                conn, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
-            )
-            await insert_row(
-                conn, Message, id=message_id, account_id=account_id, folder_id=folder_id,
-                imap_uid=1, thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
-                subject=alert_title, from_addr="sender@example.com", to_addrs=None,
-                body_text="body", received_at=datetime.now(timezone.utc),
-            )
-            alert_id = uuid.uuid4()
-            await conn.execute(
-                text(
-                    "INSERT INTO alerts (id, kind, deliver_at, delivered_at, title, body, url, "
-                    "account_id, message_id, folder_id, dedupe_key) "
-                    "VALUES (:id, 'mail', now(), now(), :title, 'sender@example.com', "
-                    ":url, :account_id, :message_id, :folder_id, :dedupe_key)"
-                ),
-                {
-                    "id": alert_id, "title": alert_title, "url": f"/?message={message_id}",
-                    "account_id": account_id, "message_id": message_id, "folder_id": folder_id,
-                    "dedupe_key": f"mail:test:{alert_id}",
-                },
-            )
-        await engine.dispose()
-        return email, str(folder_id), str(message_id), alert_title
-
-    return _run_seed(_run())
-
-
-def _seed_alerts_and_a_notification(postgres_url: str) -> tuple[str, list[str], str]:
-    """One account carrying two undismissed mail alerts and one
-    unacknowledged write-failure -- the fixture for the merged badge and
-    its two tabs. Returns (account email, [alert titles], notification's
-    own error text)."""
-
-    async def _run() -> tuple[str, list[str], str]:
-        engine = create_async_engine(postgres_url)
-        titles = [f"combined-badge-{uuid.uuid4().hex[:8]}" for _ in range(2)]
-        error_text = f"combined-badge-failure-{uuid.uuid4().hex[:8]}"
-        async with engine.begin() as conn:
-            account_id, email = await _insert_account(conn, "combined-badge")
-            for title in titles:
-                alert_id = uuid.uuid4()
-                await conn.execute(
-                    text(
-                        "INSERT INTO alerts (id, kind, deliver_at, delivered_at, title, body, "
-                        "url, account_id, dedupe_key) "
-                        "VALUES (:id, 'mail', now(), now(), :title, 'sender@example.com', "
-                        "'/?message=nonexistent', :account_id, :dedupe_key)"
-                    ),
-                    {
-                        "id": alert_id, "title": title, "account_id": account_id,
-                        "dedupe_key": f"mail:test:{alert_id}",
-                    },
-                )
-            await conn.execute(
-                text(
-                    "INSERT INTO sync_notifications (account_id, action, error, detail) "
-                    "VALUES (:account_id, 'send', :error, '{}'::jsonb)"
-                ),
-                {"account_id": account_id, "error": error_text},
-            )
-        await engine.dispose()
-        return email, titles, error_text
-
-    return _run_seed(_run())
-
-
-def _seed_second_account_with_a_notification(postgres_url: str) -> tuple[str, str]:
-    """A second account (so Unified View has more than one to merge)
-    carrying one unacknowledged write-failure. Returns (account email,
-    notification's own error text)."""
-
-    async def _run() -> tuple[str, str]:
-        engine = create_async_engine(postgres_url)
-        error_text = f"unified-view-failure-{uuid.uuid4().hex[:8]}"
-        async with engine.begin() as conn:
-            account_id, email = await _insert_account(conn, "unified-view")
-            await conn.execute(
-                text(
-                    "INSERT INTO sync_notifications (account_id, action, error, detail) "
-                    "VALUES (:account_id, 'move', :error, '{}'::jsonb)"
-                ),
-                {"account_id": account_id, "error": error_text},
-            )
-        await engine.dispose()
-        return email, error_text
-
-    return _run_seed(_run())
-
-
-def _clear_the_bell(postgres_url: str) -> None:
+def _clear_the_bell(client: httpx.Client) -> None:
     """Dismiss and acknowledge everything earlier tests left behind, so a
     badge can be asserted as an exact number."""
-
-    async def _run() -> None:
-        engine = create_async_engine(postgres_url)
-        async with engine.begin() as conn:
-            await conn.execute(
-                text("UPDATE alerts SET dismissed_at = now() WHERE dismissed_at IS NULL")
-            )
-            await conn.execute(
-                text(
-                    "UPDATE sync_notifications SET acknowledged_at = now() "
-                    "WHERE acknowledged_at IS NULL"
-                )
-            )
-        await engine.dispose()
-
-    _run_seed(_run())
+    client.post("/api/alerts/dismiss-all").raise_for_status()
+    for account in client.get("/api/accounts").json():
+        client.post(f"/api/accounts/{account['id']}/notifications/ack-all").raise_for_status()
 
 
-def _seed_stalled_alert(postgres_url: str) -> str:
-    """One delivered stuck-message alert, the row outbox/stalled.py raises.
-    Returns its title."""
-
-    async def _run() -> str:
-        engine = create_async_engine(postgres_url)
-        title = f"stalled-send-{uuid.uuid4().hex[:8]}"
-        async with engine.begin() as conn:
-            alert_id = uuid.uuid4()
-            await conn.execute(
-                text(
-                    "INSERT INTO alerts (id, kind, deliver_at, delivered_at, title, body, "
-                    "dedupe_key) VALUES (:id, 'outbox_stalled', now(), now(), :title, "
-                    "'still waiting', :dedupe_key)"
-                ),
-                {"id": alert_id, "title": title, "dedupe_key": f"outbox-stalled:{alert_id}"},
-            )
-        await engine.dispose()
-        return title
-
-    return _run_seed(_run())
+@pytest.fixture(scope="module")
+def account(stack: Stack, api_client: httpx.Client) -> dict[str, Any]:
+    """An account with one message in its Inbox, and a Sent folder."""
+    email = unique_email("bell")
+    stack.deliver(build_eml(
+        sender="sender@example.com", recipient=email, subject="Bell seed",
+        message_id=f"<{uuid.uuid4()}@example.com>",
+    ), email)
+    made = stack.owner.add_mailbox(email)
+    api_client.post(
+        f"/api/accounts/{made['id']}/folders", json={"name": "Sent"},
+    )
+    return made
 
 
-def _seed_native_device(postgres_url: str, label: str) -> None:
-    """A registered iPhone, as the app's own registration leaves it -- the
-    relay ticket and content key are opaque bytes to everything here."""
-
-    async def _run() -> None:
-        engine = create_async_engine(postgres_url)
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "INSERT INTO push_subscriptions (transport, installation_id, relay_url, "
-                    "encrypted_relay_ticket, encrypted_content_key, label, last_seen_at, "
-                    "user_id) "
-                    "VALUES ('native', :installation, 'https://relay.example', '\\x01'::bytea, "
-                    "'\\x01'::bytea, :label, now(), :owner)"
-                ),
-                {"installation": uuid.uuid4(), "label": label, "owner": OWNER_USER_ID},
-            )
-        await engine.dispose()
-
-    _run_seed(_run())
+@pytest.fixture()
+def message(
+    stack: Stack, api_client: httpx.Client, account: dict[str, Any],
+) -> tuple[str, str, str]:
+    """The message's id, its folder's, and the title of an undismissed alert
+    about it."""
+    inbox = wait_for_folder(api_client, account["id"], "INBOX")
+    listed = wait_for(
+        lambda: api_client.get(
+            f"/api/accounts/{account['id']}/messages", params={"folder_id": inbox["id"]},
+        ).json()["messages"],
+        description="the message is mirrored",
+    )
+    title = f"dismiss-on-open-{uuid.uuid4().hex[:8]}"
+    seed(stack, _mail_alert(
+        title, url=f"/?message={listed[0]['id']}", account_id=uuid.UUID(account["id"]),
+        message_id=uuid.UUID(listed[0]["id"]), folder_id=uuid.UUID(inbox["id"]),
+    ))
+    return listed[0]["id"], inbox["id"], title
 
 
 def _put_mail_settings(base_url: str, data: dict[str, object]) -> None:
@@ -346,16 +186,10 @@ def _open_bell(page: Page) -> Locator:
 
 class TestNotificationBell:
     def test_a_delivered_alert_shows_in_the_badge_and_dismissing_clears_it(
-        self, page: Page, app_server: str, postgres_url: str,
+        self, page: Page, app_server: str, stack: Stack, account: dict[str, Any],
     ) -> None:
-        # Shares app_server with the push tests below
-        # rather than the plain app_server every other module uses --
-        # this file would otherwise bootstrap the whole app twice per
-        # invocation (once per distinct fixture), which is both slower
-        # and, empirically, is what made this file's own runs flakier
-        # under host load than a single-server module needs to be.
         alert_title = f"notification-bell-test-{uuid.uuid4().hex[:8]}"
-        _seed_alert(postgres_url, alert_title)
+        seed(stack, _mail_alert(alert_title))
 
         page.goto(app_server)
         # A `title` attribute selector, not a role/accessible-name query:
@@ -379,9 +213,9 @@ class TestNotificationBell:
         page.keyboard.press("Escape")
 
     def test_the_badge_sums_both_kinds_and_each_tab_lists_its_own(
-        self, page: Page, app_server: str, postgres_url: str,
+        self, page: Page, app_server: str, stack: Stack, account: dict[str, Any],
     ) -> None:
-        _email, alert_titles, error_text = _seed_alerts_and_a_notification(postgres_url)
+        alert_titles, error_text = _seed_alerts_and_a_notification(stack, account)
 
         # Neither of the bell's lists is account-scoped, so no account is
         # selected first: driving the switcher right after load races the
@@ -423,13 +257,20 @@ class TestNotificationBell:
         page.keyboard.press("Escape")
 
     def test_a_write_failure_is_visible_in_unified_view(
-        self, page: Page, app_server: str, postgres_url: str,
+        self, page: Page, app_server: str, stack: Stack, account: dict[str, Any],
+        api_client: httpx.Client,
     ) -> None:
         """The regression this guards: the write-failure kind used to be
         gated on a single selected account and rendered nothing at all
         in Unified View -- a person working from a unified inbox
         silently stopped seeing failed writes."""
-        _, error_text = _seed_second_account_with_a_notification(postgres_url)
+        # With a single account there is no unified view to be in.
+        create_account(api_client, "unified-view")
+        error_text = f"unified-view-failure-{uuid.uuid4().hex[:8]}"
+        seed(stack, SyncNotification(
+            account_id=uuid.UUID(account["id"]), action="move", error=error_text,
+            error_class="server_refused",
+        ), account=account)
 
         page.goto(app_server)
         select_unified_view(page)
@@ -445,15 +286,19 @@ class TestNotificationBell:
 
 class TestBadgeSetting:
     def test_turning_new_mail_off_leaves_only_system_notifications_in_the_badge(
-        self, page: Page, app_server: str, postgres_url: str,
+        self, page: Page, app_server: str, stack: Stack, account: dict[str, Any],
+        api_client: httpx.Client,
     ) -> None:
         base = app_server
         _put_mail_settings(base, {"bell_badge_counts_new_mail": True})
         try:
-            _clear_the_bell(postgres_url)
+            _clear_the_bell(api_client)
             # Two new-mail alerts, one write failure and one stuck send.
-            _seed_alerts_and_a_notification(postgres_url)
-            stalled_title = _seed_stalled_alert(postgres_url)
+            _seed_alerts_and_a_notification(stack, account)
+            stalled_title = f"stalled-send-{uuid.uuid4().hex[:8]}"
+            seed(stack, _mail_alert(
+                stalled_title, kind="outbox_stalled", body="still waiting", url=None,
+            ))
 
             # The number is the server's (GET /api/alerts/badge, the count a
             # phone's badge carries too), not one the page adds up itself.
@@ -496,12 +341,13 @@ class TestBadgeSetting:
 
 class TestOpeningAMessageDismissesItsAlert:
     def test_clicking_the_row_dismisses_the_messages_own_alert(
-        self, page: Page, app_server: str, postgres_url: str,
+        self, page: Page, app_server: str, account: dict[str, Any], message: tuple[str, str, str],
     ) -> None:
-        email, folder_id, message_id, alert_title = _seed_message_with_alert(postgres_url)
+        message_id, inbox_id, alert_title = message
 
         page.goto(app_server)
-        select_account(page, {"name": email})
+        select_account(page, account)
+        folder_button(page, inbox_id).click()
 
         _open_bell(page)
         popover = _popover(page)
@@ -526,13 +372,13 @@ class TestOpeningAMessageDismissesItsAlert:
         page.keyboard.press("Escape")
 
     def test_arriving_from_a_message_url_dismisses_the_messages_own_alert(
-        self, page: Page, app_server: str, postgres_url: str,
+        self, page: Page, app_server: str, message: tuple[str, str, str],
     ) -> None:
         """The other route into an open message -- a clicked system
         notification lands on the same ?message= URL the reading pane's
         dismiss effect reacts to regardless of how the message got
         selected."""
-        _, _folder_id, message_id, alert_title = _seed_message_with_alert(postgres_url)
+        message_id, _, alert_title = message
 
         page.goto(f"{app_server}/?message={message_id}")
 
@@ -562,6 +408,7 @@ def _open_folder_group(page: Page, account_email: str, *, show_system: bool = Fa
     if show_system:
         picker.get_by_role("button", name="Hide system folders", exact=True).click()
     group = picker.get_by_test_id("folder-picker-account").filter(has_text=account_email)
+    expect(group).to_be_visible(timeout=15_000)
     collapsed = group.get_by_role("button", expanded=False)
     if collapsed.count():
         collapsed.click()
@@ -632,14 +479,14 @@ class TestPushSubscriptionSettings:
             context.close()
 
     def test_toggling_a_folder_writes_the_subscriptions_own_scope(
-        self, browser: Browser, app_server: str, postgres_url: str,
+        self, browser: Browser, app_server: str, account: dict[str, Any],
     ) -> None:
         """The regression this guards: a subscribed device's folder scope
         must move onto its push_subscriptions row rather than staying in
         this browser's localStorage atom -- the server-side authority
         that is the entire reason a subscribed device's preference is
         real rather than approximated."""
-        account_email = _seed_account_with_inbox(postgres_url)
+        account_email = account["name"]
 
         context = browser.new_context()
         page = context.new_page()
@@ -699,10 +546,16 @@ class TestPushSubscriptionSettings:
             context.close()
 
     def test_a_phone_is_listed_as_one_and_muting_a_channel_writes_it(
-        self, browser: Browser, app_server: str, postgres_url: str,
+        self, browser: Browser, app_server: str, stack: Stack,
     ) -> None:
         label = f"iPhone {uuid.uuid4().hex[:6]}"
-        _seed_native_device(postgres_url, label)
+        # As the app's own registration leaves it; what the relay is sent is
+        # opaque to everything here.
+        seed(stack, PushSubscription(
+            user_id=OWNER_USER_ID, transport="native", installation_id=uuid.uuid4(),
+            relay_url="https://relay.example", encrypted_relay_ticket=b"\x01",
+            content_key=b"\x01" * 32, label=label, last_seen_at=datetime.now(timezone.utc),
+        ))
 
         context = browser.new_context()
         page = context.new_page()
@@ -710,7 +563,7 @@ class TestPushSubscriptionSettings:
             page.goto(f"{app_server}/settings/notifications")
             row = page.get_by_test_id("push-device").filter(has_text=label)
             expect(row).to_be_visible(timeout=15_000)
-            expect(row.get_by_text("Phone", exact=True)).to_be_visible()
+            expect(row.get_by_role("img", name="Phone")).to_be_visible()
 
             system = row.locator("label", has_text="System").get_by_role("checkbox")
             mail = row.locator("label", has_text="New mail").get_by_role("checkbox")
@@ -729,13 +582,13 @@ class TestPushSubscriptionSettings:
             context.close()
 
     def test_the_default_scope_ticks_inbox_and_leaves_sent_unticked(
-        self, browser: Browser, app_server: str, postgres_url: str,
+        self, browser: Browser, app_server: str, account: dict[str, Any],
     ) -> None:
         """A device that has never touched this checklist gets a scope of
         the folders mail actually arrives in -- not literally every
         folder, which would notify the user about their own mail landing in
         Sent every time they pressed Send."""
-        account_email = _seed_account_with_inbox(postgres_url)
+        account_email = account["name"]
 
         context = browser.new_context()
         page = context.new_page()

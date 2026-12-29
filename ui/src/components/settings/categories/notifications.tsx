@@ -356,9 +356,9 @@ function OtherDevicesCard() {
             >
               <div className="flex items-center gap-2">
                 {isPhone ? (
-                  <Smartphone className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <Smartphone role="img" aria-label="Phone" className="h-4 w-4 shrink-0 text-muted-foreground" />
                 ) : (
-                  <Monitor className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <Monitor role="img" aria-label="Browser" className="h-4 w-4 shrink-0 text-muted-foreground" />
                 )}
                 <span className="min-w-0 flex-1 truncate">{label}</span>
                 {device.failed_at && (

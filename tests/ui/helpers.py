@@ -11,18 +11,26 @@ directly rather than duplicated here.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from contextvars import copy_context
 from typing import Any
 
 import httpx
 from playwright.sync_api import Locator, Page, expect
 
+from mail_verdict.database.models import Base
+from mail_verdict.seal.keys import sealing_for
 from tests.e2e.helpers import (  # noqa: F401 -- re-exported for tests/ui/ callers
     unique_email,
     wait_for,
     wait_for_mailpit_message,
 )
+from tests.setup.stack import Stack
 
 from tests.setup.containers import (  # isort: skip
     DOVECOT_ALIAS,
@@ -298,6 +306,19 @@ def create_account(client: httpx.Client, name_prefix: str) -> dict[str, Any]:
     wait_for_account_active(client, account["id"])
     account["email"] = email
     return account
+
+
+def seed(stack: Stack, *rows: Base, account: dict[str, Any] | None = None) -> None:
+    """Write rows of the owner's straight into the database, sealed as the
+    server writes them. Rows PostIMAP mirrors are sealed with the keys of the
+    `account` they belong to, which create_account() made."""
+    async def write() -> None:
+        async with stack.database() as db, db.session() as session:
+            session.add_all(rows)
+
+    named = sealing_for(uuid.UUID(account["id"])) if account else nullcontext()
+    with stack.owner.unsealed(), named, ThreadPoolExecutor(1) as pool:
+        pool.submit(copy_context().run, asyncio.run, write()).result()
 
 
 def add_folder_to_unified_view(client: httpx.Client, folder_id: str, view_name: str) -> str:
