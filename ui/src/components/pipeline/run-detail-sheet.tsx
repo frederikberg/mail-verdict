@@ -83,7 +83,7 @@ export function RunDetailSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-[32rem] sm:max-w-[32rem]">
+      <SheetContent className="sm:max-w-[32rem]">
         <SheetHeader>
           <SheetTitle>Run trace</SheetTitle>
         </SheetHeader>
