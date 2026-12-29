@@ -148,6 +148,9 @@ class SearchFileWriter:
         self._files: OrderedDict[uuid.UUID, tuple[Path, apsw.Connection]] = OrderedDict()
         self._untidy: OrderedDict[uuid.UUID, None] = OrderedDict()
         self._turns: deque[uuid.UUID] = deque()
+        # Per person: the model their file holds, and when to look again
+        # whether it can be the configured one.
+        self._models: dict[uuid.UUID, str] = {}
         self._model_checked: dict[uuid.UUID, float] = {}
         self._rest_until = 0.0
         self._task: asyncio.Task[None] | None = None
@@ -276,9 +279,11 @@ class SearchFileWriter:
                 account.again, account.again_at = len(_AGAIN_SECONDS), now
         more = False
         with_lines = await self._with_lines(now)
+        wanted = str(self._settings.get("semantic")["model"])
         for account in list(self._accounts.values()):
             if account.not_before <= now and (
                 account.id in with_lines or account.vectors or account.compare_at <= now
+                or self._may_switch(account, wanted, now)
             ):
                 more = await self._try(account, self._follow) or more
         waiting = {a.user_id for a in self._accounts.values() if a.missing and a.not_before <= now}
@@ -291,6 +296,14 @@ class SearchFileWriter:
                         await self._try(account, self._fill_in)
                 return True
         return more
+
+    def _may_switch(self, account: _Account, wanted: str, now: float) -> bool:
+        """Whether to see if this person's search can move to the configured
+        model, which nothing else in their account may give a reason for."""
+        return (
+            not account.is_dav and self._models.get(account.user_id, wanted) != wanted
+            and self._model_checked.get(account.user_id, 0.0) <= now
+        )
 
     async def _with_lines(self, now: float) -> set[uuid.UUID]:
         """Of the accounts announced to have changed, those with a line to read
@@ -691,6 +704,8 @@ class SearchFileWriter:
         settings = self._settings.get("semantic")
         wanted, before = str(settings["model"]), resolve_active_embedding_model(settings)
         model = meta_of(connection, MODEL)
+        if model is not None:
+            self._models[scope.require_user()] = model
         if model is not None and meta_of(connection, VECTORS_PENDING) is not None:
             await self._finish_switch(scope, connection)
         if model == wanted:
@@ -717,6 +732,7 @@ class SearchFileWriter:
             )
 
         await _write(connection, switch)
+        self._models[scope.require_user()] = wanted
         for other in self._accounts.values():
             if other.user_id == account.user_id and not other.is_dav:
                 other.compare_at = 0.0
