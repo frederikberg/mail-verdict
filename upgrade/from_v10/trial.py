@@ -185,7 +185,8 @@ class _Trial:
     async def one(self, model: Any, row: Row, place: Callable[[Row], _Placed]) -> None:
         """Bring one row into the new form and put it on the pile."""
         self.refusals.tried += 1
-        row_id = "|".join(str(row[name]) for name in self.key if name in row.keys())
+        there = [str(row[name]) for name in self.key if name in row.keys()]
+        row_id = "|".join(there) or "a row without an id"
         try:
             values, user, account = place(row)
         except DoesNotOpen as problem:
