@@ -140,12 +140,12 @@ async def test_a_switched_off_folder_is_never_embedded(migrated_db: DatabaseConn
     assert await _embedding_message_ids(migrated_db, account_id) == set()
 
     candidates, inserted = await EmbeddingRepository(migrated_db).enqueue_missing_batch(
-        model=model, batch_size=50, account_id=account_id,
+        model=model, batch_size=50, account_ids=[account_id],
     )
 
     assert (candidates, inserted) == (1, 1)
     assert await _embedding_message_ids(migrated_db, account_id) == {inbox_mail}
-    status = await EmbeddingRepository(migrated_db).status(model=model, account_id=account_id)
+    status = await EmbeddingRepository(migrated_db).status(model=model, account_ids=[account_id])
     assert status.in_scope == 1
 
 

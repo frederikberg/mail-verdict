@@ -256,7 +256,7 @@ async def test_suspended_worker_loop_recovers_once_it_wins_a_probe(
         account_id, folder_id = await _seed_account_and_folder(session)
         await _seed_message(session, account_id=account_id, folder_id=folder_id)
         await session.commit()
-    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_id=account_id)
+    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_ids=[account_id])
 
     async def _unused_worker_body(worker_id: str, stop_event: asyncio.Event) -> None:
         """Never actually run -- _run_worker is driven directly below,
@@ -328,7 +328,7 @@ async def test_a_persistently_retryable_failure_reaches_a_dead_letter(
         account_id, folder_id = await _seed_account_and_folder(session)
         await _seed_message(session, account_id=account_id, folder_id=folder_id)
         await session.commit()
-    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_id=account_id)
+    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_ids=[account_id])
 
     async with migrated_db.session() as session:
         item_id = (
@@ -410,7 +410,7 @@ async def test_a_slow_item_is_never_reclaimed_out_from_under_a_still_running_wor
         for _ in range(3):
             await _seed_message(session, account_id=account_id, folder_id=folder_id)
         await session.commit()
-    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_id=account_id)
+    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_ids=[account_id])
 
     async def _unused_worker_body(worker_id: str, stop_event: asyncio.Event) -> None:
         return None
@@ -510,7 +510,7 @@ async def test_a_rate_limit_backs_off_by_the_providers_own_retry_after(
         account_id, folder_id = await _seed_account_and_folder(session)
         await _seed_message(session, account_id=account_id, folder_id=folder_id)
         await session.commit()
-    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_id=account_id)
+    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_ids=[account_id])
 
     work_queue = WorkQueue(migrated_db, MessageEmbedding.__table__)
     circuit_name = f"provider-{uuid.uuid4().hex[:8]}"

@@ -61,7 +61,7 @@ _DAV_ENVELOPE = ("uid", "summary", "tz", "organizer", "attendees", "emails")
 _SNIPPET_LENGTH = 200
 
 
-async def insert_row(session: AsyncSession, model: type[Base], **values: Any) -> Any:
+async def insert_row(session: AsyncSession, model: type[Base], /, **values: Any) -> Any:
     """Insert one row of `model` on `session`; keyword names are column names,
     or the parts of a sealed envelope or connection. Returns its primary key.
 

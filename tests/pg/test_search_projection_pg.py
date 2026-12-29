@@ -12,22 +12,24 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event
 
 from mail_verdict.api.search import search_messages
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.projection import DISPLAY_COLUMNS, display_statement
-from mail_verdict.embeddings.search import semantic_search
 from tests.helpers.auth import owner_scope
+from tests.helpers.search_files import SearchFiles
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 from tests.pg.test_message_embeddings import (
-    _QUERY_VECTOR,
     _SPREAD,
+    _search,
     _seed_scored_pool,
     _spread_dates,
     _unique_model,
 )
 from tests.pg.test_search_api_pg import _seed_message
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _NEVER = ("raw_source", "body_html", "raw_headers")
 
@@ -58,22 +60,16 @@ def test_the_display_statement_names_no_body_or_raw_column() -> None:
 
 @pytest.mark.asyncio
 async def test_a_semantic_search_never_reads_a_body_or_a_raw_source(
-    migrated_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
 ) -> None:
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     account_id, _ids = await _seed_scored_pool(migrated_db, model, _SPREAD, _spread_dates())
+    await _search(migrated_db, model, [account_id])
+    search_files.follows = False  # What fills the file does read them.
 
     with _captured_statements(migrated_db) as statements:
-        results = await semantic_search(
-            migrated_db, query_vector=_QUERY_VECTOR, model=model, account_ids=[account_id],
-            exact_scan_max_rows=0, k=10,
-        )
-        exact = await semantic_search(
-            migrated_db, query_vector=_QUERY_VECTOR, model=model, account_ids=[account_id],
-            exact_scan_max_rows=5000, k=10,
-        )
+        assert await _search(migrated_db, model, [account_id])
 
-    assert results and exact
     sent = "\n".join(statements)
     assert "FROM messages" in sent
     for forbidden in (*_NEVER, "body_text"):
@@ -82,7 +78,7 @@ async def test_a_semantic_search_never_reads_a_body_or_a_raw_source(
 
 @pytest.mark.asyncio
 async def test_a_full_text_search_never_reads_a_raw_source_html_or_headers(
-    migrated_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
 ) -> None:
     async with migrated_db.session() as session:
         account_id, inbox_id, _junk_id = await _seed_account_two_folders(session)
@@ -93,6 +89,8 @@ async def test_a_full_text_search_never_reads_a_raw_source_html_or_headers(
         )
         await session.commit()
 
+    await search_files.writer.settle([account_id])
+    search_files.follows = False
     with _captured_statements(migrated_db) as statements:
         page = await search_messages(
             q="zzprojection", account_id=account_id, folder_ids=None,
@@ -108,7 +106,7 @@ async def test_a_full_text_search_never_reads_a_raw_source_html_or_headers(
 
 @pytest.mark.asyncio
 async def test_a_full_text_search_over_subject_alone_reads_no_body_for_its_page(
-    migrated_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
 ) -> None:
     """The body is fetched for the snippet only when the body is searched."""
     async with migrated_db.session() as session:
@@ -116,6 +114,8 @@ async def test_a_full_text_search_over_subject_alone_reads_no_body_for_its_page(
         await _seed_message(session, account_id, inbox_id, uid=1, subject="zzsubjectonly")
         await session.commit()
 
+    await search_files.writer.settle([account_id])
+    search_files.follows = False
     with _captured_statements(migrated_db) as statements:
         page = await search_messages(
             q="zzsubjectonly", account_id=account_id, folder_ids=None,
@@ -123,7 +123,7 @@ async def test_a_full_text_search_over_subject_alone_reads_no_body_for_its_page(
         )
 
     assert len(page.results) == 1
-    assert not [s for s in statements if "SELECT messages.id, messages.body_text" in s]
+    assert not [s for s in statements if "body_text" in s]
 
 
 @pytest.mark.asyncio
@@ -132,14 +132,9 @@ async def test_the_projection_returns_what_a_result_row_shows(
 ) -> None:
     async with migrated_db.session() as session:
         account_id, inbox_id, _junk_id = await _seed_account_two_folders(session)
-        await _seed_message(
+        message_id = await _seed_message(
             session, account_id, inbox_id, uid=7, subject="zzshown", from_addr="a@example.com",
         )
-        await session.commit()
-        row = (await session.execute(
-            text("SELECT id FROM messages WHERE subject = 'zzshown' AND account_id = :a"),
-            {"a": account_id},
-        )).one()
 
     page = await search_messages(
         q="zzshown", account_id=account_id, folder_ids=None, fields=["subject"], before=None,
@@ -148,5 +143,5 @@ async def test_the_projection_returns_what_a_result_row_shows(
 
     (hit,) = page.results
     assert (hit.id, hit.from_addr, hit.is_glacier, hit.pending_sync) == (
-        row.id, "a@example.com", False, False,
+        message_id, "a@example.com", False, False,
     )

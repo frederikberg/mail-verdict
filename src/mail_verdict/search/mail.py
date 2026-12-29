@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Collection, Iterable
 from typing import TYPE_CHECKING, NamedTuple
 
-from sqlalchemy import select, union_all
+from sqlalchemy import select
 
 from mail_verdict.database.models import GlacierMessage, Message
 from mail_verdict.database.projection import MessageDisplay, load_display
@@ -128,10 +128,8 @@ def _beginning(message: MessageDisplay, fields: Collection[str]) -> str:
 async def _bodies(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, str | None]:
     if not ids:
         return {}
-    rows = await session.execute(union_all(
-        select(Message.id, Message.body_text).where(Message.id.in_(ids)),
-        select(GlacierMessage.id, GlacierMessage.body_text).where(
-            GlacierMessage.id.in_(ids), GlacierMessage.visible_at.is_not(None),
-        ),
-    ))
-    return {row.id: row.body_text for row in rows}
+    bodies = {}
+    for table in (Message, GlacierMessage):
+        rows = await session.execute(select(table.id, table.body_text).where(table.id.in_(ids)))
+        bodies |= {row.id: row.body_text for row in rows}
+    return bodies

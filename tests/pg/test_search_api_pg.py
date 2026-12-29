@@ -1,10 +1,8 @@
 """
-Search API: field-scoped prefix-tsquery matching, field-tier ranking, the
-trigram fallback tier, server-side folder scoping, tiered keyset
-pagination, and a latency proof at large-mailbox scale -- against a real
-Postgres schema, since the tsquery construction, the per-field scoping and
-the tier CASE all live in raw SQL this suite is the only thing that
-exercises.
+Search API: field-scoped prefix matching, field-tier ranking, the typo
+tier, folder scoping, tiered pagination, and a latency proof at large-mailbox
+scale -- over rows in a real database and the search file the real writer
+fills from them.
 """
 
 from __future__ import annotations
@@ -14,17 +12,20 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import BigInteger, Column, DateTime, MetaData, Table, Text, Uuid, insert, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.search import search_messages
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message
-from mail_verdict.database.repository import FALLBACK_MATCH_TIER
+from mail_verdict.search.words import FALLBACK_MATCH_TIER
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.search_files import SearchFiles
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 from tests.setup.large_mailbox import seed_large_mailbox_account
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _BASE_TIME = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -292,24 +293,13 @@ class TestScale:
     @pytest.mark.asyncio
     @pytest.mark.timeout(120)
     async def test_body_search_over_thousands_of_messages(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, search_files: SearchFiles,
     ) -> None:
         count = 3000
         async with migrated_db.session() as session:
             account_id, folder_id = await seed_large_mailbox_account(session)
             await session.commit()
 
-        # One bulk INSERT, same shape tests/setup/large_mailbox.py uses --
-        # count individual awaited INSERTs would each pay PostIMAP's own
-        # per-row AFTER-trigger cost serially and blow well past a sane
-        # test timeout long before the search query itself is measured.
-        table = Table(
-            "messages", MetaData(),
-            Column("id", Uuid), Column("account_id", Uuid), Column("folder_id", Uuid),
-            Column("imap_uid", BigInteger), Column("thread_id", Uuid), Column("message_id", Text),
-            Column("subject", Text), Column("from_addr", Text), Column("body_text", Text),
-            Column("received_at", DateTime(timezone=True)),
-        )
         body = (
             "Thanks for subscribing. This week's update covers a handful of "
             "topics that have nothing to do with the marker phrase at all, "
@@ -332,9 +322,12 @@ class TestScale:
                 subject="old newsletter", body_text="a rare marker phrase lives here: zzxqvantage",
                 received_at=_BASE_TIME,
             )
-            await session.execute(insert(table), rows)
+            for row in rows:
+                await insert_row(session, Message, **row)
             await session.commit()
 
+        await search_files.writer.settle([account_id])
+        search_files.follows = False
         started = time.monotonic()
         page = await search_messages(
             q="zzxqvantage", account_id=account_id, folder_ids=None,
@@ -351,28 +344,19 @@ class TestScale:
 
 
 class TestDateRangeAtScale:
-    """The one thing the search survey flagged as measured rather than
-    reasoned: a broad token, a narrow date range, and no folder scope --
-    the combination most likely to need a supporting index, since the
-    only index touching received_at is composite with folder_id."""
+    """A broad token, a narrow date range, and no folder scope: the range
+    does the narrowing, not the words."""
 
     @pytest.mark.asyncio
     @pytest.mark.timeout(120)
     async def test_broad_token_narrow_date_range_no_folder_scope(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, search_files: SearchFiles,
     ) -> None:
         count = 3000
         async with migrated_db.session() as session:
             account_id, folder_id = await seed_large_mailbox_account(session)
             await session.commit()
 
-        table = Table(
-            "messages", MetaData(),
-            Column("id", Uuid), Column("account_id", Uuid), Column("folder_id", Uuid),
-            Column("imap_uid", BigInteger), Column("thread_id", Uuid), Column("message_id", Text),
-            Column("subject", Text), Column("from_addr", Text), Column("body_text", Text),
-            Column("received_at", DateTime(timezone=True)),
-        )
         # A token common enough that recall alone doesn't narrow much --
         # every row carries it -- so the date range is doing the real work
         # of shrinking the candidate set, the shape the survey flagged.
@@ -393,28 +377,16 @@ class TestDateRangeAtScale:
             for i in range(count)
         ]
         async with migrated_db.session() as session:
-            await session.execute(insert(table), rows)
+            for row in rows:
+                await insert_row(session, Message, **row)
             await session.commit()
 
         # A window covering roughly a tenth of the corpus, in its middle.
         window_start = _BASE_TIME + timedelta(minutes=count // 2 - 150)
         window_end = _BASE_TIME + timedelta(minutes=count // 2 + 150)
 
-        async with migrated_db.session() as session:
-            plan_rows = (
-                await session.execute(
-                    text(
-                        "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) "
-                        "SELECT id FROM messages WHERE expunged_at IS NULL "
-                        "AND received_at >= :start AND received_at <= :end "
-                        "AND search_vector @@ to_tsquery('simple', :marker)"
-                    ),
-                    {"start": window_start, "end": window_end, "marker": f"{marker}:*"},
-                )
-            ).all()
-        plan_text = "\n".join(r[0] for r in plan_rows)
-        print(f"\n{plan_text}")
-
+        await search_files.writer.settle([account_id])
+        search_files.follows = False
         started = time.monotonic()
         page = await search_messages(
             q=marker, account_id=None, folder_ids=None,

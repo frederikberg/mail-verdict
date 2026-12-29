@@ -22,6 +22,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.processes.search import SearchClient
 from mail_verdict.seal.errors import PersonLocked
 from mail_verdict.seal.keys import ring_for
+from mail_verdict.search.file import remove_file
 from mail_verdict.search.lookup import _OPERATIONS, Lookup
 from mail_verdict.search.writer import SearchFileWriter
 from mail_verdict.settings.defaults import SETTING_DEFAULTS, SettingCategory
@@ -62,6 +63,15 @@ class SearchFiles(SearchClient):
             self.db, self.directory, TEST_LOCK_KEY, cast(SettingsService, self.settings),
             prune_models=True,
         )
+
+    async def embed_with(self, model: str, before: str | None = None) -> None:
+        """Make `model` the configured one, with nobody's files filled yet.
+        `before` is the one searches are answered from until it is ready."""
+        await self.writer.stop()
+        for path in self.directory.glob("*.db"):
+            remove_file(path)
+        self.settings.semantic |= {"model": model, "active_model": before}
+        self.writer = self.new_writer()
 
     async def ask(self, scope: Scope, operation: str, **arguments: Any) -> Any:
         """As SearchClient.ask, with what crosses the socket turned to JSON."""

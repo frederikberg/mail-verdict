@@ -530,6 +530,7 @@ class EmbeddingRepository:
                     lease_expires_at=None, updated_at=datetime.now(timezone.utc),
                 )
                 .returning(MessageEmbedding.account_id, MessageEmbedding.message_id)
+                .execution_options(synchronize_session=False)
             )
             row = result.one_or_none()
             if row is None:
@@ -630,6 +631,7 @@ class EmbeddingRepository:
                     lease_expires_at=None, updated_at=datetime.now(timezone.utc),
                 )
                 .returning(MessageEmbedding.account_id, MessageEmbedding.message_id)
+                .execution_options(synchronize_session=False)
             )
             row = result.one_or_none()
             if row is None:

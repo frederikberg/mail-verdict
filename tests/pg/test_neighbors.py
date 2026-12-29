@@ -24,8 +24,10 @@ from mail_verdict.database.models import (
     Verdict,
 )
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
+from mail_verdict.embeddings.vectors import pack
 from mail_verdict.pipeline.neighbors import NeighborService
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, msg_key_named
+from tests.helpers.search_files import SearchFiles
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -59,7 +61,7 @@ async def _seed_account_and_folder(
 async def _seed_message_with_embedding(
     session: AsyncSession, *, account_id: uuid.UUID, folder_id: uuid.UUID, model: str,
     vector: list[float], subject: str = "Hello", from_addr: str = "sender@example.com",
-) -> tuple[uuid.UUID, str]:
+) -> tuple[uuid.UUID, bytes]:
     """Insert a message plus its 'done' embedding. Returns (mail_id, msg_key)."""
     mail_id = uuid.uuid4()
     msg_key = f"sha256:{uuid.uuid4().hex}"
@@ -68,17 +70,17 @@ async def _seed_message_with_embedding(
         id=mail_id, account_id=account_id, folder_id=folder_id,
         imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(), message_id=None,
         from_addr=from_addr, subject=subject, body_text="Body.",
-        received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024,
+        received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024, msg_key=msg_key,
     )
     await insert_row(
         session, MessageEmbedding, account_id=account_id, msg_key=msg_key, message_id=mail_id,
-        model=model, status="done", embedding=str(vector),
+        model=model, status="done", embedding=pack(vector), dimensions=len(vector),
     )
-    return mail_id, msg_key
+    return mail_id, msg_key_named(account_id, msg_key)
 
 
 async def _record_verdict(
-    session: AsyncSession, *, account_id: uuid.UUID, mail_id: uuid.UUID, msg_key: str,
+    session: AsyncSession, *, account_id: uuid.UUID, mail_id: uuid.UUID, msg_key: bytes,
     is_spam: bool, source: str,
 ) -> None:
     await insert_row(
@@ -88,11 +90,13 @@ async def _record_verdict(
 
 
 @pytest.mark.asyncio
-async def test_ai_verdicts_never_enter_the_neighbor_pool(migrated_db: DatabaseConnection) -> None:
+async def test_ai_verdicts_never_enter_the_neighbor_pool(
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
+) -> None:
     """The core anti-feedback-loop property: a near-identical neighbour
     carrying only an AI verdict (no user correction, no folder signal)
     must not be returned at all."""
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     async with migrated_db.session() as session:
         account_id, folder_id = await _seed_account_and_folder(session)
         query_id, query_key = await _seed_message_with_embedding(
@@ -110,15 +114,17 @@ async def test_ai_verdicts_never_enter_the_neighbor_pool(migrated_db: DatabaseCo
         await session.commit()
 
     service = NeighborService(migrated_db, account_id)
-    hints = await service.hints_for(msg_key=query_key, model=model, k=5, min_similarity=0.0)
+    hints = await service.hints_for(msg_key=query_key, k=5, min_similarity=0.0)
     assert hints == []
 
 
 @pytest.mark.asyncio
-async def test_user_correction_wins_over_folder_placement(migrated_db: DatabaseConnection) -> None:
+async def test_user_correction_wins_over_folder_placement(
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
+) -> None:
     """A message sitting in Junk but explicitly corrected to not-spam is
     reported as not-spam, from the correction, not the folder."""
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     async with migrated_db.session() as session:
         account_id, junk_id = await _seed_account_and_folder(
             session, special_use="junk", imap_name="Junk",
@@ -136,18 +142,20 @@ async def test_user_correction_wins_over_folder_placement(migrated_db: DatabaseC
         await session.commit()
 
     service = NeighborService(migrated_db, account_id)
-    hints = await service.hints_for(msg_key=query_key, model=model, k=5, min_similarity=0.0)
+    hints = await service.hints_for(msg_key=query_key, k=5, min_similarity=0.0)
     assert len(hints) == 1
     assert hints[0].is_spam is False
     assert hints[0].label_source == "user_correction"
 
 
 @pytest.mark.asyncio
-async def test_junk_and_inbox_folders_label_asymmetrically(migrated_db: DatabaseConnection) -> None:
+async def test_junk_and_inbox_folders_label_asymmetrically(
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
+) -> None:
     """No user correction on either neighbour: Junk membership labels
     spam, inbox membership labels not-spam, each tagged with its own
     (asymmetric) evidence string."""
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     async with migrated_db.session() as session:
         account_id, inbox_id = await _seed_account_and_folder(session, special_use="inbox")
         _, junk_id = await _seed_account_and_folder(session, special_use="junk", imap_name="Junk")
@@ -170,7 +178,7 @@ async def test_junk_and_inbox_folders_label_asymmetrically(migrated_db: Database
         await session.commit()
 
     service = NeighborService(migrated_db, account_id)
-    hints = await service.hints_for(msg_key=query_key, model=model, k=5, min_similarity=0.0)
+    hints = await service.hints_for(msg_key=query_key, k=5, min_similarity=0.0)
     by_subject = {h.subject: h for h in hints}
     assert by_subject["junk neighbor"].is_spam is True
     assert by_subject["junk neighbor"].label_source == "junk_folder"
@@ -179,10 +187,12 @@ async def test_junk_and_inbox_folders_label_asymmetrically(migrated_db: Database
 
 
 @pytest.mark.asyncio
-async def test_unlabelled_folder_is_excluded(migrated_db: DatabaseConnection) -> None:
+async def test_unlabelled_folder_is_excluded(
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
+) -> None:
     """A neighbour with no user correction and sitting in neither Junk
     nor the inbox carries no human label and must not be returned."""
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     async with migrated_db.session() as session:
         account_id, custom_id = await _seed_account_and_folder(
             session, special_use=None, imap_name="Projects",
@@ -196,15 +206,17 @@ async def test_unlabelled_folder_is_excluded(migrated_db: DatabaseConnection) ->
         await session.commit()
 
     service = NeighborService(migrated_db, account_id)
-    hints = await service.hints_for(msg_key=query_key, model=model, k=5, min_similarity=0.0)
+    hints = await service.hints_for(msg_key=query_key, k=5, min_similarity=0.0)
     assert hints == []
 
 
 @pytest.mark.asyncio
-async def test_min_similarity_floor_and_k_and_ordering(migrated_db: DatabaseConnection) -> None:
+async def test_min_similarity_floor_and_k_and_ordering(
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
+) -> None:
     """A neighbour below the floor is dropped; results are ordered nearest
     first and capped at k."""
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     async with migrated_db.session() as session:
         account_id, inbox_id = await _seed_account_and_folder(session, special_use="inbox")
         query_id, query_key = await _seed_message_with_embedding(
@@ -224,7 +236,7 @@ async def test_min_similarity_floor_and_k_and_ordering(migrated_db: DatabaseConn
         await session.commit()
 
     service = NeighborService(migrated_db, account_id)
-    hints = await service.hints_for(msg_key=query_key, model=model, k=2, min_similarity=0.5)
+    hints = await service.hints_for(msg_key=query_key, k=2, min_similarity=0.5)
     assert len(hints) == 2
     assert hints[0].similarity >= hints[1].similarity
     assert all(h.subject != "far-away" for h in hints)
@@ -232,11 +244,11 @@ async def test_min_similarity_floor_and_k_and_ordering(migrated_db: DatabaseConn
 
 @pytest.mark.asyncio
 async def test_sent_folder_neighbor_is_excluded_even_with_a_user_correction(
-    migrated_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
 ) -> None:
     """Sent mail is never useful spam-neighbour evidence, whatever label
     it happens to carry."""
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     async with migrated_db.session() as session:
         account_id, inbox_id = await _seed_account_and_folder(session, special_use="inbox")
         _, sent_id = await _seed_account_and_folder(session, special_use="sent", imap_name="Sent")
@@ -257,5 +269,5 @@ async def test_sent_folder_neighbor_is_excluded_even_with_a_user_correction(
         await session.commit()
 
     service = NeighborService(migrated_db, account_id)
-    hints = await service.hints_for(msg_key=query_key, model=model, k=5, min_similarity=0.0)
+    hints = await service.hints_for(msg_key=query_key, k=5, min_similarity=0.0)
     assert hints == []

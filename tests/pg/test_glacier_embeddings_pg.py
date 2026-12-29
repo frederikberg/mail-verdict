@@ -260,7 +260,7 @@ async def test_status_counts_a_null_hint_glacier_row_as_reachable(
         )
 
     embedding_repo = EmbeddingRepository(migrated_db)
-    status = await embedding_repo.status(model=model, account_id=account_id)
+    status = await embedding_repo.status(model=model, account_ids=[account_id])
     assert status.encoded == 1
     assert status.reachable == 1
     assert status.unreachable == 0
@@ -282,7 +282,7 @@ async def test_enqueue_missing_batch_enqueues_a_visible_glacier_row(
 
     embedding_repo = EmbeddingRepository(migrated_db)
     seen, inserted = await embedding_repo.enqueue_missing_batch(
-        model=model, batch_size=50, account_id=account_id,
+        model=model, batch_size=50, account_ids=[account_id],
     )
     assert seen == 1
     assert inserted == 1
@@ -320,7 +320,7 @@ async def test_worker_embeds_a_glaciered_message_from_its_own_stored_fields(
 
     embedding_repo = EmbeddingRepository(migrated_db)
     message_repo = MessageRepository(migrated_db)
-    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_id=account_id)
+    await embedding_repo.enqueue_missing_batch(model=model, batch_size=50, account_ids=[account_id])
 
     async with migrated_db.session() as session:
         item_id = (
@@ -360,7 +360,7 @@ async def test_worker_embeds_a_glaciered_message_from_its_own_stored_fields(
     assert final["embedding"] is not None
     assert final["message_id"] is None
 
-    status = await embedding_repo.status(model=model, account_id=account_id)
+    status = await embedding_repo.status(model=model, account_ids=[account_id])
     assert status.reachable == 1
     assert status.unreachable == 0
 

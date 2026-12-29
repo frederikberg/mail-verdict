@@ -42,10 +42,16 @@ from mail_verdict.auth.principal import Principal
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import MessageEmbedding, UnifiedViewFolder
-from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.search import semantic_search
+from mail_verdict.embeddings.vectors import pack
+from mail_verdict.seal.errors import PersonLocked
+from mail_verdict.seal.keys import unsealed
+from mail_verdict.search.client import MailFilter
 from tests.helpers.auth import as_principal, user_scope
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import set_owner as seed_owner
+from tests.helpers.sealed_pg import TEST_KEYS
+from tests.helpers.search_files import SearchFiles
 from tests.pg.test_glacier_search_pg import (
     _enable_glacier,
     _seed_account,
@@ -54,13 +60,15 @@ from tests.pg.test_glacier_search_pg import (
     _seed_live_message,
 )
 from tests.pg.test_message_embeddings import (
-    _BOTH_PATHS,
     _QUERY_VECTOR,
     _SPREAD,
     _seed_scored_pool,
     _spread_dates,
     _unique_model,
 )
+from tests.pg.test_message_embeddings import _search as _found_by_meaning
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _NOW = datetime(2026, 3, 1, tzinfo=timezone.utc)
 
@@ -103,7 +111,7 @@ async def _seed_side(db: DatabaseConnection, word: str) -> Side:
         await session.execute(
             text("UPDATE accounts SET is_active = true WHERE id = :id"), {"id": account_id},
         )
-        await set_owner(session, account_id, user_id)
+        await seed_owner(session, account_id, user_id)
         glacier_folder_id = await _enable_glacier(session, account_id)
         folder_id = await _seed_folder(session, account_id)
         live_id = await _seed_live_message(
@@ -128,7 +136,9 @@ async def _search(side: Side, word: str, **kwargs: Any) -> set[uuid.UUID]:
         "q": word, "account_id": None, "folder_ids": None, "fields": None, "before": None,
         "limit": 50, "received_after": None, "received_before": None, "is_seen": None,
     }
-    page = await search_messages(**{**params, **kwargs}, scope=side.scope)
+    # As a request of theirs runs.
+    with unsealed(TEST_KEYS.ring_of_everything(side.user_id)):
+        page = await search_messages(**{**params, **kwargs}, scope=side.scope)
     return {r.id for r in page.results}
 
 
@@ -167,47 +177,33 @@ class TestTextSearch:
             assert refused.value.status_code == 400
 
     @pytest.mark.asyncio
-    async def test_the_repository_methods_take_only_the_accounts_they_are_given(
+    async def test_a_scope_without_accounts_and_a_locked_person_find_nothing(
         self, migrated_db: DatabaseConnection, sides: tuple[Side, Side, str],
     ) -> None:
-        a, b, word = sides
-        repo = MessageRepository(migrated_db)
-        tokens = await repo.tokenize(word)
-        mine = frozenset({a.account_id})
-
-        full_text = await repo.search_fulltext_with_snippet(mine, word, limit=50)
-        assert {m.id for m, _snippet in full_text} == a.ids
-
-        primary = await repo.search_messages(mine, tokens, limit=50)
-        assert {m.id for m, _snippet, _tier in primary} == a.ids
-
-        fuzzy = await repo.search_messages_fallback(mine, tokens, limit=50)
-        assert {m.id for m, _snippet in fuzzy} == a.ids
-
-        assert await repo.count_search_candidates(mine, tokens) == 2
-        assert await repo.count_search_candidates(frozenset(), tokens) == 0
-        assert await repo.search_fulltext_with_snippet(frozenset(), word) == []
-        assert await repo.search_messages(frozenset(), tokens) == []
-        assert await repo.resolve_search_cursor(mine, b.live_id, tokens) is None
-        assert await repo.resolve_search_cursor(mine, a.live_id, tokens) is not None
+        a, _b, word = sides
+        nothing = await search_messages(q=word, limit=50, before=None, folder_ids=None,
+                                        fields=None, account_id=None, scope=user_scope(a.user_id))
+        assert (nothing.results, nothing.total) == ([], 0)
+        TEST_KEYS.lock(a.user_id)
+        try:
+            with unsealed(None), pytest.raises(PersonLocked):
+                await search_messages(q=word, limit=50, before=None, folder_ids=None,
+                                      fields=None, account_id=None, scope=a.scope)
+        finally:
+            TEST_KEYS.unlock(a.user_id)
 
 
 class TestSemanticSearch:
-    @_BOTH_PATHS
     @pytest.mark.asyncio
     async def test_the_same_vectors_in_two_accounts_are_found_only_in_the_callers(
-        self, migrated_db: DatabaseConnection, exact_scan_max_rows: int,
+        self, migrated_db: DatabaseConnection, search_files: SearchFiles,
     ) -> None:
-        model = _unique_model()
+        await search_files.embed_with(model := _unique_model())
         a_account, a_ids = await _seed_scored_pool(migrated_db, model, _SPREAD, _spread_dates())
         b_account, b_ids = await _seed_scored_pool(migrated_db, model, _SPREAD, _spread_dates())
 
         async def found(account_ids: list[uuid.UUID]) -> set[uuid.UUID]:
-            results = await semantic_search(
-                migrated_db, query_vector=_QUERY_VECTOR, model=model, account_ids=account_ids,
-                exact_scan_max_rows=exact_scan_max_rows, k=10,
-            )
-            return {r.message.id for r in results}
+            return set(dict(await _found_by_meaning(migrated_db, model, account_ids)))
 
         mine, theirs = await found([a_account]), await found([b_account])
         assert mine and theirs
@@ -215,29 +211,28 @@ class TestSemanticSearch:
         assert await found([a_account, b_account]) <= set(a_ids) | set(b_ids)
         assert await found([]) == set()
 
-    @_BOTH_PATHS
     @pytest.mark.asyncio
     async def test_a_glaciered_message_of_another_account_is_not_reached_by_folder(
-        self, migrated_db: DatabaseConnection, exact_scan_max_rows: int,
+        self, migrated_db: DatabaseConnection, search_files: SearchFiles,
     ) -> None:
-        model = _unique_model()
+        await search_files.embed_with(model := _unique_model())
         a, b = await _seed_side(migrated_db, "x"), await _seed_side(migrated_db, "x")
         async with migrated_db.session() as session:
             for side in (a, b):
-                await session.execute(
-                    MessageEmbedding.__table__.insert().values(
-                        account_id=side.account_id, msg_key=f"msg-{side.glacier_id}",
-                        message_id=None, model=model, status="done", embedding=_QUERY_VECTOR,
-                    )
+                await insert_row(
+                    session, MessageEmbedding, user_id=side.user_id, account_id=side.account_id,
+                    msg_key=f"msg-{side.glacier_id}", message_id=None, model=model,
+                    status="done", embedding=pack(_QUERY_VECTOR),
+                    dimensions=len(_QUERY_VECTOR),
                 )
 
-        results = await semantic_search(
-            migrated_db, query_vector=_QUERY_VECTOR, model=model,
-            account_ids=[a.account_id], folder_ids=[a.glacier_folder_id, b.glacier_folder_id],
-            exact_scan_max_rows=exact_scan_max_rows, k=10,
+        page = await semantic_search(
+            migrated_db, a.scope, MailFilter(
+                folder_ids=[a.glacier_folder_id, b.glacier_folder_id],
+            ), query_vector=_QUERY_VECTOR, model=model, k=10,
         )
 
-        assert {r.message.id for r in results} == {a.glacier_id}
+        assert {r.message.id for r in page.hits} == {a.glacier_id}
 
 
 class TestUnifiedViews:
@@ -410,11 +405,11 @@ class TestAssistantTools:
         accounts = (await client.call_tool("list_accounts", {})).data
         assert {x["id"] for x in accounts} == {str(a.account_id)}
 
-        hits = (await client.call_tool("search_mail", {"query": word})).data
+        hits = (await client.call_tool("search_mail", {"query": word})).data["results"]
         assert {h["id"] for h in hits} == {str(i) for i in a.ids}
         named = (await client.call_tool(
             "search_mail", {"query": word, "account_id": str(b.account_id)},
-        )).data
+        )).data["results"]
         assert named == []
 
         # B's ids and accounts, named directly: an error, never B's content.
