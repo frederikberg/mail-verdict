@@ -31,6 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from mail_verdict.api.deps import require_admin, require_principal
 from mail_verdict.api.events import get_event_ring
@@ -54,6 +55,7 @@ from mail_verdict.database.models import (
     User,
     UserIdentity,
 )
+from mail_verdict.seal.keys import ring_for, unsealed
 
 router = APIRouter(prefix="/admin", tags=["access-keys"], dependencies=[Depends(require_admin)])
 me_router = APIRouter(prefix="/me/access-keys", tags=["access-keys"])
@@ -216,7 +218,10 @@ async def _keys(
 ) -> list[AccessKeyResponse]:
     """The subjects matching `conditions`, with their user's name, their
     machine sign-in and their last refusal -- only those that count as keys,
-    unless `only_keys` is false."""
+    unless `only_keys` is false. A label is sealed for the person the key
+    belongs to, so an admin sees other people's keys without theirs."""
+    caller = require_principal().user_id
+    mine = ring_for(caller, frozenset())
     machine = (
         select(
             SignIn.handle, SignIn.id, SignIn.first_seen_at, SignIn.last_seen_at,
@@ -240,7 +245,7 @@ async def _keys(
         .outerjoin(machine, machine.c.handle == UserIdentity.subject)
         .outerjoin(refusals, refusals.c.subject == UserIdentity.subject)
         .where(*conditions)
-        .order_by(UserIdentity.label.is_(None), UserIdentity.label, UserIdentity.subject)
+        .options(defer(UserIdentity.label, raiseload=True))
     )
     if only_keys:
         query = query.where(
@@ -252,9 +257,16 @@ async def _keys(
         )
     async with get_db_connection().session() as session:
         rows = (await session.execute(query)).all()
-    return [
+        labels: dict[str, str | None] = {}
+        if mine is not None:
+            with unsealed(mine):
+                labels = dict((await session.execute(
+                    select(UserIdentity.subject, UserIdentity.label)
+                    .where(UserIdentity.user_id == caller)
+                )).tuples().all())
+    keys = [
         AccessKeyResponse(
-            subject=identity.subject, label=identity.label, user_id=identity.user_id,
+            subject=identity.subject, label=labels.get(identity.subject), user_id=identity.user_id,
             user_display_name=display_name, access=identity.access,  # type: ignore[arg-type]
             scopes=sorted(identity.scopes),
             calendar_write_ids=identity.calendar_write_ids,
@@ -265,6 +277,7 @@ async def _keys(
         )
         for identity, display_name, sign_in_id, first_seen, last_seen, revoked, refused in rows
     ]
+    return sorted(keys, key=lambda key: (key.label is None, key.label or "", key.subject))
 
 
 @router.get("/access-keys", response_model=list[AccessKeyResponse])
@@ -308,6 +321,21 @@ async def update_access_key(
         raise HTTPException(
             status_code=400, detail="this is the subject you are signed in with",
         )
+    # Its label is the person's, whoever changes it.
+    with unsealed(ring_for(user_id, frozenset())):
+        await _change(user_id, subject, request, principal)
+    resolver = get_principal_resolver()
+    if resolver is not None:
+        resolver.forget()
+    await announce_access_key_changed(user_id, subject, "changed")
+    return (await _keys(UserIdentity.subject == subject, only_keys=False))[0]
+
+
+async def _change(
+    user_id: uuid.UUID, subject: str, request: AccessKeyUpdateRequest, principal: Principal,
+) -> None:
+    """Store what update_access_key was asked, with the person's keys bound."""
+    fields = request.model_fields_set
     async with get_db_connection().session() as session:
         identity = await session.get(UserIdentity, subject)
         if identity is None or identity.user_id != user_id:
@@ -358,8 +386,3 @@ async def update_access_key(
                 session, subject, user_id, "changed", actor_user_id=principal.user_id,
                 detail={"before": before, "after": after},
             )
-    resolver = get_principal_resolver()
-    if resolver is not None:
-        resolver.forget()
-    await announce_access_key_changed(user_id, subject, "changed")
-    return (await _keys(UserIdentity.subject == subject, only_keys=False))[0]

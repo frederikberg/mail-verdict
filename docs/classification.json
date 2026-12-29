@@ -2881,6 +2881,10 @@
           "form": "readable",
           "reason": "When the person last used the server."
         },
+        "last_open_at": {
+          "form": "readable",
+          "reason": "When the person's mail was last open on the server, to the minute. After an outage their devices say from it since when they are catching up."
+        },
         "parked_for": {
           "form": "readable",
           "reason": "Set on a mailbox its person set aside when they started over: whose it is now."

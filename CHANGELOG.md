@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The server switches off memory dumps and debugging for all its processes, needs `PYTHON_DISABLE_REMOTE_DEBUG=1` to start, and logs a process in its container that it did not start
 - `PUT /api/settings/{category}` and the settings import answer 400 for a key the category does not have, instead of storing it
 - The leak gate (`tests/pg/test_leak_gate_pg.py`): content put into every column, route and tool, and every device secret, session, Mail Key and agent key, is searched for in the database, its files, the logs and every file the server writes
+- Devices and sign-ins are one list: removing a device ends its sign-in, ending a sign-in removes its device, and each browser is an entry of its own
+- `GET /api/unlock/operator-view`: what whoever runs the server can see, in plain words, made from the column classification
+- Removing a person destroys their keys in the database and in the keeper, with the mailboxes they set aside (`?with_archive=true` also removes mail that exists only here); the admin's user list marks set-aside mailboxes
+- A request an access key may not make is recorded and alerted without the person's keys at hand, at the latest when they unlock
+- After an outage a person's devices know since when nothing was done with their mail (`locked_since`)
+- An admin's lists of sign-ins and access keys answer without the names, which only their person can read
 
 ## [10.9.2] - 2026-12-27
 

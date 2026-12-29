@@ -109,6 +109,22 @@ class Person:
         assert reply.status_code == 200, f"{reply.status_code} {reply.text}"
         self._stack.devices[subject] = {"X-Agent-Key": reply.json()["agent_key"]}
 
+    def another_phone(self, token: str) -> dict[str, str]:
+        """Set up one more phone of theirs, signed in with `token` and let in
+        by the first one: the headers it sends. A sign-in belongs to one device."""
+        async def let_in() -> dict[str, str]:
+            new = Phone(self.phone.url, token)
+            asked = (await new.set_up("/api/unlock/approvals")).json()
+            approved = await self.phone.call(
+                "POST", f"/api/unlock/approvals/{asked['id']}/approve",
+                {"digits": asked["digits"], **await self.phone.proof(asked["copy"])},
+            )
+            assert approved.status_code == 204, approved.text
+            assert (await new.unlock()).status_code == 200
+            return {**bearer(token), **new.headers}
+
+        return _run(let_in())
+
     def wait_unlocked(self) -> None:
         """Until the server answers with their content."""
         self._stack.wait_for(

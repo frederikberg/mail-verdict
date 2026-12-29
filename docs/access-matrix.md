@@ -236,6 +236,7 @@ open is refused with 403 `scope_required`.
 | `POST /api/unlock/locks/change` | full access only |
 | `POST /api/unlock/mail-key` | full access only |
 | `POST /api/unlock/mail-key/prove` | full access only |
+| `GET /api/unlock/operator-view` | full access only |
 | `POST /api/unlock/parked/{parked_id}/open` | full access only |
 | `POST /api/unlock/proof` | full access only |
 | `POST /api/unlock/setup` | full access only |

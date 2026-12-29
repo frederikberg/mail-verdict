@@ -355,24 +355,25 @@ class TestSignIns:
     def test_a_phone_is_listed_under_its_name_and_revoked_alone(
         self, stack: Stack, app_client: httpx.Client, auth_issuer: TestIssuer,
     ) -> None:
-        subject = stack.person(f"phone-owner-{uuid.uuid4()}").subject
-        pixel = _phone_token(auth_issuer, subject, "V2_101")
-        iphone = _phone_token(auth_issuer, subject, "V2_102")
-        app_client.get("/api/me", headers={**bearer(pixel), "X-Device-Name": "Pixel 8"})
-        app_client.get("/api/me", headers={**bearer(iphone), "X-Device-Name": "iPhone"})
+        person = stack.person(f"phone-owner-{uuid.uuid4()}")
+        subject = person.subject
+        pixel = person.another_phone(_phone_token(auth_issuer, subject, "V2_101"))
+        iphone = person.another_phone(_phone_token(auth_issuer, subject, "V2_102"))
+        app_client.get("/api/me", headers={**pixel, "X-Device-Name": "Pixel 8"})
+        app_client.get("/api/me", headers={**iphone, "X-Device-Name": "iPhone"})
 
         # The sign-in that set the person up is there too.
         listed = [
-            row for row in app_client.get("/api/me/sign-ins", headers=bearer(pixel)).json()
+            row for row in app_client.get("/api/me/sign-ins", headers=pixel).json()
             if row["kind"] == "phone"
         ]
         by_name = {row["name"]: row for row in listed}
         revoked = app_client.post(
-            f"/api/me/sign-ins/{by_name['iPhone']['id']}/revoke", headers=bearer(pixel),
+            f"/api/me/sign-ins/{by_name['iPhone']['id']}/revoke", headers=pixel,
         )
         refreshed = _phone_token(auth_issuer, subject, "V2_102", token_id="at_2")
         refused = app_client.get("/api/me", headers=bearer(refreshed))
-        still = app_client.get("/api/me", headers=bearer(pixel))
+        still = app_client.get("/api/me", headers=pixel)
         signed_in_again = app_client.get(
             "/api/me", headers=bearer(_phone_token(auth_issuer, subject, "V2_103")),
         )
@@ -463,25 +464,25 @@ class TestSignIns:
     def test_revoking_a_phone_deletes_the_push_devices_it_registered(
         self, stack: Stack, app_client: httpx.Client, auth_issuer: TestIssuer, postgres_url: str,
     ) -> None:
-        subject = stack.person(f"push-phone-{uuid.uuid4()}").subject
-        lost = _phone_token(auth_issuer, subject, "V2_601")
-        kept = _phone_token(auth_issuer, subject, "V2_602")
+        person = stack.person(f"push-phone-{uuid.uuid4()}")
+        lost = person.another_phone(_phone_token(auth_issuer, person.subject, "V2_601"))
+        kept = person.another_phone(_phone_token(auth_issuer, person.subject, "V2_602"))
         native = app_client.post(
-            "/api/alerts/subscriptions/native", headers=bearer(lost), json=_phone_push(),
+            "/api/alerts/subscriptions/native", headers=lost, json=_phone_push(),
         )
         browser = app_client.post(
-            "/api/alerts/subscriptions", headers=bearer(lost),
+            "/api/alerts/subscriptions", headers=lost,
             json=_browser_push(f"https://push.example/{uuid.uuid4()}"),
         )
         other = app_client.post(
-            "/api/alerts/subscriptions/native", headers=bearer(kept), json=_phone_push(),
+            "/api/alerts/subscriptions/native", headers=kept, json=_phone_push(),
         )
         assert (native.status_code, browser.status_code, other.status_code) == (201, 201, 201), (
             native.text, browser.text, other.text,
         )
-        user_id = app_client.get("/api/me", headers=bearer(kept)).json()["user_id"]
+        user_id = app_client.get("/api/me", headers=kept).json()["user_id"]
         lost_sign_in = next(
-            row["id"] for row in app_client.get("/api/me/sign-ins", headers=bearer(kept)).json()
+            row["id"] for row in app_client.get("/api/me/sign-ins", headers=kept).json()
             if not row["current"]
         )
 

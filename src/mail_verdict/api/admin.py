@@ -29,6 +29,7 @@ from mail_verdict_keeper.client import Version
 from pydantic import BaseModel, Field
 from sqlalchemy import Table, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import defer
 
 from mail_verdict.alerts.audience import reassign_account_alerts
 from mail_verdict.api.access_keys import (
@@ -75,6 +76,7 @@ from mail_verdict.orders.announce import announce_changes
 from mail_verdict.orders.ownership import reassign_account
 from mail_verdict.postimap.actions import delete_dav_account, update_account, update_dav_account
 from mail_verdict.seal.keeper import get_key_service
+from mail_verdict.seal.keys import ring_for, unsealed
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -322,7 +324,7 @@ async def remove_user(
                 delete(GlacierMessage).where(GlacierMessage.user_id.in_(people))
             )
         for account_id in accounts:
-            if await session.get(Account, account_id) is None:
+            if await session.scalar(select(Account.id).where(Account.id == account_id)) is None:
                 await forget_account_owner(session, account_id)
             else:
                 await remove_mail_account(session, account_id)
@@ -369,15 +371,18 @@ async def add_subject(
             await ensure_collections(
                 session, user_id, "addressbook", request.addressbook_write_ids,
             )
-            session.add(
-                UserIdentity(
-                    subject=request.subject, user_id=user_id, label=request.label,
-                    access=request.access, scopes=scopes,
-                    calendar_write_ids=request.calendar_write_ids,
-                    addressbook_write_ids=request.addressbook_write_ids,
-                )
-            )
+            # The label is the person's, whoever gives it.
             await session.flush()
+            with unsealed(ring_for(user_id, frozenset())):
+                session.add(
+                    UserIdentity(
+                        subject=request.subject, user_id=user_id, label=request.label,
+                        access=request.access, scopes=scopes,
+                        calendar_write_ids=request.calendar_write_ids,
+                        addressbook_write_ids=request.addressbook_write_ids,
+                    )
+                )
+                await session.flush()
             await record_access_key_event(
                 session, request.subject, user_id, "created", actor_user_id=principal.user_id,
                 detail=grant_detail(
@@ -407,7 +412,9 @@ async def remove_subject(
             status_code=400, detail="this is the subject you are signed in with",
         )
     async with get_db_connection().session() as session:
-        identity = await session.get(UserIdentity, subject)
+        identity = await session.get(
+            UserIdentity, subject, options=[defer(UserIdentity.label, raiseload=True)],
+        )
         if identity is None or identity.user_id != user_id:
             raise HTTPException(status_code=404, detail="Subject not found for this user")
         await session.delete(identity)
