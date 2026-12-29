@@ -9,10 +9,11 @@ mail only while the account has no archive folder.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.folder_management import update_folder_prefs
@@ -27,8 +28,11 @@ from mail_verdict.core.folder_roles import (
     set_folder_role,
 )
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account
+from mail_verdict.database.models import Account, Folder, FolderPrefs
 from tests.helpers.mail_rows import insert_row
+
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
 async def _account(session: AsyncSession) -> uuid.UUID:
@@ -42,29 +46,19 @@ async def _account(session: AsyncSession) -> uuid.UUID:
 
 async def _folder(
     session: AsyncSession, account_id: uuid.UUID, name: str, role: str | None = None,
-    *, created: str = "now()",
+    *, age: timedelta = timedelta(),
 ) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use, created_at) "
-            f"VALUES (:id, :account_id, :name, :role, {created})"
-        ),
-        {"id": folder_id, "account_id": account_id, "name": name, "role": role},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=name, special_use=role,
+        created_at=datetime.now(UTC) - age,
     )
     return folder_id
 
 
 async def _explicit(session: AsyncSession, folder_id: uuid.UUID, role: str | None) -> None:
-    await session.execute(
-        text(
-            "INSERT INTO folder_prefs (user_id, folder_id, special_use_override) "
-            "VALUES ('00000000-0000-0000-0000-000000000001', "
-            ":id, :role) "
-            "ON CONFLICT (folder_id) DO UPDATE SET special_use_override = :role"
-        ),
-        {"id": folder_id, "role": role},
-    )
+    await session.execute(delete(FolderPrefs).where(FolderPrefs.folder_id == folder_id))
+    await insert_row(session, FolderPrefs, folder_id=folder_id, special_use_override=role)
 
 
 async def _roles(db: DatabaseConnection, account_id: uuid.UUID) -> dict[str, uuid.UUID | None]:
@@ -175,7 +169,7 @@ async def test_the_answer_prefers_explicit_then_server_then_name_and_ignores_del
         by_name = await _folder(session, account_id, "INBOX.Junk")
         by_flag_new = await _folder(session, account_id, "Spam2", "junk")
         by_flag_old = await _folder(
-            session, account_id, "Spam1", "junk", created="now() - interval '1 day'",
+            session, account_id, "Spam1", "junk", age=timedelta(days=1),
         )
         gone = await _folder(session, account_id, "Gone", "trash")
         await session.execute(

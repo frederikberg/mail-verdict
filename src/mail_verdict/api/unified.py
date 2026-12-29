@@ -475,6 +475,9 @@ async def update_unified_view(
         view = await _owned_view(session, scope, view_id)
         for key, value in values.items():
             setattr(view, key, value)
+        if "name" in values:
+            # Only an insert fills the hash beside a sealed value by itself.
+            view.name_hash = values["name"]
         try:
             await session.flush()
         except IntegrityError as exc:

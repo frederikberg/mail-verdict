@@ -196,14 +196,13 @@ class TestTampering:
     async def test_a_copy_whose_digest_is_right_but_whose_bytes_are_not_is_never_verified(
         self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
-        """The digest and the checksum were both taken over, so SQL finds
-        nothing wrong; only opening the copy does."""
+        """The digest was taken over, so SQL finds nothing wrong; only opening the copy does."""
         _, _, message_id = await _seed_ready_message(migrated_db)
         outcome = await copy_message(migrated_db, message_id)
         async with migrated_db.session() as session:
             await session.execute(text(
-                "UPDATE glacier_messages SET raw_source = set_byte(raw_source, 40, 0) || '\\x00', "
-                "content_sha256 = sha256(set_byte(raw_source, 40, 0) || '\\x00') WHERE id = :id"
+                "UPDATE glacier_messages SET raw_source = set_byte(raw_source, 40, 0) || '\\x00' "
+                "WHERE id = :id"
             ), {"id": outcome.glacier_id})
         assert outcome.glacier_id is not None
         assert await verify_message(migrated_db, outcome.glacier_id) is False

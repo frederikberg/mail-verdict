@@ -665,7 +665,12 @@ async def cancel_outbox_pending(
         await announce_alerts_dismissed(db, event_ring, resolved)
     from mail_verdict.assistant.runner import mark_send_cancelled
 
-    await mark_send_cancelled(db, pending_send_id)
+    try:
+        await mark_send_cancelled(db, pending_send_id)
+    except Exception:
+        # The mail is held back for good at this point. An error here would
+        # tell the person that it is not.
+        logger.exception("Could not note a cancelled send in its chat")
 
 
 async def _files_of(

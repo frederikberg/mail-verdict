@@ -224,7 +224,7 @@ async def force_reconnect(db: DatabaseConnection, account_id: uuid.UUID) -> None
 async def force_reconnect_dav_account(db: DatabaseConnection, dav_account_id: uuid.UUID) -> None:
     """
     Bounce a DAV account's sync connection by toggling is_active off then
-    on -- the DavAccount counterpart of force_reconnect() above.
+    on.
 
     A credential rewritten on an account that is already running is not
     re-encrypted, and not used to reconnect, until that account restarts.

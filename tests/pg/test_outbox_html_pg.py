@@ -34,6 +34,9 @@ from mail_verdict.database.models import (
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 @pytest.fixture()
 def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
@@ -98,7 +101,8 @@ async def _allowlist_sender(
 
 async def _outbox_body_html(migrated_db: DatabaseConnection, outbox_id: uuid.UUID) -> str | None:
     async with migrated_db.session() as session:
-        return await session.scalar(select(Outbox.body_html).where(Outbox.id == outbox_id))
+        draft = await session.scalar(select(Outbox.draft).where(Outbox.id == outbox_id))
+        return None if draft is None else draft["body_html"]
 
 
 _OUTBOX_TARGET = "mail_verdict.api.outbox.get_db_connection"

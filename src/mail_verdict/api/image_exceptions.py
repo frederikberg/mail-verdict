@@ -133,7 +133,7 @@ async def create_image_exception(
     db = get_db_connection()
     async with db.session() as session:
         # Verify account exists
-        acct = await session.execute(select(Account).where(Account.id == account_id))
+        acct = await session.execute(select(Account.id).where(Account.id == account_id))
         if acct.scalar_one_or_none() is None:
             raise HTTPException(status_code=404, detail="Account not found")
 
@@ -143,6 +143,7 @@ async def create_image_exception(
         exc = ImageException(
             user_id=owner_of(account_id),
             account_id=account_id,
+            user_id=owner_of(account_id),
             exception_type=exc_type,
             value=value,
         )
@@ -167,7 +168,7 @@ async def delete_image_exception(
     db = get_db_connection()
     async with db.session() as session:
         result = await session.execute(
-            select(ImageException).where(
+            select(ImageException.id).where(
                 ImageException.id == exception_id,
                 ImageException.account_id == account_id,
             )

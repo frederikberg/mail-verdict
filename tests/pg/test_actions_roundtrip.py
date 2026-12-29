@@ -201,88 +201,24 @@ class TestVerdictDurabilityGate:
     async def test_second_ai_verdict_for_same_key_is_rejected(
         self, migrated_db: DatabaseConnection,
     ) -> None:
-        """A second source=ai verdict for the same (account_id, msg_key, from_addr)
+        """A second source=ai verdict for the same (account_id, msg_key)
         violates the partial unique index -- the durability gate is enforced by the
         schema, not merely by application code remembering to check first."""
         account_id = uuid.uuid4()
         header = f"<{uuid.uuid4()}@example.com>"
 
         async with migrated_db.session() as session:
-            session.add(
-                Verdict(
-                    mail_id=uuid.uuid4(), account_id=account_id,
-                    message_id_hdr=header, msg_key=header, is_spam=False,
-                    source=VerdictSource.AI,
-                )
+            await insert_row(
+                session, Verdict, mail_id=uuid.uuid4(), account_id=account_id, msg_key=header,
+                is_spam=False, source=VerdictSource.AI,
             )
 
         with pytest.raises(IntegrityError):
             async with migrated_db.session() as session:
-                session.add(
-                    Verdict(
-                        mail_id=uuid.uuid4(), account_id=account_id,
-                        message_id_hdr=header, msg_key=header, is_spam=True,
-                        source=VerdictSource.AI,
-                    )
-                )
-
-    @pytest.mark.asyncio
-    async def test_second_ai_verdict_with_no_from_addr_is_still_rejected(
-        self, migrated_db: DatabaseConnection,
-    ) -> None:
-        """Two AI verdicts sharing a msg_key both without a recorded from_addr still
-        conflict -- Postgres treats NULL as distinct from itself in a unique index,
-        which would otherwise silently exempt exactly the rows the from_addr column
-        exists to protect."""
-        account_id = uuid.uuid4()
-        header = f"<{uuid.uuid4()}@example.com>"
-
-        async with migrated_db.session() as session:
-            session.add(
-                Verdict(
-                    mail_id=uuid.uuid4(), account_id=account_id,
-                    message_id_hdr=header, msg_key=header, from_addr=None,
-                    is_spam=False, source=VerdictSource.AI,
-                )
-            )
-
-        with pytest.raises(IntegrityError):
-            async with migrated_db.session() as session:
-                session.add(
-                    Verdict(
-                        mail_id=uuid.uuid4(), account_id=account_id,
-                        message_id_hdr=header, msg_key=header, from_addr=None,
-                        is_spam=True, source=VerdictSource.AI,
-                    )
-                )
-
-    @pytest.mark.asyncio
-    async def test_same_key_different_sender_is_allowed(
-        self, migrated_db: DatabaseConnection,
-    ) -> None:
-        """A message forging the Message-ID of an already-verdicted one, but sent by a
-        different sender, is not silently treated as the same message -- it gets its
-        own verdict row instead of being swallowed by the durability gate."""
-        account_id = uuid.uuid4()
-        header = f"<{uuid.uuid4()}@example.com>"
-
-        async with migrated_db.session() as session:
-            session.add(
-                Verdict(
-                    mail_id=uuid.uuid4(), account_id=account_id,
-                    message_id_hdr=header, msg_key=header, from_addr="real@example.com",
-                    is_spam=False, source=VerdictSource.AI,
-                )
-            )
-
-        async with migrated_db.session() as session:
-            session.add(
-                Verdict(
-                    mail_id=uuid.uuid4(), account_id=account_id,
-                    message_id_hdr=header, msg_key=header, from_addr="forged@example.com",
+                await insert_row(
+                    session, Verdict, mail_id=uuid.uuid4(), account_id=account_id, msg_key=header,
                     is_spam=True, source=VerdictSource.AI,
                 )
-            )
 
     @pytest.mark.asyncio
     async def test_user_feedback_verdict_for_same_key_is_allowed(
@@ -293,21 +229,15 @@ class TestVerdictDurabilityGate:
         header = f"<{uuid.uuid4()}@example.com>"
 
         async with migrated_db.session() as session:
-            session.add(
-                Verdict(
-                    mail_id=uuid.uuid4(), account_id=account_id,
-                    message_id_hdr=header, msg_key=header, is_spam=False,
-                    source=VerdictSource.AI,
-                )
+            await insert_row(
+                session, Verdict, mail_id=uuid.uuid4(), account_id=account_id, msg_key=header,
+                is_spam=False, source=VerdictSource.AI,
             )
 
         async with migrated_db.session() as session:
-            session.add(
-                Verdict(
-                    mail_id=uuid.uuid4(), account_id=account_id,
-                    message_id_hdr=header, msg_key=header, is_spam=True,
-                    source=VerdictSource.USER_FEEDBACK,
-                )
+            await insert_row(
+                session, Verdict, mail_id=uuid.uuid4(), account_id=account_id, msg_key=header,
+                is_spam=True, source=VerdictSource.USER_FEEDBACK,
             )
 
 

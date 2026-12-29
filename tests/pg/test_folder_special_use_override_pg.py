@@ -27,6 +27,9 @@ from mail_verdict.pipeline.message_view import load_message_view
 from tests.helpers.mail_rows import insert_row, set_owner
 from tests.pg.test_pipeline_runner import _enqueue_and_run, _make_runner, _seed_message
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 async def _seed_account_with_override_junk(
     session: AsyncSession,

@@ -44,6 +44,9 @@ from tests.helpers.sealed_pg import TEST_KEYS
 from tests.pg.test_alerts_pg import _seed_watermark
 from tests.pg.test_mark_read_on_file_pg import _seed_account_with_archive
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _EVENT_TIMEOUT_S = 10.0
 
 

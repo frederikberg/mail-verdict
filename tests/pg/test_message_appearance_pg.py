@@ -24,6 +24,9 @@ from mail_verdict.database.models import Account, Folder, Message
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 FIXTURE = (
     Path(__file__).resolve().parents[1] / "fixtures" / "emails" / "appearance"
     / "white-card-on-grey.html"

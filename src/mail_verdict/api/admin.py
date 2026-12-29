@@ -18,13 +18,14 @@ GET   /api/admin/accounts                      -- per person, how their accounts
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from mail_verdict_keeper.client import Version
 from pydantic import BaseModel, Field
-from sqlalchemy import Table, delete, func, or_, select
+from sqlalchemy import Row, Table, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 

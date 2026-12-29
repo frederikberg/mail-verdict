@@ -27,9 +27,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.folder_management import folder_prefs_router
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account, Folder, Message
+from mail_verdict.database.models import Account, Folder, Message, SyncNotification
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
+
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
 @pytest.fixture()
@@ -91,15 +94,12 @@ async def _folder_deleted_at(migrated_db: DatabaseConnection, folder_id: uuid.UU
 
 
 async def _seed_notification(session: AsyncSession, *, account_id: uuid.UUID) -> int:
-    result = await session.execute(
-        text(
-            "INSERT INTO sync_notifications (account_id, action, error, detail) "
-            "VALUES (:account_id, 'flag_add', 'NO [CANNOT] Invalid flag', '{}'::jsonb) "
-            "RETURNING id"
-        ),
-        {"account_id": account_id},
+    return int(
+        await insert_row(
+            session, SyncNotification, account_id=account_id, action="flag_add",
+            error="NO [CANNOT] Invalid flag", detail={},
+        )
     )
-    return int(result.scalar_one())
 
 
 class TestDeleteConfirmation:

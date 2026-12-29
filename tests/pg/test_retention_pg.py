@@ -23,15 +23,22 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import select, text
 
+from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Folder, Message
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.postimap.actions import move_message
-from mail_verdict.retention.sweep import _sweep_retention_once
+from mail_verdict.retention.sweep import sweep_retention_once
 from tests.helpers.mail_rows import insert_row
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 
 _imap_uid_counter = itertools.count(1)
+
+
+async def _sweep(db: DatabaseConnection) -> None:
+    """One pass over the owner's accounts."""
+    await sweep_retention_once(db, await Scope.for_user(db, OWNER_USER_ID))
 
 
 async def _seed_message(
@@ -107,7 +114,7 @@ class TestTrashRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, trash_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         entry = await _entry(migrated_db, message_id)
         assert entry is not None
@@ -132,7 +139,7 @@ class TestTrashRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, trash_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         assert await _is_expunged(migrated_db, message_id) is False
 
@@ -149,9 +156,9 @@ class TestTrashRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, trash_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         await _backdate_entry(migrated_db, message_id, days=40)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         assert await _is_expunged(migrated_db, message_id) is True
         assert await _entry(migrated_db, message_id) is None
@@ -173,7 +180,7 @@ class TestTrashRetentionSweep:
 
         # No AccountPrefs row at all -- the common case for an account
         # that has never touched the setting, not just an explicit NULL.
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         assert await _entry(migrated_db, message_id) is None
         assert await _is_expunged(migrated_db, message_id) is False
@@ -189,7 +196,7 @@ class TestTrashRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, trash_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         assert await _entry(migrated_db, inbox_message) is None
         # junk_retention_days is unset, so the junk-role sweep leaves
@@ -213,7 +220,7 @@ class TestTrashRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, trash_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         await _backdate_entry(migrated_db, message_id, days=40)
 
         # Rescued back to the inbox before the next tick ever sees it as
@@ -222,7 +229,7 @@ class TestTrashRetentionSweep:
         async with migrated_db.session() as session:
             await move_message(session, message_id, inbox_id)
             await session.commit()
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         assert await _entry(migrated_db, message_id) is None
         assert await _is_expunged(migrated_db, message_id) is False
 
@@ -230,7 +237,7 @@ class TestTrashRetentionSweep:
         async with migrated_db.session() as session:
             await move_message(session, message_id, trash_id)
             await session.commit()
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         entry = await _entry(migrated_db, message_id)
         assert entry is not None
@@ -259,7 +266,7 @@ class TestOverdueQueryDoesNotTrustCleanupBatchLimit:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, trash_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         await _backdate_entry(migrated_db, message_id, days=40)
 
         # Rescued to the inbox -- retention_entries still names "trash"
@@ -275,7 +282,7 @@ class TestOverdueQueryDoesNotTrustCleanupBatchLimit:
         # query establishing for itself that the message is no longer in
         # Trash.
         with patch("mail_verdict.retention.sweep._BOOKKEEPING_BATCH_SIZE", 0):
-            await _sweep_retention_once(migrated_db)
+            await _sweep(migrated_db)
 
         assert await _is_expunged(migrated_db, message_id) is False
 
@@ -296,11 +303,11 @@ class TestOverdueQueryDoesNotTrustCleanupBatchLimit:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, trash_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         await _backdate_entry(migrated_db, message_id, days=40)
 
         with patch("mail_verdict.retention.sweep._BOOKKEEPING_BATCH_SIZE", 0):
-            await _sweep_retention_once(migrated_db)
+            await _sweep(migrated_db)
 
         assert await _is_expunged(migrated_db, message_id) is True
 
@@ -321,7 +328,7 @@ class TestJunkRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, junk_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         entry = await _entry(migrated_db, message_id)
         assert entry is not None
@@ -341,7 +348,7 @@ class TestJunkRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, junk_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         assert await _is_expunged(migrated_db, message_id) is False
 
@@ -355,9 +362,9 @@ class TestJunkRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, junk_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         await _backdate_entry(migrated_db, message_id, days=40)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         assert await _is_expunged(migrated_db, message_id) is True
         assert await _entry(migrated_db, message_id) is None
@@ -375,14 +382,14 @@ class TestJunkRetentionSweep:
             await session.commit()
 
         await AccountPrefsRepository(migrated_db).update(account_id, junk_retention_days=30)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         await _backdate_entry(migrated_db, message_id, days=40)
 
         # Rescued to the inbox before the next tick ever sees it as overdue.
         async with migrated_db.session() as session:
             await move_message(session, message_id, inbox_id)
             await session.commit()
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         assert await _entry(migrated_db, message_id) is None
         assert await _is_expunged(migrated_db, message_id) is False
 
@@ -390,7 +397,7 @@ class TestJunkRetentionSweep:
         async with migrated_db.session() as session:
             await move_message(session, message_id, junk_id)
             await session.commit()
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         assert await _entry(migrated_db, message_id) is not None
         assert await _is_expunged(migrated_db, message_id) is False
@@ -414,12 +421,12 @@ class TestJunkRetentionSweep:
         await AccountPrefsRepository(migrated_db).update(
             account_id, trash_retention_days=30, junk_retention_days=7,
         )
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         # Both are 10 days overdue for a 7-day period, but only Trash's
         # own 30-day period leaves the trashed message untouched.
         await _backdate_entry(migrated_db, trash_message, days=10)
         await _backdate_entry(migrated_db, junk_message, days=10)
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         assert await _is_expunged(migrated_db, trash_message) is False
         assert await _is_expunged(migrated_db, junk_message) is True
@@ -450,13 +457,13 @@ class TestJunkRetentionSweep:
         await AccountPrefsRepository(migrated_db).update(
             account_id, trash_retention_days=30, junk_retention_days=30,
         )
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         await _backdate_entry(migrated_db, message_id, days=40)
 
         async with migrated_db.session() as session:
             await move_message(session, message_id, junk_id)
             await session.commit()
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
 
         entry = await _entry(migrated_db, message_id)
         assert entry is not None
@@ -485,7 +492,7 @@ class TestJunkRetentionSweep:
         await AccountPrefsRepository(migrated_db).update(
             account_id, trash_retention_days=30, junk_retention_days=30,
         )
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         await _backdate_entry(migrated_db, message_id, days=40)
 
         async with migrated_db.session() as session:
@@ -493,12 +500,12 @@ class TestJunkRetentionSweep:
             await session.commit()
 
         # First tick after the move: still not attributed to Trash yet.
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         assert await _is_expunged(migrated_db, message_id) is False
 
         # Second tick: Junk's cleanup has dropped the stale row, and
         # this tick's Trash stamp claims it fresh.
-        await _sweep_retention_once(migrated_db)
+        await _sweep(migrated_db)
         entry = await _entry(migrated_db, message_id)
         assert entry is not None
         assert entry[0] == "trash"

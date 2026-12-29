@@ -37,6 +37,7 @@ from mail_verdict.config import get_config
 from mail_verdict.database.models import GlacierMessage
 from mail_verdict.postimap.actions import insert_outbox_append
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from mail_verdict.seal.keys import sealing_for
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
@@ -267,12 +268,13 @@ async def confirm_restores(
                 text("DELETE FROM glacier_attachments WHERE glacier_message_id = :gid"),
                 {"gid": gid},
             )
-            await session.execute(
-                update(GlacierMessage)
-                .where(GlacierMessage.id == gid)
-                .values(state="restored", restored_at=func.now(), **EMPTIED)
-                .execution_options(synchronize_session=False)
-            )
+            with sealing_for(account_id):
+                await session.execute(
+                    update(GlacierMessage)
+                    .where(GlacierMessage.id == gid)
+                    .values(state="restored", restored_at=func.now(), **EMPTIED)
+                    .execution_options(synchronize_session=False)
+                )
             confirmed += 1
             if event_ring is not None:
                 await event_ring.add(

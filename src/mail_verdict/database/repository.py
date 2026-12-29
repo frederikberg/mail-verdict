@@ -1184,7 +1184,7 @@ class AlertRepository:
                     message_id=message_id,
                     folder_id=folder_id,
                 )
-                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .on_conflict_do_nothing(index_elements=["dedupe_key"])
                 .returning(Alert)
             )
             result = await session.execute(stmt)
@@ -1240,7 +1240,7 @@ class AlertRepository:
                     object_id=object_id,
                     recurrence_id=recurrence_id,
                 )
-                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .on_conflict_do_nothing(index_elements=["dedupe_key"])
                 .returning(Alert)
             )
             result = await session.execute(stmt)
@@ -1274,7 +1274,7 @@ class AlertRepository:
                     account_id=account_id,
                     user_id=owner_of(account_id),
                 )
-                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .on_conflict_do_nothing(index_elements=["dedupe_key"])
                 .returning(Alert)
             )
             result = await session.execute(stmt)
@@ -1307,7 +1307,7 @@ class AlertRepository:
                     body=body,
                     dedupe_key=dedupe_key,
                 )
-                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .on_conflict_do_nothing(index_elements=["dedupe_key"])
                 .returning(Alert)
             )
             result = await session.execute(stmt)
@@ -1378,7 +1378,7 @@ class AlertRepository:
                     user_id=owner_of(account_id),
                     message_id=message_id,
                 )
-                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .on_conflict_do_nothing(index_elements=["dedupe_key"])
                 .returning(Alert)
             )
             result = await session.execute(stmt)
@@ -1417,7 +1417,7 @@ class AlertRepository:
                     user_id=owner_of(account_id),
                     message_id=message_id,
                 )
-                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .on_conflict_do_nothing(index_elements=["dedupe_key"])
                 .returning(Alert)
             )
             result = await session.execute(stmt)
