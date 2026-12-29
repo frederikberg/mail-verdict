@@ -494,9 +494,16 @@ def _alert(ctx: Context, row: Row, values: Values) -> Values:
     values["recurrence_id"] = recurrence_id(row["recurrence_id"])
     for prefix in ("mail:", "invitation:"):
         start = f"{prefix}{row['account_id']}:"
-        if row["account_id"] is None or not ctx.people.has_account(row["_user"], row["account_id"]):
+        if row["account_id"] is None:
             break
         if row["dedupe_key"].startswith(start):
+            if not ctx.people.has_account(row["_user"], row["account_id"]):
+                # Of an account that was removed since. The column is readable,
+                # so the old key, a mail's Message-ID, does not go into it.
+                own = ctx.people.ring(row["_user"]).person_keys().current
+                old = row["dedupe_key"][len(start):]
+                values["dedupe_key"] = start + own.blind_hash(old, MSG_KEY).hex()
+                break
             content, certain = ctx.keys.content(
                 row["account_id"], row["dedupe_key"][len(start):], row["message_id"], None,
             )

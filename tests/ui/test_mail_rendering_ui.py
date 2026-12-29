@@ -9,9 +9,7 @@ tests/unit/test_appearance.py cover that layer in isolation.
 
 from __future__ import annotations
 
-import asyncio
 import base64
-import concurrent.futures
 import uuid
 from pathlib import Path
 from typing import Any
@@ -20,15 +18,16 @@ import httpx
 import pytest
 from playwright.sync_api import Browser, Locator, Page, Request, expect
 
-from mail_verdict.config.loader import DatabaseConfig
-from mail_verdict.database.connection import DatabaseConnection
 from tests.e2e.helpers import wait_for_dav_account_active, wait_for_dav_collection
 from tests.setup.dav_helpers import create_addressbook, discover
-from tests.setup.large_mailbox import build_large_mailbox
 from tests.setup.mail_delivery import build_eml, deliver_message
+from tests.setup.stack import Stack
 from tests.ui.helpers import (
+    SeededMailbox,
     folder_button,
     mail_row,
+    many_mails,
+    seed_mailbox,
     select_account,
     unique_email,
     wait_for,
@@ -1055,35 +1054,13 @@ _AVATAR_SCALE_MAILBOX_SIZE = 1200
 
 
 @pytest.fixture(scope="module")
-def avatar_scale_mailbox(postgres_url: str) -> tuple[str, str]:
-    """A bare account with `_AVATAR_SCALE_MAILBOX_SIZE` messages spread
-    across 50 distinct senders (`seed_large_mailbox`'s own convention),
-    to prove the photo index against a mailbox large enough that the
-    client never holds every row -- the same scale
-    test_mail_selection_scale_ui.py uses for the same reason. Bridged
-    through its own thread the way that module's `big_mailbox` fixture
-    is, for the same reason: Playwright's sync API makes a loop appear
-    "running" on the main thread for the duration of the browser
-    fixtures, and asyncio.run() refuses to nest inside one already
-    running."""
-
-    async def _seed() -> tuple[str, str]:
-        connection = DatabaseConnection(
-            DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-        )
-        await connection.init()
-        try:
-            async with connection.session() as session:
-                account_id, _folder_id, _message_ids = await build_large_mailbox(
-                    session, _AVATAR_SCALE_MAILBOX_SIZE,
-                )
-                await session.commit()
-        finally:
-            await connection.close()
-        return str(account_id), f"large-mailbox-{account_id}"
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _seed()).result()
+def avatar_scale_mailbox(stack: Stack) -> SeededMailbox:
+    """A bare account with `_AVATAR_SCALE_MAILBOX_SIZE` messages from 50
+    senders in turn, to prove the photo index against a mailbox large enough
+    that the client never holds every row."""
+    return seed_mailbox(
+        stack, unique_email("avatar-scale"), many_mails(_AVATAR_SCALE_MAILBOX_SIZE),
+    )
 
 
 class TestAvatarPhotoIndexAtScale:
@@ -1099,10 +1076,9 @@ class TestAvatarPhotoIndexAtScale:
         app_server: str,
         api_client: httpx.Client,
         avatar_addressbook: dict[str, Any],
-        avatar_scale_mailbox: tuple[str, str],
+        avatar_scale_mailbox: SeededMailbox,
     ) -> None:
-        account_id, account_name = avatar_scale_mailbox
-        # seed_large_mailbox cycles 50 senders as sender{n}@example.com;
+        # many_mails cycles 50 senders as sender{n}@example.com;
         # matching one of them puts a real photo on roughly 1 row in 50
         # without needing this test to control individual messages.
         created = api_client.post(
@@ -1125,7 +1101,7 @@ class TestAvatarPhotoIndexAtScale:
         page.on("request", _record)
 
         page.goto(app_server)
-        select_account(page, {"name": account_name})
+        select_account(page, {"name": avatar_scale_mailbox.name})
 
         rows = page.locator('[data-testid="mail-row"]')
         expect(rows.first).to_be_visible(timeout=15_000)

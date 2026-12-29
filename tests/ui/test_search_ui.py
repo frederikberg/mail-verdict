@@ -13,25 +13,20 @@ reads mail *from*.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import re
 import time
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from playwright.sync_api import Page, expect
-from sqlalchemy import BigInteger, Column, DateTime, MetaData, Table, Text, Uuid, insert, text
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from mail_verdict.database.models import Account, Folder
 from tests.e2e.helpers import wait_for_dav_account_active, wait_for_dav_collection
-from tests.helpers.mail_rows import insert_row
 from tests.setup.dav_helpers import create_addressbook, discover
-from tests.ui.helpers import unique_email
+from tests.setup.stack import Stack
+from tests.ui.helpers import SeededMailbox, many_mails, seed_mailbox, unique_email
 
 from tests.setup.containers import RADICALE_ALIAS, RADICALE_PORT  # isort: skip
 
@@ -44,79 +39,19 @@ _MATCH_COUNT = 1500
 _MARKER = "scaletestmarker"
 
 
-def _seed_scale_fixture(postgres_url: str, count: int) -> tuple[str, str]:
-    """Bulk-insert a bare account, one folder, and `count` messages all
-    matching _MARKER -- a single INSERT, the same shape
-    tests/setup/large_mailbox.py uses, since delivering this many one at a
-    time over LMTP would make the fixture itself the slow part of the
-    test. Returns (account_id, folder_id) as strings."""
-
-    async def _run() -> tuple[str, str]:
-        engine = create_async_engine(postgres_url)
-        account_id = uuid.uuid4()
-        folder_id = uuid.uuid4()
-        async with engine.begin() as conn:
-            email = unique_email("search-scale")
-            await insert_row(
-                conn, Account, id=account_id, name=email, imap_host="imap.example.com",
-                imap_port=993, imap_user=email, imap_password="pw",
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO account_owners (account_id, user_id) "
-                    "VALUES (:id, '00000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING"
-                ),
-                {"id": account_id},
-            )
-            await insert_row(
-                conn, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
-            )
-            # A second, empty folder -- so the picker has more than one to
-            # offer. TestFolderPicker narrows to just this one and back.
-            await insert_row(
-                conn, Folder, id=uuid.uuid4(), account_id=account_id, imap_name="Archive",
-            )
-            table = Table(
-                "messages", MetaData(),
-                Column("id", Uuid), Column("account_id", Uuid), Column("folder_id", Uuid),
-                Column("imap_uid", BigInteger), Column("thread_id", Uuid),
-                Column("message_id", Text),
-                Column("subject", Text), Column("from_addr", Text),
-                Column("received_at", DateTime(timezone=True)),
-            )
-            base_time = datetime(2026, 1, 1, tzinfo=UTC)
-            rows = [
-                {
-                    "id": uuid.uuid4(), "account_id": account_id, "folder_id": folder_id,
-                    "imap_uid": i + 1, "thread_id": uuid.uuid4(),
-                    "message_id": f"<{uuid.uuid4()}@search-scale.example.com>",
-                    "subject": f"{_MARKER} item {i}",
-                    "from_addr": f"sender{i % 20}@example.com",
-                    "received_at": base_time + timedelta(minutes=i),
-                }
-                for i in range(count)
-            ]
-            await conn.execute(insert(table), rows)
-        await engine.dispose()
-        return str(account_id), str(folder_id)
-
-    # Not a plain asyncio.run() -- pytest-playwright's sync API bridges to
-    # its own asyncio loop by making one appear "running" on the main
-    # thread for the duration of the browser/page fixtures (see
-    # tests/ui/conftest.py's app_server docstring), and asyncio.run()
-    # refuses to nest inside a loop that is already running.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _run()).result()
-
-
 @pytest.fixture(scope="module")
-def scale_fixture(postgres_url: str) -> tuple[str, str]:
-    return _seed_scale_fixture(postgres_url, _MATCH_COUNT)
+def scale_fixture(stack: Stack) -> SeededMailbox:
+    """`_MATCH_COUNT` messages that all match _MARKER, and a second, empty
+    folder, so that the picker has more than one to offer."""
+    return seed_mailbox(
+        stack, unique_email("search-scale"), many_mails(_MATCH_COUNT, f"{_MARKER} item"),
+        folders=["Archive"],
+    )
 
 
 class TestSearchVirtualization:
     def test_thousands_of_matches_mount_a_bounded_number_of_rows(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         page.goto(f"{app_server}/search")
         search_input = page.get_by_placeholder("Search messages…")
@@ -139,7 +74,7 @@ class TestSearchVirtualization:
 
 class TestFolderPicker:
     def test_defaults_to_all_folders_and_a_narrowed_change_persists_across_reload(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         page.goto(f"{app_server}/search")
         trigger = page.get_by_role("button", name="All folders", exact=True)
@@ -161,7 +96,7 @@ class TestFolderPicker:
         expect(page.get_by_role("button", name="All folders", exact=True)).to_be_visible()
 
     def test_deselecting_all_disables_search_and_prompts_to_choose_one(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         """Clearing every folder is a real, distinct client state -- not
         the same as "no restriction", which is what an empty selection
@@ -194,7 +129,7 @@ class TestFolderPicker:
         expect(page.get_by_role("button", name="All folders", exact=True)).to_be_visible()
 
     def test_a_partial_selection_can_still_be_reduced_to_one(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         """Unchecking down to a single folder (never zero) is still the
         ordinary way to narrow the scope -- the empty state above is
@@ -218,7 +153,7 @@ class TestFolderPicker:
 
 class TestSemanticMode:
     def test_toggling_semantic_hides_the_field_toggles(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         page.goto(f"{app_server}/search")
         subject_toggle = page.get_by_role("button", name="Subject", exact=True)
@@ -238,17 +173,11 @@ class TestSemanticMode:
         self,
         page: Page,
         app_server: str,
-        scale_fixture: tuple[str, str],
-        monkeypatch: pytest.MonkeyPatch,
+        scale_fixture: SeededMailbox,
     ) -> None:
-        """The provider key is resolved fresh on every call (env var
-        fallback included), not cached at server startup -- so this can
-        force the "no provider" case in-process even on a host whose own
-        shell has a real OPENAI_API_KEY exported, which would otherwise be
-        inherited here. The page must say so rather than show the
-        ordinary empty state, which reads as "rephrase and try again"."""
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        """The stack has no provider key. The page must say so rather than
+        show the ordinary empty state, which reads as "rephrase and try
+        again"."""
 
         page.goto(f"{app_server}/search")
         search_input = page.get_by_placeholder("Search messages…")
@@ -269,7 +198,7 @@ class TestSemanticMode:
 
 class TestQueryPersistence:
     def test_a_query_survives_back_from_an_opened_result(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         """The folder scope and semantic mode already survive a reload;
         the typed query itself did not survive even a Back."""
@@ -294,7 +223,7 @@ class TestQueryPersistence:
 
 class TestResultCount:
     def test_shows_the_exact_total_not_the_page_size(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         """total is an exact count over the full match set, computed
         once -- not the number of rows the first page happened to load."""
@@ -316,7 +245,7 @@ class TestResultCount:
 
 class TestResultsClearOnNewQuery:
     def test_a_new_query_does_not_present_the_previous_querys_rows_as_current(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         """No placeholderData: changing the query must not keep the
         previous one's results on screen while the new request is in
@@ -335,7 +264,7 @@ class TestResultsClearOnNewQuery:
 
 class TestLoadingIndicator:
     def test_a_second_search_in_the_same_session_also_shows_a_spinner(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         """keepPreviousData used to make isLoading true only for the very
         first search of a session -- a second search rendered the first
@@ -365,7 +294,7 @@ class TestLoadingIndicator:
 
 class TestScrollPositionRestore:
     def test_returning_from_an_opened_result_keeps_the_same_row_near_the_top(
-        self, page: Page, app_server: str, scale_fixture: tuple[str, str],
+        self, page: Page, app_server: str, scale_fixture: SeededMailbox,
     ) -> None:
         """Scrolling deep into a virtualized list, opening a result and
         going back must land on the same row rather than the top of the
@@ -442,62 +371,13 @@ _AVATAR_MARKER = "searchavatartestmarker"
 _AVATAR_SENDER = "search-avatar-sender@example.com"
 
 
-def _seed_avatar_fixture(postgres_url: str) -> tuple[str, str]:
-    """One account, one folder, one message from `_AVATAR_SENDER` -- the
-    single row this class's avatar test needs, seeded the same way
-    `_seed_scale_fixture` above is, but for a single, specific sender
-    rather than a spread of them."""
-
-    async def _run() -> tuple[str, str]:
-        engine = create_async_engine(postgres_url)
-        account_id = uuid.uuid4()
-        folder_id = uuid.uuid4()
-        async with engine.begin() as conn:
-            email = unique_email("search-avatar")
-            await insert_row(
-                conn, Account, id=account_id, name=email, imap_host="imap.example.com",
-                imap_port=993, imap_user=email, imap_password="pw",
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO account_owners (account_id, user_id) "
-                    "VALUES (:id, '00000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING"
-                ),
-                {"id": account_id},
-            )
-            await insert_row(
-                conn, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
-            )
-            table = Table(
-                "messages", MetaData(),
-                Column("id", Uuid), Column("account_id", Uuid), Column("folder_id", Uuid),
-                Column("imap_uid", BigInteger), Column("thread_id", Uuid),
-                Column("message_id", Text),
-                Column("subject", Text), Column("from_addr", Text),
-                Column("received_at", DateTime(timezone=True)),
-            )
-            message_id = uuid.uuid4()
-            await conn.execute(
-                insert(table),
-                [{
-                    "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                    "imap_uid": 1, "thread_id": uuid.uuid4(),
-                    "message_id": f"<{message_id}@search-avatar.example.com>",
-                    "subject": f"{_AVATAR_MARKER} hello",
-                    "from_addr": f"Avatar Sender <{_AVATAR_SENDER}>",
-                    "received_at": datetime(2026, 1, 1, tzinfo=UTC),
-                }],
-            )
-        await engine.dispose()
-        return str(account_id), str(folder_id)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _run()).result()
-
-
 @pytest.fixture(scope="module")
-def avatar_fixture(postgres_url: str) -> tuple[str, str]:
-    return _seed_avatar_fixture(postgres_url)
+def avatar_fixture(stack: Stack) -> SeededMailbox:
+    """One message from `_AVATAR_SENDER`."""
+    return seed_mailbox(stack, unique_email("search-avatar"), [{
+        "subject": f"{_AVATAR_MARKER} hello", "from_addr": f"Avatar Sender <{_AVATAR_SENDER}>",
+        "received_at": datetime(2026, 1, 1, tzinfo=UTC),
+    }])
 
 
 @pytest.fixture(scope="module")
@@ -543,7 +423,7 @@ class TestSenderAvatar:
         page: Page,
         app_server: str,
         api_client: httpx.Client,
-        avatar_fixture: tuple[str, str],
+        avatar_fixture: SeededMailbox,
         search_avatar_addressbook: dict[str, Any],
     ) -> None:
         created = api_client.post(

@@ -1,26 +1,28 @@
 """
 Selection against a mailbox large enough that the client never holds
 every row -- the scale the predicate/scope design exists for. Seeded
-directly into the mirror via tests/setup/large_mailbox.py rather than
-delivered over LMTP, the same way tests/pg's own bulk tests do: LMTP
+directly into the mirror rather than delivered over LMTP: LMTP
 delivery at this scale would dominate the test's own runtime for no
 reason related to what's under test here.
 """
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import re
-import uuid
 
 import pytest
 from playwright.sync_api import Page, Request, expect
 
-from mail_verdict.config.loader import DatabaseConfig
-from mail_verdict.database.connection import DatabaseConnection
-from tests.setup.large_mailbox import build_large_mailbox, seed_large_mailbox
-from tests.ui.helpers import mail_row, select_account
+from tests.setup.stack import Stack
+from tests.ui.helpers import (
+    SeededMailbox,
+    arrive,
+    mail_row,
+    many_mails,
+    seed_mailbox,
+    select_account,
+    unique_email,
+)
 
 # Comfortably past EAGER_REFETCH_MAX_PAGES (3 pages / ~150 rows) and past
 # what a handful of scroll gestures would reach by accident, so "scroll
@@ -29,36 +31,14 @@ _MAILBOX_SIZE = 1200
 
 
 @pytest.fixture(scope="module")
-def big_mailbox(postgres_url: str) -> tuple[str, str, list[str]]:
-    """A bare account with one folder holding `_MAILBOX_SIZE` messages,
-    account_id/folder_id/message_ids all as strings. Bridged through its
-    own thread the same way app_server bridges migrations: Playwright's
-    sync API makes a loop appear "running" on the main thread for the
-    duration of the browser fixtures, and asyncio.run() refuses to nest
-    inside one that's already running."""
-
-    async def _seed() -> tuple[str, str, list[str]]:
-        connection = DatabaseConnection(
-            DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-        )
-        await connection.init()
-        try:
-            async with connection.session() as session:
-                account_id, folder_id, message_ids = await build_large_mailbox(
-                    session, _MAILBOX_SIZE,
-                )
-                await session.commit()
-        finally:
-            await connection.close()
-        return str(account_id), str(folder_id), [str(m) for m in message_ids]
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _seed()).result()
+def big_mailbox(stack: Stack) -> SeededMailbox:
+    """A bare account with one folder holding `_MAILBOX_SIZE` messages."""
+    return seed_mailbox(stack, unique_email("big-mailbox"), many_mails(_MAILBOX_SIZE))
 
 
-def _open_big_mailbox(page: Page, app_server: str, account_id: str) -> None:
+def _open_big_mailbox(page: Page, app_server: str, mailbox: SeededMailbox) -> None:
     page.goto(app_server)
-    select_account(page, {"name": f"large-mailbox-{account_id}"})
+    select_account(page, {"name": mailbox.name})
 
 
 class TestLargeMailboxSelectionUi:
@@ -67,18 +47,18 @@ class TestLargeMailboxSelectionUi:
     never carries over between them."""
 
     def test_select_all_deselect_two_scroll_far_and_back_keeps_them_unticked(
-        self, page: Page, app_server: str, big_mailbox: tuple[str, str, list[str]],
+        self, page: Page, app_server: str, big_mailbox: SeededMailbox,
     ) -> None:
         """The one test that proves the whole design: a predicate
         selection plus two exclusions survives rows unmounting and
         remounting during a long scroll, because membership is
         re-derived from the predicate on every render rather than held
         per row."""
-        account_id, _folder_id, message_ids = big_mailbox
+        message_ids = big_mailbox.message_ids
         # Newest-first: the list's own top row is the last-inserted message.
         top_id, second_id, third_id = message_ids[-1], message_ids[-2], message_ids[-3]
 
-        _open_big_mailbox(page, app_server, account_id)
+        _open_big_mailbox(page, app_server, big_mailbox)
         top_row = mail_row(page, top_id)
         expect(top_row).to_be_visible(timeout=15_000)
 
@@ -129,7 +109,7 @@ class TestLargeMailboxSelectionUi:
         expect(third_row.get_by_role("checkbox")).to_be_checked()
 
     def test_shift_click_after_a_ctrl_click_untick_extends_rather_than_deselects(
-        self, page: Page, app_server: str, big_mailbox: tuple[str, str, list[str]],
+        self, page: Page, app_server: str, big_mailbox: SeededMailbox,
     ) -> None:
         """A shift-click always selects the range it spans, never
         deselects it, whatever the anchor row's own ticked state happens
@@ -141,10 +121,10 @@ class TestLargeMailboxSelectionUi:
         painted the whole range with the anchor's own (unticked) state,
         so ticking one row off *lost* five others; it must instead pick
         up every row the range spans, including the one just unticked."""
-        account_id, _folder_id, message_ids = big_mailbox
+        message_ids = big_mailbox.message_ids
         rows = [mail_row(page, message_ids[-1 - i]) for i in range(7)]
 
-        _open_big_mailbox(page, app_server, account_id)
+        _open_big_mailbox(page, app_server, big_mailbox)
         expect(rows[0]).to_be_visible(timeout=15_000)
         page.get_by_role("switch", name="Group by conversation").click()
 
@@ -167,7 +147,7 @@ class TestLargeMailboxSelectionUi:
             expect(rows[i].get_by_role("checkbox")).to_be_checked()
 
     def test_predicate_trash_confirm_names_the_action_it_performs(
-        self, page: Page, app_server: str, big_mailbox: tuple[str, str, list[str]],
+        self, page: Page, app_server: str, big_mailbox: SeededMailbox,
     ) -> None:
         """A predicate's destructive-action confirm dialog names what it
         is actually about to do -- "Move to trash" -- rather than
@@ -177,10 +157,10 @@ class TestLargeMailboxSelectionUi:
         reads like an irreversible deletion. Cancelled rather than
         confirmed -- this mailbox is shared with other tests in this
         module."""
-        account_id, _folder_id, message_ids = big_mailbox
+        message_ids = big_mailbox.message_ids
         top_row = mail_row(page, message_ids[-1])
 
-        _open_big_mailbox(page, app_server, account_id)
+        _open_big_mailbox(page, app_server, big_mailbox)
         expect(top_row).to_be_visible(timeout=15_000)
         page.get_by_role("switch", name="Group by conversation").click()
 
@@ -206,14 +186,13 @@ class TestLargeMailboxSelectionUi:
         expect(dialog).to_have_count(0)
 
     def test_scrolling_does_not_grow_the_persisted_query_cache(
-        self, page: Page, app_server: str, big_mailbox: tuple[str, str, list[str]],
+        self, page: Page, app_server: str, big_mailbox: SeededMailbox,
     ) -> None:
         """The mail list's own infinite query is excluded from
         persistence -- scrolling deep into it must never grow what's
         written to localStorage under the app's cache key."""
-        account_id, _folder_id, _message_ids = big_mailbox
 
-        _open_big_mailbox(page, app_server, account_id)
+        _open_big_mailbox(page, app_server, big_mailbox)
         expect(page.locator('[data-testid="mail-row"]').first).to_be_visible(timeout=15_000)
 
         list_area = page.locator('[data-testid="mail-row"]').first
@@ -236,8 +215,8 @@ class TestLargeMailboxSelectionUi:
         self,
         page: Page,
         app_server: str,
-        postgres_url: str,
-        big_mailbox: tuple[str, str, list[str]],
+        stack: Stack,
+        big_mailbox: SeededMailbox,
     ) -> None:
         """A single new message must not turn a deeply-scrolled list into
         a refetch of every page it has ever loaded -- TanStack's infinite
@@ -246,9 +225,8 @@ class TestLargeMailboxSelectionUi:
         bounded helper's page threshold, then insert one more message
         directly (the same postimap_events NOTIFY a real sync fires) and
         count requests to the list endpoint."""
-        account_id, folder_id, _message_ids = big_mailbox
 
-        _open_big_mailbox(page, app_server, account_id)
+        _open_big_mailbox(page, app_server, big_mailbox)
         expect(page.locator('[data-testid="mail-row"]').first).to_be_visible(timeout=15_000)
 
         list_area = page.locator('[data-testid="mail-row"]').first
@@ -265,25 +243,7 @@ class TestLargeMailboxSelectionUi:
             lambda req: list_requests.append(req) if "/messages" in req.url else None,
         )
 
-        async def _deliver_one_more() -> None:
-            connection = DatabaseConnection(
-                DatabaseConfig(
-                    url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0,
-                )
-            )
-            await connection.init()
-            try:
-                async with connection.session() as session:
-                    await seed_large_mailbox(
-                        session, uuid.UUID(account_id), uuid.UUID(folder_id), 1,
-                        uid_start=_MAILBOX_SIZE + 100,
-                    )
-                    await session.commit()
-            finally:
-                await connection.close()
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(asyncio.run, _deliver_one_more()).result()
+        arrive(stack, big_mailbox, *many_mails(1))
 
         # Give the NOTIFY -> SSE -> client round trip a few seconds, then
         # a further quiet window to catch any delayed page refetches.
@@ -296,7 +256,7 @@ class TestLargeMailboxSelectionUi:
         )
 
     def test_refocusing_the_window_does_not_replay_every_loaded_page(
-        self, page: Page, app_server: str, big_mailbox: tuple[str, str, list[str]],
+        self, page: Page, app_server: str, big_mailbox: SeededMailbox,
     ) -> None:
         """TanStack's own refetch-on-window-focus replays an infinite
         query's every already-fetched page exactly the way a plain
@@ -305,9 +265,8 @@ class TestLargeMailboxSelectionUi:
         to the browser. `visibilitychange` is what its focus manager
         actually listens for; the document need not really have been
         hidden for it to treat this as a refocus."""
-        account_id, _folder_id, _message_ids = big_mailbox
 
-        _open_big_mailbox(page, app_server, account_id)
+        _open_big_mailbox(page, app_server, big_mailbox)
         expect(page.locator('[data-testid="mail-row"]').first).to_be_visible(timeout=15_000)
 
         list_area = page.locator('[data-testid="mail-row"]').first
@@ -332,7 +291,7 @@ class TestLargeMailboxSelectionUi:
         )
 
     def test_bulk_action_over_the_whole_mailbox_stays_bounded(
-        self, page: Page, app_server: str, big_mailbox: tuple[str, str, list[str]],
+        self, page: Page, app_server: str, big_mailbox: SeededMailbox,
     ) -> None:
         """PostIMAP's own trigger family fires one live-update event per
         row -- a bulk write over the whole mailbox emits `_MAILBOX_SIZE`
@@ -342,10 +301,10 @@ class TestLargeMailboxSelectionUi:
         enumerated id list) and counts requests from the moment it fires
         through a quiet settling window -- unbounded per-event handling
         would turn this one click into roughly `_MAILBOX_SIZE` of them."""
-        account_id, _folder_id, message_ids = big_mailbox
+        message_ids = big_mailbox.message_ids
         top_id = message_ids[-1]
 
-        _open_big_mailbox(page, app_server, account_id)
+        _open_big_mailbox(page, app_server, big_mailbox)
         top_row = mail_row(page, top_id)
         expect(top_row).to_be_visible(timeout=15_000)
 

@@ -557,7 +557,9 @@ async def start_over(
     """Set the mailbox aside; the person is new afterwards."""
     if await get_ways_in().rows(principal.user_id) is None:
         raise HTTPException(409, "nothing_to_set_aside")
-    return {"user_id": await parking.start_over(get_db_connection(), principal.user_id)}
+    new_id = await parking.start_over(get_db_connection(), principal.user_id)
+    await _announce(principal.user_id)
+    return {"user_id": new_id}
 
 
 @router.post("/parked/{parked_id}/open", status_code=204)
@@ -586,6 +588,7 @@ async def open_parked(
                 continue
             if user_id == parked_id:
                 await parking.open_parked(db, principal.user_id, parked_id)
+                await _announce(principal.user_id)
                 return
         raise Refused
     except Refused:

@@ -182,6 +182,9 @@ def _kind(row: Any) -> Fields:
     return {"kind_of_file": row.content_type}
 _ACCOUNT_OWNER = "(SELECT user_id FROM account_owners WHERE account_id = {})"
 _DAV_OWNER = "(SELECT user_id FROM dav_account_owners WHERE dav_account_id = {})"
+# An account that was removed left rows of the server's own tables behind.
+_OWNED = "EXISTS (SELECT 1 FROM account_owners o WHERE o.account_id = {}.account_id)"
+_OF_AN_ACCOUNT = _OWNED.format("t")
 _OF_MESSAGE = "(SELECT account_id FROM messages WHERE id = t.message_id)"
 
 KINDS: tuple[Kind, ...] = (
@@ -209,9 +212,12 @@ KINDS: tuple[Kind, ...] = (
          old={**_DRAFT, "marks": "coalesce(to_jsonb(t.flags), '[]')"},
          bucket=("t.account_id", "account_id")),
     Kind("outbox_attachments", m.OutboxAttachment, old=_META, new=_meta),
-    Kind("glacier_messages", m.GlacierMessage, skip=_MAIL_SKIP | {"last_error"},
+    Kind("glacier_messages", m.GlacierMessage, alive=_OF_AN_ACCOUNT,
+         skip=_MAIL_SKIP | {"last_error"},
          old=_ENVELOPE, new=_envelope, bucket=("t.folder_id", "folder_id")),
     Kind("glacier_attachments", m.GlacierAttachment, skip=_TYPED,
+         alive="EXISTS (SELECT 1 FROM glacier_messages g WHERE g.id = t.glacier_message_id "
+               f"AND {_OWNED.format('g')})",
          old={"kind_of_file": _KIND}, new=_kind),
     Kind("dav_accounts", m.DavAccount,
          skip=frozenset({"name", "state", "state_error", "error_count", "updated_at"}),
@@ -235,36 +241,43 @@ KINDS: tuple[Kind, ...] = (
     Kind("user_identities", m.UserIdentity, key=("subject",)),
     Kind("sign_ins", m.SignIn),
     Kind("user_settings", m.UserSetting, key=("user_id", "category")),
-    Kind("account_prefs", m.AccountPrefs, key=("account_id",)),
+    Kind("account_prefs", m.AccountPrefs, key=("account_id",), alive=_OF_AN_ACCOUNT),
     Kind("folder_prefs", m.FolderPrefs, key=("folder_id",),
          alive="EXISTS (SELECT 1 FROM folders f WHERE f.id = t.folder_id)"),
     Kind("unified_views", m.UnifiedView),
-    Kind("identities", m.Identity),
-    Kind("image_exceptions", m.ImageException),
+    Kind("identities", m.Identity, alive=_OF_AN_ACCOUNT),
+    Kind("image_exceptions", m.ImageException, alive=_OF_AN_ACCOUNT),
     Kind("calendar_prefs", m.CalendarPrefs, key=("collection_id",),
          alive="EXISTS (SELECT 1 FROM dav_collections c WHERE c.id = t.collection_id)"),
-    Kind("retention_entries", m.RetentionEntry, key=("message_id",)),
-    Kind("verdicts", m.Verdict, skip=frozenset({"msg_key"})),
+    Kind("retention_entries", m.RetentionEntry, key=("message_id",), alive=_OF_AN_ACCOUNT),
+    Kind("verdicts", m.Verdict, skip=frozenset({"msg_key"}), alive=_OF_AN_ACCOUNT),
     Kind("mail_tags", m.MailTag,
          alive="EXISTS (SELECT 1 FROM messages e WHERE e.id = t.mail_id) OR "
-               "EXISTS (SELECT 1 FROM glacier_messages g WHERE g.id = t.mail_id)"),
+               "EXISTS (SELECT 1 FROM glacier_messages g WHERE g.id = t.mail_id "
+               f"AND {_OWNED.format('g')})"),
     Kind("pipeline_revisions", m.PipelineRevision, key=("revision",)),
-    Kind("pipeline_runs", m.PipelineRun, skip=frozenset({"msg_key", "skip_reason"})),
-    Kind("message_embeddings", m.MessageEmbedding,
+    Kind("pipeline_runs", m.PipelineRun, alive=_OF_AN_ACCOUNT,
+         skip=frozenset({"msg_key", "skip_reason"})),
+    Kind("message_embeddings", m.MessageEmbedding, alive=_OF_AN_ACCOUNT,
          skip=frozenset({"msg_key", "embedding", "source_hash"}),
          old={"has_vector": "t.embedding IS NOT NULL"},
          new=lambda row: {"has_vector": row.embedding is not None}),
-    Kind("webhook_deliveries", m.WebhookDelivery, skip=frozenset({"msg_key"})),
-    Kind("pending_sends", m.PendingSend, old=_DRAFT, new=_draft),
-    Kind("pending_send_attachments", m.PendingSendAttachment, old=_META, new=_meta),
+    Kind("webhook_deliveries", m.WebhookDelivery, skip=frozenset({"msg_key"}),
+         alive=_OF_AN_ACCOUNT),
+    Kind("pending_sends", m.PendingSend, old=_DRAFT, new=_draft, alive=_OF_AN_ACCOUNT),
+    Kind("pending_send_attachments", m.PendingSendAttachment, old=_META, new=_meta,
+         alive="EXISTS (SELECT 1 FROM pending_sends p WHERE p.id = t.pending_send_id "
+               f"AND {_OWNED.format('p')})"),
     Kind("alerts", m.Alert, skip=frozenset({"dedupe_key", "recurrence_id"}),
          alive="t.user_id IS NOT NULL", old={"which_date": _DATE},
          new=lambda row: {"which_date": row.recurrence_id}),
     Kind("push_subscriptions", m.PushSubscription,
          skip=frozenset({"endpoint", "p256dh", "auth", "encrypted_relay_ticket"})),
-    Kind("calendar_intake", m.CalendarIntake, skip=frozenset({"msg_key", "recurrence_id"}),
+    Kind("calendar_intake", m.CalendarIntake, alive=_OF_AN_ACCOUNT,
+         skip=frozenset({"msg_key", "recurrence_id"}),
          old={"which_date": _DATE}, new=lambda row: {"which_date": row.recurrence_id}),
     Kind("calendar_event_sources", m.CalendarEventSource, key=("object_id",),
+         alive=_OF_AN_ACCOUNT,
          skip=frozenset({"msg_key"})),
     Kind("orders", m.Order,
          old={"merchant": "t.merchant", "subject": "t.subject", "status": "t.status",
@@ -406,6 +419,10 @@ async def run(source: Source, people: People, say: Say) -> int:
             f"{kind.name:28} {found.equal:>8} {len(found.changed or []):>8} "
             f"{len(found.only_old or []):>9} {len(found.only_new or []):>9}"
         )
+        if kind.alive != "true" and (gone := await source.value(
+            f'SELECT count(*) FROM "{kind.name}" t WHERE NOT ({kind.alive})'
+        )):
+            say(f"  {gone} more in the old database are about something that is gone, not moved")
         if not found.clean:
             failed = True
             for what, ids in (("changed", found.changed), ("only in the old database",
@@ -449,8 +466,10 @@ async def _per_bucket(source: Source, people: People, kind: Kind, say: Say) -> N
 async def _archive_bytes(source: Source, people: People, say: Say) -> bool:
     """The size of what exists nowhere else, counted on both sides."""
     old = await source.value(
-        "SELECT (SELECT coalesce(sum(octet_length(raw_source)), 0) FROM glacier_messages) + "
-        "(SELECT coalesce(sum(octet_length(data)), 0) FROM glacier_attachments)"
+        "SELECT (SELECT coalesce(sum(octet_length(t.raw_source)), 0) FROM glacier_messages t "
+        f"WHERE {_OF_AN_ACCOUNT}) + "
+        "(SELECT coalesce(sum(octet_length(a.data)), 0) FROM glacier_attachments a "
+        f"JOIN glacier_messages t ON t.id = a.glacier_message_id WHERE {_OF_AN_ACCOUNT})"
     )
     new = 0
     for model, column in ((m.GlacierMessage, "raw_source"), (m.GlacierAttachment, "data")):

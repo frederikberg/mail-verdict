@@ -4,8 +4,7 @@ into it must not move a single pixel of what they are currently looking
 at -- the mail list holds its reading position across a removal from the
 middle the same way it already does across mail arriving at the top.
 
-Seeded directly into the mirror the same way tests/ui/test_mail_selection_
-scale_ui.py does: enough rows that the reader's viewport sits well below
+Seeded directly into the mirror: enough rows that the reader's viewport sits well below
 the row that gets removed, with real virtualization unmounting/remounting
 rows along the way. The removal itself goes through postimap.actions.
 move_message -- the same statement a real move (classification, a rule,
@@ -16,19 +15,23 @@ code uses.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import uuid
 
 import pytest
 from playwright.sync_api import Page, expect
-from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from mail_verdict.config.loader import DatabaseConfig
-from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.postimap.actions import move_message
-from tests.setup.large_mailbox import build_large_mailbox, seed_extra_folder
-from tests.ui.helpers import mail_row, select_account
+from tests.setup.stack import Stack
+from tests.ui.helpers import (
+    SeededMailbox,
+    in_database,
+    mail_row,
+    many_mails,
+    seed_mailbox,
+    select_account,
+    unique_email,
+)
 
 # Deep enough that the reader's anchor row sits many screens below the top,
 # well past what a handful of scroll gestures would reach by accident, and
@@ -46,62 +49,25 @@ _ANCHOR_DISPLAY_INDEX = 150
 
 
 @pytest.fixture(scope="module")
-def anchor_mailbox(postgres_url: str) -> tuple[str, str, list[str]]:
-    """One account, two folders: the folder under test holding
-    `_MAILBOX_SIZE` messages, plus a bare second folder as the move
-    target. Bridged through its own thread -- see big_mailbox in
-    test_mail_selection_scale_ui.py for why."""
-
-    async def _seed() -> tuple[str, str, list[str]]:
-        connection = DatabaseConnection(
-            DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-        )
-        await connection.init()
-        try:
-            async with connection.session() as session:
-                account_id, folder_id, message_ids = await build_large_mailbox(
-                    session, _MAILBOX_SIZE,
-                )
-                await seed_extra_folder(session, account_id, imap_name="Elsewhere")
-                await session.commit()
-        finally:
-            await connection.close()
-        return str(account_id), str(folder_id), [str(m) for m in message_ids]
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _seed()).result()
+def anchor_mailbox(stack: Stack) -> SeededMailbox:
+    """One account, two folders: the inbox holding `_MAILBOX_SIZE` messages,
+    plus a bare second folder as the move target."""
+    return seed_mailbox(
+        stack, unique_email("anchor"), many_mails(_MAILBOX_SIZE), folders=["Elsewhere"],
+    )
 
 
-def _move_message_out(postgres_url: str, account_id: str, message_id: str) -> None:
+def _move_message_out(stack: Stack, mailbox: SeededMailbox, message_id: str) -> None:
     """Move one message out of its folder via the same statement
     production code issues, into the bare second folder seeded above."""
 
-    async def _move() -> None:
-        connection = DatabaseConnection(
-            DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
+    async def _move(session: AsyncSession) -> None:
+        moved = await move_message(
+            session, uuid.UUID(message_id), uuid.UUID(mailbox.folders["Elsewhere"]),
         )
-        await connection.init()
-        try:
-            async with connection.session() as session:
-                target_folder_id = (
-                    await session.execute(
-                        text(
-                            "SELECT id FROM folders WHERE account_id = :account_id "
-                            "AND imap_name = 'Elsewhere'"
-                        ),
-                        {"account_id": uuid.UUID(account_id)},
-                    )
-                ).scalar_one()
-                moved = await move_message(
-                    session, uuid.UUID(message_id), target_folder_id,
-                )
-                assert moved == 1, f"expected to move exactly one row, moved {moved}"
-                await session.commit()
-        finally:
-            await connection.close()
+        assert moved == 1, f"expected to move exactly one row, moved {moved}"
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(asyncio.run, _move()).result()
+    in_database(stack, _move)
 
 
 _CAPTURE_FOLDER_ID_CHANGES_SCRIPT = """
@@ -128,10 +94,10 @@ class TestMailListScrollAnchorUi:
         self,
         page: Page,
         app_server: str,
-        postgres_url: str,
-        anchor_mailbox: tuple[str, str, list[str]],
+        stack: Stack,
+        anchor_mailbox: SeededMailbox,
     ) -> None:
-        account_id, _folder_id, message_ids = anchor_mailbox
+        message_ids = anchor_mailbox.message_ids
         # Newest-first: display index 0 is the last-inserted message.
         removed_id = message_ids[-1 - _REMOVED_DISPLAY_INDEX]
         anchor_id = message_ids[-1 - _ANCHOR_DISPLAY_INDEX]
@@ -142,7 +108,7 @@ class TestMailListScrollAnchorUi:
         # instead of guessing a wait long enough for the round trip.
         page.add_init_script(_CAPTURE_FOLDER_ID_CHANGES_SCRIPT)
         page.goto(app_server)
-        select_account(page, {"name": f"large-mailbox-{account_id}"})
+        select_account(page, {"name": anchor_mailbox.name})
         # Two folders exist on this account (the second is the move target
         # seeded above) -- the default folder selection is not guaranteed
         # to land on the one actually holding the mailbox under test.
@@ -171,7 +137,7 @@ class TestMailListScrollAnchorUi:
         before_box = anchor_row.bounding_box()
         assert before_box is not None, "anchor row has no bounding box before the removal"
 
-        _move_message_out(postgres_url, account_id, removed_id)
+        _move_message_out(stack, anchor_mailbox, removed_id)
 
         # Proves the SSE event itself arrived -- the definitive signal,
         # unlike removed_row's own visibility (see the comment above).

@@ -30,8 +30,7 @@ strict mode (see this repo's own notes on that trap).
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
+import hashlib
 import json
 import re
 import uuid
@@ -42,85 +41,23 @@ import httpx
 import pytest
 from playwright.sync_api import Page, expect
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
-from mail_verdict.config.loader import DatabaseConfig
-from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import OrderMail
 from mail_verdict.orders import repository as orders_repo
 from tests.e2e.helpers import wait_for
 from tests.setup.mail_delivery import build_eml, deliver_message
-from tests.ui.helpers import create_account, mail_row
+from tests.setup.stack import Stack
+from tests.ui.helpers import create_account, in_database, mail_row
 
 pytestmark = pytest.mark.usefixtures("app_server")
 
 _ROW_HEIGHT = 124
 
 
-def _run_async(coro: Any) -> Any:
-    """Run an async DB/event call from this sync Playwright test module --
-    the same thread-pool-plus-asyncio.run() shape test_mail_list_live_ui.py's
-    own seeding helpers use, since pytest-playwright's sync API keeps an
-    asyncio loop "running" on the main thread for the test's duration and
-    a bare asyncio.run() here would refuse to nest inside it."""
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
-
-
-async def _seed_order_async(
-    postgres_url: str,
-    *,
-    account_id: uuid.UUID,
-    merchant: str,
-    subject: str,
-    status: str,
-    is_open: bool,
-    mails: list[dict[str, Any]],
-    icon: str,
-    announce_created: bool,
-) -> tuple[uuid.UUID, dict[str, uuid.UUID]]:
-    connection = DatabaseConnection(
-        DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-    )
-    await connection.init()
-    try:
-        async with connection.session() as session:
-            order_id = await orders_repo.create_order(session, user_id=OWNER_USER_ID)
-            for mail in mails:
-                await orders_repo.attach_mail(
-                    session, order_id=order_id, account_id=account_id, msg_key=mail["msg_key"],
-                    message_id=mail.get("message_id"), thread_id=None, subject=mail["subject"],
-                    from_addr=mail["from_addr"], received_at=mail["received_at"],
-                    attached_by="ai",
-                )
-            await orders_repo.recompute_aggregates(session, order_id)
-            summary = "\n".join(f"- {m['subject']}" for m in mails)
-            await orders_repo.write_order_text(
-                session, order_id, merchant=merchant, subject=subject, status=status,
-                is_open=is_open, icon=icon, summary=summary, model="fake",
-            )
-            mail_result = await session.execute(
-                select(OrderMail.msg_key, OrderMail.id).where(OrderMail.order_id == order_id)
-            )
-            keys_by_msg_key = {row.msg_key: row.id for row in mail_result.all()}
-            await session.commit()
-
-        if announce_created:
-            from mail_verdict.api.events import broadcast_event, get_event_ring
-
-            ring = get_event_ring()
-            if ring is not None:
-                await broadcast_event(
-                    connection, ring, "order.updated",
-                    {"order_id": str(order_id), "change": "created"},
-                )
-    finally:
-        await connection.close()
-    return order_id, keys_by_msg_key
-
-
 def _seed_order(
-    postgres_url: str,
+    stack: Stack,
     *,
     account_id: uuid.UUID,
     merchant: str,
@@ -129,50 +66,51 @@ def _seed_order(
     is_open: bool = True,
     mails: list[dict[str, Any]] | None = None,
     icon: str = "package",
-    announce_created: bool = False,
 ) -> tuple[str, dict[str, str]]:
     """One fully-written order (visible to GET /api/orders), with its
-    mails attached and aggregates recomputed -- optionally announcing
-    itself the way the worker's own write path does, for the live-update
-    test. Returns (order_id, {msg_key: order_mails.id})."""
+    mails attached and aggregates recomputed. A mail's `msg_key` is a name
+    of the test's own. Returns (order_id, {msg_key: order_mails.id})."""
     if mails is None:
-        now = datetime.now(UTC)
         mails = [{
             "msg_key": f"<seed-{uuid.uuid4()}@example.com>", "subject": subject,
-            "from_addr": "shop@example.com", "received_at": now,
+            "from_addr": "shop@example.com", "received_at": datetime.now(UTC),
         }]
-    order_id, keys = _run_async(_seed_order_async(
-        postgres_url, account_id=account_id, merchant=merchant, subject=subject, status=status,
-        is_open=is_open, mails=mails, icon=icon, announce_created=announce_created,
-    ))
-    return str(order_id), {k: str(v) for k, v in keys.items()}
+    names = {hashlib.sha256(mail["msg_key"].encode()).digest(): mail["msg_key"] for mail in mails}
 
-
-async def _order_mail_rows_async(
-    postgres_url: str, message_id: uuid.UUID,
-) -> list[tuple[str, str]]:
-    connection = DatabaseConnection(
-        DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-    )
-    await connection.init()
-    try:
-        async with connection.session() as session:
-            result = await session.execute(
-                select(OrderMail.order_id, OrderMail.id).where(
-                    OrderMail.message_id == message_id,
-                )
+    async def write(session: AsyncSession) -> tuple[str, dict[str, str]]:
+        order_id = await orders_repo.create_order(session, user_id=OWNER_USER_ID)
+        for key, mail in zip(names, mails, strict=True):
+            await orders_repo.attach_mail(
+                session, order_id=order_id, account_id=account_id, msg_key=key,
+                message_id=mail.get("message_id"), thread_id=None, subject=mail["subject"],
+                from_addr=mail["from_addr"], received_at=mail["received_at"], attached_by="ai",
             )
-            return [(str(row[0]), str(row[1])) for row in result.all()]
-    finally:
-        await connection.close()
+        await orders_repo.recompute_aggregates(session, order_id)
+        await orders_repo.write_order_text(
+            session, order_id, merchant=merchant, subject=subject, status=status,
+            is_open=is_open, icon=icon, summary="\n".join(f"- {m['subject']}" for m in mails),
+            model="fake",
+        )
+        attached = await session.execute(
+            select(OrderMail.msg_key, OrderMail.id).where(OrderMail.order_id == order_id)
+        )
+        return str(order_id), {names[row.msg_key]: str(row.id) for row in attached}
+
+    return in_database(stack, write, account_id)
 
 
-def _order_mail_rows(postgres_url: str, message_id: uuid.UUID) -> list[tuple[str, str]]:
+def _order_mail_rows(stack: Stack, message_id: uuid.UUID) -> list[tuple[str, str]]:
     """Every order a message is currently attached to, as (order id, the
     order's own key for that mail) -- which is what the detail pane's row
     is addressed by. Read straight from the database rather than by
     walking every order's detail over HTTP."""
-    return _run_async(_order_mail_rows_async(postgres_url, message_id))  # type: ignore[no-any-return]
+    async def read(session: AsyncSession) -> list[tuple[str, str]]:
+        found = await session.execute(
+            select(OrderMail.order_id, OrderMail.id).where(OrderMail.message_id == message_id)
+        )
+        return [(str(row[0]), str(row[1])) for row in found]
+
+    return in_database(stack, read)
 
 
 def _inbox_id(api_client: httpx.Client, account: dict[str, Any]) -> str:
@@ -276,11 +214,11 @@ def test_no_account_enabled_shows_the_no_orders_yet_state(
 
 
 def test_sidebar_entry_and_a_row_shows_its_five_things(
-    page: Page, app_server: str, postgres_url: str, orders_switched_on: dict[str, Any],
+    page: Page, app_server: str, stack: Stack, orders_switched_on: dict[str, Any],
 ) -> None:
     now = datetime.now(UTC)
     order_id, _ = _seed_order(
-        postgres_url, account_id=uuid.UUID(orders_switched_on["id"]),
+        stack, account_id=uuid.UUID(orders_switched_on["id"]),
         merchant="Nordlicht Keramik", subject="Handcrafted blue glazed vase",
         # Closed: the status pill still reads "shipped" (a non-empty status
         # always wins over the open/finished fallback), and this keeps the
@@ -314,13 +252,13 @@ def test_sidebar_entry_and_a_row_shows_its_five_things(
 
 
 def test_open_filter_shows_the_nothing_bundled_yet_state(
-    page: Page, app_server: str, postgres_url: str, orders_switched_on: dict[str, Any],
+    page: Page, app_server: str, stack: Stack, orders_switched_on: dict[str, Any],
 ) -> None:
     """A second, *closed* order -- "All" is non-empty (the previous test's
     row and this one), but "Open" has zero, which is the other empty
     state's own trigger regardless of what "All" holds."""
     _seed_order(
-        postgres_url, account_id=uuid.UUID(orders_switched_on["id"]),
+        stack, account_id=uuid.UUID(orders_switched_on["id"]),
         merchant="Hafenklang Festival", subject="Festival ticket", status="used", is_open=False,
     )
     page.goto(f"{app_server}/orders")
@@ -330,14 +268,15 @@ def test_open_filter_shows_the_nothing_bundled_yet_state(
 
 
 def test_new_order_does_not_move_rows_under_a_scrolled_reader(
-    page: Page, app_server: str, postgres_url: str, orders_switched_on: dict[str, Any],
+    page: Page, app_server: str, stack: Stack, api_client: httpx.Client,
+    orders_switched_on: dict[str, Any],
 ) -> None:
     account_id = uuid.UUID(orders_switched_on["id"])
     base = datetime.now(UTC) - timedelta(hours=1)
     order_ids: list[str] = []
     for i in range(10):
         oid, _ = _seed_order(
-            postgres_url, account_id=account_id, merchant=f"Pill Shop {i}",
+            stack, account_id=account_id, merchant=f"Pill Shop {i}",
             subject=f"Pill order {i}", status="confirmed", is_open=True,
             mails=[{
                 "msg_key": f"<pill-{i}-{uuid.uuid4()}@example.com>", "subject": f"Pill order {i}",
@@ -370,14 +309,16 @@ def test_new_order_does_not_move_rows_under_a_scrolled_reader(
     assert before_box is not None
 
     new_order_id, _ = _seed_order(
-        postgres_url, account_id=account_id, merchant="Fresh Arrival",
+        stack, account_id=account_id, merchant="Fresh Arrival",
         subject="Fresh Arrival order", status="confirmed", is_open=True,
         mails=[{
             "msg_key": f"<pill-new-{uuid.uuid4()}@example.com>", "subject": "Fresh Arrival order",
             "from_addr": "shop@example.com", "received_at": datetime.now(UTC),
         }],
-        announce_created=True,
     )
+    # A change to it is what tells the open page.
+    changed = api_client.patch(f"/api/orders/{new_order_id}", json={"is_open": True})
+    assert changed.status_code == 200, changed.text
 
     pill = page.locator('[data-testid="orders-new-activity-pill"]')
     expect(pill).to_be_visible(timeout=15_000)
@@ -398,7 +339,7 @@ def test_new_order_does_not_move_rows_under_a_scrolled_reader(
 
 
 def test_opening_a_mail_from_an_order_reaches_the_mail_view(
-    page: Page, app_server: str, postgres_url: str, api_client: httpx.Client,
+    page: Page, app_server: str, stack: Stack, api_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int], orders_switched_on: dict[str, Any],
 ) -> None:
     """A minimal, isolated check of the hand-off to useOpenMessage -- kept
@@ -411,7 +352,7 @@ def test_opening_a_mail_from_an_order_reaches_the_mail_view(
         subject=f"Open-from-order check {uuid.uuid4().hex[:6]}",
     )
     order_id, keys = _seed_order(
-        postgres_url, account_id=uuid.UUID(account["id"]), merchant="Nordlicht Keramik",
+        stack, account_id=uuid.UUID(account["id"]), merchant="Nordlicht Keramik",
         subject="Open-from-order order",
         mails=[{
             "msg_key": f"<open-check-{uuid.uuid4()}@example.com>", "subject": real["subject"],
@@ -436,7 +377,7 @@ def test_opening_a_mail_from_an_order_reaches_the_mail_view(
 
 
 def test_scroll_position_restores_after_returning_to_an_order(
-    page: Page, app_server: str, postgres_url: str, orders_switched_on: dict[str, Any],
+    page: Page, app_server: str, stack: Stack, orders_switched_on: dict[str, Any],
 ) -> None:
     """The restore mechanism itself (order-scroll-anchor.ts's read-back,
     exercised through the real components) -- an anchor is written
@@ -461,7 +402,7 @@ def test_scroll_position_restores_after_returning_to_an_order(
         "from_addr": "orders@nordlicht.example", "received_at": now,
     })
     order_id, keys = _seed_order(
-        postgres_url, account_id=uuid.UUID(orders_switched_on["id"]), merchant="Nordlicht Keramik",
+        stack, account_id=uuid.UUID(orders_switched_on["id"]), merchant="Nordlicht Keramik",
         subject="Handcrafted blue glazed vase", status="shipped", is_open=True, mails=mails,
     )
     target_key = keys[target_msg_key]
@@ -510,7 +451,7 @@ def test_scroll_position_restores_after_returning_to_an_order(
 
 
 def test_opening_a_mail_and_going_back_returns_both_panes_to_where_they_sat(
-    page: Page, app_server: str, postgres_url: str, api_client: httpx.Client,
+    page: Page, app_server: str, stack: Stack, api_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int], orders_switched_on: dict[str, Any],
 ) -> None:
     """The whole flow, driven the way a person drives it: a scrolled list,
@@ -531,7 +472,7 @@ def test_opening_a_mail_and_going_back_returns_both_panes_to_where_they_sat(
     # the fold and the list genuinely has to be scrolled to reach it.
     for i in range(8):
         _seed_order(
-            postgres_url, account_id=uuid.UUID(account["id"]),
+            stack, account_id=uuid.UUID(account["id"]),
             merchant=f"Vorwerk Handel {i}", subject=f"Unrelated purchase {i}",
             mails=[{
                 "msg_key": f"<filler-{i}-{uuid.uuid4()}@example.com>",
@@ -560,7 +501,7 @@ def test_opening_a_mail_and_going_back_returns_both_panes_to_where_they_sat(
             entry["message_id"] = uuid.UUID(real["id"])
         mails.append(entry)
     order_id, keys = _seed_order(
-        postgres_url, account_id=uuid.UUID(account["id"]), merchant="Fjordlys Atelier",
+        stack, account_id=uuid.UUID(account["id"]), merchant="Fjordlys Atelier",
         subject="Tall order with many mails", mails=mails,
     )
     target_key = keys[mails[2]["msg_key"]]
@@ -639,7 +580,7 @@ def test_opening_a_mail_and_going_back_returns_both_panes_to_where_they_sat(
 
 
 def test_taking_a_mail_out_of_an_order_lowers_its_count(
-    page: Page, app_server: str, postgres_url: str, api_client: httpx.Client,
+    page: Page, app_server: str, stack: Stack, api_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int], orders_switched_on: dict[str, Any],
 ) -> None:
     account = orders_switched_on
@@ -657,7 +598,7 @@ def test_taking_a_mail_out_of_an_order_lowers_its_count(
     )
     now = datetime.now(UTC)
     order_id, keys = _seed_order(
-        postgres_url, account_id=uuid.UUID(account["id"]), merchant="Two Mail Shop",
+        stack, account_id=uuid.UUID(account["id"]), merchant="Two Mail Shop",
         subject="Two mail order", status="confirmed", is_open=True,
         mails=[
             {
@@ -808,11 +749,11 @@ def test_catch_up_preview_then_start_creates_orders_from_mail_already_there(
 
 
 def test_phone_width_shows_list_then_detail_then_back(
-    page: Page, app_server: str, postgres_url: str, orders_switched_on: dict[str, Any],
+    page: Page, app_server: str, stack: Stack, orders_switched_on: dict[str, Any],
 ) -> None:
     now = datetime.now(UTC)
     order_id, _ = _seed_order(
-        postgres_url, account_id=uuid.UUID(orders_switched_on["id"]), merchant="Phone Shop",
+        stack, account_id=uuid.UUID(orders_switched_on["id"]), merchant="Phone Shop",
         subject="Phone width order",
         # A distinct mail subject -- the default single-mail seed reuses
         # the order's own subject, which then matches twice (the row and
@@ -849,7 +790,7 @@ def test_phone_width_shows_list_then_detail_then_back(
 
 
 def test_moving_a_mail_to_another_order_takes_it_off_the_first(
-    page: Page, app_server: str, postgres_url: str, api_client: httpx.Client,
+    page: Page, app_server: str, stack: Stack, api_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int], orders_switched_on: dict[str, Any],
 ) -> None:
     account = orders_switched_on
@@ -863,7 +804,7 @@ def test_moving_a_mail_to_another_order_takes_it_off_the_first(
     )
     now = datetime.now(UTC)
     source_id, keys = _seed_order(
-        postgres_url, account_id=uuid.UUID(account["id"]), merchant="Kalkspar Kontor",
+        stack, account_id=uuid.UUID(account["id"]), merchant="Kalkspar Kontor",
         subject="Entry the mail leaves",
         mails=[
             {
@@ -879,7 +820,7 @@ def test_moving_a_mail_to_another_order_takes_it_off_the_first(
         ],
     )
     target_id, _ = _seed_order(
-        postgres_url, account_id=uuid.UUID(account["id"]), merchant="Steinbach Werk",
+        stack, account_id=uuid.UUID(account["id"]), merchant="Steinbach Werk",
         subject="Entry the mail arrives at",
         mails=[{
             "msg_key": f"<arrival-{uuid.uuid4()}@example.com>", "subject": "Already here",
@@ -911,12 +852,12 @@ def test_moving_a_mail_to_another_order_takes_it_off_the_first(
 
 
 def test_merging_an_order_into_another_moves_its_mails_over(
-    page: Page, app_server: str, postgres_url: str, orders_switched_on: dict[str, Any],
+    page: Page, app_server: str, stack: Stack, orders_switched_on: dict[str, Any],
 ) -> None:
     now = datetime.now(UTC)
     account_id = uuid.UUID(orders_switched_on["id"])
     source_id, _ = _seed_order(
-        postgres_url, account_id=account_id, merchant="Talgrund Werk",
+        stack, account_id=account_id, merchant="Talgrund Werk",
         subject="Entry that disappears",
         mails=[
             {
@@ -932,7 +873,7 @@ def test_merging_an_order_into_another_moves_its_mails_over(
         ],
     )
     target_id, _ = _seed_order(
-        postgres_url, account_id=account_id, merchant="Nordwand Bau",
+        stack, account_id=account_id, merchant="Nordwand Bau",
         subject="Entry that survives",
         mails=[{
             "msg_key": f"<survivor-{uuid.uuid4()}@example.com>", "subject": "Surviving note",
@@ -966,7 +907,7 @@ def test_merging_an_order_into_another_moves_its_mails_over(
 
 
 def test_deleting_an_order_leaves_its_mail_in_the_mailbox(
-    page: Page, app_server: str, postgres_url: str, api_client: httpx.Client,
+    page: Page, app_server: str, stack: Stack, api_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int], orders_switched_on: dict[str, Any],
 ) -> None:
     account = orders_switched_on
@@ -975,7 +916,7 @@ def test_deleting_an_order_leaves_its_mail_in_the_mailbox(
         subject=f"Mail that outlives its entry {uuid.uuid4().hex[:6]}",
     )
     order_id, _ = _seed_order(
-        postgres_url, account_id=uuid.UUID(account["id"]), merchant="Lindhorst Versand",
+        stack, account_id=uuid.UUID(account["id"]), merchant="Lindhorst Versand",
         subject="Entry to be discarded",
         mails=[{
             "msg_key": f"<discarded-{uuid.uuid4()}@example.com>", "subject": kept["subject"],
@@ -1009,7 +950,7 @@ def test_deleting_an_order_leaves_its_mail_in_the_mailbox(
 
 
 def test_rewriting_a_summary_replaces_the_orders_own_text(
-    page: Page, app_server: str, postgres_url: str, api_client: httpx.Client,
+    page: Page, app_server: str, stack: Stack, api_client: httpx.Client,
     orders_switched_on: dict[str, Any],
 ) -> None:
     """Rewrite hands the order to the model again. With the fake provider
@@ -1017,7 +958,7 @@ def test_rewriting_a_summary_replaces_the_orders_own_text(
     seeded status is the proof the rewrite ran end to end."""
 
     order_id, _ = _seed_order(
-        postgres_url, account_id=uuid.UUID(orders_switched_on["id"]),
+        stack, account_id=uuid.UUID(orders_switched_on["id"]),
         merchant="Ostwind Kontor", subject="Entry with a stale summary", status="confirmed",
         mails=[{
             "msg_key": f"<stale-{uuid.uuid4()}@example.com>", "subject": "The only note",
@@ -1038,7 +979,7 @@ def test_rewriting_a_summary_replaces_the_orders_own_text(
 
 
 def test_a_mail_taken_out_of_an_order_is_not_bundled_again_by_a_catch_up(
-    page: Page, app_server: str, postgres_url: str, api_client: httpx.Client,
+    page: Page, app_server: str, stack: Stack, api_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int], orders_switched_on: dict[str, Any],
 ) -> None:
     """Removing a mail has to be final: a later sweep over the same
@@ -1064,7 +1005,7 @@ def test_a_mail_taken_out_of_an_order_is_not_bundled_again_by_a_catch_up(
     assert resp.json()["queued"] >= 1, resp.text
 
     def _bundled() -> list[tuple[str, str]] | None:
-        rows = _order_mail_rows(postgres_url, uuid.UUID(removed["id"]))
+        rows = _order_mail_rows(stack, uuid.UUID(removed["id"]))
         return rows or None
 
     bundled = wait_for(
@@ -1083,7 +1024,7 @@ def test_a_mail_taken_out_of_an_order_is_not_bundled_again_by_a_catch_up(
     expect(page.get_by_text("This order no longer exists", exact=True)).to_be_visible(
         timeout=20_000,
     )
-    assert _order_mail_rows(postgres_url, uuid.UUID(removed["id"])) == []
+    assert _order_mail_rows(stack, uuid.UUID(removed["id"])) == []
 
     # A second sweep, with a mail delivered for it so its completion is
     # observable rather than assumed.
@@ -1098,9 +1039,9 @@ def test_a_mail_taken_out_of_an_order_is_not_bundled_again_by_a_catch_up(
     assert resp.status_code == 200, resp.text
 
     wait_for(
-        lambda: _order_mail_rows(postgres_url, uuid.UUID(control["id"])) or None,
+        lambda: _order_mail_rows(stack, uuid.UUID(control["id"])) or None,
         timeout_s=60.0, description="the second sweep to bundle the mail delivered for it",
     )
-    assert _order_mail_rows(postgres_url, uuid.UUID(removed["id"])) == [], (
+    assert _order_mail_rows(stack, uuid.UUID(removed["id"])) == [], (
         "a mail taken out of an order was bundled again by a later sweep"
     )
