@@ -44,18 +44,12 @@ from mail_verdict.seal.keys import set_unlocked, unsealed
 from tests.helpers.orders_pg import ModelStub
 from tests.helpers.sealed_pg import TEST_KEYS, SeededKeyService
 from tests.helpers.search_files import SearchFiles
+from tests.setup.app_role import as_the_app
 from tests.setup.migrations import run_migrations
 from tests.setup.postimap_schema import create_database
 
 _TABLES_DB = "tables_only"
 
-# A LOGIN role carrying nothing but GRANT postimap_app -- the actual write
-# boundary a production deployment runs under (consumer-contract.md:
-# "GRANT postimap_app TO your_app_role"). Every other pg fixture connects
-# as the Postgres owner, so a write to a column outside the contract would
-# pass silently there; this is the one connection that would catch it.
-_RESTRICTED_ROLE = "mailverdict_test_app"
-_RESTRICTED_PASSWORD = "restricted-test-role"  # noqa: S105 -- throwaway, container-local only
 
 
 @pytest.fixture(scope="session")
@@ -147,40 +141,16 @@ async def init_database_for_url(database_url: str) -> DatabaseConnection:
 
 @pytest_asyncio.fixture()
 async def restricted_db(
-    migrated_db: DatabaseConnection, postgres_container: PostgresContainer,
+    migrated_db: DatabaseConnection, tables_url: str,
 ) -> AsyncIterator[DatabaseConnection]:
     """
-    A DatabaseConnection authenticated as a LOGIN role granted only
-    postimap_app -- not the Postgres owner every other pg fixture connects
-    as. A standalone instance, deliberately not routed through the global
-    init_database() singleton migrated_db already occupies.
+    The same database signed in to as the server is in a deployment
+    (`tests/setup/app_role.py`), where every other pg fixture connects as a
+    superuser. A standalone instance, deliberately not routed through the
+    global init_database() singleton migrated_db already occupies.
     """
-    async with migrated_db.session() as session:
-        try:
-            await session.execute(
-                text(
-                    f"CREATE ROLE {_RESTRICTED_ROLE} LOGIN PASSWORD "
-                    f"'{_RESTRICTED_PASSWORD}'"
-                )
-            )
-            await session.commit()
-        except ProgrammingError:
-            # Role already exists from an earlier test in this container
-            # session -- role creation is cluster-wide, not per-test.
-            await session.rollback()
-
-        await session.execute(text(f"GRANT postimap_app TO {_RESTRICTED_ROLE}"))
-        await session.commit()
-
-    host = postgres_container.get_container_host_ip()
-    port = postgres_container.get_exposed_port(5432)
-    restricted_url = (
-        f"postgresql+asyncpg://{_RESTRICTED_ROLE}:{_RESTRICTED_PASSWORD}"
-        f"@{host}:{port}/{_TABLES_DB}"
-    )
-
     restricted = DatabaseConnection(
-        DatabaseConfig(url=restricted_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
+        DatabaseConfig(url=as_the_app(tables_url), pool_size=2, max_overflow=0, reserved_for_requests=0)
     )
     await restricted.init()
     try:
