@@ -67,10 +67,13 @@ def server(
 _device: dict[str, str] = {}
 
 
-async def _answer(server: ServerProcess, issuer: TestIssuer, path: str) -> tuple[int, Any]:
+async def _answer(
+    server: ServerProcess, issuer: TestIssuer, path: str, body: Any = None,
+) -> tuple[int, Any]:
     async with httpx.AsyncClient(timeout=60) as client:
-        reply = await client.get(
-            f"{server.url}{path}", headers=bearer(issuer.mint(OWNER_SUBJECT)) | _device,
+        reply = await client.request(
+            "GET" if body is None else "POST", f"{server.url}{path}", json=body,
+            headers=bearer(issuer.mint(OWNER_SUBJECT)) | _device,
         )
     return reply.status_code, reply.json()
 
@@ -115,7 +118,9 @@ async def test_a_restarted_server_serves_again_and_only_a_forgetful_keeper_needs
         # The search processes and the writer got the keys as well.
         async with asyncio.timeout(240):
             while True:
-                status, found = await _answer(server, auth_issuer, "/api/search?q=zwiebel")
+                status, found = await _answer(
+                    server, auth_issuer, "/api/search", {"q": "zwiebel"},
+                )
                 if status == 200 and found["results"]:
                     break
                 await asyncio.sleep(0.2)

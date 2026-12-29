@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from mail_verdict.api.embeddings import search
+from mail_verdict.api.schemas import SemanticSearchRequest
 from mail_verdict.embeddings.query import SemanticUnavailableError
 from tests.helpers.auth import owner_scope
 
@@ -24,8 +25,7 @@ async def test_a_query_that_cannot_be_embedded_is_a_503_with_the_code() -> None:
         pytest.raises(HTTPException) as caught,
     ):
         await search(
-            q="garage", account_id=None, folder_ids=None, received_after=None,
-            received_before=None, scope=owner_scope([uuid.uuid4()]),
+            SemanticSearchRequest(q="garage"), scope=owner_scope([uuid.uuid4()]),
         )
 
     assert caught.value.status_code == 503

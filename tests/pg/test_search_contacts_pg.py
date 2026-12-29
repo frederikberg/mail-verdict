@@ -1,5 +1,5 @@
-"""The contact list kept in a person's search file: order, paging, filters,
-groups, photos, and a contact saved a moment ago."""
+"""What a person's search file knows of their contacts: groups, photos, and
+with whom mail was exchanged, a contact saved a moment ago among them."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ class _Book:
             )
             await insert_row(
                 session, DavCollection, id=self.id, account_id=self.account_id, kind="addressbook",
-                href=f"/{self.id}/", slug="book", display_name="Book",
+                slug="book", display_name="Book",
             )
         return self
 
@@ -64,58 +64,24 @@ class _Book:
         return owner_scope(dav_account_ids=[self.account_id])
 
 
-async def test_contacts_are_paged_by_name_without_case_or_accents(
+async def test_groups_are_counted_by_category_and_by_card(
     migrated_db: DatabaseConnection,
 ) -> None:
     book = await _Book(migrated_db).make()
-    ids = {name: await book.add(name) for name in ("zoe", "Äpfel", "Bob", "apple", "Zoë")}
-    await book.add("The team", extra="KIND:group\r\n")
-
-    first = await contacts.list_contacts(migrated_db, book.scope, [book.id], limit=2)
-    second = await contacts.list_contacts(
-        migrated_db, book.scope, [book.id], limit=2, after=first.last,
-    )
-    third = await contacts.list_contacts(
-        migrated_db, book.scope, [book.id], limit=2, after=second.last,
-    )
-
-    assert first.ids == [ids["Äpfel"], ids["apple"]]
-    assert second.ids[0] == ids["Bob"]
-    assert {second.ids[1], *third.ids} == {ids["zoe"], ids["Zoë"]}
-    assert (first.total, third.last, first.catching_up) == (5, None, False)
-    assert not (await contacts.list_contacts(migrated_db, book.scope, [], limit=2)).ids
-
-
-async def test_a_contact_is_found_by_name_address_category_and_group(
-    migrated_db: DatabaseConnection,
-) -> None:
-    book = await _Book(migrated_db).make()
-    joe = await book.add("Joë Smith", "Joe@Example.com", extra="CATEGORIES:Friends,Work\r\n")
-    ann = await book.add("Ann", "ann@example.com", extra="CATEGORIES:Work\r\n")
+    await book.add("Joe", "joe@example.com", extra="CATEGORIES:Friends,Work\r\n")
+    await book.add("Ann", "ann@example.com", extra="CATEGORIES:Work\r\n")
     team = await book.add(
         "Team", extra="KIND:group\r\nMEMBER:urn:uuid:Ann\r\nMEMBER:urn:uuid:Bob\r\n",
     )
 
-    async def found(**filters: object) -> list[uuid.UUID]:
-        page = await contacts.list_contacts(
-            migrated_db, book.scope, [book.id], limit=10, **filters,  # type: ignore[arg-type]
-        )
-        return page.ids
-
-    assert await found(query="JOE s") == [joe]
-    assert await found(query="ann@") == [ann]
-    assert await found(category="Friends") == [joe]
-    assert await found(uids=["Ann", "nobody"]) == [ann]
-    with_address = await contacts.contacts_with(
-        migrated_db, book.scope, [book.id], ["joe@example.COM", "x@example.com"],
-    )
-    assert with_address == {"joe@example.COM": [joe], "x@example.com": []}
     groups = await contacts.contact_groups(migrated_db, book.scope, [book.id])
-    assert groups.categories == {"Friends": 1, "Work": 2}
+
+    assert (groups.categories, groups.catching_up) == ({"Friends": 1, "Work": 2}, False)
     assert groups.cards == [(team, "Team", 2)]
+    assert not (await contacts.contact_groups(migrated_db, book.scope, [])).categories
 
 
-async def test_a_contact_of_ours_is_listed_before_the_server_has_it(
+async def test_a_photo_of_ours_is_known_before_the_server_has_it(
     migrated_db: DatabaseConnection,
 ) -> None:
     """Its row has no envelope until PostIMAP carried it out and read it back."""
@@ -124,12 +90,24 @@ async def test_a_contact_of_ours_is_listed_before_the_server_has_it(
         "New One", "new@example.com", landed=False,
         extra="PHOTO;VALUE=uri:https://example.com/p.png\r\n",
     )
-    page = await contacts.list_contacts(migrated_db, book.scope, [book.id], query="new", limit=5)
-    assert page.ids == [new]
-    (photo,) = await contacts.contact_photos(migrated_db, book.scope, [book.id])
+    (photo,), _ = await contacts.contact_photos(migrated_db, book.scope, [book.id])
     assert (photo.contact_id, photo.emails, photo.url) == (
         new, ["new@example.com"], "https://example.com/p.png",
     )
+
+
+async def test_a_card_nobody_can_read_does_not_keep_the_others_out(
+    migrated_db: DatabaseConnection,
+) -> None:
+    book = await _Book(migrated_db).make()
+    async with migrated_db.session() as session:
+        await insert_row(
+            session, DavObject, id=uuid.uuid4(), account_id=book.account_id,
+            collection_id=book.id, kind="addressbook", data="no card at all", envelope=None,
+        )
+    await book.add("Joe", extra="CATEGORIES:Work\r\n")
+    groups = await contacts.contact_groups(migrated_db, book.scope, [book.id])
+    assert (groups.categories, groups.catching_up) == ({"Work": 1}, False)
 
 
 async def test_recent_contacts_are_those_mail_was_exchanged_with(

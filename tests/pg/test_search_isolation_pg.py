@@ -23,11 +23,9 @@ from fastapi import HTTPException
 from fastmcp import Client
 from sqlalchemy import text
 
-from mail_verdict.api.admin import set_owner
 from mail_verdict.api.mails import list_message_page
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.api.schemas import UnifiedViewCreate, UnifiedViewUpdate
-from mail_verdict.api.search import search_messages
 from mail_verdict.api.unified import (
     create_unified_view,
     delete_unified_view,
@@ -51,7 +49,7 @@ from tests.helpers.auth import as_principal, user_scope
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.mail_rows import set_owner as seed_owner
 from tests.helpers.sealed_pg import TEST_KEYS
-from tests.helpers.search_files import SearchFiles
+from tests.helpers.search_files import SearchFiles, searched
 from tests.pg.test_glacier_search_pg import (
     _enable_glacier,
     _seed_account,
@@ -138,7 +136,7 @@ async def _search(side: Side, word: str, **kwargs: Any) -> set[uuid.UUID]:
     }
     # As a request of theirs runs.
     with unsealed(TEST_KEYS.ring_of_everything(side.user_id)):
-        page = await search_messages(**{**params, **kwargs}, scope=side.scope)
+        page = await searched(**{**params, **kwargs}, scope=side.scope)
     return {r.id for r in page.results}
 
 
@@ -181,13 +179,13 @@ class TestTextSearch:
         self, migrated_db: DatabaseConnection, sides: tuple[Side, Side, str],
     ) -> None:
         a, _b, word = sides
-        nothing = await search_messages(q=word, limit=50, before=None, folder_ids=None,
+        nothing = await searched(q=word, limit=50, before=None, folder_ids=None,
                                         fields=None, account_id=None, scope=user_scope(a.user_id))
         assert (nothing.results, nothing.total) == ([], 0)
         TEST_KEYS.lock(a.user_id)
         try:
             with unsealed(None), pytest.raises(PersonLocked):
-                await search_messages(q=word, limit=50, before=None, folder_ids=None,
+                await searched(q=word, limit=50, before=None, folder_ids=None,
                                       fields=None, account_id=None, scope=a.scope)
         finally:
             TEST_KEYS.unlock(a.user_id)

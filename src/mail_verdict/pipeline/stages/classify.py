@@ -200,10 +200,9 @@ class ClassifyStage:
     async def _neighbor_hints(
         self, msg: MessageView, ctx: RunContext,
     ) -> tuple[NeighborHint, ...]:
-        """Always fetches; empty when the message has no embedding yet
-        (NeighborService.hints_for returns nothing rather than raising --
-        see that method's docstring) or nothing in scope has a human
-        label yet."""
+        """Always fetches; empty when the message has no embedding or nothing
+        in scope has a human label yet. Raises, and the run is put off, while
+        they cannot be read (NeighborService.hints_for)."""
         semantic_settings = ctx.settings.get("semantic", {})
         k = int(semantic_settings.get("neighbor_k", 5))
         min_similarity = float(semantic_settings.get("neighbor_min_similarity", 0.75))
