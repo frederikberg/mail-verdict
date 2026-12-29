@@ -229,3 +229,9 @@ class HasFileMeta:
         """What kind of file it is."""
         kind: str | None = self.meta["content_type"]
         return kind
+
+    @property
+    def content_id(self) -> str | None:
+        """The name a picture inside the text refers to it by."""
+        content_id: str | None = self.meta["content_id"]
+        return content_id

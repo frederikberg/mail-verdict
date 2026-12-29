@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Background work runs per person, with their keys: queues, timers and readers of PostIMAP's journal leave out who is locked, charge them no attempt and start when their keys arrive
 - The server runs as four processes: web, two for search and one that writes the search files (`search.directory`)
 - A sign-in alone opens nothing: every request also presents a device session or an agent key (403 `device_required`). People set up, unlock, let devices in by typing two digits or with their Mail Key, remove devices, change all locks and start over under `/api/unlock` (`docs/unlock.md`); somebody set up by the operator stays in custody until they have two proven ways in of their own
+- Adding a mail or calendar account makes its keys and stores its connection sealed
+- The e2e tests and `scripts/devstack.py` run the server, PostIMAP and three copies of the keeper together; `scripts/update_postimap_contract.py` refreshes this repository's copies of PostIMAP's contract, and a test fails when they differ
 
 ## [10.9.2] - 2026-12-27
 

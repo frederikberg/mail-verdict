@@ -20,10 +20,12 @@ from testcontainers.core.container import DockerContainer
 
 from mail_verdict.config.loader import DatabaseConfig
 from mail_verdict.database.connection import DatabaseConnection
+from tests.e2e.helpers import PUSH_RELAY
 from tests.setup.auth import TestIssuer
-from tests.setup.stack import Stack, running_stack
+from tests.setup.stack import SAYS, Stack, running_stack
 
 _RUNNING: list[Stack] = []
+_SEEN: set[str] = set()
 
 
 @pytest.fixture(scope="session")
@@ -31,7 +33,10 @@ def stack(
     _container_runtime: None, auth_issuer: TestIssuer, tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[Stack]:
     """Every service, running."""
-    with running_stack(tmp_path_factory.mktemp("stack"), auth_issuer) as running:
+    with running_stack(
+        tmp_path_factory.mktemp("stack"), auth_issuer,
+        environment={"MAIL_VERDICT_PUSH_RELAY_URLS": PUSH_RELAY},
+    ) as running:
         _RUNNING.append(running)
         yield running
         _RUNNING.clear()
@@ -41,10 +46,14 @@ def stack(
 def pytest_runtest_makereport(
     item: pytest.Item, call: pytest.CallInfo[None],
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Add what the services say to a failed test."""
+    """Add what the services say to a failed test, once per failure: a fixture
+    that failed fails every test that wants it, and a wait in vain has said it."""
     report = yield
-    if report.failed and _RUNNING:
-        report.sections.append(("services", _RUNNING[0].report()))
+    if report.failed and _RUNNING and call.excinfo is not None:
+        reason = str(call.excinfo.value)
+        if reason not in _SEEN and SAYS not in reason:
+            _SEEN.add(reason)
+            report.sections.append(("services", _RUNNING[0].report()))
     return report
 
 
@@ -99,3 +108,12 @@ async def db(postgres_url: str) -> AsyncIterator[DatabaseConnection]:
         yield connection
     finally:
         await connection.close()
+
+
+@pytest.fixture()
+def owner_keys(stack: Stack) -> Iterator[None]:
+    """Opens the owner's content for a test that reads or writes the database
+    itself: every account they have when the test starts. For one made later,
+    or somebody else, `with stack.person(...).unsealed():`."""
+    with stack.owner.unsealed():
+        yield

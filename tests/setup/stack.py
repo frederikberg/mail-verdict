@@ -3,9 +3,12 @@ Everything together: the shipped server, PostIMAP and the keeper with their
 database, mail server and calendar server, and people who are unlocked. The
 e2e tests (`stack` in tests/e2e/conftest.py) and scripts/devstack.py run on it.
 
-    ada = stack.person("ada")            # signed in, with keys, unlocked
+    ada = stack.person("ada")            # signed in, with a set-up phone, unlocked
     ada.add_mailbox("ada@test.local")    # mirrored once this returns
     ada.client.get("/api/unified/...")   # requests as her
+
+MAIL_VERDICT_TEST_SERVER_IMAGE names a built image to run in place of this
+checkout's source.
 
 A wait that ends in vain, and a failed test, say what each service reports
 (`Stack.report`).
@@ -14,25 +17,30 @@ A wait that ends in vain, and a failed test, say what each service reports
 from __future__ import annotations
 
 import asyncio
+import os
 import signal
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
+import jwt
+from sqlalchemy import select
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 
 from mail_verdict.config.loader import DatabaseConfig
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import UserIdentity
 from mail_verdict.seal.keeper import KeyService
 from mail_verdict.seal.keys import KeyRing, Unlocked, Vault, unsealed
-from tests.helpers.enrolment import WayIn, enrol, key_service
+from tests.helpers.devices import Phone
+from tests.helpers.enrolment import key_service
 from tests.setup.auth import OWNER_SUBJECT, TestIssuer, bearer
 from tests.setup.containers import (
     DOVECOT_ALIAS,
@@ -59,28 +67,47 @@ from tests.setup.keeper import RunningKeeper, run_keeper
 from tests.setup.mail_delivery import deliver_message
 from tests.setup.migrations import run_migrations
 from tests.setup.runtime import last_words
-from tests.setup.server_process import ServerProcess
+from tests.setup.server_process import ServerContainer, ServerProcess
 from tests.setup.waiting import wait_for
 
 _A_DAY_S = 24 * 3600
+# Heads `Stack.report`.
+SAYS = "What the services say:"
 
 
 @dataclass
 class Person:
-    """Somebody who uses the server. `client` sends requests as them."""
+    """Somebody who uses the server, with a phone that is set up. `client`
+    sends requests as them; `phone` is for a test about devices."""
 
     subject: str
     user_id: uuid.UUID
+    token: str
     client: httpx.Client
-    way_in: WayIn
+    phone: Phone
     _stack: Stack = field(repr=False)
 
     def unlock(self) -> None:
         """What a device does after everything was locked."""
-        self._stack.with_keys(
-            lambda keys, _: keys.unlock(self.user_id, self.way_in.opener_id, self.way_in.secret)
-        )
+        reply = _run(self.phone.unlock())
+        assert reply.status_code == 200, f"{reply.status_code} {reply.text}"
+        self._stack.devices[self.subject] = self.phone.headers
+        if self._stack._served == self.subject:
+            self._stack.serve_device_of(self)
         self.wait_unlocked()
+
+    def agent_key(self, subject: str) -> None:
+        """Give an access key of theirs the agent key it needs beside its
+        token; `client` and the stack's other clients send it from here on."""
+        async def make() -> httpx.Response:
+            return await self.phone.call(
+                "POST", "/api/unlock/agent-keys",
+                {"subject": subject, **await self.phone.proof()},
+            )
+
+        reply = _run(make())
+        assert reply.status_code == 200, f"{reply.status_code} {reply.text}"
+        self._stack.devices[subject] = {"X-Agent-Key": reply.json()["agent_key"]}
 
     def wait_unlocked(self) -> None:
         """Until the server answers with their content."""
@@ -139,7 +166,10 @@ class Stack:
     postimap: DockerContainer
     server: ServerProcess
     issuer: TestIssuer
+    # What each token subject shows beside its sign-in.
+    devices: dict[str, dict[str, str]] = field(default_factory=dict)
     _people: dict[str, Person] = field(default_factory=dict)
+    _served: str = ""
 
     @property
     def database_url(self) -> str:
@@ -159,16 +189,60 @@ class Stack:
         if (known := self._people.get(subject)) is not None:
             return known
         token = self.issuer.mint(subject, email=email, name=name, expires_in=_A_DAY_S)
-        client = httpx.Client(base_url=self.server.url, headers=bearer(token), timeout=30)
-        me = client.get("/api/me")
-        assert me.status_code == 200, f"{me.status_code} {me.text}"
-        user_id = uuid.UUID(me.json()["user_id"])
-        person = Person(
-            subject, user_id, client, self.with_keys(lambda keys, _: enrol(keys, user_id)), self,
+        client = httpx.Client(
+            base_url=self.server.url, headers=bearer(token), timeout=30,
+            event_hooks={"request": [self._show_device]},
+            # The server closes a connection that was idle for five seconds, now
+            # and then in the moment a test uses it again.
+            limits=httpx.Limits(max_keepalive_connections=0),
         )
+        phone = Phone(self.server.url, token)
+        reply = _run(phone.set_up())
+        assert reply.status_code == 200, f"set-up: {reply.status_code} {reply.text}"
+        self.devices[subject] = phone.headers
+        assert phone.user_id is not None
+        person = Person(subject, uuid.UUID(phone.user_id), token, client, phone, self)
         self._people[subject] = person
         person.wait_unlocked()
         return person
+
+    def serve_device_of(self, person: Person) -> None:
+        """Let a request that brings no token in as sent by this person's phone
+        (a server started with `acting_as`)."""
+        self._served = person.subject
+        self.server.served_as_device.write_text(self.devices[person.subject]["X-Device-Session"])
+
+    def set_up_user(self, subject: str) -> uuid.UUID | None:
+        """The id of somebody who has been through a set-up and is unlocked,
+        with whatever device."""
+        async def look(_: KeyService, everybody: Unlocked) -> uuid.UUID | None:
+            async with self.database() as db, db.session() as session:
+                user_id = await session.scalar(
+                    select(UserIdentity.user_id).where(UserIdentity.subject == subject)
+                )
+            return user_id if user_id in everybody.people() else None
+
+        return self.with_keys(look)
+
+    @asynccontextmanager
+    async def database(self) -> AsyncIterator[DatabaseConnection]:
+        """A connection of the caller's own to the shared database."""
+        db = DatabaseConnection(DatabaseConfig(
+            url=self.database_url, pool_size=2, max_overflow=0, reserved_for_requests=0,
+        ))
+        await db.init()
+        try:
+            yield db
+        finally:
+            await db.close()
+
+    def _show_device(self, request: httpx.Request) -> None:
+        """Send what the caller's device holds with every request of a sign-in,
+        whichever token of theirs a test puts in the header."""
+        shown = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if shown and not {"x-device-session", "x-agent-key"} & request.headers.keys():
+            subject = jwt.decode(shown, options={"verify_signature": False})["sub"]
+            request.headers.update(self.devices.get(subject, {}))
 
     def deliver(self, message: bytes, recipient: str, sender: str = "sender@example.com") -> None:
         """Mail from outside arrives at the mail server."""
@@ -193,13 +267,19 @@ class Stack:
         self.server.restart()
 
     def lock_everybody(self) -> None:
-        """A power cut: no memory holds a key until a device unlocks."""
+        """A power cut: no memory holds a key until a device unlocks. The stack
+        is shared, so a test that does this ends on `unlock_everybody()`."""
         self.server.stop(signal.SIGKILL)
         self.postimap.get_wrapped_container().kill()
         self.keepers.forget()
         self.postimap.get_wrapped_container().start()
         wait_postimap_ready(self.postimap)
         self.server.start()
+
+    def unlock_everybody(self) -> None:
+        """Every person's device unlocks."""
+        for person in self._people.values():
+            person.unlock()
 
     def wait_for[T](
         self, check: Callable[[], T | None], *, description: str, timeout_s: float = 30,
@@ -234,7 +314,7 @@ class Stack:
     def report(self) -> str:
         """What each service says about itself, the refusing one included."""
         server = self.server
-        parts = [f"server: {'runs' if server.runs else 'has ended'}\n"
+        parts = [SAYS, f"server: {'runs' if server.runs else 'has ended'}, log in {server.log}\n"
                  f"{server.last_words()}"]
         parts += [f"PostIMAP: {last_words(self.postimap)}"]
         parts += [
@@ -247,19 +327,20 @@ class Stack:
         """Run `use` with a key service beside the server's, which has fetched
         the keys of everybody who is unlocked."""
         async def run() -> T:
-            db = DatabaseConnection(DatabaseConfig(
-                url=self.database_url, pool_size=2, max_overflow=0, reserved_for_requests=0,
-            ))
-            await db.init()
-            try:
-                async with key_service(db, self.database_url, self.keepers) as (keys, held):
-                    return await use(keys, held)
-            finally:
-                await db.close()
+            async with (
+                self.database() as db,
+                key_service(db, self.database_url, self.keepers) as (keys, held),
+            ):
+                return await use(keys, held)
 
-        # On a thread of its own, so that a test that runs on a loop can call it.
-        with ThreadPoolExecutor(1) as pool:
-            return pool.submit(asyncio.run, run()).result()
+        return _run(run())
+
+
+def _run[T](work: Coroutine[Any, Any, T]) -> T:
+    """Run async work on a thread of its own, so that a test that runs on a
+    loop can call it too."""
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(asyncio.run, work).result()
 
 
 @contextmanager
@@ -307,14 +388,20 @@ def running_stack(
         wait_postimap_ready(postimap)
 
         url = postgres_url_for(postgres.result())
-        with ThreadPoolExecutor(1) as pool:
-            pool.submit(asyncio.run, run_migrations(url)).result()
-        server = ServerProcess(
-            folder, url, keepers.result(), issuer, port=port, acting_as=acting_as,
-            environment=environment,
-        )
-        # Nothing of it is needed any more, so it gets no time to wind down.
-        stack.callback(server.stop, signal.SIGKILL)
+        server: ServerProcess
+        if image := os.environ.get("MAIL_VERDICT_TEST_SERVER_IMAGE"):
+            assert not acting_as, "the image serves nobody without a token"
+            server = ServerContainer(
+                image, folder, url, keepers.result(), issuer, port=port, environment=environment,
+            )
+        else:
+            with ThreadPoolExecutor(1) as pool:
+                pool.submit(asyncio.run, run_migrations(url)).result()
+            server = ServerProcess(
+                folder, url, keepers.result(), issuer, port=port, acting_as=acting_as,
+                environment=environment,
+            )
+        stack.callback(server.remove)
         everything = Stack(
             postgres.result(), dovecot.result(), mailpit.result(), radicale.result(),
             keepers.result(), postimap, server, issuer,

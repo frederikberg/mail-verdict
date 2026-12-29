@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import uuid
 
+import httpx
 import pytest
 from sqlalchemy import func, select
-from starlette.testclient import TestClient
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Verdict
@@ -28,7 +28,7 @@ SEEDED_SUBJECTS = [
 
 @pytest.fixture(scope="class")
 def onboarded_account(
-    app_client: TestClient, dovecot_endpoint: tuple[str, int, int],
+    app_client: httpx.Client, dovecot_endpoint: tuple[str, int, int],
 ) -> dict[str, object]:
     """
     One account whose mailbox already held mail before the account existed
@@ -68,14 +68,14 @@ class TestAccountOnboarding:
     """Several assertions about one onboarded account, sharing its setup cost."""
 
     def test_inbox_folder_is_discovered_with_the_right_message_count(
-        self, app_client: TestClient, onboarded_account: dict[str, object],
+        self, app_client: httpx.Client, onboarded_account: dict[str, object],
     ) -> None:
         """The INBOX folder appears with its total_count matching what was seeded."""
         folder = wait_for_folder(app_client, str(onboarded_account["id"]), "INBOX")
         assert folder["total_count"] == len(SEEDED_SUBJECTS)
 
     def test_special_use_folders_are_discovered_with_the_right_role(
-        self, app_client: TestClient, onboarded_account: dict[str, object],
+        self, app_client: httpx.Client, onboarded_account: dict[str, object],
     ) -> None:
         """
         This throwaway mail world ships Drafts/Junk/Sent/Trash on every
@@ -92,7 +92,7 @@ class TestAccountOnboarding:
         }
 
     def test_seeded_messages_appear_after_sync(
-        self, app_client: TestClient, onboarded_account: dict[str, object],
+        self, app_client: httpx.Client, onboarded_account: dict[str, object],
     ) -> None:
         """Mail that existed before the account was ever created still syncs in."""
         folder = wait_for_folder(app_client, str(onboarded_account["id"]), "INBOX")
@@ -107,7 +107,7 @@ class TestAccountOnboarding:
     @pytest.mark.asyncio
     async def test_backfill_produces_zero_verdicts(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         onboarded_account: dict[str, object],
         db: DatabaseConnection,
     ) -> None:

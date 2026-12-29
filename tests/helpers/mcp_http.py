@@ -1,5 +1,5 @@
 """
-Calling MCP tools over HTTP through a Starlette TestClient.
+Calling MCP tools over HTTP through an HTTP client.
 
 The in-memory `fastmcp.Client(mcp)` skips HTTP entirely, so nothing a request
 carries -- its bearer token above all -- reaches the tool. Tests about who a
@@ -13,15 +13,15 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from starlette.testclient import TestClient
+import httpx
 
 _ACCEPT = "application/json, text/event-stream"
 
 
 class McpHttpSession:
-    """One MCP session on a TestClient, opened with `headers`."""
+    """One MCP session on a client, opened with `headers`."""
 
-    def __init__(self, client: TestClient, path: str, headers: dict[str, str]) -> None:
+    def __init__(self, client: httpx.Client, path: str, headers: dict[str, str]) -> None:
         self._client = client
         self._path = path
         self._next_id = 1

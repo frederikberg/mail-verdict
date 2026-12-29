@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import uuid
 
+import httpx
 import pytest
-from starlette.testclient import TestClient
 
 from tests.e2e.helpers import (
     unique_email,
@@ -26,7 +26,7 @@ from tests.setup.mail_delivery import build_eml, deliver_message
 
 @pytest.fixture(scope="class")
 def folder_account(
-    app_client: TestClient, dovecot_endpoint: tuple[str, int, int],
+    app_client: httpx.Client, dovecot_endpoint: tuple[str, int, int],
 ) -> dict[str, object]:
     """An active account with one INBOX message, for moving into a folder under test."""
     host, _imap_port, lmtp_port = dovecot_endpoint
@@ -58,7 +58,7 @@ class TestFolderCreation:
     """Folders created through the API actually reach the real IMAP server."""
 
     def test_top_level_folder_is_created_and_syncs_back(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         resp = app_client.post(
             f"/api/accounts/{folder_account['id']}/folders", json={"name": "Archive"},
@@ -71,7 +71,7 @@ class TestFolderCreation:
         assert synced["id"] == body["id"]
 
     def test_nested_folder_joins_onto_the_parent_with_the_separator(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         parent_resp = app_client.post(
             f"/api/accounts/{folder_account['id']}/folders", json={"name": "Projects"},
@@ -98,7 +98,7 @@ class TestFolderCreation:
         assert synced_child["id"] == child["id"]
 
     def test_creating_a_live_duplicate_name_is_rejected(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         first = app_client.post(
             f"/api/accounts/{folder_account['id']}/folders", json={"name": "Duplicate"},
@@ -111,7 +111,7 @@ class TestFolderCreation:
         assert second.status_code == 409, second.text
 
     def test_creating_under_a_nonexistent_parent_404s(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         resp = app_client.post(
             f"/api/accounts/{folder_account['id']}/folders",
@@ -124,7 +124,7 @@ class TestFolderDeletion:
     """Deleting a folder through the API reaches the real IMAP server."""
 
     def test_deleting_a_folder_destroys_its_messages(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         create_resp = app_client.post(
             f"/api/accounts/{folder_account['id']}/folders", json={"name": "ToDelete"},
@@ -193,7 +193,7 @@ class TestFolderDeletion:
         assert all(f["imap_name"] != "ToDelete" for f in folders)
 
     def test_deleting_inbox_is_refused(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         inbox = wait_for_folder(app_client, str(folder_account["id"]), "INBOX")
         resp = app_client.delete(f"/api/folders/{inbox['id']}")
@@ -203,13 +203,13 @@ class TestFolderDeletion:
         assert any(f["imap_name"] == "INBOX" for f in still_there)
 
     def test_deleting_a_nonexistent_folder_404s(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         resp = app_client.delete(f"/api/folders/{uuid.uuid4()}")
         assert resp.status_code == 404, resp.text
 
     def test_real_time_sync_can_be_requested_per_folder(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         """A folder can be asked to sync in real time, and asked to stop.
 
@@ -244,7 +244,7 @@ class TestFolderDeletion:
         assert off.json()["idle_requested"] is False
 
     def test_a_deleted_folder_disappears_from_every_listing(
-        self, app_client: TestClient, folder_account: dict[str, object],
+        self, app_client: httpx.Client, folder_account: dict[str, object],
     ) -> None:
         """Deletion is a tombstone, so every listing must exclude it.
 

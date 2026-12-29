@@ -148,12 +148,11 @@ async def update_account(
         connection["smtp"] = None
     wanted = {k: v for k, v in fields.items() if k in ("name", "is_active")}
     wanted["connection"] = connection
-    changed = {k: v for k, v in wanted.items() if getattr(account, k) != v}
-    if changed:
-        with sealing_for(account_id):
-            await session.execute(
-                update(Account).where(Account.id == account_id).values(**changed)
-            )
+    with sealing_for(account_id):
+        for field, value in wanted.items():
+            if getattr(account, field) != value:
+                setattr(account, field, value)
+        await session.flush()
 
 
 async def delete_account(session: AsyncSession, account_id: uuid.UUID) -> None:
@@ -926,12 +925,11 @@ async def update_dav_account(
     wanted = {k: v for k, v in fields.items() if k in ("name", "is_active")}
     if "password" in fields:
         wanted["connection"] = {**account.connection, "password": fields["password"]}
-    changed = {k: v for k, v in wanted.items() if getattr(account, k) != v}
-    if changed:
-        with sealing_for(dav_account_id):
-            await session.execute(
-                update(DavAccount).where(DavAccount.id == dav_account_id).values(**changed)
-            )
+    with sealing_for(dav_account_id):
+        for field, value in wanted.items():
+            if getattr(account, field) != value:
+                setattr(account, field, value)
+        await session.flush()
 
 
 async def delete_dav_account(session: AsyncSession, dav_account_id: uuid.UUID) -> None:

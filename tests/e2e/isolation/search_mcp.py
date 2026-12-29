@@ -3,15 +3,21 @@ they see the caller's own accounts and views, and nothing of anyone else's."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import struct
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from typing import Any
-from unittest.mock import patch
 
-from starlette.testclient import TestClient
+import httpx
+from sqlalchemy import insert, select
+from sqlalchemy.ext.asyncio import create_async_engine
 
-from mail_verdict.database.connection import get_db_connection
-from mail_verdict.database.models import MessageEmbedding
+from mail_verdict.database.models import Message, MessageEmbedding
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from tests.e2e.isolation import RouteCase, ToolCase, World
 from tests.helpers.mcp_http import McpHttpSession
@@ -127,29 +133,73 @@ TOOL_CASES: list[ToolCase] = [
 ]
 
 
+_VECTOR = [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
+
+
 async def _embed_b_message(world: World, model: str) -> None:
-    """A vector for B's message under `model`, in the app's own database."""
-    async with get_db_connection().session() as session:
-        await session.execute(
-            MessageEmbedding.__table__.insert().values(
-                account_id=uuid.UUID(world.b_account_id), msg_key=f"isolation-{model}",
-                message_id=uuid.UUID(world.b["message_id"]), model=model, status="done",
-                embedding=[1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1),
-            )
-        )
+    """A vector for B's message under `model`, as the embedding queue leaves it."""
+    person = world.stack.person(world.b_subject)
+    engine = create_async_engine(world.stack.database_url)
+    try:
+        with person.unsealed():
+            async with engine.begin() as connection:
+                msg_key = await connection.scalar(
+                    select(Message.msg_key).where(Message.id == uuid.UUID(world.b["message_id"]))
+                )
+                await connection.execute(insert(MessageEmbedding).values(
+                    user_id=person.user_id, account_id=uuid.UUID(world.b_account_id),
+                    msg_key=msg_key, message_id=uuid.UUID(world.b["message_id"]), model=model,
+                    status="done", dimensions=EMBEDDING_DIMENSIONS,
+                    embedding=struct.pack(f"<{EMBEDDING_DIMENSIONS}f", *_VECTOR),
+                ))
+    finally:
+        await engine.dispose()
 
 
-def semantic_search_finds_only_the_callers_mail(client: TestClient, world: World) -> None:
+@contextmanager
+def _one_vector_for_everything() -> Iterator[str]:
+    """An OpenAI-compatible embeddings endpoint that answers `_VECTOR`: its base url."""
+    class Answer(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            texts = asked["input"] if isinstance(asked["input"], list) else [asked["input"]]
+            body = json.dumps({
+                "object": "list", "model": asked["model"],
+                "data": [
+                    {"object": "embedding", "index": i, "embedding": _VECTOR}
+                    for i, _ in enumerate(texts)
+                ],
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            }).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, log_format: str, *args: Any) -> None:
+            """Say nothing."""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1"
+    finally:
+        server.shutdown()
+
+
+def semantic_search_finds_only_the_callers_mail(client: httpx.Client, world: World) -> None:
     """B's message is found by B's meaning search -- over REST and as a tool
     -- and never by A's, whatever account A names."""
     model = f"isolation-{uuid.uuid4().hex[:8]}"
-    client.portal.call(_embed_b_message, world, model)
-
-    async def embedded(text: str) -> tuple[str, list[float]]:
-        return model, [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
+    asyncio.run(_embed_b_message(world, model))
 
     mine, theirs = bearer(world.a_token), bearer(world.b_token)
-    with patch("mail_verdict.embeddings.service.embed_search_query", embedded):
+    with _one_vector_for_everything() as base_url:
+        chosen = client.put("/api/settings/semantic", headers=bearer(world.owner_token), json={
+            "data": {"provider": "custom", "base_url": base_url, "model": model},
+        })
+        assert chosen.status_code == 200, chosen.text
         for headers, sees in ((theirs, True), (mine, False)):
             for params in ({}, {"account_id": world.b_account_id}):
                 response = client.get(
@@ -171,7 +221,7 @@ def semantic_search_finds_only_the_callers_mail(client: TestClient, world: World
             assert (world.b["message_id"] in json.dumps(named)) is sees, named
 
 
-def text_search_finds_only_the_callers_mail(client: TestClient, world: World) -> None:
+def text_search_finds_only_the_callers_mail(client: httpx.Client, world: World) -> None:
     """B finds their own message by its subject, A finds nothing -- naming
     B's account, folder or message as the cursor changes nothing."""
     subject = _subject(world)
@@ -199,7 +249,7 @@ def text_search_finds_only_the_callers_mail(client: TestClient, world: World) ->
     )
 
 
-def b_view_stays_with_b(client: TestClient, world: World) -> None:
+def b_view_stays_with_b(client: httpx.Client, world: World) -> None:
     """B's view lists B's mail for B, and is neither visible nor writable for
     A -- including A putting their own folders into it or B's into theirs."""
     mine, theirs = bearer(world.a_token), bearer(world.b_token)

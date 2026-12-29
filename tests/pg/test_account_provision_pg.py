@@ -19,6 +19,8 @@ from mail_verdict.api.schemas import AccountCreateRequest
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Identity
+from mail_verdict.seal.keys import bind_keys
+from tests.helpers.sealed_pg import TEST_KEYS
 
 
 async def _user(session: AsyncSession, display_name: str) -> uuid.UUID:
@@ -51,6 +53,7 @@ async def test_the_name_comes_from_the_owners_other_addresses_else_their_own_nam
         placeholder = await _user(session, "Owner")
         login = await _user(session, "jdoe")
 
+        bind_keys(TEST_KEYS.ring_of_everything(person))
         first = await _new(session, person, imap_user="jane@example.com", smtp_user=None)
         assert first is not None and first.is_default
         assert (first.email, first.display_name) == ("jane@example.com", "Jane Q Doe")
@@ -63,8 +66,10 @@ async def test_the_name_comes_from_the_owners_other_addresses_else_their_own_nam
         assert (second.email, second.display_name) == ("jane@icloud.example", "Jane Doe")
 
         for nobody in (placeholder, login):
+            bind_keys(TEST_KEYS.ring_of_everything(nobody))
             nameless = await _new(session, nobody, imap_user="x@example.com", smtp_user=None)
             assert nameless is not None and nameless.display_name is None
+        bind_keys(TEST_KEYS.ring_of_everything(person))
         assert await _new(session, person, imap_user="jane", smtp_user=None) is None
         await session.rollback()
 
@@ -76,6 +81,7 @@ async def test_an_account_added_through_the_api_has_a_default_address(
     async with migrated_db.session() as session:
         owner = await _user(session, "Max Mustermann")
     scope = Scope(user_id=owner, is_admin=False)
+    bind_keys(TEST_KEYS.ring_of_everything(owner))
 
     made = await create_account(
         AccountCreateRequest(

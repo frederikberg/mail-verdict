@@ -11,9 +11,9 @@ import json
 import uuid
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import select
-from starlette.testclient import TestClient
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Outbox
@@ -38,7 +38,7 @@ ORIGINAL_SUBJECT = "Original thread"
 
 @pytest.fixture(scope="class")
 def composing_account(
-    app_client: TestClient, dovecot_endpoint: tuple[str, int, int],
+    app_client: httpx.Client, dovecot_endpoint: tuple[str, int, int],
 ) -> dict[str, Any]:
     """
     An active account with SMTP pointed at Mailpit and one pre-existing
@@ -79,11 +79,11 @@ def composing_account(
 
 
 @pytest.fixture(scope="class")
-def inbox_folder(app_client: TestClient, composing_account: dict[str, Any]) -> dict[str, Any]:
+def inbox_folder(app_client: httpx.Client, composing_account: dict[str, Any]) -> dict[str, Any]:
     return wait_for_folder(app_client, str(composing_account["id"]), "INBOX")
 
 
-def _trigger_sync(app_client: TestClient, account_id: str) -> None:
+def _trigger_sync(app_client: httpx.Client, account_id: str) -> None:
     """Force an immediate sync, per the documented UX: a sent copy otherwise
     only reappears on Sent's next periodic sync (up to a minute by default)."""
     resp = app_client.post(f"/api/accounts/{account_id}/sync")
@@ -91,7 +91,7 @@ def _trigger_sync(app_client: TestClient, account_id: str) -> None:
 
 
 def _wait_for_outbox_sent(
-    app_client: TestClient, account_id: str, outbox_id: str, timeout_s: float = 30.0,
+    app_client: httpx.Client, account_id: str, outbox_id: str, timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Poll the outbox list until the given row's status becomes 'sent'
     (PostIMAP's meaning: "finished processing", covering both send and draft)."""
@@ -107,7 +107,8 @@ def _wait_for_outbox_sent(
 
 
 def _wait_for_message_in_folder(
-    app_client: TestClient, account_id: str, folder_id: str, subject: str, timeout_s: float = 60.0,
+    app_client: httpx.Client, account_id: str, folder_id: str, subject: str,
+    timeout_s: float = 60.0,
 ) -> dict[str, Any]:
     """Poll a folder's message list until one with the given subject appears."""
     def _check() -> dict[str, Any] | None:
@@ -126,7 +127,7 @@ class TestComposeFlow:
     """Send, draft, and reply-threading, sharing one account wired to Mailpit."""
 
     def test_send_is_delivered_and_the_sent_copy_syncs_back(
-        self, app_client: TestClient, composing_account: dict[str, Any], mailpit_http_url: str,
+        self, app_client: httpx.Client, composing_account: dict[str, Any], mailpit_http_url: str,
     ) -> None:
         subject = f"Send test {uuid.uuid4()}"
         resp = app_client.post(
@@ -153,7 +154,7 @@ class TestComposeFlow:
     @pytest.mark.asyncio
     async def test_draft_goes_to_drafts_with_sent_at_left_null(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         composing_account: dict[str, Any],
         db: DatabaseConnection,
     ) -> None:
@@ -188,7 +189,7 @@ class TestComposeFlow:
 
     def test_reply_lands_on_the_same_thread_as_the_original(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         composing_account: dict[str, Any],
         inbox_folder: dict[str, Any],
     ) -> None:
@@ -221,7 +222,8 @@ class TestComposeFlow:
 
 
 def _wait_for_message_gone_from_folder(
-    app_client: TestClient, account_id: str, folder_id: str, subject: str, timeout_s: float = 60.0,
+    app_client: httpx.Client, account_id: str, folder_id: str, subject: str,
+    timeout_s: float = 60.0,
 ) -> None:
     """Poll a folder's message list until none with the given subject remain."""
     def _check() -> bool | None:
@@ -240,7 +242,7 @@ class TestDraftEditing:
     """Editing and sending a draft in place via outbox.replaces_message_id."""
 
     def test_editing_a_draft_leaves_no_duplicate_behind(
-        self, app_client: TestClient, composing_account: dict[str, Any],
+        self, app_client: httpx.Client, composing_account: dict[str, Any],
     ) -> None:
         original_subject = f"Draft edit test {uuid.uuid4()}"
         first = app_client.post(
@@ -284,7 +286,7 @@ class TestDraftEditing:
         )
 
     def test_sending_a_draft_leaves_no_draft_behind(
-        self, app_client: TestClient, composing_account: dict[str, Any], mailpit_http_url: str,
+        self, app_client: httpx.Client, composing_account: dict[str, Any], mailpit_http_url: str,
     ) -> None:
         draft_subject = f"Draft to send {uuid.uuid4()}"
         draft_resp = app_client.post(
@@ -331,7 +333,7 @@ class TestDraftEditing:
         )
 
     def test_a_bad_supersede_reference_is_a_client_error(
-        self, app_client: TestClient, composing_account: dict,
+        self, app_client: httpx.Client, composing_account: dict,
     ) -> None:
         """A supersede target that cannot resolve is answered, not raised.
 
@@ -375,7 +377,7 @@ class TestDraftInlineImages:
     quotes with that image as a cid: reference that its attachment names."""
 
     def test_a_mirrored_draft_quotes_its_inline_image_as_cid(
-        self, app_client: TestClient, composing_account: dict[str, Any],
+        self, app_client: httpx.Client, composing_account: dict[str, Any],
     ) -> None:
         subject = f"Draft with image {uuid.uuid4()}"
         resp = app_client.post(

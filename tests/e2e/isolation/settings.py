@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from starlette.testclient import TestClient
+import httpx
 
 from mail_verdict.settings.defaults import SettingCategory, user_keys
 from tests.e2e.isolation import RouteCase, World
@@ -79,7 +79,7 @@ ROUTE_CASES: list[RouteCase] = [
 ]
 
 
-def check_a_user_sees_and_sets_only_their_own_keys(client: TestClient, world: World) -> None:
+def check_a_user_sees_and_sets_only_their_own_keys(client: httpx.Client, world: World) -> None:
     """An ordinary user's view holds user keys alone, an admin category is
     refused, a write of an instance key changes nothing, and a user's own
     value is not B's."""
@@ -108,7 +108,7 @@ def check_a_user_sees_and_sets_only_their_own_keys(client: TestClient, world: Wo
     client.put("/api/settings/orders", headers=a, json={"data": {"language": "English"}})
 
 
-def check_a_provider_key_from_a_user_is_refused(client: TestClient, world: World) -> None:
+def check_a_provider_key_from_a_user_is_refused(client: httpx.Client, world: World) -> None:
     """A provider key is an instance key: a user's attempt is a 403 whichever
     category carries it."""
     a = bearer(world.a_token)
@@ -122,7 +122,7 @@ def check_a_provider_key_from_a_user_is_refused(client: TestClient, world: World
 
 
 def check_the_account_order_of_a_user_names_only_their_accounts(
-    client: TestClient, world: World,
+    client: httpx.Client, world: World,
 ) -> None:
     """B's account id in A's order is dropped when saved and never read back;
     B's own order stays B's."""

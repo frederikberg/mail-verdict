@@ -15,10 +15,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import httpx
+from testcontainers.core.container import DockerContainer
 
 from tests.setup.auth import TestIssuer
 from tests.setup.keeper import RunningKeeper
-from tests.setup.runtime import digest_log, free_port
+from tests.setup.runtime import digest_log, free_port, last_words, owner_labels
 
 _STARTS_WITHIN_S = 120
 
@@ -44,6 +45,8 @@ class ServerProcess:
         self.log = folder / "server.log"
         self.search_files = folder / "search"
         self.temporary = folder / "tmp"
+        # With `acting_as`: the device session of a request that brings no token.
+        self.served_as_device = folder / "device"
         self.temporary.mkdir()
         port = port or free_port()
         self._module = "tests.setup.served_as" if acting_as else "mail_verdict"
@@ -63,6 +66,7 @@ class ServerProcess:
             # The process starts in its own folder and still has the test tree.
             "PYTHONPATH": str(Path(__file__).parents[2]),
             "SERVED_AS_TOKEN": acting_as,
+            "SERVED_AS_DEVICE": str(self.served_as_device),
             **(environment or {}),
         }
         self._process: subprocess.Popen[bytes] | None = None
@@ -75,9 +79,12 @@ class ServerProcess:
                 cwd=self.temporary, stdout=log, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
             )
+        self._wait_ready()
+
+    def _wait_ready(self) -> None:
         until = time.monotonic() + _STARTS_WITHIN_S
         while True:
-            assert self._process.poll() is None, self._failure("it ended")
+            assert self.runs, self._failure("it ended")
             assert time.monotonic() < until, self._failure("it does not become ready")
             try:
                 if httpx.get(f"{self.url}/api/health", timeout=2).status_code == 200:
@@ -92,6 +99,10 @@ class ServerProcess:
             self._process.send_signal(how)
             self._process.wait(timeout=60)
             self._process = None
+
+    def remove(self) -> None:
+        """Take it away for good; it gets no time to wind down."""
+        self.stop(signal.SIGKILL)
 
     def restart(self, how: signal.Signals = signal.SIGTERM) -> None:
         """End it and start it again."""
@@ -113,3 +124,71 @@ class ServerProcess:
         except httpx.HTTPError as error:
             health = repr(error)
         return f"the server at {self.url}: {what}. /api/health: {health}\n{self.last_words()}"
+
+
+class ServerContainer(ServerProcess):
+    """The same server from its built image, which migrates the database
+    itself. It shares this machine's network, so that it finds everything where
+    a process would."""
+
+    def __init__(
+        self, image: str, folder: Path, database_url: str, keeper: RunningKeeper,
+        issuer: TestIssuer, *, port: int = 0, environment: Mapping[str, str] | None = None,
+    ) -> None:
+        """
+        Args:
+            image: The image
+            folder, database_url, keeper, issuer, port, environment: As for
+                ServerProcess
+        """
+        super().__init__(
+            folder, database_url, keeper, issuer, port=port, environment=environment,
+        )
+        secrets = "/run/keeper"
+        self._container = (
+            DockerContainer(image)
+            .with_kwargs(network_mode="host", labels=owner_labels())
+            .with_volume_mapping(str(keeper.secrets_dir / "app"), f"{secrets}/app", "ro")
+            .with_envs(**{
+                name: value for name, value in self._environment.items()
+                if name.startswith("MAIL_VERDICT_")
+                # Its own folders are part of what is tested.
+                and name != "MAIL_VERDICT_SEARCH_DIRECTORY"
+            })
+            .with_env("MAIL_VERDICT_KEEPER_SECRETS_DIR", secrets)
+        )
+        self._started = False
+
+    def start(self) -> None:
+        """Start it, the first time or again, and wait until it answers."""
+        if self._started:
+            self._container.get_wrapped_container().start()
+        else:
+            self._container.start()
+            self._started = True
+        self._wait_ready()
+
+    def stop(self, how: signal.Signals = signal.SIGTERM) -> None:
+        """End it; the container and what it wrote stay for the next start."""
+        if self._started:
+            wrapped = self._container.get_wrapped_container()
+            wrapped.stop() if how == signal.SIGTERM else wrapped.kill(how)
+            wrapped.wait()
+
+    def remove(self) -> None:
+        """Take it away for good."""
+        if self._started:
+            self._container.stop()
+
+    @property
+    def runs(self) -> bool:
+        """Whether its container is up."""
+        if not self._started:
+            return False
+        wrapped = self._container.get_wrapped_container()
+        wrapped.reload()
+        return bool(wrapped.status == "running")
+
+    def last_words(self) -> str:
+        """What its log ends on."""
+        return last_words(self._container) if self._started else ""

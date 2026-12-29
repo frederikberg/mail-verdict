@@ -10,9 +10,9 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import select
-from starlette.testclient import TestClient
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message
@@ -29,7 +29,7 @@ from tests.setup.mail_delivery import build_eml, deliver_message
 
 @pytest.fixture(scope="class")
 def synced_account(
-    app_client: TestClient, dovecot_endpoint: tuple[str, int, int],
+    app_client: httpx.Client, dovecot_endpoint: tuple[str, int, int],
 ) -> dict[str, Any]:
     """An active account with three INBOX messages, ready for actions to be taken on them."""
     host, _imap_port, lmtp_port = dovecot_endpoint
@@ -60,18 +60,18 @@ def synced_account(
 
 
 @pytest.fixture(scope="class")
-def inbox_folder(app_client: TestClient, synced_account: dict[str, Any]) -> dict[str, Any]:
+def inbox_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> dict[str, Any]:
     return wait_for_folder(app_client, str(synced_account["id"]), "INBOX")
 
 
 @pytest.fixture(scope="class")
-def junk_folder(app_client: TestClient, synced_account: dict[str, Any]) -> dict[str, Any]:
+def junk_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> dict[str, Any]:
     """Dovecot ships this special-use folder on every fresh mailbox -- a plain move target."""
     return wait_for_folder(app_client, str(synced_account["id"]), "Junk")
 
 
 @pytest.fixture(scope="class")
-def trash_folder(app_client: TestClient, synced_account: dict[str, Any]) -> dict[str, Any]:
+def trash_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> dict[str, Any]:
     """Dovecot ships this special-use folder on every fresh mailbox, with special_use='trash'
     reported natively -- the `trash` action's _resolve_special_folder finds it with no
     folder_prefs.special_use_override needed."""
@@ -79,7 +79,7 @@ def trash_folder(app_client: TestClient, synced_account: dict[str, Any]) -> dict
 
 
 @pytest.fixture(scope="class")
-def archive_folder(app_client: TestClient, synced_account: dict[str, Any]) -> dict[str, Any]:
+def archive_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> dict[str, Any]:
     """A plain folder created through the API, not one Dovecot ships -- it carries no
     special_use flag at all, the same shape a real server with no \\Archive support leaves
     behind. Only the archive action's name fallback can resolve it."""
@@ -91,7 +91,7 @@ def archive_folder(app_client: TestClient, synced_account: dict[str, Any]) -> di
 
 
 def _list_inbox(
-    app_client: TestClient, account_id: str, inbox_folder: dict[str, Any],
+    app_client: httpx.Client, account_id: str, inbox_folder: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Fetch the current INBOX message list, ordered as the API returns it."""
     resp = app_client.get(
@@ -107,7 +107,7 @@ class TestMailActions:
     @pytest.mark.asyncio
     async def test_mark_read_updates_the_database(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         db: DatabaseConnection,
@@ -128,7 +128,7 @@ class TestMailActions:
 
     def test_flag_reaches_the_real_imap_server(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         dovecot_endpoint: tuple[str, int, int],
@@ -157,7 +157,7 @@ class TestMailActions:
     @pytest.mark.asyncio
     async def test_move_lands_in_the_target_folder_with_a_real_uid(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         junk_folder: dict[str, Any],
@@ -197,7 +197,7 @@ class TestMailActions:
     @pytest.mark.asyncio
     async def test_moving_a_message_to_its_current_folder_is_a_no_op(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         junk_folder: dict[str, Any],
         db: DatabaseConnection,
@@ -243,7 +243,7 @@ class TestMailActions:
     @pytest.mark.asyncio
     async def test_trash_resolves_the_special_use_trash_folder(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         trash_folder: dict[str, Any],
@@ -264,7 +264,7 @@ class TestMailActions:
     @pytest.mark.asyncio
     async def test_archive_resolves_an_unflagged_folder_by_name(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         archive_folder: dict[str, Any],

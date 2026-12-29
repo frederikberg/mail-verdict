@@ -50,12 +50,16 @@ import importlib
 import pkgutil
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+import pytest
 from fastapi.routing import APIRoute
 from starlette.routing import Mount, Route
 
-# A free-form check: called with the app's TestClient and the World, it
+if TYPE_CHECKING:
+    from tests.setup.stack import Stack
+
+# A free-form check: called with the app's httpx.Client and the World, it
 # raises (asserts) on a leak.
 Check = Callable[[Any, "World"], None]
 
@@ -85,6 +89,8 @@ class World:
             none may show up in anything A receives.
         b_content: B's mail content (subject, sender), which no admin
             response may carry either.
+        stack: The services, for a check that reads or writes their database.
+        b_subject: B's token subject: `stack.person(b_subject)` has their keys.
     """
 
     owner_token: str
@@ -99,6 +105,8 @@ class World:
     b: dict[str, str]
     b_markers: frozenset[str]
     b_content: frozenset[str]
+    stack: Stack
+    b_subject: str
 
 
 @dataclass(frozen=True)
@@ -148,6 +156,21 @@ def _app_routes(routes: Iterable[Any], prefix: str) -> Iterable[str]:
             yield from _app_routes(
                 route.original_router.routes, prefix + route.include_context.prefix,
             )
+
+
+def composed_app() -> Any:
+    """The shipped app, built without starting anything -- enough to
+    enumerate its routes."""
+    from mail_verdict.config.loader import reset_config
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("MAIL_VERDICT_DATABASE_URL", "postgresql+asyncpg://u:p@127.0.0.1:1/x")
+        reset_config()
+        from mail_verdict.server import create_app
+
+        app = create_app()
+    reset_config()
+    return app
 
 
 def enumerate_routes(app: Any) -> set[str]:

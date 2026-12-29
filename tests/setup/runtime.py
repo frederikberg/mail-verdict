@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import socket
 import sys
-from collections import Counter, deque
+from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -199,10 +200,16 @@ def sweep_orphaned_containers() -> list[str]:
 
 
 def free_port() -> int:
-    """A port of this machine nobody listens on."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
+    """A port of this machine nobody listens on, below the ones the system hands
+    out by itself (32768 and up): a service that restarts leaves its port free
+    for seconds, and any other program asking for "a port" could get it."""
+    while True:
+        port = random.randrange(15000, 32000)  # noqa: S311 -- no secret
+        with socket.socket() as s:
+            try:
+                s.bind(("0.0.0.0", port))  # noqa: S104 -- as Docker binds it
+            except OSError:
+                continue
         return port
 
 
@@ -219,12 +226,13 @@ def digest_log(log: str) -> str:
     """The end of a service's log for a person: each kind of warning or error
     once with how often it came, then the last lines, all of them short. JSON
     lines of the server and of PostIMAP are read, anything else stays."""
-    troubles: Counter[str] = Counter()
+    troubles: dict[str, int] = {}
     recent: deque[str] = deque(maxlen=_RECENT_LINES)
     for line in log.splitlines():
         trouble, said = _read_log_line(line)
         if trouble:
-            troubles[said] += 1
+            # Moved to the end: the latest kind is what a failure is about.
+            troubles[said] = troubles.pop(said, 0) + 1
         else:
             recent.append(said)
     parts = [f"  {count}x {said}" for said, count in troubles.items()][-_TROUBLES:]
@@ -241,7 +249,7 @@ def _read_log_line(line: str) -> tuple[bool, str]:
         return False, line[:_LINE_LENGTH]
     level = entry.pop("level", "")
     trouble = level in ("WARNING", "ERROR", "CRITICAL") or (isinstance(level, int) and level >= 40)
-    said = str(entry.pop("message", None) or entry.pop("msg", ""))
+    said = str(entry.pop("message", None) or entry.pop("msg", "")).strip()
     if exception := entry.pop("exception", None):
         said += " | " + _type_of_exception(str(exception))
     dull = ("timestamp", "time", "pid", "hostname", "name", "color_message")

@@ -11,8 +11,8 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+import httpx
 import pytest
-from starlette.testclient import TestClient
 
 from tests.e2e.helpers import unique_email, wait_for, wait_for_account_active, wait_for_folder
 from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
@@ -21,7 +21,7 @@ from tests.setup.mail_delivery import build_eml, deliver_message
 
 @pytest.fixture(scope="module")
 def synced_account(
-    app_client: TestClient, dovecot_endpoint: tuple[str, int, int],
+    app_client: httpx.Client, dovecot_endpoint: tuple[str, int, int],
 ) -> dict[str, Any]:
     """An active account with three INBOX messages, ready for a selection to be minted over."""
     host, _imap_port, lmtp_port = dovecot_endpoint
@@ -52,12 +52,12 @@ def synced_account(
 
 
 @pytest.fixture(scope="module")
-def inbox_folder(app_client: TestClient, synced_account: dict[str, Any]) -> dict[str, Any]:
+def inbox_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> dict[str, Any]:
     return wait_for_folder(app_client, str(synced_account["id"]), "INBOX")
 
 
 def _list_inbox(
-    app_client: TestClient, account_id: str, inbox_folder: dict[str, Any],
+    app_client: httpx.Client, account_id: str, inbox_folder: dict[str, Any],
 ) -> list[dict[str, Any]]:
     resp = app_client.get(
         f"/api/accounts/{account_id}/messages", params={"folder_id": inbox_folder["id"]},
@@ -67,7 +67,7 @@ def _list_inbox(
 
 
 def _mint_selection(
-    app_client: TestClient, account_id: str, folder_id: str,
+    app_client: httpx.Client, account_id: str, folder_id: str,
 ) -> dict[str, Any]:
     resp = app_client.get(
         f"/api/accounts/{account_id}/messages/selection", params={"folder_id": folder_id},
@@ -81,7 +81,7 @@ class TestSelectionSnapshot:
 
     def test_reports_the_folder_count_and_a_real_instant(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
     ) -> None:
@@ -99,7 +99,7 @@ class TestBulkActionScopeAndUnion:
 
     def test_scope_excludes_mail_delivered_after_the_snapshot(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         dovecot_endpoint: tuple[str, int, int],
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
@@ -148,7 +148,7 @@ class TestBulkActionScopeAndUnion:
 
     def test_ids_and_scope_together_act_on_the_union(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         dovecot_endpoint: tuple[str, int, int],
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
@@ -199,7 +199,7 @@ class TestBulkActionScopeAndUnion:
 
     def test_scope_without_snapshot_at_is_rejected(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
     ) -> None:

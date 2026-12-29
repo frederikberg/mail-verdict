@@ -16,7 +16,6 @@ import uuid
 
 import httpx
 import pytest
-from starlette.testclient import TestClient
 
 from tests.e2e.helpers import (
     wait_for,
@@ -57,7 +56,7 @@ def seeded_calendar(radicale_base_url: str) -> dict[str, object]:
 
 
 @pytest.fixture(scope="class")
-def dav_account(app_client: TestClient, seeded_calendar: dict[str, object]) -> dict[str, object]:
+def dav_account(app_client: httpx.Client, seeded_calendar: dict[str, object]) -> dict[str, object]:
     resp = app_client.post(
         "/api/dav-accounts",
         json={
@@ -75,7 +74,7 @@ def dav_account(app_client: TestClient, seeded_calendar: dict[str, object]) -> d
 
 @pytest.fixture(scope="class")
 def calendar_collection(
-    app_client: TestClient, dav_account: dict[str, object],
+    app_client: httpx.Client, dav_account: dict[str, object],
 ) -> dict[str, object]:
     return wait_for_dav_collection(app_client, dav_account["id"], "Work")
 
@@ -87,7 +86,7 @@ class TestCalendarRoundTrip:
         assert calendar_collection["total_count"] == len(SEEDED_EVENTS)
 
     def test_events_seeded_directly_on_the_server_appear_through_the_api(
-        self, app_client: TestClient, calendar_collection: dict[str, object],
+        self, app_client: httpx.Client, calendar_collection: dict[str, object],
     ) -> None:
         resp = app_client.get(
             "/api/calendar/events",
@@ -99,7 +98,7 @@ class TestCalendarRoundTrip:
 
     def test_creating_an_event_reaches_the_real_server(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         calendar_collection: dict[str, object],
         seeded_calendar: dict[str, object],
     ) -> None:
@@ -127,7 +126,7 @@ class TestCalendarRoundTrip:
 
     def test_an_event_added_on_the_server_appears_through_the_api_after_sync(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         dav_account: dict[str, object],
         calendar_collection: dict[str, object],
         seeded_calendar: dict[str, object],
