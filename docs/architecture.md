@@ -399,7 +399,7 @@ parameter a sweep request could get wrong.
 
 ## The semantic layer
 
-`message_embeddings` (`embeddings/`) holds one pgvector row per message — subject, sender and the
+`message_embeddings` (`embeddings/`) holds one sealed vector per message — subject, sender and the
 first `content_chars` of the body, HTML-stripped when there is no plain-text body, envelope-only
 when PostIMAP never fetched a body at all. It is keyed on the same `(account_id, msg_key)` identity
 as `verdicts`, for the same reason: `messages.id` does not survive a UIDVALIDITY resync, and a
@@ -413,7 +413,7 @@ Inserting a row makes the message stop matching, so the query needs no persisted
 correctly after a crash, and is immune to a resync recreating message ids underneath it. `model` is
 part of a row's identity, not a separate column to keep in sync — changing it in the `semantic`
 settings category makes coverage for the new model start at zero rather than mixing two vector
-spaces in one index; old rows are kept, not deleted, until the new coverage completes.
+spaces; old rows are kept, not deleted, until the new coverage completes.
 
 A row that exhausts its quick attempts is `failed`, not final: the same reconciler tick puts a
 failed row back in the queue after a wait that doubles each round (`semantic.failed_retry_*`), so
@@ -464,23 +464,12 @@ nothing without `usage_export.elasticsearch_url` and the `elastic_usage` credent
 
 Search (`GET /api/embeddings/search`, MCP `semantic_search_mail`, one function behind both:
 `embeddings/service.py`) embeds the query text and takes the 400 nearest messages by cosine
-distance. The vectors are `halfvec(1536)`, and each embedding row carries a copy of its message's
-`received_at` (read from the Date header, so it never changes). The pool is found by counting the
-messages in the search's scope — the caller's accounts, folders, time window — first. A scope of at most
-`search.exact_scan_max_rows` messages is ranked exactly, the scope's messages joined to their
-vectors before any distance is computed. A wider one asks the HNSW index for the nearest vectors
-with the account and window inside the index scan, then checks what can change (expunged, folder,
-glacier visibility) on those candidates through the join hint or `msg_key`, with one refill round
-at four times the pool when too few survive. The index query only runs under the planner settings
-in `_INDEX_SETTINGS`: the vectors are stored out of line, the planner's cost model does not count
-them, and left alone it prefers reading every vector of the model and sorting — the exact scan
-again. A test asserts the plan names the HNSW index. Raw cosine scores mean little across queries,
+similarity from the person's search file (next section). Raw scores mean little across queries,
 so the pool is tiered by its own spread (`assign_tiers` in `embeddings/search.py`): a hit's
 position between the median candidate and the third-best one decides tier 1, tier 2 or dropped,
-and the result is ordered by tier, then newest first. A time window narrows the pool before
-tiering. Only the messages that land in a tier are loaded, through the narrow projection in
-`database/projection.py` (no bodies, no raw source), which full-text search shares for its result
-rows.
+and the result is ordered by tier, then newest first. A folder or time window narrows the pool
+before tiering. Only the messages that land in a tier are loaded, through the narrow projection in
+`database/projection.py` (no bodies, no raw source), which text search shares for its result rows.
 
 The query is embedded with the model's query instruction (the setting
 `semantic.query_instructions`, model name to text; stored messages are embedded bare) and its
@@ -490,14 +479,54 @@ out a provider's backoff: a rate limit is retried once after a second, and a sec
 provider error, a timeout or a missing credential answers `503` with the detail
 `semantic_unavailable`, on which clients keep their text results.
 
-Models that are neither the active nor the target one hold vectors nothing reads. With
-`search.prune_superseded_models` on, they are deleted once a cutover has completed; off, they stay,
-and the HNSW index and the out-of-line vectors carry them as dead weight. It complements the fuzzy,
-field-scoped text search at `GET /api/search` rather than replacing it: text search wins on a known
-sender or an exact phrase, semantic search wins on a half-remembered topic with none of the same
-words. Both accept `folder_ids`, enforced in the query itself rather than filtered afterward — a
-caller filtering the response instead would silently turn a scoped search into an unscoped one
-with a smaller page.
+**Each person's search changes models on its own.** Their file holds vectors of one model. It moves
+to a newly configured one when `cutover_readiness` holds for their own mail, so somebody who was
+locked meanwhile goes on with the old one until theirs is ready. With
+`search.prune_superseded_models` their old vectors are then deleted. The instance's `active_model`,
+which says how to reach the provider before, follows once everybody is ready.
+
+Semantic search complements the text search at `GET /api/search` rather than replacing it: text
+search wins on a known sender or an exact phrase, semantic search on a half-remembered topic with
+none of the same words. Both enforce `folder_ids` where the hits are picked rather than on the
+answer, which would turn a scoped search into an unscoped one with a smaller page.
+
+## Search files
+
+The database cannot search, sort or compare sealed content. What needs that is kept again in one
+file per person (`search/`, on `search.directory`): SQLite, encrypted as a whole with a key derived
+from the person's own, its log included. It holds the words and vectors of their mail, archived
+mail too, the people they have exchanged mail with, and their contact list. It holds no text that
+could be shown: hits are message ids, and the web process loads their rows. A file is disposable. A
+lost or damaged one, or one of keys the person replaced, is made again from the rows.
+
+**One process writes, two read.** The writer (`search/writer.py`) runs at the lowest priority in a
+process of its own, together with the embedding queue whose vectors it takes. The search processes
+answer from files opened read-only (`search/lookup.py`), so neither a rebuild nor a long search
+holds up a list. Each person has a home process; the other helps out when that one is busy.
+
+**Two ways lead to a complete file.** PostIMAP's journal names what changed, and the position
+reached moves in the transaction that indexed. Comparing the file with the rows finds what the
+journal does not name: everything after a file was lost, what a first sync or a deleted folder
+brought, archived mail (a trigger on `glacier_messages` says so), and vectors. It runs when a
+person's keys arrive, after such an event and once an hour. What is missing is read newest first, a
+batch per person in turn. So a writer can be killed anywhere and goes on.
+
+**An answer says when it may be incomplete.** Each one names the journal positions it was given at.
+The web process compares them with the journal itself (`search/client.py`) and sets `catching_up`
+when a line has waited for more than a few seconds, a file is still being filled, a first sync is
+running, or there is no file. That does not depend on the writer being alive. A question about
+contacts waits up to a second for the asker's own last change.
+
+**Order of hits** (`search/words.py`): matches in the subject, then the sender, then the recipients,
+then the text, whole words before beginnings of longer ones, each newest first. When nothing
+matches, the words of subjects and senders a slip or two away are looked up. Row numbers sort by
+date, so no hit has to be looked up for its order.
+
+**Vectors** are stored with one signed byte per dimension. A pass over their sign bits picks a
+thousand candidates, which are then compared exactly.
+
+**Merging** the word index waits until nothing else is left, goes in small steps and rests after
+each: it would otherwise push other people's files out of the disk cache.
 
 ## Orders
 
@@ -1020,19 +1049,13 @@ expunged rows, so a count of live rows through it would read every expunged row 
 ## Correspondents
 
 The compose autocomplete offers, after the address book, people an account has exchanged mail
-with (`correspondents/`). An owned table holds one row per account and address — the display name
-last seen, how many messages went to it and came from it, and when last — filled by a periodic,
-advisory-locked harvest rather than by scanning mail while someone types: `messages` has no index
-that would serve a substring match on recipients, and none can be added. The harvest walks each
-folder upwards from a stored cursor (`correspondent_cursors`, reset when UIDVALIDITY changes)
-through the `(folder_id, imap_uid)` index, a bounded number of rows per tick, Sent folders first;
-a folder whose `uidnext` shows nothing new is skipped without a query. A Sent folder contributes
-recipients, any other folder its senders — except list and newsletter mail (`List-Id`,
-`List-Unsubscribe`, `Precedence: bulk`, `Auto-Submitted`) and unanswerable addresses (`noreply`,
-`mailer-daemon`) — and Drafts, Trash and Junk contribute nothing. The caller's own addresses are
-left out when suggestions are read, not when they are harvested, so a newly added identity takes
-effect at once. A message moved to another folder is counted again there, so the counts rank
-suggestions and are not shown as a tally. An account's rows go with the account.
+with (`correspondents/`). They are in the person's search file, noted as each message is indexed: a
+Sent folder contributes recipients, any other folder its senders — except list and newsletter mail
+(`List-Id`, `List-Unsubscribe`, `Precedence: bulk`, `Auto-Submitted`) and unanswerable addresses
+(`noreply`, `mailer-daemon`) — and Drafts, Trash and Junk contribute nothing. A message counts once
+wherever it is moved, still counts when it is deleted, and stops counting when it is filed as junk.
+The caller's own addresses are left out when suggestions are read, so a newly added identity takes
+effect at once.
 
 ## Folders
 

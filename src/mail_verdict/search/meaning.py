@@ -43,8 +43,9 @@ def nearest(
         return []
     docs = np.frombuffer(b"".join(numbers), np.int64)
     signs = np.frombuffer(b"".join(bits), np.uint64).reshape(len(docs), -1)
-    inside = np.isin(docs, reach.keep(connection, docs))
-    docs, signs = docs[inside], signs[inside]
+    if (kept := reach.keep(connection, docs)) is not docs:
+        inside = np.isin(docs, kept, assume_unique=True)
+        docs, signs = docs[inside], signs[inside]
     if not len(docs):
         return []
     differing = np.bitwise_count(signs ^ np.frombuffer(wanted, np.uint64)).sum(axis=1)
@@ -55,7 +56,7 @@ def nearest(
         f"WHERE v.doc IN ({marks(picked)})", picked,
     ).fetchall()
     asked = unpack(vector)
-    values = np.stack([unpack(value) for _, value in rows])
+    values = unpack(b"".join(value for _, value in rows)).reshape(len(rows), -1)
     lengths = np.linalg.norm(values, axis=1) * np.linalg.norm(asked)
     alike = values @ asked / np.where(lengths == 0, 1, lengths)
     return [
