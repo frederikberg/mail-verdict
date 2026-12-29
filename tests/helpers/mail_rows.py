@@ -85,14 +85,16 @@ async def insert_row(session: AsyncSession, model: type[Base], **values: Any) ->
         # The mapped names, so that `references` is written as msg_references.
         columns = {model.__mapper__.columns[name]: value for name, value in values.items()}
         statement = insert(table).values(columns)
+        new_id: Any = None
         if "id" in table.c:
-            return (await session.execute(statement.returning(table.c.id))).scalar_one()
-        await session.execute(statement)
-        return None
+            new_id = (await session.execute(statement.returning(table.c.id))).scalar_one()
+        else:
+            await session.execute(statement)
     if model is Account:
         await set_owner(session, account_id, person)
     elif model is DavAccount:
         await set_owner(session, account_id, person, DavAccountOwner)
+    return new_id
 
 
 async def read_row(
