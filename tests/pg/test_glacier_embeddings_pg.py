@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
-    EMBEDDING_DIMENSIONS,
     Account,
     AccountPrefs,
     Folder,
@@ -26,7 +25,7 @@ from mail_verdict.database.models import (
     MessageEmbedding,
 )
 from mail_verdict.database.repository import MessageRepository
-from mail_verdict.embeddings.provider import FakeEmbeddingProvider
+from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS, FakeEmbeddingProvider
 from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.embeddings.search import semantic_search
 from mail_verdict.embeddings.worker import _handle_one

@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The models follow PostIMAP's contract version 2: one sealed `envelope` per list row, `msg_key` as a keyed hash, sealed connection details and keys per account. `src/mail_verdict/postimap/classification.json` is PostIMAP's own list of its columns, and the mirrored models are tested against it
 - One Alembic baseline replaces the earlier migrations. It installs after PostIMAP's schema and refers to none of its tables
 - Every table holding a person's rows carries `user_id` and is cleared with that person
-- New tables for a person's ways in: `key_lists`, `person_keys`, `openers`, `device_sessions`, `unlock_history`; and `journal_cursors` for reading PostIMAP's journal
+- New tables for a person's ways in: `person_keys`, `openers`, `device_sessions`, `device_approvals`, `unlock_history`; `provider_agreements` for the provider addresses a person agreed to; and `journal_cursors` for reading PostIMAP's journal
 - Webhook secrets and webhook deliveries belong to a person; an alert for whoever runs the server carries a code instead of text
 - `seal_vectors.json` holds values the Python and the Node implementation of sealing both reproduce
 
@@ -24,7 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - The keeper (`keeper/`): a small separate service that holds people's unlocked keys in memory,
   as one or three copies that hand their keys to each other, with its own image
-  (`mail-verdict-keeper`), version and release tag. Nothing uses it yet.
+  (`mail-verdict-keeper`), version and release tag.
+- The server fetches people's keys from the keeper (`keeper` in config.yaml): a restarted server serves everybody again without a device. A locked person gets 423 `locked` from every route and the same from every MCP tool; `keys.changed` on the event stream says when that changes
+- Background work runs per person, with their keys: queues, timers and readers of PostIMAP's journal leave out who is locked, charge them no attempt and start when their keys arrive
+- The server runs as four processes: web, two for search and one that writes the search files (`search.directory`)
 
 ## [10.9.2] - 2026-12-27
 

@@ -22,7 +22,7 @@ def _make_service(
     service._repo.get_all = AsyncMock(return_value=db_settings or {})
     service._repo.get_category = AsyncMock(return_value=None)
     service._repo.upsert_category = AsyncMock()
-    service._repo.get_all_user_settings = AsyncMock(return_value={})
+    service._repo.get_user_settings = AsyncMock(return_value={})
     service._repo.upsert_user_category = AsyncMock()
     return service
 

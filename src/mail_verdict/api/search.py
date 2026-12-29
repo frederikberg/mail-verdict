@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.schemas import (
@@ -25,7 +25,7 @@ from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.projection import MessageDisplay, load_display
 from mail_verdict.database.repository import RowMarks, list_row_marks
-from mail_verdict.processes.search import ask
+from mail_verdict.processes.search import SearchUnavailable, ask
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +108,11 @@ async def search_messages(
     """
     # Words of subject and sender, newest first, one page: folders, fields,
     # dates and paging are the search files' to answer (search/lookup.py).
-    found = await ask(replace(scope, account_ids=scope.narrow(account_id)), "words", query=q)
+    reach = replace(scope, account_ids=scope.narrow(account_id))
+    try:
+        found = await ask(reach, "words", query=q)
+    except SearchUnavailable as exc:
+        raise HTTPException(status_code=503, detail="search_unavailable") from exc
     ids = [uuid.UUID(message_id) for message_id in found["ids"]][:limit]
     async with get_db_connection().session() as session:
         shown = await load_display(session, ids)

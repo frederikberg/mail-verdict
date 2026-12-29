@@ -287,6 +287,7 @@ class SettingsService:
             if own:
                 await self._repo.upsert_user_category(user_id, category, own)
         await self.load()
+        await self.load_user(user_id)
         return {cat.value: self.get_for_user(cat.value, user_id) for cat in SettingCategory}
 
 

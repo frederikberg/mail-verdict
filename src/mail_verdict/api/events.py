@@ -61,6 +61,9 @@ logger = logging.getLogger(__name__)
 SSE_EVENT_TYPES: frozenset[str] = frozenset({
     "access_key.changed",
     "account.changed",
+    # The person was locked or unlocked: {"locked": bool}. A client asks again for
+    # what it shows.
+    "keys.changed",
     "alert.dismissed",
     "alert.new",
     "assistant.chat",

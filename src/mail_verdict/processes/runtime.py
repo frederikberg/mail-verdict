@@ -104,7 +104,7 @@ class Runtime:
         # nobody out for a moment.
         await keys.start()
         await background.start()
-        logger.info("Process ready", extra={"process": process})
+        logger.info("Process ready", extra={"role": process})
         return cls(services, keys, background)
 
     async def stop(self) -> None:
