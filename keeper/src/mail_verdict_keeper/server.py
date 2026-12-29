@@ -10,9 +10,9 @@ Environment, all required (the image sets what does not depend on the install):
   KEEPER_PULL_SECONDS  how often copies compare what they hold
   KEEPER_TRIPWIRE      "on" exits when a foreign process appears in the container; "off"
   KEEPER_GATE          "secrets": KEEPER_SECRETS is a folder with one secret file per role
-                       "kubernetes": KEEPER_SHAPES names the ConfigMap of expected pods,
-                       KEEPER_AUDIENCE the audience of callers' tokens, KEEPER_TOKEN the file with
-                       this copy's own such token
+                       "kubernetes": KEEPER_SHAPES names the ConfigMaps of expected pods, comma
+                       separated, KEEPER_AUDIENCE the audience of callers' tokens, KEEPER_TOKEN
+                       the file with this copy's own such token
 
 Answers are JSON. 200; 400 malformed; 401 caller not proven; 403 not for this role; 409 version
 outdated, read the database again; 421 the secret was sealed to another copy; 422 does not open;
@@ -162,7 +162,7 @@ def gate_from_environment() -> Gate:
     if kind == "kubernetes":
         return KubernetesGate(
             Api.in_cluster(),
-            os.environ["KEEPER_SHAPES"],
+            [name for name in os.environ["KEEPER_SHAPES"].split(",") if name],
             os.environ["KEEPER_AUDIENCE"],
             Path(os.environ["KEEPER_TOKEN"]),
         )

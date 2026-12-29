@@ -59,6 +59,7 @@ class ServerProcess:
             "MAIL_VERDICT_SERVER_PORT": str(port),
             "MAIL_VERDICT_SERVER_LIVENESS_PORT": str(free_port()),
             "MAIL_VERDICT_SERVER_LOG_LEVEL": "DEBUG",
+            "MAIL_VERDICT_SERVER_TLS": "false",
             "MAIL_VERDICT_SEARCH_DIRECTORY": str(self.search_files),
             "MAIL_VERDICT_SECURITY_ENCRYPTION_KEY": "0" * 64,
             "MAIL_VERDICT_PUSH_RELAY_URLS": "",

@@ -21,6 +21,16 @@ server:
   # in the Service; one whose database is genuinely unreachable leaves it.
   readiness_timeout_seconds: 0.5
   log_level: INFO
+  # The port speaks TLS, also behind a proxy: mail, cookies and sign-in tokens
+  # would otherwise cross the network between the two readable. Off only for
+  # development on one machine.
+  tls: true
+  # PEM files of the certificate and its key, read again when they change. With
+  # none the server makes itself a certificate at every start: the proxy then has
+  # to accept it unchecked, which keeps out listeners and not somebody who can
+  # take the server's place.
+  tls_certificate: ""
+  tls_key: ""
   cors_origins: []            # same-origin serving by default; empty disables CORS
 
 # Who is calling. Every request under /api and /mcp carries an OIDC JWT in
