@@ -849,6 +849,8 @@ export const api = {
       return request(`/settings/${category}`, {
         method: "PUT",
         body: JSON.stringify({ data }),
+        // A change saved just before a reload or a closed tab still arrives.
+        keepalive: true,
       });
     },
     import(

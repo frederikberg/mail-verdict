@@ -10,6 +10,7 @@
  */
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSetAtom } from "jotai";
 import { CalendarDays, Loader2, Users, Video } from "lucide-react";
@@ -66,14 +67,18 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
 
   const calendar = calendars?.find((c) => c.id === invitation.calendar_id);
   const writableCalendars = (calendars ?? []).filter((c) => !c.read_only);
-  // The calendar linked to the invited address, or the only one there is,
-  // stands chosen.
-  const linkedCalendar = writableCalendars.find((c) => {
-    const address = identities?.find((i) => i.id === c.identity_id)?.address;
+  // An answer goes out from the calendar's own address, so only a calendar
+  // holding the invited one can give it.
+  const answersInvited = (identityId: string | null | undefined) => {
+    const address = identities?.find((i) => i.id === identityId)?.address;
     return !!address && address.toLowerCase() === invitation.own_address?.toLowerCase();
-  });
+  };
+  // The calendar that can answer, or the only one there is, stands chosen.
+  const linkedCalendar = writableCalendars.find((c) => answersInvited(c.identity_id));
   const calendarId =
     chosenCalendarId ?? linkedCalendar?.id ?? (writableCalendars.length === 1 ? writableCalendars[0].id : undefined);
+  // "Always use this calendar" gives it the invited address as it is added.
+  const canAnswer = alwaysUse || answersInvited(writableCalendars.find((c) => c.id === calendarId)?.identity_id);
   const add = (then?: Answer) => {
     if (!calendarId) return;
     setAnswer(then);
@@ -158,6 +163,14 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
         fullEvent &&
         fullEvent.partstat !== null && <RsvpControl event={fullEvent} chosen={answer} />}
 
+      {(invitation.status === "imported" || invitation.status === "updated") &&
+        calendar && fullEvent && fullEvent.partstat === null && invitation.own_address !== null && (
+          <span className="text-xs text-muted-foreground">
+            {calendar.display_name} has no address to answer from: set one under{" "}
+            <Link href="/settings/calendar" className="underline">Settings, Calendar</Link>.
+          </span>
+        )}
+
       {(invitation.status === "imported" || invitation.status === "updated") && (
         <Button variant="link" size="sm" className="h-auto w-fit p-0 text-xs" onClick={openInCalendar}>
           Open in calendar
@@ -168,7 +181,13 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
         <div className="flex flex-col gap-2">
           <span className="text-xs text-muted-foreground">Not in a calendar yet</span>
           {/* Answering adds it first; the reply is then shown before it goes. */}
-          <div className="flex gap-1">
+          {calendarId && !canAnswer && (
+            <span className="text-xs text-muted-foreground">
+              This calendar has no address to answer from. Tick the box below, or set one under{" "}
+              <Link href="/settings/calendar" className="underline">Settings, Calendar</Link>.
+            </span>
+          )}
+          <div className={cn("flex gap-1", calendarId && !canAnswer && "hidden")}>
             {ANSWERS.map(({ value, label }) => (
               <Button
                 key={value}
