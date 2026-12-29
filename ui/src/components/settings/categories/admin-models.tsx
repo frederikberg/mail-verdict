@@ -30,6 +30,9 @@ import {
   type TaskKind,
 } from "@/lib/models";
 import { cn } from "@/lib/utils";
+import { useAiProviderPreview, useAiProviderUsage } from "@/hooks/use-ai-providers";
+import { peopleAskedText } from "@/lib/ai-provider-words";
+import type { SettingsChanges } from "@/types/ai-providers";
 
 interface TaskSpec {
   id: string;
@@ -348,6 +351,34 @@ function EmbeddingMigrationStatus({ draft }: { draft: SettingsDraft }) {
   );
 }
 
+/** The settings a provider's address follows from. */
+const ADDRESS_KEYS = TASKS.flatMap(({ category, prefix }) =>
+  ["provider", "base_url", "model"].map((name) => ({ category, key: `${prefix}${name}` })),
+);
+
+/** Before saving: how many people have not agreed to an address that is new. */
+function PeopleAsked({ draft }: { draft: SettingsDraft }) {
+  const changes: SettingsChanges = {};
+  for (const { category, key } of ADDRESS_KEYS) {
+    if (draft.isChanged(category, key)) {
+      changes[category] = { ...changes[category], [key]: draft.value(category, key) };
+    }
+  }
+  const { data: now } = useAiProviderUsage();
+  const { data: then } = useAiProviderPreview(changes);
+  if (Object.keys(changes).length === 0 || !now || !then) return null;
+  const known = new Set(now.map((usage) => usage.address));
+  const added = then.filter((usage) => !known.has(usage.address) && usage.unanswered > 0);
+  if (added.length === 0) return null;
+  return (
+    <div role="status" data-testid="people-asked" className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-4 py-3 text-sm">
+      {added.map((usage) => (
+        <p key={usage.address}>{peopleAskedText(usage)}</p>
+      ))}
+    </div>
+  );
+}
+
 export function ModelsSettings() {
   const draft = useSettingsDraft();
 
@@ -383,6 +414,7 @@ export function ModelsSettings() {
           <TaskRow key={spec.id} spec={spec} draft={draft} modelsInUse={modelsInUse} />
         ))}
       </div>
+      <PeopleAsked draft={draft} />
       <SaveBar
         dirtyCount={draft.count(CATEGORIES)}
         saving={draft.saving}

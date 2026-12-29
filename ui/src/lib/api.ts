@@ -4,6 +4,7 @@
  * Platform-agnostic: uses standard fetch, works in browser and React Native.
  */
 
+import type { AiProvider, AiProviderUsage, SettingsChanges } from "@/types/ai-providers";
 import type {
   AccountCreateRequest,
   AccountOrderResponse,
@@ -707,7 +708,25 @@ export const api = {
     },
   },
 
+  aiProviders: {
+    mine(): Promise<AiProvider[]> {
+      return request("/me/ai-providers");
+    },
+    answer(answers: Record<string, boolean>): Promise<AiProvider[]> {
+      return request("/me/ai-providers", { method: "PUT", body: JSON.stringify({ answers }) });
+    },
+  },
+
   admin: {
+    aiProviderUsage(): Promise<AiProviderUsage[]> {
+      return request("/admin/ai-providers");
+    },
+    previewAiProviderUsage(changes: SettingsChanges): Promise<AiProviderUsage[]> {
+      return request("/admin/ai-providers/preview", {
+        method: "POST",
+        body: JSON.stringify({ changes }),
+      });
+    },
     users(): Promise<AdminUser[]> {
       return request("/admin/users");
     },

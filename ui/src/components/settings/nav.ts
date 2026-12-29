@@ -4,7 +4,6 @@ import {
   CalendarDays,
   Cpu,
   Keyboard,
-  KeyRound,
   KeySquare,
   Layers,
   LockKeyhole,
@@ -52,7 +51,6 @@ export const ADMIN_CATEGORIES: CategoryDef[] = [
   { id: "models", label: "Models", icon: Bot, wide: true },
   { id: "providers", label: "Providers & keys", icon: ShieldCheck },
   { id: "processing", label: "Processing", icon: Workflow, wide: true },
-  { id: "secrets", label: "Secrets", icon: KeyRound },
   { id: "system", label: "System", icon: Cpu },
 ];
 

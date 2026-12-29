@@ -43,6 +43,7 @@ import { catchingUpText } from "@/lib/unlock/catching-up";
 import { mailKeyUnfinished } from "@/lib/unlock/mail-key-shown";
 import { unlockProblem } from "@/lib/unlock/words";
 import { bindUser, forgetPerson, keepForThisVisitOnly } from "@/lib/user-storage";
+import type { AiProvider } from "@/types/ai-providers";
 import type { MeResponse } from "@/types/api";
 import type { ParkedMailbox, UnlockState } from "@/types/unlock";
 
@@ -58,7 +59,7 @@ type Front =
   | { at: "opening"; text: string }
   | { at: "unreachable" }
   | { at: "stopped"; message: string }
-  | { at: "mail-key"; me: MeResponse; replaces: boolean }
+  | { at: "mail-key"; me: MeResponse; replaces: boolean; providers: AiProvider[] }
   | { at: "other-tab" }
   | { at: "let-in"; me: MeResponse }
   | { at: "unfinished"; me: MeResponse }
@@ -139,9 +140,9 @@ export function UserGate({
       );
     };
     const slow = setTimeout(say, SAY_NOTHING_MS);
-    const showMailKey = async (me: MeResponse, replaces: boolean) => {
+    const showMailKey = async (me: MeResponse, replaces: boolean, providers: AiProvider[] = []) => {
       releaseMailKey.current ??= await holdMailKey();
-      show(releaseMailKey.current ? { at: "mail-key", me, replaces } : { at: "other-tab" });
+      show(releaseMailKey.current ? { at: "mail-key", me, replaces, providers } : { at: "other-tab" });
     };
 
     try {
@@ -191,7 +192,7 @@ export function UserGate({
       if (state.person === "set_up") {
         return show({ at: state.unfinished ? "unfinished" : "let-in", me });
       }
-      return await showMailKey(me, false);
+      return await showMailKey(me, false, state.ai_providers ?? []);
     } catch (err) {
       const message = refusal(err);
       if (message !== null) {
@@ -242,7 +243,7 @@ export function UserGate({
         void holdMailKey().then((release) => {
           if (!release) return;
           releaseMailKey.current = release;
-          setFront({ at: "mail-key", me, replaces: true });
+          setFront({ at: "mail-key", me, replaces: true, providers: [] });
         });
       },
       endVisit: async () => {
@@ -285,6 +286,7 @@ export function UserGate({
         <MailKeyScene
           account={accountOf(front.me)}
           replaces={front.replaces}
+          providers={front.providers}
           onDone={() => {
             releaseMailKey.current?.();
             releaseMailKey.current = null;
@@ -310,7 +312,7 @@ export function UserGate({
               void holdMailKey().then((release) => {
                 releaseMailKey.current = release;
                 setFront(
-                  release ? { at: "mail-key", me: front.me, replaces: false } : { at: "other-tab" },
+                  release ? { at: "mail-key", me: front.me, replaces: false, providers: [] } : { at: "other-tab" },
                 );
               });
             }}

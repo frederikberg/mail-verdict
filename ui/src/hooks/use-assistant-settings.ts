@@ -1,5 +1,5 @@
 /** The person's own assistant settings -- Ask before changes, technical
- * details, the provider notice -- read and written through the ordinary
+ * details -- read and written through the ordinary
  * settings API, so every device follows through `settings.changed`. A
  * switch moves at once and goes back, with a message, if the write fails. */
 
@@ -10,7 +10,7 @@ import { settingsKeys, useSettings } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 
-export type AssistantUserSetting = "ask_before_changes" | "show_technical_details" | "provider_notice_acknowledged_provider";
+export type AssistantUserSetting = "ask_before_changes" | "show_technical_details";
 
 export function useAssistantUserSettings() {
   const qc = useQueryClient();

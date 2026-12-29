@@ -42,10 +42,10 @@ export function SecretsCard() {
   return (
     <SectionCard
       icon={KeyRound}
-      title="Stored secrets"
+      title="Stored"
       description={
         <>
-          Encrypted at rest and never shown again once saved. A webhook action uses one in a header as{" "}
+          Encrypted with your own key and never shown again once saved. A webhook action uses one in a header as{" "}
           <span className="font-mono">{"{{secret:NAME}}"}</span>.
         </>
       }
@@ -53,7 +53,7 @@ export function SecretsCard() {
       {isLoading && <div className="py-2 text-sm text-muted-foreground">Loading...</div>}
 
       {secrets && secrets.length === 0 && (
-        <div className="py-2 text-sm text-muted-foreground">No secrets stored</div>
+        <div className="py-2 text-sm text-muted-foreground">Nothing stored yet</div>
       )}
 
       {secrets && secrets.length > 0 && (

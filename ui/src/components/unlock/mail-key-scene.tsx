@@ -13,13 +13,16 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, CircleCheck, Copy, FileDown, KeyRound } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { MailKeyForm } from "@/components/unlock/mail-key-form";
 import { Problem, Scene } from "@/components/unlock/scene";
 import { ApiError, api } from "@/lib/api";
+import { usesText } from "@/lib/ai-provider-words";
 import { deviceLabel } from "@/lib/unlock/device-label";
 import { finishMailKey, markMailKeyShown } from "@/lib/unlock/mail-key-shown";
 import { mailKeyPdf } from "@/lib/unlock/mail-key-pdf";
+import type { AiProvider } from "@/types/ai-providers";
 
 interface PasswordCredentials {
   new (data: { id: string; password: string; name: string }): Credential;
@@ -38,12 +41,15 @@ function downloadPdf(key: string, account: string): void {
 export function MailKeyScene({
   account,
   replaces,
+  providers,
   onDone,
   onTaken,
 }: {
   account: string;
   /** This browser is set up and the key replaces the one before. */
   replaces: boolean;
+  /** The AI providers in use, for somebody who sets themselves up. */
+  providers: AiProvider[];
   onDone: () => void;
   /** Another device set this person up in the meantime. */
   onTaken: () => void;
@@ -57,6 +63,7 @@ export function MailKeyScene({
   const [offered, setOffered] = useState(false);
   const [copied, setCopied] = useState(false);
   const [proven, setProven] = useState(false);
+  const [useAi, setUseAi] = useState(true);
   const asked = useRef(false);
 
   const make = async () => {
@@ -184,6 +191,18 @@ export function MailKeyScene({
             )
           )}
 
+          {providers.length > 0 && (
+            <label className="flex items-start gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+              <Checkbox className="mt-0.5" checked={useAi} onCheckedChange={(on) => setUseAi(on === true)} />
+              <span>
+                Use AI features: my mail may be sent to {usesText(providers)}.
+                <span className="block text-xs text-muted-foreground">
+                  You can change this at any time under Settings, Security.
+                </span>
+              </span>
+            </label>
+          )}
+
           <div className="flex flex-col gap-2">
             <Button
               size="lg"
@@ -191,7 +210,15 @@ export function MailKeyScene({
               disabled={!kept}
               onClick={() => {
                 finishMailKey();
-                onDone();
+                if (providers.length > 0) {
+                  // Lost on the way, it is asked above the mail.
+                  void api.aiProviders
+                    .answer(Object.fromEntries(providers.map((p) => [p.address, useAi])))
+                    .catch(() => undefined)
+                    .finally(onDone);
+                } else {
+                  onDone();
+                }
               }}
             >
               Continue
