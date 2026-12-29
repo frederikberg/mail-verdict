@@ -17,12 +17,15 @@ never called from anywhere in the codebase.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import text
 
 from mail_verdict.api.mails import mint_selection
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage
+from tests.helpers.mail_rows import insert_row
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -53,23 +56,17 @@ async def _seed_glacier_messages(
         )
         for i in range(count):
             glacier_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO glacier_messages "
-                    "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-                    " to_addrs, body_text, raw_source, size_bytes, received_at, is_seen, "
-                    " msg_key, state, visible_at, glaciered_at) "
-                    "VALUES (:id, :account_id, :folder_id, :thread_id, :message_id_hdr, "
-                    " 'Selection test', 'sender@example.com', '[\"me@example.com\"]', "
-                    " 'Body', :raw_source, :size_bytes, now(), :is_seen, "
-                    " :msg_key, 'glaciered', now(), now())"
-                ),
-                {
-                    "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-                    "thread_id": glacier_id, "message_id_hdr": f"<{glacier_id}@example.com>",
-                    "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                    "is_seen": i >= unread_count, "msg_key": f"msg-{glacier_id}",
-                },
+            await insert_row(
+                session, GlacierMessage,
+                id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+                thread_id=glacier_id, message_id=f"<{glacier_id}@example.com>",
+                subject="Selection test", from_addr="sender@example.com",
+                to_addrs=["me@example.com"], body_text="Body",
+                raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+                received_at=datetime.now(timezone.utc), is_seen=i >= unread_count,
+                msg_key=f"msg-{glacier_id}", state="glaciered",
+                visible_at=datetime.now(timezone.utc),
+                glaciered_at=datetime.now(timezone.utc),
             )
     return account_id, glacier_folder_id
 

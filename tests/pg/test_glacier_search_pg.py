@@ -7,7 +7,7 @@ the same as one scoped to its own account.
 Glacier rows here are inserted directly with search_vector left to its
 own generated-column expression (migration 0034_glacier replicates
 PostIMAP's verbatim) -- see test_glacier_listing_pg.py's own docstring
-for why a raw insert is the right fixture for a read-path test like
+for why a direct insert is the right fixture for a read-path test like
 this one.
 """
 
@@ -22,7 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.search import search_messages
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage, Message
 from tests.helpers.auth import owner_scope
+from tests.helpers.mail_rows import insert_row
 
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
@@ -69,20 +71,12 @@ async def _seed_live_message(
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
     raw = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, raw_source, size_bytes, received_at) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id_hdr, :subject, "
-            " 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-            "subject": subject, "raw_source": raw, "size_bytes": len(raw),
-            "received_at": received_at,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=message_id, message_id=f"<{message_id}@example.com>",
+        subject=subject, from_addr="sender@example.com", raw_source=raw,
+        size_bytes=len(raw), received_at=received_at,
     )
     return message_id
 
@@ -93,21 +87,14 @@ async def _seed_glacier_message(
 ) -> uuid.UUID:
     glacier_id = uuid.uuid4()
     raw = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
-    await session.execute(
-        text(
-            "INSERT INTO glacier_messages "
-            "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-            " raw_source, size_bytes, received_at, msg_key, state, visible_at, glaciered_at) "
-            "VALUES (:id, :account_id, :folder_id, :thread_id, :message_id_hdr, :subject, "
-            " 'sender@example.com', :raw_source, :size_bytes, :received_at, :msg_key, "
-            " 'glaciered', now(), now())"
-        ),
-        {
-            "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-            "thread_id": glacier_id, "message_id_hdr": f"<{glacier_id}@example.com>",
-            "subject": subject, "raw_source": raw, "size_bytes": len(raw),
-            "received_at": received_at, "msg_key": f"msg-{glacier_id}",
-        },
+    await insert_row(
+        session, GlacierMessage,
+        id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+        thread_id=glacier_id, message_id=f"<{glacier_id}@example.com>",
+        subject=subject, from_addr="sender@example.com", raw_source=raw,
+        size_bytes=len(raw), received_at=received_at, msg_key=f"msg-{glacier_id}",
+        state="glaciered", visible_at=datetime.now(timezone.utc),
+        glaciered_at=datetime.now(timezone.utc),
     )
     return glacier_id
 

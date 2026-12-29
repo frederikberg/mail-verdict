@@ -37,9 +37,11 @@ from mail_verdict.api.mails import (
 from mail_verdict.api.mails import message_action as _message_action
 from mail_verdict.api.schemas import AccountUpdateRequest, MessageActionRequest
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, GlacierMessage, Message
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_scope
+from tests.helpers.mail_rows import insert_row, read_row
 
 api_message_action = partial(_message_action, scope=owner_scope())
 
@@ -73,20 +75,13 @@ async def _seed_ready_message(
             ),
             {"id": folder_id, "account_id": account_id},
         )
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id_hdr, "
-                " 'Test', 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+            thread_id=message_id, message_id=f"<{message_id}@example.com>",
+            subject="Test", from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+            size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
         if glacier_enabled:
             await session.execute(
@@ -221,15 +216,11 @@ async def test_attachment_survives_the_move_and_downloads_byte_identical(
     attachment_id = uuid.uuid4()
     attachment_data = b"some pdf bytes"
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO attachments (id, message_id, filename, content_type, size_bytes, "
-                "data) VALUES (:id, :message_id, 'f.pdf', 'application/pdf', :size, :data)"
-            ),
-            {
-                "id": attachment_id, "message_id": message_id, "size": len(attachment_data),
-                "data": attachment_data,
-            },
+        await insert_row(
+            session, Attachment,
+            id=attachment_id, message_id=message_id, filename="f.pdf",
+            content_type="application/pdf", size_bytes=len(attachment_data),
+            data=attachment_data,
         )
         glacier_folder_id = await _glacier_folder_id(session, account_id)
 
@@ -293,17 +284,12 @@ async def test_expunge_on_a_glaciered_message_requires_confirmation(
         # A tombstone, not a physically deleted row -- the same shape a
         # completed restore leaves, so the id can still be recognised
         # and refused rather than falling through to a stale live row.
-        gone = (
-            await session.execute(
-                text(
-                    "SELECT state, visible_at, raw_source FROM glacier_messages WHERE id = :id"
-                ),
-                {"id": glacier_id},
-            )
-        ).mappings().one()
-        assert gone["state"] == "expunged"
-        assert gone["visible_at"] is None
-        assert gone["raw_source"] is None
+        gone = await read_row(
+            session, GlacierMessage, glacier_id, "state", "visible_at", "raw_source",
+        )
+        assert gone.state == "expunged"
+        assert gone.visible_at is None
+        assert gone.raw_source is None
 
 
 @pytest.mark.asyncio
@@ -345,24 +331,15 @@ async def test_disabling_glacier_while_a_row_is_still_mid_flight_is_refused(
     glacier_id = uuid.uuid4()
     async with migrated_db.session() as session:
         glacier_folder_id = await _glacier_folder_id(session, account_id)
-        await session.execute(
-            text(
-                "INSERT INTO glacier_messages "
-                "(id, account_id, folder_id, origin_message_id, thread_id, message_id, "
-                " subject, from_addr, to_addrs, body_text, raw_source, size_bytes, "
-                " received_at, is_seen, msg_key, state) "
-                "VALUES (:id, :account_id, :folder_id, :origin_message_id, :thread_id, "
-                " :message_id_hdr, 'Mid-flight', 'sender@example.com', "
-                " '[\"me@example.com\"]', 'Body', :raw_source, :size_bytes, "
-                " :received_at, false, :msg_key, 'copied')"
-            ),
-            {
-                "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-                "origin_message_id": message_id, "thread_id": glacier_id,
-                "message_id_hdr": f"<{glacier_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "received_at": datetime.now(timezone.utc), "msg_key": f"msg-{glacier_id}",
-            },
+        await insert_row(
+            session, GlacierMessage,
+            id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+            origin_message_id=message_id, thread_id=glacier_id,
+            message_id=f"<{glacier_id}@example.com>", subject="Mid-flight",
+            from_addr="sender@example.com", to_addrs=["me@example.com"],
+            body_text="Body", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc), is_seen=False,
+            msg_key=f"msg-{glacier_id}", state="copied",
         )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -492,10 +469,8 @@ async def test_duplicate_identity_refusal_answers_applied_false(
     async with migrated_db.session() as session:
         glacier_folder_id = await _glacier_folder_id(session, account_id)
         message_id_hdr = (
-            await session.execute(
-                text("SELECT message_id FROM messages WHERE id = :id"), {"id": message_id},
-            )
-        ).scalar_one()
+            await read_row(session, Message, message_id, "message_id")
+        ).message_id
     await api_message_action(
         message_id, MessageActionRequest(action="move", target_folder_id=glacier_folder_id),
     )
@@ -512,21 +487,13 @@ async def test_duplicate_identity_refusal_answers_applied_false(
             )
         ).scalar_one()
         forged_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, 2, :thread_id, :message_id_hdr, "
-                " 'Forged', 'attacker@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": forged_id, "account_id": account_id, "folder_id": archive_folder_id,
-                "thread_id": forged_id, "message_id_hdr": message_id_hdr,
-                "raw_source": b"different content entirely",
-                "size_bytes": len(b"different content entirely"),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_row(
+            session, Message,
+            id=forged_id, account_id=account_id, folder_id=archive_folder_id, imap_uid=2,
+            thread_id=forged_id, message_id=message_id_hdr, subject="Forged",
+            from_addr="attacker@example.com", raw_source=b"different content entirely",
+            size_bytes=len(b"different content entirely"),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
 
     response = await api_message_action(
@@ -668,13 +635,9 @@ async def test_permanently_deleted_message_is_gone_under_its_old_id_too(
     assert thread_exc.value.status_code == 404
 
     async with migrated_db.session() as session:
-        stale_row = (
-            await session.execute(
-                text("SELECT raw_source FROM messages WHERE id = :id"), {"id": message_id},
-            )
-        ).mappings().one()
+        stale_row = await read_row(session, Message, message_id, "raw_source")
         # The stale row itself is PostIMAP-owned and outside this
         # application's write grant -- raw_source cannot be cleared
         # there, which is exactly why every read path has to refuse it
         # by other means rather than relying on the row being empty.
-        assert stale_row["raw_source"] == _RAW_SOURCE
+        assert stale_row.raw_source == _RAW_SOURCE

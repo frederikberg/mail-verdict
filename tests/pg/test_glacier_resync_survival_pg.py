@@ -26,6 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mails import get_message, list_message_page
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage
+from tests.helpers.mail_rows import insert_row, read_row
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -77,25 +79,17 @@ async def _seed_visible_glacier_message(
     """A fully glaciered (terminal) row -- state='glaciered', raw_source
     populated, still naming the pre-resync origin ids as stale hints."""
     glacier_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO glacier_messages "
-            "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-            " raw_source, size_bytes, received_at, msg_key, state, visible_at, "
-            " glaciered_at, origin_message_id, origin_folder_id, origin_imap_name) "
-            "VALUES (:id, :account_id, :folder_id, :thread_id, :message_id_hdr, "
-            " 'Survives resync', 'sender@example.com', :raw_source, :size_bytes, "
-            " :received_at, :msg_key, 'glaciered', now(), now(), "
-            " :origin_message_id, :origin_folder_id, 'Archive')"
-        ),
-        {
-            "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-            "thread_id": glacier_id, "message_id_hdr": f"<{glacier_id}@example.com>",
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            "msg_key": f"msg-{glacier_id}",
-            "origin_message_id": origin_message_id, "origin_folder_id": origin_folder_id,
-        },
+    await insert_row(
+        session, GlacierMessage,
+        id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+        thread_id=glacier_id, message_id=f"<{glacier_id}@example.com>",
+        subject="Survives resync", from_addr="sender@example.com",
+        raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        received_at=datetime.now(timezone.utc) - timedelta(days=400),
+        msg_key=f"msg-{glacier_id}", state="glaciered",
+        visible_at=datetime.now(timezone.utc), glaciered_at=datetime.now(timezone.utc),
+        origin_message_id=origin_message_id, origin_folder_id=origin_folder_id,
+        origin_imap_name="Archive",
     )
     return glacier_id
 
@@ -147,20 +141,15 @@ async def test_a_fully_glaciered_message_survives_a_uidvalidity_resync(
     # Still exactly the row it was: nothing about a visible glacier row
     # depends on the folder/message ids a resync just replaced.
     async with migrated_db.session() as session:
-        row = (
-            await session.execute(
-                text(
-                    "SELECT state, visible_at, raw_source, subject, folder_id "
-                    "FROM glacier_messages WHERE id = :id"
-                ),
-                {"id": glacier_id},
-            )
-        ).mappings().one()
-    assert row["state"] == "glaciered"
-    assert row["visible_at"] is not None
-    assert row["raw_source"] == _RAW_SOURCE
-    assert row["subject"] == "Survives resync"
-    assert row["folder_id"] == glacier_folder_id
+        row = await read_row(
+            session, GlacierMessage, glacier_id,
+            "state", "visible_at", "raw_source", "subject", "folder_id",
+        )
+    assert row.state == "glaciered"
+    assert row.visible_at is not None
+    assert row.raw_source == _RAW_SOURCE
+    assert row.subject == "Survives resync"
+    assert row.folder_id == glacier_folder_id
 
     # Still listed in the glacier folder.
     async with migrated_db.session() as session:

@@ -7,7 +7,7 @@ Glacier rows here are inserted directly rather than walked through
 glacier/operations.py's copy/verify/expunge sequence -- that sequence
 has its own tests (test_glacier_operations_pg.py); this file is about
 what a listing query does with a *visible* glacier row already in
-place, which a raw insert produces in one statement instead of the
+place, which a direct insert produces in one statement instead of the
 full pipeline's several.
 """
 
@@ -29,7 +29,9 @@ from mail_verdict.api.unified import (
     set_folder_views,
 )
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage, Message
 from tests.helpers.auth import owner_owns_everything as _owner_scope
+from tests.helpers.mail_rows import insert_row
 
 # list_messages/list_unified_messages are FastAPI route functions whose
 # non-Annotated parameters default to `= Query(...)` -- calling one
@@ -121,20 +123,12 @@ async def _seed_live_message(
     is_seen: bool = False,
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, raw_source, size_bytes, received_at, is_seen) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id_hdr, :subject, "
-            " 'sender@example.com', :raw_source, :size_bytes, :received_at, :is_seen)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": thread_id or message_id, "message_id_hdr": f"<{message_id}@example.com>",
-            "subject": subject, "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            "received_at": received_at, "is_seen": is_seen,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=thread_id or message_id, message_id=f"<{message_id}@example.com>",
+        subject=subject, from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+        size_bytes=len(_RAW_SOURCE), received_at=received_at, is_seen=is_seen,
     )
     return message_id
 
@@ -152,22 +146,14 @@ async def _seed_glacier_message(
     """A visible ('glaciered', visible_at set) glacier row, inserted
     directly -- see this module's own docstring for why."""
     glacier_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO glacier_messages "
-            "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-            " raw_source, size_bytes, received_at, is_seen, msg_key, state, visible_at, "
-            " glaciered_at) "
-            "VALUES (:id, :account_id, :folder_id, :thread_id, :message_id_hdr, :subject, "
-            " 'sender@example.com', :raw_source, :size_bytes, :received_at, :is_seen, "
-            " :msg_key, 'glaciered', now(), now())"
-        ),
-        {
-            "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-            "thread_id": thread_id or glacier_id, "message_id_hdr": f"<{glacier_id}@example.com>",
-            "subject": subject, "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            "received_at": received_at, "is_seen": is_seen, "msg_key": f"msg-{glacier_id}",
-        },
+    await insert_row(
+        session, GlacierMessage,
+        id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+        thread_id=thread_id or glacier_id, message_id=f"<{glacier_id}@example.com>",
+        subject=subject, from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+        size_bytes=len(_RAW_SOURCE), received_at=received_at, is_seen=is_seen,
+        msg_key=f"msg-{glacier_id}", state="glaciered",
+        visible_at=datetime.now(timezone.utc), glaciered_at=datetime.now(timezone.utc),
     )
     return glacier_id
 

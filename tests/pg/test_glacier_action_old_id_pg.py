@@ -20,9 +20,11 @@ from mail_verdict.api.mails import bulk_action as _bulk_action
 from mail_verdict.api.mails import message_action as _message_action
 from mail_verdict.api.schemas import BulkActionRequest, MessageActionRequest
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_scope
+from tests.helpers.mail_rows import insert_row
 
 api_bulk_action = partial(_bulk_action, scope=owner_scope())
 api_message_action = partial(_message_action, scope=owner_scope())
@@ -78,20 +80,13 @@ async def _seed_ready_message(
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id_hdr, "
-                " 'Test', 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id, "uid": uid,
-                "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                "received_at": datetime.now(timezone.utc) - timedelta(days=400),
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
+            thread_id=message_id, message_id=f"<{message_id}@example.com>",
+            subject="Test", from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+            size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
     return message_id
 
