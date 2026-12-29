@@ -28,13 +28,14 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Order, OrderFact, OrderJob, OrderMail
 from mail_verdict.orders import repository
-from mail_verdict.orders.auto_close import auto_close_once
+from mail_verdict.orders.auto_close import auto_close
 from mail_verdict.orders.candidates import find_candidates
 from mail_verdict.orders.intake import enqueue_thread_follow_up
 from mail_verdict.orders.lookup import OrderLookup
 from mail_verdict.orders.worker import _handle_mail_job
 from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.settings.credentials import ProviderCredentialRepository
+from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import act_as, owner_scope
 from tests.pg.test_orders_worker import (
     _enqueue_mail_job,
@@ -43,6 +44,8 @@ from tests.pg.test_orders_worker import (
     _seed_message,
     _settings_service,
 )
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _NOW = datetime.now(timezone.utc)
 
@@ -59,7 +62,7 @@ async def _written_order(
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
             session, order_id=order_id, account_id=account_id or uuid.uuid4(),
-            msg_key=f"<{uuid.uuid4()}@example.com>", message_id=None, thread_id=thread_id,
+            msg_key=uuid.uuid4().bytes, message_id=None, thread_id=thread_id,
             subject=subject, from_addr="shop@example.com",
             received_at=_NOW - timedelta(days=last_mail_age_days), attached_by="ai",
         )
@@ -72,6 +75,13 @@ async def _written_order(
         if columns:
             await session.execute(update(Order).where(Order.id == order_id).values(**columns))
     return order_id
+
+
+async def auto_close_once(
+    db: DatabaseConnection, settings_service: SettingsService, event_ring: None,
+) -> None:
+    """The hourly pass for the owner, whose orders this module seeds."""
+    await auto_close(db, settings_service, event_ring, user_id=OWNER_USER_ID)
 
 
 async def _order(db: DatabaseConnection, order_id: uuid.UUID) -> Order:
@@ -343,7 +353,7 @@ class TestSealedOrdersAreInvisibleToTheAgent:
                 await session.execute(
                     select(OrderFact.order_id).where(
                         OrderFact.order_id.in_([sealed, fresh]),
-                        OrderFact.value == number,
+                        OrderFact.value_hash == number,
                     )
                 )
             ).scalars().all()
@@ -498,12 +508,12 @@ class TestAutoClose:
         assert (await _order(migrated_db, order_id)).is_open is True
 
 
-async def _delete_fixture(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, str]:
+async def _delete_fixture(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, bytes]:
     """An order with a mail, an identifier, a pending write job and the
     mail job that bundled the mail -- plus that mail's own job row."""
-    account_id = uuid.uuid4()
-    msg_key = f"<{uuid.uuid4()}@example.com>"
+    msg_key = uuid.uuid4().bytes
     async with db.session() as session:
+        account_id = await _seed_account(session, orders_enabled=None)
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
             session, order_id=order_id, account_id=account_id, msg_key=msg_key, message_id=None,
@@ -522,7 +532,7 @@ async def _delete_fixture(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID,
     return order_id, account_id, msg_key
 
 
-async def _references(db: DatabaseConnection, order_id: uuid.UUID, msg_key: str) -> dict[str, int]:
+async def _references(db: DatabaseConnection, order_id: uuid.UUID, msg_key: bytes) -> dict[str, int]:
     async with db.session() as session:
         async def count(sql: str) -> int:
             return (await session.execute(text(sql), {"id": order_id, "k": msg_key})).scalar_one()

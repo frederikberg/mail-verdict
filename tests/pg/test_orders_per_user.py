@@ -314,9 +314,13 @@ class TestSweepsUseTheOwnersSettings:
         service = await _stub_tasks(migrated_db, "write")
         user_a, user_b, account_a, account_b = await _two_users(migrated_db)
         with keys_of(user_a):
-            await service.update_for_user("orders", user_a, {"language": "Klingon"}, is_admin=False)
+            await service.update_for_user(
+                "orders", user_a, {"language": "Klingon"}, is_admin=False,
+            )
         with keys_of(user_b):
-            await service.update_for_user("orders", user_b, {"language": "Dothraki"}, is_admin=False)
+            await service.update_for_user(
+                "orders", user_b, {"language": "Dothraki"}, is_admin=False,
+            )
         order_b = await _written_order(migrated_db, user_b, account_b)
         model_stub.answers["write"] = {
             "merchant": "Shop", "subject": "Thing", "status": "ordered", "icon": "package",

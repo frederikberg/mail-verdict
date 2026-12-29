@@ -269,7 +269,8 @@ async def _attach_mail_with_pdf(
         filename="ticket.pdf", method="text_layer",
     )
     await insert_row(
-        session, OrderFact, order_id=order_id, kind="code", content={"label": "Ticketcode", "value": ""},
+        session, OrderFact, order_id=order_id, kind="code",
+        content={"label": "Ticketcode", "value": ""},
         document_id=document_id, barcode_index=1,
     )
     return document_id

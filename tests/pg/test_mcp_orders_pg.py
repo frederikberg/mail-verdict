@@ -24,7 +24,7 @@ from mail_verdict.orders import repository
 from tests.helpers.auth import as_principal
 from tests.helpers.mail_rows import insert_row
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
 _TARGETS = ("mail_verdict.api.orders.get_db_connection",)
 
@@ -57,7 +57,7 @@ async def _seed_written_order(
 ) -> uuid.UUID:
     order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
     await repository.attach_mail(
-        session, order_id=order_id, account_id=account_id, msg_key=f"<{uuid.uuid4()}@example.com>",
+        session, order_id=order_id, account_id=account_id, msg_key=uuid.uuid4().bytes,
         message_id=None, thread_id=None, subject=subject, from_addr="shop@example.com",
         received_at=datetime.now(timezone.utc),
         attached_by="ai",
@@ -96,7 +96,7 @@ class TestListOrdersTool:
             unwritten_order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
             await repository.attach_mail(
                 session, order_id=unwritten_order_id, account_id=account_id,
-                msg_key=f"<{uuid.uuid4()}@example.com>", message_id=None, thread_id=None,
+                msg_key=uuid.uuid4().bytes, message_id=None, thread_id=None,
                 subject="Not written yet", from_addr="shop@example.com",
                 received_at=datetime.now(timezone.utc),
                 attached_by="ai",
