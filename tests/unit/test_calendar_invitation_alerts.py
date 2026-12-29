@@ -86,7 +86,9 @@ class TestWhichAlertsStay:
         ) == [alert.id]
 
     def test_a_newer_invitation_about_the_same_event_replaces_the_older(self) -> None:
-        invited = _open(_intake("imported", object_id=_EVENT, msg_key=b"<a@example.com>"), _EVENT, 0)
+        invited = _open(
+            _intake("imported", object_id=_EVENT, msg_key=b"<a@example.com>"), _EVENT, 0,
+        )
         changed = _open(
             _intake("pending_review", object_id=_EVENT, msg_key=b"<b@example.com>"), _EVENT, 5,
         )
