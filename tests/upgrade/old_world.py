@@ -297,6 +297,9 @@ def fill(old: OldWorld) -> dict[str, Any]:
     _ok(owner.post(f"/api/accounts/{account}/image-exceptions", json={
         "type": "sender", "value": "ada@example.org",
     }))
+    # Settings saved once, the instance's and the person's own.
+    for category, data in list(_ok(owner.get("/api/settings")).items())[:4]:
+        _ok(owner.put(f"/api/settings/{category}", json={"data": data}))
     document = _ok(owner.get("/api/pipeline"))
     owner.put("/api/pipeline", json=document.get("document", document))
     messages = old.sql(
@@ -386,7 +389,7 @@ def seed_what_needs_a_provider(old: OldWorld, account: uuid.UUID, owner: uuid.UU
         ("INSERT INTO order_facts (id, order_id, kind, label, value, value_norm) VALUES "
          "($1,$2,'order_number','Order','AB-123','AB123')", (uuid.uuid4(), order)),
         ("INSERT INTO assistant_chats (id, user_id, title, preview, starter_kind, starter) "
-         "VALUES ($1,$2,'About a mail','Sure','menu','{}')", (chat, owner)),
+         "VALUES ($1,$2,'About a mail','Sure','blank','{}')", (chat, owner)),
         ("INSERT INTO assistant_items (id, chat_id, seq, version, kind, payload, internal, "
          "fallback_text) VALUES ($1,$2,1,1,'message',$3,'{}','Hello')",
          (uuid.uuid4(), chat, json.dumps({"role": "user", "text": "Hello"}))),

@@ -10,7 +10,6 @@ each is one step of an upgrade.
 from __future__ import annotations
 
 import asyncio
-import imaplib
 import json
 import os
 import random
@@ -53,6 +52,7 @@ from tests.setup.containers import (
     wait_postimap_ready,
 )
 from tests.setup.images import POSTGRES_IMAGE
+from tests.setup.imap_helpers import imap_session
 from tests.setup.keeper import RunningKeeper, run_keeper
 from tests.setup.migrations import run_migrations
 from tests.setup.runtime import last_words, owner_labels
@@ -152,14 +152,15 @@ class World:
         self.outputs.append(said)
         return process.returncode, said
 
-    def imap_state(self) -> dict[str, list[str]]:
-        """Every message of the owner's mailbox on the mail server, with its marks."""
+    def _mail_server(self) -> Any:
         host = self.old.dovecot.get_container_host_ip()
         port = int(self.old.dovecot.get_exposed_port(DOVECOT_IMAP_PORT))
-        connection = imaplib.IMAP4(host, port)
-        connection.login(OWNER_ADDRESS, DOVECOT_PASSWORD)
+        return imap_session(host, port, OWNER_ADDRESS, DOVECOT_PASSWORD)
+
+    def imap_state(self) -> dict[str, list[str]]:
+        """Every message of the owner's mailbox on the mail server, with its marks."""
         state = {}
-        try:
+        with self._mail_server() as connection:
             _, listed = connection.list()
             for line in listed:
                 name = line.decode().rsplit(' "/" ', 1)[-1].rsplit(" ", 1)[-1].strip('"')
@@ -167,24 +168,16 @@ class World:
                     continue
                 _, found = connection.uid("FETCH", "1:*", "(FLAGS)")
                 state[name] = sorted(entry.decode() for entry in found if entry)
-        finally:
-            connection.logout()
         return state
 
-    def on_mail_server(self, subject: str, command: str) -> None:
+    def on_mail_server(self, subject: str, mark: str) -> None:
         """Mark a message read or remove it on the mail server itself."""
-        host = self.old.dovecot.get_container_host_ip()
-        port = int(self.old.dovecot.get_exposed_port(DOVECOT_IMAP_PORT))
-        connection = imaplib.IMAP4(host, port)
-        connection.login(OWNER_ADDRESS, DOVECOT_PASSWORD)
-        try:
+        with self._mail_server() as connection:
             connection.select("INBOX")
             _, found = connection.uid("SEARCH", "SUBJECT", f'"{subject}"')
             [uid] = found[0].split()
-            connection.uid("STORE", uid, "+FLAGS", command)
+            connection.uid("STORE", uid, "+FLAGS", mark)
             connection.expunge()
-        finally:
-            connection.logout()
 
     def sent_through_mailpit(self) -> int:
         """How many mails ever left through the sending server."""

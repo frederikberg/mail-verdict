@@ -92,6 +92,13 @@ async def _plan(copy: Copy, source: Source) -> int:
         say(f"{name:32} new      {start}")
     say("")
     say(await estimate(source))
+    under_way = await source.value(
+        "SELECT count(*) FROM glacier_messages WHERE state NOT IN ('glaciered', 'restored', "
+        "'expunged')"
+    )
+    if under_way:
+        say(f"{under_way} archived mails are in the middle of leaving the mail server or "
+            "of returning to it; they are moved as they stand and the new version goes on")
     problems = await copy.problems()
     for problem in problems:
         say(f"IN THE WAY: {problem}")
