@@ -152,6 +152,44 @@ python scripts/update_postimap_contract.py --check   # a diff and exit 1 if one 
 
 `tests/pg/test_postimap_contract_pg.py` is the same check in CI.
 
+### The leak gate
+
+Whoever runs the server must not come across anybody's mail, so nothing a person would recognise
+may be readable outside the server's memory. `tests/pg/test_leak_gate_pg.py` checks it: it puts
+marks -- random words that stand for content -- into every sealed column, every route and every
+MCP tool, runs the shipped server against a real keeper, and then searches the database value by
+value, every statement the server sent, Postgres' files and write-ahead log, all logs, and every
+file the server wrote, deleted ones included. New columns, routes and tools are covered by being
+there; [`tests/leaks/`](../tests/leaks/__init__.py) has the parts.
+
+A red gate names the place and what was found there. What to do:
+
+- `column t.c`, `database file ... (t)` -- the column holds content in plain: give it a `Sealed`
+  type, or a `BlindIndex` where it is only compared
+- `sent to the database: SELECT ...` -- content reached Postgres as a parameter: compare through
+  the blind index, or look in the person's search file
+- `log line <logger> at <file>:<line>` -- a value went into the log under a name in `CODE_NAMES`
+  (`src/mail_verdict/core/logging.py`) that is content after all: log an id instead
+- `file opened by <file>:<line>` -- keep it in memory, or encrypt it
+- *readable columns that take any text* -- a new readable column: seal it, or give it a check
+  constraint that takes codes only. `tests/leaks/allowed.py` is for the rest, a reviewed decision
+- *never ran, for want of a sample* -- a new route or tool refuses the made-up input: add what it
+  needs to `tests/leaks/samples.py`
+- a check constraint refuses the planted row -- give the column a value in `VALUES`
+  (`tests/leaks/rows.py`)
+
+Where a mark is not content (a filter word, an administrator's text), the field goes into
+`NOT_CONTENT` in `samples.py`.
+
+What the gate does not see: a file a C library writes and deletes by itself, content that leaves
+for a provider or a push service, and a path no call reaches with the made-up input. A test of a
+feature with a flow of its own checks that part itself, with `places.in_columns` and a mark.
+
+**Log lines.** Text is written only when it is a literal in the code; ids, numbers and exceptions
+pass as arguments; any other string needs a name: `logger.warning("Refused", extra={"provider":
+name})`. Everything else reads `[withheld]`. Pass an exception itself, never `str(exc)`: it
+becomes its class, SQLSTATE, constraint or HTTP status, and frames.
+
 ### Who a test acts as
 
 The application validates a token on every API request, so every test session runs its own token

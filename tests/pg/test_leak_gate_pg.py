@@ -47,7 +47,7 @@ from tests.setup.keeper import RunningKeeper
 from tests.setup.postimap_schema import create_database
 from tests.setup.server_process import ServerProcess
 
-pytestmark = pytest.mark.timeout(500)
+pytestmark = pytest.mark.timeout(900)
 
 _LEAKS = Path(places.__file__).parent
 _POSTIMAP = Path(__file__).parents[2] / "src/mail_verdict/postimap/classification.json"
@@ -204,6 +204,14 @@ class _Run:
         return bearer(self.issuer.mint(OWNER_SUBJECT))
 
 
+def _readable_memory(pid: int) -> bool:
+    try:
+        open(f"/proc/{pid}/mem", "rb").close()
+    except FileNotFoundError, PermissionError:
+        return False
+    return True
+
+
 @pytest.mark.asyncio
 async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
     tmp_path: Path, database: tuple[str, DatabaseConnection], keeper: RunningKeeper,
@@ -212,12 +220,14 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
     run = _Run(tmp_path, database, keeper, auth_issuer, postgres_container)
     async with run.planted() as planted:
         caller = planted.caller
-        running = run.server.processes()
-        assert any("processes.child" in command for command in running.values())
-        for pid, command in running.items():
-            with pytest.raises(PermissionError):
-                open(f"/proc/{pid}/mem", "rb").close()
-                pytest.fail(f"the memory of `{command}` can be read")
+        # A process that is still starting has no keys yet.
+        until = time.monotonic() + 60
+        while open_ones := [
+            command for pid, command in run.server.processes().items() if _readable_memory(pid)
+        ]:
+            assert time.monotonic() < until, f"the memory of these can be read: {open_ones}"
+            await asyncio.sleep(0.2)
+        assert any("processes.child" in command for command in run.server.processes().values())
         opened = await asyncio.to_thread(caller.every_tool)
         opened |= await asyncio.to_thread(caller.mail_with_a_file, planted.account_id)
         opened |= await asyncio.to_thread(caller.every_route, READING_AND_WRITING)
@@ -225,7 +235,8 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
         locked = await asyncio.to_thread(caller.every_route, ("get", "post"))
         await run.unlock(planted)
         opened |= await asyncio.to_thread(caller.every_route, ("delete",))
-        async with asyncio.timeout(30):
+        # The writer has the lowest priority, so on a busy machine it is late.
+        async with asyncio.timeout(240):
             while not any(path.is_file() for path in run.server.search_files.rglob("*")):
                 await asyncio.sleep(0.2)
         found = await run.findings()

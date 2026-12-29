@@ -38,6 +38,14 @@ class ConfigError(Exception):
     """Raised when configuration is missing, invalid, or unresolvable."""
 
 
+def _invalid(exc: ValidationError) -> ConfigError:
+    """What is wrong, without the values: a key or a password may be one."""
+    wrong = "; ".join(
+        f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()
+    )
+    return ConfigError(f"Invalid configuration, {exc.title}: {wrong}")
+
+
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> None:
     """
     Recursively merge override dict into base dict.
@@ -552,7 +560,7 @@ def get_database_config() -> DatabaseConfig:
     try:
         return DatabaseConfig(**database_cfg)
     except ValidationError as exc:
-        raise ConfigError(f"Invalid configuration: {exc}") from exc
+        raise _invalid(exc) from None
 
 
 def get_config() -> InfraConfig:
@@ -593,11 +601,7 @@ def get_config() -> InfraConfig:
                 model_prices=ModelPricesConfig(**(cfg.get("model_prices") or {})),
             )
         except ValidationError as exc:
-            # Not `str(exc)`: that quotes the values, and one of them is a key.
-            wrong = "; ".join(
-                f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()
-            )
-            raise ConfigError(f"Invalid configuration, {exc.title}: {wrong}") from None
+            raise _invalid(exc) from None
 
     return _config_instance
 

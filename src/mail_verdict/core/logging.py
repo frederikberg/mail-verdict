@@ -365,12 +365,12 @@ def log_everything(level: str) -> None:
         logger.error("An error nobody could catch", exc_info=failed.exc_value)
 
     def warned(
-        _message: Warning | str, category: type[Warning], filename: str, line: int,
-        _file: TextIO | None = None, _line: str | None = None,
+        message: Warning | str, category: type[Warning], filename: str, lineno: int,
+        file: TextIO | None = None, line: str | None = None,
     ) -> None:
         logger.warning(
             "A library warns",
-            extra={"kind": category.__name__, "raised_at": _place(filename, line)},
+            extra={"kind": category.__name__, "raised_at": _place(filename, lineno)},
         )
 
     sys.excepthook = ended

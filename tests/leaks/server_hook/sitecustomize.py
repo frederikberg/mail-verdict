@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import uuid
+from types import FrameType
 from typing import Any
 
 _KEEP = os.environ["LEAK_GATE_KEEP"]
@@ -30,8 +31,9 @@ _PYTHON = os.path.dirname(os.__file__)
 def _opened_by() -> str:
     """The code that opened a file: the line, and the nearest three past
     Python's own. In a worker thread nothing says who asked for it."""
-    frame = sys._getframe(2)
-    lines = [f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"]
+    opened_at = sys._getframe(2)
+    lines = [f"{os.path.basename(opened_at.f_code.co_filename)}:{opened_at.f_lineno}"]
+    frame: FrameType | None = opened_at
     while frame is not None and len(lines) < 4:
         name = frame.f_code.co_filename
         if "site-packages" in name or not name.startswith((_PYTHON, "<")):
@@ -68,6 +70,6 @@ sys.addaudithook(_watch)
 
 if os.environ.get("LEAK_GATE_HOLES"):
     sys.path.append(os.environ["LEAK_GATE_HOLES"])
-    import holes
+    import holes  # type: ignore[import-not-found]
 
     holes.open_all()
