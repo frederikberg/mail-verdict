@@ -2428,6 +2428,9 @@ class CalendarPrefs(Base):
             "uq_calendar_prefs_intake", "identity_id", unique=True,
             postgresql_where=text("intake"),
         ),
+        CheckConstraint(
+            "color_override ~ '^#[0-9A-Fa-f]{3,8}$'", name="ck_calendar_prefs_color_override"
+        ),
     )
 
 
@@ -2485,6 +2488,9 @@ class CalendarIntake(Base):
             "'failed', 'ignored', 'unauthorized', 'pending', 'pending_review')",
             name="ck_calendar_intake_status",
         ),
+        CheckConstraint(
+            "recurrence_id ~ '^[0-9TZ]{1,20}$'", name="ck_calendar_intake_recurrence_id"
+        ),
     )
 
 
@@ -2521,6 +2527,9 @@ class CalendarReply(Base):
         CheckConstraint(
             "partstat IN ('accepted', 'declined', 'tentative')",
             name="ck_calendar_replies_partstat",
+        ),
+        CheckConstraint(
+            "recurrence_id ~ '^[0-9TZ]{1,20}$'", name="ck_calendar_replies_recurrence_id"
         ),
     )
 

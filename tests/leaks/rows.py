@@ -55,6 +55,9 @@ from tests.leaks.marks import Marks
 VALUES: dict[str, Any] = {
     "account_keys.dav_account_id": None,
     "account_keys.key_id": os.urandom(8),
+    "calendar_intake.recurrence_id": "20260915T060000Z",
+    "calendar_prefs.color_override": "#3b82f6",
+    "calendar_replies.recurrence_id": "20260915T060000Z",
     "dav_objects.status": "CONFIRMED",
     "device_approvals.digits": "42",
     "openers.kind": "custody",

@@ -1717,7 +1717,7 @@ class CalendarCreateRequest(BaseModel):
 
 class CalendarUpdateRequest(BaseModel):
     display_name: str | None = None
-    color_override: str | None = None
+    color_override: str | None = Field(default=None, pattern="^#[0-9A-Fa-f]{3,8}$")
     is_visible: bool | None = None
     is_enabled: bool | None = None
     identity_id: uuid.UUID | None = None

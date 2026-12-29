@@ -360,6 +360,9 @@ def upgrade() -> None:
             "'failed', 'ignored', 'unauthorized', 'pending', 'pending_review')",
             name="ck_calendar_intake_status",
         ),
+        sa.CheckConstraint(
+            "recurrence_id ~ '^[0-9TZ]{1,20}$'", name="ck_calendar_intake_recurrence_id"
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("account_id", "msg_key", name="uq_calendar_intake_account_msg_key"),
@@ -390,6 +393,9 @@ def upgrade() -> None:
         sa.Column("default_reminder_minutes", sa.Integer(), nullable=True),
         sa.Column("reminders_enabled", sa.Boolean(), nullable=True),
         sa.Column("notify_reminders", sa.Boolean(), nullable=True),
+        sa.CheckConstraint(
+            "color_override ~ '^#[0-9A-Fa-f]{3,8}$'", name="ck_calendar_prefs_color_override"
+        ),
         sa.ForeignKeyConstraint(["identity_id"], ["identities.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("collection_id"),
@@ -423,6 +429,9 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "partstat IN ('accepted', 'declined', 'tentative')", name="ck_calendar_replies_partstat"
+        ),
+        sa.CheckConstraint(
+            "recurrence_id ~ '^[0-9TZ]{1,20}$'", name="ck_calendar_replies_recurrence_id"
         ),
         sa.ForeignKeyConstraint(["identity_id"], ["identities.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
