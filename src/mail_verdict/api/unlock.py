@@ -113,15 +113,18 @@ def answer_ways_in(app: FastAPI) -> None:
 
 
 class _Refusals:
-    """Counts refused attempts per calling address. Nothing is counted per
-    way in, so nobody can delay somebody else's device."""
+    """Counts refused Mail Key attempts per signed-in person. A Mail Key
+    cannot be guessed; this keeps a loop of wrong ones from occupying the
+    keeper. Unlocking with a device's secret is never counted: behind a proxy
+    every caller has one address, and a limit there would let anybody keep
+    everybody's devices from unlocking."""
 
     def __init__(self) -> None:
-        self._by_address: dict[str, deque[float]] = {}
+        self._by_person: dict[uuid.UUID, deque[float]] = {}
 
-    def check(self, request: Request) -> None:
-        """429 for an address with too many refusals lately."""
-        recent = self._by_address.get(_address(request))
+    def check(self, user_id: uuid.UUID) -> None:
+        """429 for a person with too many refusals lately."""
+        recent = self._by_person.get(user_id)
         if recent is None:
             return
         while recent and recent[0] < time.monotonic() - _WITHIN_SECONDS:
@@ -130,13 +133,9 @@ class _Refusals:
             wait = int(recent[0] + _WITHIN_SECONDS - time.monotonic()) + 1
             raise HTTPException(429, "slow_down", headers={"Retry-After": str(wait)})
 
-    def note(self, request: Request) -> None:
+    def note(self, user_id: uuid.UUID) -> None:
         """One more refusal."""
-        self._by_address.setdefault(_address(request), deque()).append(time.monotonic())
-
-
-def _address(request: Request) -> str:
-    return request.client.host if request.client else ""
+        self._by_person.setdefault(user_id, deque()).append(time.monotonic())
 
 
 _refusals = _Refusals()
@@ -352,7 +351,6 @@ async def transport(copy: str | None = None) -> dict[str, Any]:
 @public_router.post("")
 async def unlock(request: Request, response: Response, body: UnlockRequest) -> dict[str, Any]:
     """Unlock with a device's secret, and issue its session when asked."""
-    _refusals.check(request)
     sealed = body.sealed()
     shown: dict[uuid.UUID, Secret] = (
         {body.opener_id: sealed} if body.opener_id is not None and sealed is not None
@@ -375,7 +373,6 @@ async def unlock(request: Request, response: Response, body: UnlockRequest) -> d
         elif token is not None:
             sessions.append({"opener_id": opener_id, "session": token, "expires_at": expires})
     if not people:
-        _refusals.note(request)
         response.status_code = 403
         return {"detail": "refused"}
     return {"unlocked": people, "sessions": sessions}
@@ -512,7 +509,7 @@ async def device_by_mail_key(
     principal: Principal = Depends(require_principal),
 ) -> dict[str, Any]:
     """Set this device up with the Mail Key. Works for a locked person."""
-    _refusals.check(request)
+    _refusals.check(principal.user_id)
     opener_id, sealed = body.own()
     ways_in = get_ways_in()
     try:
@@ -522,7 +519,7 @@ async def device_by_mail_key(
             visit=body.visit,
         )
     except Refused:
-        _refusals.note(request)
+        _refusals.note(principal.user_id)
         raise
     _keep(response, issued)
     return _issued(issued)
@@ -552,7 +549,7 @@ async def open_parked(
     principal: Principal = Depends(require_principal),
 ) -> None:
     """Bring a parked mailbox back with one of its ways in."""
-    _refusals.check(request)
+    _refusals.check(principal.user_id)
     db, ways_in = get_db_connection(), get_ways_in()
     if parked_id not in {p for p, _ in await parking.parked_of(db, principal.user_id)}:
         raise parking.NotParked
@@ -575,7 +572,7 @@ async def open_parked(
                 return
         raise Refused
     except Refused:
-        _refusals.note(request)
+        _refusals.note(principal.user_id)
         raise
 
 

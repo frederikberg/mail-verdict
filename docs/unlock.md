@@ -45,7 +45,7 @@ Every route under `/api` and `/mcp` needs both, except the ones marked *sign-in 
 | 401 (any detail) | not signed in, or this sign-in was ended | as before: sign in again |
 | 403 `{"detail": "device_required"}` | the sign-in is fine, the request carried no device session that counts | read `GET /api/unlock/state` and follow *What a client does* |
 | 423 `{"detail": "locked"}` | the person is locked | unlock (`POST /api/unlock`), then repeat the request once; show cached content and "Catching up since …" meanwhile, never an empty list |
-| 429 `{"detail": "slow_down"}` | too many refused attempts from this address | wait `Retry-After` seconds |
+| 429 `{"detail": "slow_down"}` | too many wrong Mail Keys for this person lately | wait `Retry-After` seconds |
 
 A device session counts once the server has checked it against the person's key, which it can
 only while the person is unlocked. So a request with a good session for a locked person is
@@ -235,8 +235,9 @@ First set-up: makes the person's keys with this device as the first way in, and 
    Poll every 2 seconds. `DELETE` withdraws it.
 3. On `approved` the new device calls `POST /api/unlock` with `session: true` and is in. A
    browser's cookie was set in step 1.
-4. `refused` after three wrong digit entries or a tap on "No". `expired` also when the key
-   service restarted while it waited: ask again, the digits change.
+4. `refused` after three wrong digit entries, a tap on "No", or when the key service restarted
+   while the device waited; `expired` after the 10 minutes. Either way: ask again, the digits
+   change.
 
 The digits are typed on the approving device, never chosen from a list: they tie the approval
 to the screen the person is looking at.
@@ -267,13 +268,19 @@ For a person with no way in left. `GET` says what starting over means, in number
 `POST {"confirm": true}` sets the mailbox aside and leaves the person `new`. Nothing is deleted:
 the parked mailbox keeps every row and every way in, and opens again with any of them.
 
+The person's `user_id` is another one afterwards (the answer names it, `GET /api/me` too). A
+client that remembers it, as a phone does for sealing, reads it again after starting over and
+after opening a parked mailbox. The secret a phone holds for the parked mailbox stays sealed
+under the id that mailbox had.
+
 #### `POST /api/unlock/parked/{id}/open`
 
 Brings a parked mailbox back when a key turned up: body is a way in of the parked mailbox, as
 `{"mail_key": "..."}`, or `{"opener_id": "...", <sealed secret>}` from a phone, or nothing from
 a browser that still has its cookie. The mailbox in use until then is parked in its place.
 A phone that finds itself `new` while it still holds a secret, and sees an entry in `parked`,
-offers this by itself.
+offers this by itself. Afterwards the client goes on as at start: a device of the reopened
+mailbox unlocks (`POST /api/unlock`), any other sets itself up with the Mail Key.
 
 ### With a device session
 
@@ -376,9 +383,9 @@ stops listening and logging, not somebody who rewrites the answer.
 
 ## Limits
 
-- Refused attempts on the public and Mail Key routes are counted per calling address: more than
-  20 in 10 minutes is 429. Nothing is counted per way in, so nobody can delay somebody else's
-  device.
+- Wrong Mail Keys are counted per signed-in person: more than 20 in 10 minutes is 429. Unlocking
+  with a device's secret is never limited, so nobody can keep somebody else's device from
+  unlocking.
 - Approvals: 10 minutes, three digit entries.
 - A visit: 12 hours.
 - A ticket: 60 seconds, once.
