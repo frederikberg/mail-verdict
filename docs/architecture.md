@@ -1521,8 +1521,11 @@ connected and resumes on another device. A run stops being worked on when it wai
 (`waiting`, with the open turn's finished tool results in `pending`), when it is stopped, or when
 it reaches its `step_budget` and asks whether to go on. Answering a card queues the run again at
 once: a yes is carried out then, and the run goes back to waiting for any card of the turn still
-open. A lease that runs out -- the process was restarted -- puts the run back in the queue (a
-timer behind its own advisory lock). Each claim carries an id of its own, so the task that lost
+open. Only runs of unlocked people are claimed, and a run is worked on with its person's content
+open. When they are locked meanwhile, the run goes back to the queue as its row stands -- nothing
+can be recorded without their keys, so what a tool made of the lock is never taken for an answer --
+and goes on once the keys arrive. A lease that runs out -- the process was restarted -- puts the
+run back in the queue too (a timer behind its own advisory lock). Each claim carries an id of its own, so the task that lost
 the lease can write nothing more even when its own process claims the run again; a tool call
 recorded as begun and not finished is then reported to the model as of unknown outcome and shown
 as such, never made a second time. A second timer expires cards nobody answered. How many runs
@@ -1589,9 +1592,15 @@ before it is carried out, and no text the model read takes part in it. An approv
 re-checks each thing against its current state with the guards mail actions already carry
 (`expected_folder_id`).
 
-**A secret is used and never read.** A value typed into a key field is stored encrypted in
-`assistant_secrets` (the scheme of provider keys) and decrypted in one module, which hands it to
-the code that inserts or updates an account and to nothing else. The model, the items, the events
+**A deleted thing is found by its hash.** `assistant_items.refs` holds a keyed hash of each event
+and contact an item's chips name, and of the mail a send preview sent (`item_refs` in
+`database/envelope.py`), so that turning a chip `missing` or a send `cancelled` opens the items
+concerned and no others.
+
+**A secret is used and never read.** A value typed into a key field is stored in
+`assistant_secrets`, sealed with the person's own key like the rest of the chat, and read in one
+module, which hands it to the code that inserts or updates an account and to nothing else. It is
+dropped when its time is up, also while its person is locked. The model, the items, the events
 and the logs hold its name. A value a server refused at sign-in is dropped and the secret shown
 `refused` until a new one is saved under its name. A chat message sent while a key field is open
 and shaped like the value asked for (`assistant/setup/requests.py`) is stored as that secret
@@ -1606,8 +1615,9 @@ run the allowance would refuse.
 
 **A sign-in is tested before anything exists.** A new account, and a new password for an
 existing one, go to PostIMAP's sign-in probe first (`sign_in_probes`, PostIMAP 1.13.0 or later):
-one row with the credentials, a result per half -- incoming, outgoing, calendars and contacts --
-with the server's own words, and no account. Only when every half signed in is the account
+one row with the credentials, sealed with a key made for this row alone, and a result per half --
+incoming, outgoing, calendars and contacts -- with the kind of failure and the server's own words,
+and no account. Only when every half signed in is the account
 created, owner row in the same transaction, or the new password written. The probe row is
 deleted once read; a probe PostIMAP did not get to in time counts as not tested. Against an
 older PostIMAP the tools say a sign-in cannot be tested and change nothing. A typed password
@@ -1628,11 +1638,9 @@ carries it. Never while a turn is open.
 
 **Usage belongs to a user.** Every model call of a run is recorded in `llm_usage` with the chat
 owner's `user_id` and a purpose of `assistant.chat`, `assistant.setup`, or `assistant.own_key`
-for a person whose own Anthropic key pays (`assistant/own_key.py`: stored encrypted on their
-`users` row, never returned, gone with the user). With a key stored and the assistant on
-Anthropic, `build_model` builds the model on it, the allowance does not apply, and a key that no
-longer decrypts makes the assistant unavailable to them rather than falling back to the instance's
-key. On an OpenAI-compatible provider a stored key is kept but not read (`own_key.applies`), the
+for a person whose own Anthropic key pays (`assistant/own_key.py`: sealed with their own key on
+their `users` row, never returned, gone with the user). With a key stored and the assistant on
+Anthropic, `build_model` builds the model on it and the allowance does not apply. On an OpenAI-compatible provider a stored key is kept but not read (`own_key.applies`), the
 allowance applies, and no new key is taken. What a month's use cost in
 euros is priced from `model_prices` in config (`usage/cost.py`), by the reported model name or that
 name without a trailing snapshot date, for display only; a model with no price (a custom provider's, say)

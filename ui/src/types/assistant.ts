@@ -419,7 +419,7 @@ export interface ItemDetails {
   calls?: ToolCallDetail[];
 }
 
-export type UnavailableReason = "no_provider_key" | "provider_unsupported" | "disabled_for_user" | "own_key_unreadable";
+export type UnavailableReason = "no_provider_key" | "provider_unsupported" | "disabled_for_user";
 
 export interface AssistantAllowance {
   limited: boolean;
@@ -442,17 +442,9 @@ export interface AssistantKeyStatus {
   applies: boolean;
 }
 
-export type SetupUnavailableReason = "no_encryption_key";
-
-export interface AssistantSetupUnavailable {
-  reason: Open<SetupUnavailableReason>;
-  text: string;
-}
-
 export interface AssistantState {
   available: boolean;
   unavailable_reason?: Open<UnavailableReason> | null;
-  setup_unavailable?: AssistantSetupUnavailable | null;
   provider?: string | null;
   /** True until the person has acknowledged `provider`; shows the notice. */
   provider_notice_pending: boolean;

@@ -535,24 +535,22 @@ All five go to the chat's owner only. Their schemas are in
 
 - `GET /assistant` says whether the assistant can answer the caller (`available`,
   `unavailable_reason`: `no_provider_key`, `provider_unsupported` -- a provider the assistant does
-  not speak, or `custom` without its address -- `disabled_for_user`, or `own_key_unreadable` for a
-  key of the caller's own that no longer decrypts), which `provider` their words and mail go to
+  not speak, or `custom` without its address -- or `disabled_for_user`), which `provider` their words and mail go to
   (`Anthropic`, `OpenAI`, or a custom server's host name) and whether the notice saying so is
   `provider_notice_pending`: true until the caller has acknowledged this provider, so it shows
   again when the instance changes provider. A client confirming the notice writes the `provider`
   it showed to the user setting `assistant.provider_notice_acknowledged_provider`
   (`PUT /settings/assistant`; the earlier boolean `provider_notice_acknowledged` still counts as
-  an acknowledgement of Anthropic), whether accounts can be added
-  through it (`setup_unavailable` with a `reason` and the notice to show; `no_encryption_key`: the
-  server has no `ENCRYPTION_KEY` to keep the passwords with, and a setup chat is refused `503`), whether web lookup is on
+  an acknowledgement of Anthropic), whether web lookup is on
   (never on an OpenAI-compatible provider, which has no web search the assistant uses),
   the caller's `allowance` (`limited`, `used_fraction`, `exhausted`, `resets_at`, and `used_eur`,
   what the counted chats cost this month in euros), `own_key` (`configured`, `hint` -- the last
-  four characters, null when the stored key no longer decrypts -- `used_eur` on that key this
+  four characters -- `used_eur` on that key this
   month, and `applies`, false while the assistant runs on an OpenAI-compatible provider, which
   does not use a key of one's own) and how many chats wait. Euros are estimated from the tokens and the prices in
   `model_prices` (config), for display only; `null` means a model used has no price there.
-- `PUT /me/assistant-key` with `{"key": ...}` stores the caller's own Anthropic key, encrypted;
+- `PUT /me/assistant-key` with `{"key": ...}` stores the caller's own Anthropic key, sealed
+  with their own key;
   `DELETE /me/assistant-key` removes it. Both answer the `own_key` shape above, never the key.
   With a key and the assistant on Anthropic, the caller's chats are billed to it,
   `allowance.limited` is false, and their use is recorded under the purpose `assistant.own_key`;
@@ -561,8 +559,7 @@ All five go to the chat's owner only. Their schemas are in
   key may use the assistant's model: `422` `{"detail": "key_refused", "provider_said": ...}` when
   it refuses (nothing is stored), the same answer with `provider_said` null for a key containing
   whitespace or a control character (not sent to Anthropic at all), `429 rate_limited` with
-  `Retry-After` past `assistant.own_key_checks_per_minute` checks of one person in a minute,
-  `503 no_encryption_key` without `ENCRYPTION_KEY`. A refused or
+  `Retry-After` past `assistant.own_key_checks_per_minute` checks of one person in a minute. A refused or
   rate-limited personal key is told to that person in their chat, the provider's words included.
   Full access only; a scoped access key cannot reach either route.
 - `GET`/`PUT /assistant/notes` is what the assistant keeps in mind about the caller, as plain
@@ -670,6 +667,14 @@ takes a raw `RRULE` value where recurrence applies, the same full RFC 5545 vocab
 accepts, not a fixed preset. Reach for the REST API when the MCP surface does not cover what's
 needed (folder or pipeline management, queue control, settings, or creating/deleting a calendar
 or address book itself) or when building the browser UI.
+
+Two things a tool says beside its own answer. While the person is locked every tool fails with
+`{"detail": "locked", "locked_since": ..., "message": ...}`; a client whose key cannot unlock still
+connects and sees its tools. The message of a changing tool that was cut short by the lock says
+that the outcome is not known: look before calling it again. And while mail, calendars or contacts
+are being caught up with after such a stretch, an answer carries `catching_up_since`, in the
+structured content and as a text block of its own: what is stored is complete only up to then, so
+something missing may still arrive.
 
 The `reply_mail` tool derives recipients, subject, threading headers and the quoted original from
 the message it is replying to or forwarding, the same rules the web UI's own Reply/Reply All/
