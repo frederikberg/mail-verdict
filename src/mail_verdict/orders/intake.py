@@ -3,8 +3,8 @@ The thread follow-up hook: a reply the user sends inside an order's
 conversation, and the shop's own answer to it, join that order even when
 neither mail's subject says anything about orders, tickets or bookings.
 
-Called from server.py's `message`/`insert` branch, right after
-enqueue_live_arrival -- the live-arrival path already covers a shop's
+Called from the orders journal reader (orders/background.py) for a message
+the sync service brought in -- the live-arrival path already covers a shop's
 reply landing in the inbox (the pipeline's own `orders` stage sees it and
 its own thread bypass rule applies); this hook covers the other half,
 the outgoing side no pipeline stage ever runs on: a message sent from
@@ -67,7 +67,7 @@ async def enqueue_thread_follow_up(db: DatabaseConnection, event: PostimapEvent)
             return
 
         msg_result = await session.execute(
-            select(Message.thread_id, Message.message_id, Message.received_at).where(
+            select(Message.thread_id, Message.msg_key, Message.received_at).where(
                 Message.id == message_id, Message.account_id == account_id,
             )
         )
@@ -87,9 +87,8 @@ async def enqueue_thread_follow_up(db: DatabaseConnection, event: PostimapEvent)
         if thread_result.scalar_one_or_none() is None:
             return
 
-        msg_key = msg_row.message_id or str(message_id)
         inserted = await enqueue_mail_job(
-            session, account_id=account_id, msg_key=msg_key, message_id=message_id,
+            session, account_id=account_id, msg_key=msg_row.msg_key, message_id=message_id,
             origin="thread", priority=0, filter_reason="thread",
             next_attempt_at=msg_row.received_at or datetime.now(timezone.utc),
         )

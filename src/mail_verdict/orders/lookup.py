@@ -81,15 +81,16 @@ class OrderLookup:
             return False
         cutoff = datetime.now(timezone.utc) - timedelta(days=_NUMBER_WINDOW_DAYS)
         result = await session.execute(
-            select(OrderFact.value_norm)
+            select(OrderFact.content)
             .join(Order, Order.id == OrderFact.order_id)
             .where(
-                OrderFact.value_norm.is_not(None), Order.user_id == user_id,
+                OrderFact.value_hash.is_not(None), Order.user_id == user_id,
                 Order.last_activity_at.is_not(None), Order.last_activity_at >= cutoff,
                 ACCEPTS_MAIL,
             )
         )
-        for (value_norm,) in result.all():
-            if value_norm and len(value_norm) >= 5 and value_norm in haystack_norm:
+        for (content,) in result.all():
+            value_norm = normalize_identifier(content["value"])
+            if len(value_norm) >= 5 and value_norm in haystack_norm:
                 return True
         return False

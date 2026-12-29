@@ -68,7 +68,7 @@ _device: dict[str, str] = {}
 
 
 async def _answer(server: ServerProcess, issuer: TestIssuer, path: str) -> tuple[int, Any]:
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(timeout=60) as client:
         reply = await client.get(
             f"{server.url}{path}", headers=bearer(issuer.mint(OWNER_SUBJECT)) | _device,
         )

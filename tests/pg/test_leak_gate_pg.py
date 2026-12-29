@@ -21,7 +21,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
@@ -84,8 +83,9 @@ class _Run:
         self.marks = Marks()
         kept = folder / "kept"
         kept.mkdir()
-        self.server = ServerProcess(folder, self.url, keeper, issuer, {
-            "PYTHONPATH": str(_LEAKS / "server_hook"), "LEAK_GATE_KEEP": str(kept),
+        self.server = ServerProcess(folder, self.url, keeper, issuer, environment={
+            "PYTHONPATH": f"{_LEAKS / 'server_hook'}:{_LEAKS.parents[1]}",
+            "LEAK_GATE_KEEP": str(kept),
             # Nothing leaves the machine: no name resolves, no provider answers.
             "HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9",
             "NO_PROXY": "127.0.0.1,localhost",
@@ -97,7 +97,7 @@ class _Run:
         """Plant the content and start the server; its person is unlocked."""
         # The keeper is the whole run's, and refuses the owner of a new
         # database for the newer keys it remembers of the last one.
-        self._forget_keys()
+        self.keeper.forget()
         async with key_service(self.db, self.url, self.keeper) as (keys, held):
             way_in = await enrol(keys, OWNER_USER_ID)
             account_id, folder_id = await mailbox(self.db, keys, held, OWNER_USER_ID)
@@ -140,22 +140,11 @@ class _Run:
                     yield Planted(caller, person, account_id)
             finally:
                 self.server.stop()
-                self._forget_keys()
-
-    def _forget_keys(self) -> None:
-        self.keeper.container.get_wrapped_container().restart()
-        until = time.monotonic() + 30
-        while True:
-            try:
-                httpx.get(f"http://{self.keeper.address}/ready").raise_for_status()
-                return
-            except httpx.HTTPError:
-                assert time.monotonic() < until, "the keeper does not come back"
-                time.sleep(0.1)
+                self.keeper.forget()
 
     async def lock(self) -> None:
         """Everybody's keys are gone, as after a power cut."""
-        self._forget_keys()
+        self.keeper.forget()
         await asyncio.to_thread(self.server.restart)
 
     async def _access_key(self) -> tuple[str, str]:

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import case, delete, func, insert, select, text, true, update
+from sqlalchemy import ScalarSelect, case, delete, func, insert, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,7 @@ from mail_verdict.database.models import (
     OrderJob,
     OrderMail,
 )
+from mail_verdict.database.owner import owner_of
 from mail_verdict.orders.candidates import (
     ACCEPTS_MAIL,
     is_valid_identifier,
@@ -61,11 +62,22 @@ _IDENTIFIER_LABELS = {
 }
 
 
+def owner_of_order_sql(order_id: uuid.UUID) -> ScalarSelect[uuid.UUID]:
+    """The owner of an order, as part of a statement: what every row hanging
+    on an order is stamped with."""
+    return select(Order.user_id).where(Order.id == order_id).scalar_subquery()
+
+
+_NO_HEADLINE = {"merchant": "", "subject": "", "status": "", "preview": ""}
+
+
 async def create_order(session: AsyncSession, *, user_id: uuid.UUID) -> uuid.UUID:
     """Insert a new, unwritten order of `user_id` -- text_stale true,
     written_at null."""
     result = await session.execute(
-        insert(Order).values(text_stale=True, user_id=user_id).returning(Order.id)
+        insert(Order)
+        .values(text_stale=True, user_id=user_id, headline=_NO_HEADLINE)
+        .returning(Order.id)
     )
     return uuid.UUID(str(result.scalar_one()))
 
@@ -83,7 +95,7 @@ async def attach_mail(
     *,
     order_id: uuid.UUID,
     account_id: uuid.UUID,
-    msg_key: str,
+    msg_key: bytes,
     message_id: uuid.UUID | None,
     thread_id: uuid.UUID | None,
     subject: str | None,
@@ -102,8 +114,9 @@ async def attach_mail(
     stmt = (
         pg_insert(OrderMail)
         .values(
-            order_id=order_id, account_id=account_id, msg_key=msg_key, message_id=message_id,
-            thread_id=thread_id, subject=subject, from_addr=from_addr, received_at=received_at,
+            user_id=owner_of_order_sql(order_id), order_id=order_id, account_id=account_id,
+            msg_key=msg_key, message_id=message_id, thread_id=thread_id,
+            snapshot={"subject": subject, "from": from_addr}, received_at=received_at,
             attached_by=attached_by,
         )
         .on_conflict_do_nothing(constraint="uq_order_mails_account_msg_key")
@@ -189,42 +202,52 @@ async def upsert_identifier_fact(
         select(OrderFact.id)
         .join(Order, Order.id == OrderFact.order_id)
         .where(
-            OrderFact.value_norm == value_norm, OrderFact.order_id != order_id,
-            Order.user_id == select(Order.user_id).where(Order.id == order_id).scalar_subquery(),
+            OrderFact.value_hash == value_norm, OrderFact.order_id != order_id,
+            Order.user_id == owner_of_order_sql(order_id),
             Order.last_activity_at.is_not(None), Order.last_activity_at >= cutoff, ACCEPTS_MAIL,
         )
         .limit(1)
     )
     if held_elsewhere.scalar_one_or_none() is not None:
         return None
-    next_position = (
-        select(func.coalesce(func.max(OrderFact.position) + 1, 0))
-        .where(OrderFact.order_id == order_id)
-        .scalar_subquery()
-    )
     shown_label = label or _IDENTIFIER_LABELS[kind]
-    insert_stmt = pg_insert(OrderFact).values(
-        order_id=order_id, kind=kind, label=shown_label, value=value,
-        value_norm=value_norm, carrier=carrier, position=next_position, source=source,
+    own = select(OrderFact.id, OrderFact.content).where(
+        OrderFact.order_id == order_id, OrderFact.value_hash == value_norm,
     )
-    arbiter = ["order_id", "value_norm"]
-    stmt = (
-        insert_stmt.on_conflict_do_update(
-            index_elements=arbiter, index_where=text("value_norm IS NOT NULL"),
-            set_={"kind": kind, "label": shown_label, "carrier": carrier},
+    existing = (await session.execute(own)).one_or_none()
+    if existing is None:
+        next_position = (
+            select(func.coalesce(func.max(OrderFact.position) + 1, 0))
+            .where(OrderFact.order_id == order_id)
+            .scalar_subquery()
         )
-        if update_existing
-        else insert_stmt.on_conflict_do_nothing(
-            index_elements=arbiter, index_where=text("value_norm IS NOT NULL"),
+        await session.execute(
+            pg_insert(OrderFact)
+            .values(
+                user_id=owner_of_order_sql(order_id), order_id=order_id, kind=kind,
+                content={"label": shown_label, "value": value, "carrier": carrier},
+                value_hash=value_norm, position=next_position, source=source,
+            )
+            .on_conflict_do_nothing(
+                index_elements=["order_id", "value_hash"],
+                index_where=text("value_hash IS NOT NULL"),
+            )
         )
-    )
-    await session.execute(stmt)
-    existing = await session.execute(
-        select(OrderFact.id).where(
-            OrderFact.order_id == order_id, OrderFact.value_norm == value_norm,
+        existing = (await session.execute(own)).one()
+    elif update_existing:
+        # The number stays as it was first written.
+        await session.execute(
+            update(OrderFact)
+            .where(OrderFact.id == existing.id)
+            .values(
+                kind=kind,
+                content={
+                    "label": shown_label, "value": existing.content["value"], "carrier": carrier,
+                },
+            )
         )
-    )
-    return existing.scalar_one()
+    fact_id: uuid.UUID = existing.id
+    return fact_id
 
 
 async def store_identifier_facts(
@@ -246,7 +269,7 @@ async def enqueue_mail_job(
     session: AsyncSession,
     *,
     account_id: uuid.UUID,
-    msg_key: str,
+    msg_key: bytes,
     message_id: uuid.UUID | None,
     origin: str,
     priority: int,
@@ -270,9 +293,9 @@ async def enqueue_mail_job(
     stmt = (
         pg_insert(OrderJob)
         .values(
-            kind="mail", account_id=account_id, msg_key=msg_key, message_id=message_id,
-            origin=origin, priority=priority, next_attempt_at=next_attempt_at,
-            filter_reason=filter_reason,
+            kind="mail", user_id=owner_of(account_id), account_id=account_id, msg_key=msg_key,
+            message_id=message_id, origin=origin, priority=priority,
+            next_attempt_at=next_attempt_at, filter_reason=filter_reason,
         )
         .on_conflict_do_nothing(
             index_elements=["account_id", "msg_key"], index_where=text("kind = 'mail'"),
@@ -309,7 +332,10 @@ async def enqueue_write_job(
     """
     stmt = (
         pg_insert(OrderJob)
-        .values(kind="write", order_id=order_id, origin=origin, priority=priority)
+        .values(
+            kind="write", user_id=owner_of_order_sql(order_id), order_id=order_id,
+            origin=origin, priority=priority,
+        )
         .on_conflict_do_nothing(
             index_elements=["order_id"],
             index_where=text("kind = 'write' AND status = 'pending'"),
@@ -367,12 +393,14 @@ async def write_order_text(
         update(Order)
         .where(Order.id == order_id)
         .values(
-            merchant=merchant.strip()[:120], subject=cut_subject(subject),
-            status=cut_status(status),
+            headline={
+                "merchant": merchant.strip()[:120], "subject": cut_subject(subject),
+                "status": cut_status(status), "preview": preview,
+            },
             is_open=case((Order.open_set_by == OPEN_SET_BY_MODEL, is_open), else_=Order.is_open),
             expected_until=expected_until, icon=icon,
             **_kind_values(kind, event_start, event_end),
-            summary=cut_summary(summary), summary_preview=preview,
+            summary=cut_summary(summary),
             text_stale=False, model=model, updated_at=func.now(),
             written_at=func.coalesce(Order.written_at, func.now()),
         )
@@ -524,29 +552,21 @@ async def merge_order(session: AsyncSession, *, source_id: uuid.UUID, target_id:
     await session.execute(
         update(OrderFile).where(OrderFile.order_id == source_id).values(order_id=target_id)
     )
-    source_identifiers = await session.execute(
-        select(OrderFact.kind, OrderFact.label, OrderFact.value, OrderFact.value_norm).where(
-            OrderFact.order_id == source_id, OrderFact.value_norm.is_not(None),
-        )
+    held = select(OrderFact.value_hash).where(
+        OrderFact.order_id == target_id, OrderFact.value_hash.is_not(None),
     )
-    for kind, label, value, value_norm in source_identifiers.all():
-        next_position = (
-            select(func.coalesce(func.max(OrderFact.position) + 1, 0))
-            .where(OrderFact.order_id == target_id)
-            .scalar_subquery()
+    offset = await session.scalar(
+        select(func.coalesce(func.max(OrderFact.position) + 1, 0))
+        .where(OrderFact.order_id == target_id)
+    )
+    await session.execute(
+        update(OrderFact)
+        .where(
+            OrderFact.order_id == source_id, OrderFact.value_hash.is_not(None),
+            OrderFact.value_hash.not_in(held),
         )
-        stmt = (
-            pg_insert(OrderFact)
-            .values(
-                order_id=target_id, kind=kind, label=label, value=value, value_norm=value_norm,
-                position=next_position,
-            )
-            .on_conflict_do_nothing(
-                index_elements=["order_id", "value_norm"],
-                index_where=text("value_norm IS NOT NULL"),
-            )
-        )
-        await session.execute(stmt)
+        .values(order_id=target_id, position=OrderFact.position + offset)
+    )
     await delete_order(session, source_id)
     await recompute_aggregates(session, target_id)
 
