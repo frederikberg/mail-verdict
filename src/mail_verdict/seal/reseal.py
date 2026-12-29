@@ -28,7 +28,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, AccountKey, Base, DavAccount, PersonKey
 from mail_verdict.seal.codec import KEY_ID_LEN, KEY_ID_OFFSET, SealKey, key_id_of
 from mail_verdict.seal.keys import KeyRing
-from mail_verdict.seal.types import sealed_columns, stored
+from mail_verdict.seal.types import Sealed, sealed_columns, stored
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +85,11 @@ async def reseal(db: DatabaseConnection, scope: Scope) -> None:
                 ),
             ),
         ))).all()
-    retired = [bytes(k.key_id) for k in (*person_keys, *account_keys) if k.key_id is not None]
+    retired = [
+        bytes(key_id) for key_id in (
+            *(k.key_id for k in person_keys), *(k.key_id for k in account_keys),
+        ) if key_id is not None
+    ]
     if not retired:
         return
     for table in _own_tables():
@@ -124,14 +128,16 @@ async def _reseal_table(
                     raw = getattr(row, column.name)
                     if raw is None:
                         continue
-                    domain = column.type.domain
+                    kind = column.type
+                    assert isinstance(kind, Sealed)
+                    domain = kind.domain
                     key_id = key_id_of(raw, domain)
                     successor = _successor(ring, key_id) if key_id in retired else None
                     if successor is None:
                         continue
                     plain = ring.key_with_id(key_id, domain).open(raw, domain)
                     values[column] = type_coerce(
-                        successor.seal(plain, domain, compress=column.type.compress),
+                        successor.seal(plain, domain, compress=kind.compress),
                         LargeBinary,
                     )
                 if not values:

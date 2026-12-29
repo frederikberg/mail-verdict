@@ -377,6 +377,14 @@ publishing something that was never green.
 The keeper in `keeper/` has its own version, tests and image and is released by its own tag,
 `keeper-v<version>`; an app release never touches it. `keeper/README.md` has its commands.
 
+Every request needs a device session beside its sign-in ([unlock.md](unlock.md)). A test of the
+shipped server lets a `Phone`, `Browser` or `Agent` of `tests/helpers/devices.py` set itself up
+through the API, or takes `device_session()` of `tests/helpers/enrolment.py` for a person it
+enrolled directly; a test that builds the application in its own process for something else
+calls `from_a_set_up_device()` (`tests/helpers/auth.py`). `tests/pg/test_unlock_pg.py` and
+`tests/pg/test_unlock_people_pg.py` each start a server and restart the keeper several times:
+run them one at a time.
+
 A release that carries a migration cannot be undone by deploying the previous image. The image
 runs `alembic upgrade head` when it starts, the database already holds a revision that image does
 not contain, and alembic stops with `Can't locate revision`, so the pod never becomes ready. To go
