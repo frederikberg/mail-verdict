@@ -10,9 +10,11 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.event_ring import EventRing
+from mail_verdict.api.folder_management import _require_no_writes_in_flight
 from mail_verdict.api.notifications import (
     acknowledge,
     acknowledge_all,
@@ -243,3 +245,31 @@ async def test_listing_several_accounts_names_only_those(
 
     assert [r.id for r in rows] == [mine_id]
     assert await SyncNotificationRepository(migrated_db).list_all([]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_mail_that_went_out_is_never_called_failed_and_holds_up_nothing(
+    migrated_db: DatabaseConnection, owner_keys: None,
+) -> None:
+    """Somebody told that such a mail failed sends it again."""
+    async with migrated_db.session() as session:
+        account_id = await _seed_account(session)
+        for values in (
+            {"action": "recipients", "detail": {"to": ["x@example.com", "y@example.com"]}},
+            {"action": "send", "error": "connection lost", "error_class": "unconfirmed"},
+            {"action": "send", "error": "refused", "error_class": "server_refused"},
+        ):
+            await insert_row(session, SyncNotification, account_id=account_id, **values)
+
+    listed = await list_notifications(account_id, unacknowledged_only=False, limit=10)
+    assert [row.headline for row in reversed(listed)] == [
+        "Sent, but not to x@example.com, y@example.com", "May have been sent", None,
+    ]
+
+    async with migrated_db.session() as session:
+        await session.execute(
+            update(SyncNotification)
+            .where(SyncNotification.account_id == account_id, SyncNotification.action == "send")
+            .values(acknowledged_at=func.now())
+        )
+        await _require_no_writes_in_flight(session, account_id)

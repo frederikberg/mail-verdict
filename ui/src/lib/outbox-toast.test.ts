@@ -36,3 +36,9 @@ test("an undefined kind (a draft, or a payload from an older server) falls back 
   const toast = outboxToastFor("sent", undefined);
   assert.equal(toast?.message, "Message sent");
 });
+
+test("a send nobody can confirm is not called failed", () => {
+  const toast = outboxToastFor("dead", "send", "unconfirmed");
+  assert.match(toast?.message ?? "", /may have been sent/);
+  assert.equal(toast?.variant, "warning");
+});

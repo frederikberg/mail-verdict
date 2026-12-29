@@ -41,15 +41,6 @@ ROUTE_CASES: list[RouteCase] = [
     ),
     RouteCase("GET /api/admin/accounts", "admin"),
     RouteCase(
-        "PUT /api/admin/accounts/{account_id}/owner", "admin",
-        params=lambda world: {"account_id": world.b_account_id}, body=_b_user,
-    ),
-    RouteCase("GET /api/admin/dav-accounts", "admin"),
-    RouteCase(
-        "PUT /api/admin/dav-accounts/{dav_account_id}/owner", "admin",
-        params=lambda world: {"dav_account_id": world.b_dav_account_id}, body=_b_user,
-    ),
-    RouteCase(
         "POST /api/admin/users/{user_id}/subjects", "admin",
         params=_b_user, body=lambda world: {"subject": f"second-login-{uuid.uuid4()}"},
     ),

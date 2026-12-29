@@ -622,32 +622,37 @@ class TestOwnership:
         assert deleted.status_code == 204
         assert left == []
 
-    def test_an_admin_gives_an_account_to_another_user(
-        self, stack: Stack, app_client: httpx.Client, auth_issuer: TestIssuer, postgres_url: str,
+    def test_the_operator_sees_how_accounts_are_doing_and_never_what_they_are_called(
+        self, stack: Stack, app_client: httpx.Client,
     ) -> None:
-        giver = stack.person(f"giver-{uuid.uuid4()}").token
-        taker = stack.person(f"taker-{uuid.uuid4()}").token
-        taker_id = app_client.get("/api/me", headers=bearer(taker)).json()["user_id"]
-        account_id = app_client.post(
-            "/api/accounts", headers=bearer(giver),
-            json={
-                "name": "Shared", "imap_host": "imap.invalid", "imap_port": 993,
-                "imap_user": "u", "imap_password": "p", "is_active": False,
-            },
-        ).json()["id"]
+        """With accounts of several people there, whose names the operator's
+        keys do not open."""
+        names = {"first": f"Private {uuid.uuid4()}", "second": f"Private {uuid.uuid4()}"}
+        made: dict[str, str] = {}
+        for who, name in names.items():
+            token = stack.person(f"{who}-{uuid.uuid4()}").token
+            created = app_client.post(
+                "/api/accounts", headers=bearer(token),
+                json={
+                    "name": name, "imap_host": "imap.invalid", "imap_port": 993,
+                    "imap_user": f"{who}@example.com", "imap_password": "p", "is_active": False,
+                },
+            )
+            assert created.status_code == 201, created.text
+            user_id = app_client.get("/api/me", headers=bearer(token)).json()["user_id"]
+            made[user_id] = created.json()["id"]
 
-        moved = app_client.put(
-            f"/api/admin/accounts/{account_id}/owner", json={"user_id": taker_id},
+        answer = app_client.get("/api/admin/accounts")
+        taken = app_client.put(
+            f"/api/admin/accounts/{next(iter(made.values()))}/owner",
+            json={"user_id": next(iter(made))},
         )
-        stored = asyncio.run(_rows(
-            postgres_url,
-            "SELECT accounts.name, account_owners.user_id FROM accounts "
-            "JOIN account_owners ON account_owners.account_id = accounts.id "
-            "WHERE accounts.id = :id",
-            id=account_id,
-        ))
-        app_client.delete(f"/api/accounts/{account_id}")
 
-        assert moved.status_code == 200, moved.text
-        assert moved.json()["name"] == "Shared"
-        assert [(name, str(owner)) for name, owner in stored] == [(f"{taker_id}/Shared", taker_id)]
+        assert answer.status_code == 200, answer.text
+        people = {person["user_id"]: person for person in answer.json()}
+        for user_id, account_id in made.items():
+            assert people[user_id]["locked"] is False
+            assert [a["id"] for a in people[user_id]["accounts"]] == [account_id]
+        assert not any(name in answer.text for name in names.values())
+        assert "imap.invalid" not in answer.text
+        assert taken.status_code in (404, 405), "no route gives an account to somebody else"
