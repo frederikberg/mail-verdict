@@ -31,6 +31,38 @@ export const QUERY_CACHE_KEY = "mail-verdict-query-cache";
 const DISCARD_FOR_OTHER_USERS = [QUERY_CACHE_KEY];
 
 let boundUserId: string | null = null;
+let visiting = false;
+
+/** On a borrowed computer everything of the person lives in the tab: closing
+ * it is enough, and no other visitor finds anything. Said before `bindUser`. */
+export function keepForThisVisitOnly(visit: boolean): void {
+  visiting = visit;
+}
+
+export function isVisit(): boolean {
+  return visiting;
+}
+
+/** Where what belongs to the person is kept in this browser. */
+export function personStorage(): Storage {
+  return visiting ? window.sessionStorage : window.localStorage;
+}
+
+/** Drops what this browser holds of a person who is not let in here any
+ * more: everything of a visit, the copies of server state otherwise. What
+ * they typed and did not send stays for when they are let in again. */
+export function forgetPerson(): void {
+  try {
+    if (visiting) window.sessionStorage.clear();
+    for (const key of Object.keys(window.localStorage)) {
+      if (DISCARD_FOR_OTHER_USERS.some((base) => key.startsWith(`${base}${SCOPE_MARK}`))) {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Storage unavailable: nothing was kept.
+  }
+}
 
 /** The id bound by `bindUser`, or null before `/api/me` has answered. */
 export function boundUser(): string | null {
@@ -82,7 +114,7 @@ export function bindUser(userId: string, storage?: KeyedStorage): void {
   if (boundUserId === userId) return;
   boundUserId = userId;
   try {
-    const target = storage ?? (typeof window !== "undefined" ? window.localStorage : undefined);
+    const target = storage ?? (typeof window !== "undefined" ? personStorage() : undefined);
     if (target) sweepStorage(target, userId);
   } catch {
     // Storage unavailable (private mode, blocked): nothing persisted either.
@@ -106,9 +138,9 @@ export function scopedStorage(storage: ValueStorage): ValueStorage {
   };
 }
 
-/** `window.localStorage` scoped to the bound user. */
+/** `personStorage()` scoped to the bound user. */
 export function userLocalStorage(): ValueStorage {
-  return scopedStorage(window.localStorage);
+  return scopedStorage(personStorage());
 }
 
 /**
@@ -130,7 +162,7 @@ export function userAtomWithStorage<T>(
     readTransform?: (stored: T) => T;
   },
 ): WritableAtom<T, [T | ((prev: T) => T) | typeof RESET], void> {
-  const json = createJSONStorage<T>(() => window.localStorage);
+  const json = createJSONStorage<T>(personStorage);
   const transform = options?.readTransform ?? ((v: T) => v);
   const read = () => transform(json.getItem(scopedKey(key), initialValue));
 

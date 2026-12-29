@@ -10,6 +10,8 @@ import { SSEConnector } from "@/components/layout/sse-connector";
 import { MailDndProvider } from "@/components/mail/dnd-provider";
 import { ErrorBoundary } from "@/components/error/error-boundary";
 import { OutboxDeadBanner } from "@/components/mail/outbox-dead-banner";
+import { ApprovalSheet } from "@/components/unlock/approval-sheet";
+import { WaysInCard } from "@/components/unlock/ways-in-card";
 import { UndoSendBanner } from "@/components/mail/undo-send-banner";
 import { ToastContainer } from "@/components/common/toast-container";
 import { ProtocolHandler } from "@/components/layout/protocol-handler";
@@ -91,6 +93,7 @@ export default function RootLayout({
                 </ErrorBoundary>
                 <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
                   <AppHeader />
+                  <WaysInCard />
                   <OutboxDeadBanner />
                   <UndoSendBanner />
                   <ErrorBoundary section="content">
@@ -107,6 +110,7 @@ export default function RootLayout({
               </MailDndProvider>
             </SidebarProvider>
           </ThemeProvider>
+          <ApprovalSheet />
           <ToastContainer />
         </Providers>
       </body>

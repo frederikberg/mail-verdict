@@ -70,6 +70,8 @@ The server sets both; a page's script never sees either.
 
 - One pair per way in, named by its id, so two people who share a browser profile keep their
   own. The server uses the ones that belong to the caller.
+- Signing out also tells the browser to drop its cache of this server (`Clear-Site-Data`), and
+  no answer of the API is stored by a browser unless it says how long.
 - A browser set up as **just this visit** gets both without `Max-Age`, and the server ends the
   way in after 12 hours whatever the browser keeps.
 - Browsers end cookies after 400 days. Every answer of `POST /api/unlock` and
@@ -183,6 +185,7 @@ These work with a sign-in and no device session.
 {
   "user_id": "...",
   "person": "new",
+  "unfinished": false,
   "locked": false,
   "wanted": false,
   "locked_since": null,
@@ -195,6 +198,7 @@ These work with a sign-in and no device session.
 | Field | Meaning |
 |---|---|
 | `person` | `new`: no keys yet, go to set-up. `custody`: the operator set this person up; go to set-up, it adds this device. `set_up`: has keys. |
+| `unfinished` | `set_up`, and no device ever came back after the set-up. A device without a way in may offer to set the person up anew (`POST /api/unlock/setup`): the Mail Key shown in the first set-up then opens nothing |
 | `locked` | the server holds no keys of the person |
 | `wanted` | the key service lost the keys and a device should unlock now; also true whenever `locked` is |
 | `locked_since` | the last moment the server worked on this person's mail, for "Catching up since …". It survives a restart and is then exact to the minute. `null` while unlocked, and for a person who was never unlocked |

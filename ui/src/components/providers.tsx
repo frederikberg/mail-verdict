@@ -7,7 +7,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useState, type ReactNode } from "react";
 import { UserGate } from "@/components/user-gate";
 import { meKey } from "@/hooks/use-me";
+import { unlockKeys } from "@/hooks/use-unlock";
 import type { MeResponse } from "@/types/api";
+import type { UnlockState } from "@/types/unlock";
 import {
   createQueryPersister,
   PERSIST_MAX_AGE,
@@ -22,11 +24,25 @@ const DEFAULT_STALE_TIME = 30 * 1000;
  * browser state is that person's own. */
 export function Providers({ children }: { children: ReactNode }) {
   return (
-    <UserGate>{(me) => <SignedInProviders me={me}>{children}</SignedInProviders>}</UserGate>
+    <UserGate>
+      {(me, state) => (
+        <SignedInProviders me={me} state={state}>
+          {children}
+        </SignedInProviders>
+      )}
+    </UserGate>
   );
 }
 
-function SignedInProviders({ me, children }: { me: MeResponse; children: ReactNode }) {
+function SignedInProviders({
+  me,
+  state,
+  children,
+}: {
+  me: MeResponse;
+  state: UnlockState;
+  children: ReactNode;
+}) {
   const [queryPersister] = useState(createQueryPersister);
   const [queryClient] = useState(
     () => {
@@ -42,6 +58,7 @@ function SignedInProviders({ me, children }: { me: MeResponse; children: ReactNo
         },
       });
       client.setQueryData(meKey, me);
+      client.setQueryData(unlockKeys.state, state);
       return client;
     },
   );

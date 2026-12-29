@@ -39,7 +39,7 @@ import {
   updateIntent,
 } from "@/lib/intent-ledger";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
-import { scopedKey } from "@/lib/user-storage";
+import { isVisit, personStorage, scopedKey } from "@/lib/user-storage";
 import {
   MAX_RETRY_ATTEMPTS,
   classifyFailure,
@@ -117,7 +117,9 @@ export function startDrainer(): void {
   });
 
   if (typeof navigator !== "undefined" && navigator.locks?.request) {
-    void navigator.locks.request(scopedKey(LOCK_NAME), () => {
+    // On a visit each tab has a ledger of its own, so each sends its own.
+    const lock = scopedKey(LOCK_NAME) + (isVisit() ? `:${currentTabId()}` : "");
+    void navigator.locks.request(lock, () => {
       becomeLeader();
       return new Promise<void>(() => {});
     });
@@ -147,13 +149,13 @@ function holdLease(): void {
   const me = currentTabId();
   const now = Date.now();
   try {
-    const lease = JSON.parse(window.localStorage.getItem(leaseKey()) ?? "null") as
+    const lease = JSON.parse(personStorage().getItem(leaseKey()) ?? "null") as
       | { tab: string; until: number }
       | null;
     if (!lease || lease.until < now || lease.tab === me) {
-      window.localStorage.setItem(leaseKey(), JSON.stringify({ tab: me, until: now + LEASE_MS }));
+      personStorage().setItem(leaseKey(), JSON.stringify({ tab: me, until: now + LEASE_MS }));
     }
-    const held = JSON.parse(window.localStorage.getItem(leaseKey()) ?? "null") as { tab: string } | null;
+    const held = JSON.parse(personStorage().getItem(leaseKey()) ?? "null") as { tab: string } | null;
     if (held?.tab === me) becomeLeader();
     else leader = false;
   } catch {
@@ -344,7 +346,11 @@ function currentIntent(id: string, generation: number): MailIntent | undefined {
 
 function settleError(intent: MailIntent, err: unknown): void {
   const message = err instanceof Error ? err.message : String(err);
-  const kind = classifyFailure(err instanceof ApiError ? err.status : null);
+  // A server that is still locked, or that shut this browser out, carried
+  // nothing out: the action waits as it does for the network.
+  const unanswered =
+    !(err instanceof ApiError) || err.status === 423 || err.message === "device_required";
+  const kind = classifyFailure(unanswered ? null : err.status);
   if (kind === "gone") {
     // Nothing of it reached a message that still exists.
     dropUndoFor(intent.id);

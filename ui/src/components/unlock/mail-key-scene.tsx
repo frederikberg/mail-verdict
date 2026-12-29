@@ -1,0 +1,209 @@
+"use client";
+
+/**
+ * "Your Mail Key": the one new screen at set-up, and the same one when a new
+ * key is made later.
+ *
+ * Between making the key and Continue the page sends nothing else: a set-up
+ * whose browser never came back gives way to a new one (docs/unlock.md), and
+ * a request would already count as coming back.
+ */
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Check, CircleCheck, Copy, FileDown, KeyRound } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { MailKeyForm } from "@/components/unlock/mail-key-form";
+import { Problem, Scene } from "@/components/unlock/scene";
+import { ApiError, api } from "@/lib/api";
+import { deviceLabel } from "@/lib/unlock/device-label";
+import { finishMailKey, markMailKeyShown } from "@/lib/unlock/mail-key-shown";
+import { mailKeyPdf } from "@/lib/unlock/mail-key-pdf";
+
+interface PasswordCredentials {
+  new (data: { id: string; password: string; name: string }): Credential;
+}
+
+function downloadPdf(key: string, account: string): void {
+  const pdf = mailKeyPdf(key, account, window.location.host);
+  const url = URL.createObjectURL(new Blob([pdf as BlobPart], { type: "application/pdf" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "MailVerdict Mail Key.pdf";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export function MailKeyScene({
+  account,
+  replaces,
+  onDone,
+  onTaken,
+}: {
+  account: string;
+  /** This browser is set up and the key replaces the one before. */
+  replaces: boolean;
+  onDone: () => void;
+  /** Another device set this person up in the meantime. */
+  onTaken: () => void;
+}) {
+  const [key, setKey] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  // Saving in a password manager cannot be observed: the browser answers the
+  // same whether the person agreed or not. So it opens Continue, and only a
+  // key that was filled in once is called saved.
+  const [kept, setKept] = useState(false);
+  const [offered, setOffered] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [proven, setProven] = useState(false);
+  const asked = useRef(false);
+
+  const make = async () => {
+    if (asked.current) return;
+    asked.current = true;
+    setFailed(false);
+    markMailKeyShown();
+    try {
+      const made = replaces
+        ? await api.unlock.newMailKey()
+        : await api.unlock.setUp(deviceLabel(navigator.userAgent));
+      setKey(made.mail_key);
+    } catch (err) {
+      asked.current = false;
+      if (err instanceof ApiError && err.message === "already_set_up") onTaken();
+      else setFailed(true);
+    }
+  };
+  useEffect(() => {
+    void make();
+    // Once: a second run would make a second key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** A submitted form with a new password is what every password manager
+   * watches for; Chromium's can be asked outright as well. */
+  const saveInManager = (e: FormEvent) => {
+    e.preventDefault();
+    const { PasswordCredential } = window as unknown as { PasswordCredential?: PasswordCredentials };
+    if (PasswordCredential && key) {
+      void navigator.credentials
+        .store(new PasswordCredential({ id: account, password: key, name: account }))
+        .catch(() => undefined);
+    }
+    setOffered(true);
+    setKept(true);
+  };
+
+  return (
+    <Scene title={replaces ? "Your new Mail Key" : "Your Mail Key"}>
+      <p>
+        Your mail on this server is locked with a key only you hold. You need it only to set up a
+        new device when no other device is at hand.
+      </p>
+      {replaces && (
+        <p className="text-muted-foreground">
+          This is your Mail Key now. The one before opens nothing any more.
+        </p>
+      )}
+      {failed && (
+        <div className="flex flex-col items-start gap-3">
+          <Problem>The server does not answer right now. Check the connection and try again.</Problem>
+          <Button variant="outline" onClick={() => void make()}>
+            Try again
+          </Button>
+        </div>
+      )}
+      {!failed && key === null && <Skeleton className="h-44 w-full" />}
+      {key !== null && (
+        <>
+          <div className="flex flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+            <p
+              data-testid="mail-key"
+              className="text-center font-mono text-[0.95rem] font-semibold tracking-tight select-all sm:text-lg"
+            >
+              {key}
+            </p>
+            <div className="flex flex-col gap-2">
+              {/* The form goes once it was sent, which is the sign some
+                  password managers wait for before they offer to save. */}
+              <form key={offered ? "sent" : "form"} onSubmit={saveInManager} className="contents">
+                <div aria-hidden className="sr-only">
+                  <input type="text" name="username" autoComplete="username" value={account} readOnly tabIndex={-1} />
+                  <input type="password" name="password" autoComplete="new-password" value={key} readOnly tabIndex={-1} />
+                </div>
+                <Button type="submit" variant={kept ? "outline" : "default"} size="lg">
+                  <KeyRound /> Save in your password manager
+                </Button>
+              </form>
+              <Button
+                variant="outline"
+                size="lg"
+                onClick={() => {
+                  downloadPdf(key, account);
+                  setKept(true);
+                }}
+              >
+                <FileDown /> Save as PDF, to print or keep
+              </Button>
+              <Button
+                variant="outline"
+                size="lg"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(key).then(() => setCopied(true));
+                }}
+              >
+                {copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy"}
+              </Button>
+            </div>
+          </div>
+
+          {proven ? (
+            <p role="status" className="flex items-center gap-2 font-medium text-green-700 dark:text-green-400">
+              <CircleCheck className="h-4 w-4" /> Saved and checked
+            </p>
+          ) : (
+            (offered || copied) && (
+              <div className="flex flex-col gap-2">
+                <p className="text-muted-foreground">
+                  {offered && "Did your browser not offer to save it? Copy it into your password manager, or keep the PDF. "}
+                  To be sure it was saved, fill it in here once. Otherwise MailVerdict asks another
+                  day.
+                </p>
+                <MailKeyForm
+                  account={account}
+                  submitLabel="Check"
+                  submitVariant="outline"
+                  onSubmit={async (typed) => {
+                    await api.unlock.proveMailKey(typed);
+                    setProven(true);
+                    setKept(true);
+                  }}
+                />
+              </div>
+            )
+          )}
+
+          <div className="flex flex-col gap-2">
+            <Button
+              size="lg"
+              variant={kept ? "default" : "secondary"}
+              disabled={!kept}
+              onClick={() => {
+                finishMailKey();
+                onDone();
+              }}
+            >
+              Continue
+            </Button>
+            {!kept && (
+              <p className="text-xs text-muted-foreground">
+                Save it in your password manager or as a PDF to go on. A copy alone is easily lost.
+              </p>
+            )}
+          </div>
+        </>
+      )}
+    </Scene>
+  );
+}

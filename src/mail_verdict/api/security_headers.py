@@ -239,6 +239,12 @@ class SecurityHeadersMiddleware:
                 headers.extend(_STATIC_HEADERS)
                 if not exempt_csp:
                     headers.append((b"content-security-policy", self._csp))
+                # A browser keeps no answer that does not say for how long, so
+                # that a borrowed computer holds nobody's mail afterwards.
+                if scope["path"].startswith("/api/") and not any(
+                    name.lower() == b"cache-control" for name, _ in headers
+                ):
+                    headers.append((b"cache-control", b"no-store"))
                 message = {**message, "headers": headers}
             await send(message)
 
