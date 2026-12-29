@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { VList, type VListHandle } from "virtua";
@@ -19,7 +18,12 @@ import { SearchResultRow } from "@/components/search/search-result-row";
 import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useAgreedFor } from "@/hooks/use-ai-providers";
-import { useSearchResults, useSemanticResults } from "@/hooks/use-search";
+import {
+  SEARCH_CATCHING_UP,
+  searchFailure,
+  useSearchResults,
+  useSemanticResults,
+} from "@/hooks/use-search";
 import { useSearchFolders } from "@/hooks/use-search-folders";
 import { useAccounts } from "@/hooks/use-accounts";
 import {
@@ -51,27 +55,9 @@ const FIELD_LABELS: Record<SearchField, string> = {
 const LOAD_MORE_SENTINEL_KEY = "__search-load-more__";
 const LESS_LIKELY_KEY = "__search-less-likely__";
 
-interface SearchPageProps {
-  /** From the global header's search field (`?q=` on navigating here) --
-   * applied once, on mount, over whatever the atom already held. Typing
-   * afterward is the reader's own, and must not be overwritten by it
-   * again if the atom happens to change for an unrelated reason. */
-  initialQuery?: string | null;
-}
-
-export function SearchPage({ initialQuery }: SearchPageProps = {}) {
+export function SearchPage() {
   const [rawQuery, setRawQuery] = useAtom(searchQueryAtom);
   const [query, setQuery] = useState(rawQuery);
-  const router = useRouter();
-
-  useEffect(() => {
-    if (initialQuery) {
-      setRawQuery(initialQuery);
-      setQuery(initialQuery);
-    }
-    // Once, on mount -- see the prop's own doc comment.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const [fields, setFields] = useAtom(searchFieldsAtom);
   const [folderIds, setFolderIds] = useAtom(searchFolderIdsAtom);
@@ -181,11 +167,13 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
 
   const showEmptyPrompt = query.trim().length < 2 && hasFolderScope;
   const showNoFolderSelected = !showEmptyPrompt && !hasFolderScope;
-  const isLoading = view.loading && !showEmptyPrompt && !showNoFolderSelected;
+  // Nothing was asked yet, so nothing is said about an answer either.
+  const asked = !showEmptyPrompt && !showNoFolderSelected;
+  const isLoading = view.loading && asked;
   const results = view.items;
-  const catchingUp = view.source === "semantic"
+  const catchingUp = asked && (view.source === "semantic"
     ? meaning.data?.catching_up
-    : view.source === "text" && text.data?.pages.some((page) => page.catching_up);
+    : view.source === "text" && text.data?.pages.some((page) => page.catching_up));
   const total = view.source === "text" ? (text.data?.pages[0]?.total ?? 0) : results.length;
   // Semantic results arrive tier 1 first; the first tier-2 row is preceded
   // by one "Less likely" divider row in the list. Row indices below are
@@ -361,17 +349,13 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
 
   // A failed query reads as "No results found" otherwise -- a lie the user
   // will act on by rephrasing or giving up on the feature.
-  const showError =
-    !showEmptyPrompt && !showNoFolderSelected && !isLoading && view.error !== null &&
-    results.length === 0;
+  const showError = asked && !isLoading && view.error !== null && results.length === 0;
   // The text results stay when only the search by meaning failed.
   const showErrorBesideResults =
-    !showEmptyPrompt && !showNoFolderSelected && !isLoading && view.error !== null &&
-    results.length > 0;
-  const errorMessage = view.error || "Search failed.";
+    asked && !isLoading && view.error !== null && results.length > 0;
+  const errorMessage = text.error ? searchFailure(text.error) : view.error || "Search failed.";
   const showNoResults =
-    !showEmptyPrompt &&
-    !showNoFolderSelected &&
+    asked &&
     !isLoading &&
     !showError &&
     view.notice !== "searching" &&
@@ -381,7 +365,7 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
     <div className="flex h-full flex-col gap-3 p-4">
       <div className="flex items-baseline justify-between">
         <h1 className="text-xl font-semibold">Search</h1>
-        {!showEmptyPrompt && !showNoFolderSelected && !isLoading && !showError && !view.muted && (
+        {asked && !isLoading && !showError && !view.muted && (
           <span className="text-xs text-muted-foreground" data-testid="search-result-count">
             {total} {total === 1 ? "result" : "results"}
           </span>
@@ -462,7 +446,7 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
       <div className="flex flex-1 flex-col overflow-hidden rounded-lg border">
         {/* Static text, no animation: the text results below stand in until the
             search by meaning lands. */}
-        {view.notice === "searching" && !isLoading && (
+        {asked && view.notice === "searching" && !isLoading && (
           <div
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
             data-testid="search-by-meaning-notice"
@@ -470,7 +454,7 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
             Searching by meaning…
           </div>
         )}
-        {view.notice === "unavailable" && !isLoading && (
+        {asked && view.notice === "unavailable" && !isLoading && !showError && (
           <div
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
             data-testid="search-semantic-unavailable"
@@ -494,7 +478,7 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
             data-testid="search-catching-up"
           >
-            Search is still catching up. Older mail may be missing.
+            {SEARCH_CATCHING_UP}
           </div>
         )}
         {showErrorBesideResults && (
@@ -533,7 +517,7 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
         {showError && (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-muted-foreground">
             <AlertCircle className="h-12 w-12 opacity-50" />
-            <p>{errorMessage}</p>
+            <p className="text-center">{errorMessage}</p>
           </div>
         )}
 

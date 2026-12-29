@@ -6,11 +6,13 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { useAtom } from "jotai";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { onceAPageLoad } from "@/lib/page-load";
 import { selectedContactIdAtom } from "@/lib/atoms";
 import type { ContactCreateRequest, ContactSearchHit, ContactUpdateRequest } from "@/types/api";
 
@@ -46,11 +48,20 @@ export function useContacts(addressbookId?: string, q?: string, group?: string) 
   });
 }
 
+/** After contacts changed here or on another device: every screen that shows
+ * one, the groups they are in and the pictures beside mail included. */
+export function refreshContacts(qc: QueryClient): void {
+  for (const shown of [
+    "contacts", "contact", "contact-groups", "contact-by-email", "contact-photo-index",
+  ]) {
+    void qc.invalidateQueries({ queryKey: [shown] });
+  }
+}
+
 /** Every group the currently selected address book's contacts are
  * actually in -- what the groups filter chips render. Re-fetches when
  * `addressbookId` changes since a group card and most categories belong
- * to one address book. A long staleTime: this only needs to be current
- * enough to populate a filter, not to reflect an edit made seconds ago. */
+ * to one address book. */
 export function useContactGroups(addressbookId?: string) {
   return useQuery({
     queryKey: ["contact-groups", addressbookId ?? "all"],
@@ -124,7 +135,7 @@ export function useContactByEmail(email: string | null) {
  * hold thousands of rows across a session, and none of them should pay
  * for a background refetch just by staying mounted.
  *
- * `refetchOnMount: false` overrides this app's global "always" default
+ * `onceAPageLoad(false)` overrides this app's global "always" default
  * (providers.tsx) specifically for this query -- with that default left
  * in place, virtualization defeats the dedup above entirely: every row
  * that scrolls into view mounts a fresh `useQuery` call, and "always"
@@ -138,7 +149,7 @@ export function useContactPhotoIndex(accountId: string | null) {
     queryKey: ["contact-photo-index", accountId ?? "none"],
     queryFn: () => api.contacts.photoIndex(accountId),
     staleTime: 5 * 60_000,
-    refetchOnMount: false,
+    refetchOnMount: onceAPageLoad(false),
   });
 }
 
@@ -186,7 +197,7 @@ export function useCreateContact() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: ContactCreateRequest) => api.contacts.create(data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["contacts"] }),
+    onSuccess: () => refreshContacts(qc),
   });
 }
 
@@ -195,10 +206,7 @@ export function useUpdateContact() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: ContactUpdateRequest }) =>
       api.contacts.update(id, data),
-    onSuccess: (_result, { id }) => {
-      qc.invalidateQueries({ queryKey: ["contacts"] });
-      qc.invalidateQueries({ queryKey: contactKeys.detail(id) });
-    },
+    onSuccess: () => refreshContacts(qc),
   });
 }
 
@@ -206,6 +214,6 @@ export function useDeleteContact() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.contacts.delete(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["contacts"] }),
+    onSuccess: () => refreshContacts(qc),
   });
 }

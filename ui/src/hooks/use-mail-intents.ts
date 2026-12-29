@@ -14,7 +14,7 @@ import { useCallback, useEffect } from "react";
 import { type InfiniteData, type Query, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { api } from "@/lib/api";
-import { mailKeys, refreshMailViews, refreshThreads } from "@/hooks/use-mails";
+import { mailKeys, refreshMailViews, refreshThreads, threadQueryOptions } from "@/hooks/use-mails";
 import { useToast } from "@/hooks/use-toast";
 import { activeReplyDirtyForThreadIdAtom, explicitlyUnreadMailIdAtom, selectedMailIdAtom } from "@/lib/atoms";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
@@ -539,11 +539,7 @@ export function useMarkConversationRead() {
       let thread: ThreadResponse;
       const startedAt = Date.now();
       try {
-        thread = await qc.fetchQuery({
-          queryKey: mailKeys.thread(row.id),
-          queryFn: () => api.mails.thread(row.id),
-          staleTime: 0,
-        });
+        thread = await qc.fetchQuery({ ...threadQueryOptions(row.id), staleTime: 0 });
       } catch (err) {
         pushToast(`Could not mark as read: ${(err as Error).message}`, "error", 0);
         return;

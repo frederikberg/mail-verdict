@@ -20,7 +20,8 @@ export interface SearchFolderOption {
 
 /**
  * @param accountId Narrows the returned folders to one account -- omit for
- *   every active account's folders (the unified view). Passing an id the
+ *   every account's folders, those of one that is switched off included: its
+ *   mail is still here and still found. Passing an id the
  *   search itself is scoped to is what keeps the picker from offering a
  *   folder the query can never match (server-side, account_id and
  *   folder_id are ANDed).
@@ -30,12 +31,10 @@ export function useSearchFolders(accountId?: string): {
   isLoading: boolean;
 } {
   const { data: accounts, isLoading: accountsLoading } = useAccounts();
-  const activeAccounts = (accounts ?? [])
-    .filter((a) => a.is_active)
-    .filter((a) => accountId === undefined || a.id === accountId);
+  const searched = (accounts ?? []).filter((a) => accountId === undefined || a.id === accountId);
 
   const results = useQueries({
-    queries: activeAccounts.map((account) => ({
+    queries: searched.map((account) => ({
       queryKey: folderKeys.list(account.id),
       queryFn: () => api.folders.list(account.id),
       staleTime: 5_000,
@@ -43,7 +42,7 @@ export function useSearchFolders(accountId?: string): {
   });
 
   const isLoading = accountsLoading || results.some((r) => r.isLoading);
-  const options: SearchFolderOption[] = activeAccounts.flatMap((account, i) => {
+  const options: SearchFolderOption[] = searched.flatMap((account, i) => {
     const folders = results[i]?.data ?? [];
     return folders.map((folder) => ({
       folder,

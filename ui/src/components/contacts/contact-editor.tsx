@@ -10,6 +10,7 @@ import { Loader2, Plus, Upload, X } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useKeepTyped } from "@/components/common/keep-typed";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -63,6 +64,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
   const updateContact = useUpdateContact();
   const { push: pushToast } = useToast();
   const isEditing = !!contact;
+  const keep = useKeepTyped(open, onOpenChange, "Discard this contact?");
   const writableAddressbooks = (addressbooks ?? []).filter((a) => !a.read_only);
 
   const [name, setName] = useState<NameFields>(() => nameFields(contact));
@@ -232,8 +234,8 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
   };
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full sm:max-w-md">
+    <Sheet open={open} onOpenChange={keep.requestOpenChange}>
+      <SheetContent side="right" className="w-full sm:max-w-md" onInput={keep.onInput}>
         <SheetHeader>
           <SheetTitle>{isEditing ? "Edit contact" : "New contact"}</SheetTitle>
         </SheetHeader>
@@ -589,7 +591,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
           </div>
         </div>
         <SheetFooter className="flex-row justify-end gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => keep.requestOpenChange(false)}>
             Cancel
           </Button>
           <Button onClick={handleSave} disabled={isPending}>
@@ -597,6 +599,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
             Save
           </Button>
         </SheetFooter>
+        {keep.dialog}
       </SheetContent>
     </Sheet>
   );

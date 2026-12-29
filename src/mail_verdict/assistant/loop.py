@@ -125,6 +125,11 @@ from mail_verdict.usage.recorder import (
 
 logger = logging.getLogger(__name__)
 
+# The message stays in the conversation, so any next one is answered with it.
+_CANNOT_ANSWER = (
+    "The assistant cannot answer right now. Your message is kept: write “try again” in a while."
+)
+
 # Starters whose chats set up an account; their runs are not counted
 # against the allowance until the chat has done what it was opened for,
 # within a daily number per user (setup_exempt()).
@@ -514,7 +519,7 @@ class RunWorker:
                     "error", "unavailable",
                     "The assistant answers once you agree to the AI provider it uses. Your "
                     "message is kept." if exc.reason == "not_agreed"
-                    else "The assistant cannot answer right now. Your message is kept.",
+                    else _CANNOT_ANSWER,
                 ))
                 return
             if run.kind == "compact":
@@ -531,7 +536,7 @@ class RunWorker:
             raise
         except ModelUnavailable as exc:
             logger.warning("Assistant model call failed", extra={"reason": exc.reason})
-            text = "The assistant cannot answer right now. Your message is kept."
+            text = _CANNOT_ANSWER
             own_key = getattr(self, "model", None) is not None and self.model.own_key
             if own_key and exc.reason in ("auth", "rate_limited"):
                 text = (

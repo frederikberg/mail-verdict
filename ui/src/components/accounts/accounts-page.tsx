@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Collapsible } from "@base-ui/react/collapsible";
 import {
   type LucideIcon,
@@ -49,11 +50,13 @@ import { FolderOrder } from "@/components/settings/folder-order";
 import { ImageExceptionsList } from "@/components/settings/image-exceptions-list";
 import { IdentitiesSection } from "@/components/accounts/identities-section";
 import { DavAccountsSection } from "@/components/accounts/dav-account-card";
+import { useKeepTyped } from "@/components/common/keep-typed";
 import { EmojiPicker } from "@/components/common/emoji-picker";
 import { CategoryHeader } from "@/components/settings/blocks";
 import { FixWithAssistantButton } from "@/components/assistant/fix-account-button";
 
 import {
+  accountKeys,
   useAccounts,
   useCreateAccount,
   useDeleteAccount,
@@ -70,6 +73,7 @@ import {
   presetConnection,
 } from "@/lib/account-presets";
 import { formatRelativeAgo } from "@/lib/format";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
   AccountCreateRequest,
@@ -419,9 +423,11 @@ function AccountCard({
 export function AccountForm({
   account,
   onClose,
+  onCancel = onClose,
 }: {
   account?: AccountResponse;
   onClose: () => void;
+  onCancel?: () => void;
 }) {
   const createAccount = useCreateAccount();
   const updateAccount = useUpdateAccount();
@@ -770,7 +776,7 @@ export function AccountForm({
         )}
       </div>
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" onClick={onClose}>
+        <Button type="button" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
         <Button
@@ -793,6 +799,27 @@ export function AccountsPage() {
     AccountResponse | undefined
   >(undefined);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const showDialog = (open: boolean) => {
+    setDialogOpen(open);
+    if (!open) setEditingAccount(undefined);
+  };
+  const keep = useKeepTyped(dialogOpen, showDialog, "Discard your changes to this account?");
+
+  // The form fills in what it is given once and saves all of it, so it starts
+  // from the account as it is now, not from what the list was read with.
+  const edit = async (listed: AccountResponse) => {
+    const now = await queryClient
+      .fetchQuery({
+        queryKey: accountKeys.detail(listed.id),
+        queryFn: () => api.accounts.get(listed.id),
+        staleTime: 0,
+        retry: false,
+      })
+      .catch(() => listed);
+    setEditingAccount(now);
+    setDialogOpen(true);
+  };
 
   if (isLoading) {
     return (
@@ -817,12 +844,9 @@ export function AccountsPage() {
           </Link>
           <Dialog
             open={dialogOpen}
-            onOpenChange={(open) => {
-              setDialogOpen(open);
-              if (!open) setEditingAccount(undefined);
-            }}
+            onOpenChange={keep.requestOpenChange}
           >
-            <DialogContent size="lg">
+            <DialogContent size="lg" onInput={keep.onInput}>
               <DialogHeader>
                 <DialogTitle>
                   {editingAccount ? "Edit Account" : "Add Account"}
@@ -830,11 +854,10 @@ export function AccountsPage() {
               </DialogHeader>
               <AccountForm
                 account={editingAccount}
-                onClose={() => {
-                  setDialogOpen(false);
-                  setEditingAccount(undefined);
-                }}
+                onClose={() => showDialog(false)}
+                onCancel={() => keep.requestOpenChange(false)}
               />
+              {keep.dialog}
             </DialogContent>
           </Dialog>
           </>
@@ -854,10 +877,7 @@ export function AccountsPage() {
           <AccountCard
             key={account.id}
             account={account}
-            onEdit={(a) => {
-              setEditingAccount(a);
-              setDialogOpen(true);
-            }}
+            onEdit={(a) => void edit(a)}
           />
         ))}
       </div>

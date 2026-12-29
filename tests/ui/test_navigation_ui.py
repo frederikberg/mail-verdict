@@ -5,7 +5,6 @@ rail's own way back to the mail view once another page has taken it away.
 
 from __future__ import annotations
 
-import re
 import uuid
 from typing import Any
 
@@ -173,8 +172,8 @@ class TestNavigationShellUi:
     ) -> None:
         """The header search field (app-header.tsx): `/` focuses it from
         anywhere, and Enter jumps to the full search page with the query
-        already applied -- and, pressed again on that page, replaces the
-        query its own field holds."""
+        already applied. On that page both fields are one, so neither shows
+        words that are not searched for, and no address carries any."""
         page.goto(f"{app_server}/")
         # A fresh load auto-selects whichever account sorts first by name
         # across the shared test database, not necessarily ui_account --
@@ -193,19 +192,16 @@ class TestNavigationShellUi:
         search_input.fill(query)
         page.keyboard.press("Enter")
 
-        expect(page).to_have_url(re.compile(rf"/search#q={query}"))
-        expect(page.get_by_placeholder("Search messages…")).to_have_value(
-            query, timeout=10_000,
-        )
+        expect(page).to_have_url(f"{app_server}/search")
+        page_input = page.get_by_placeholder("Search messages…")
+        expect(page_input).to_have_value(query, timeout=10_000)
 
-        second = f"header-search-{uuid.uuid4().hex[:8]}"
-        search_input.fill(second)
-        search_input.press("Enter")
-
-        expect(page.get_by_placeholder("Search messages…")).to_have_value(
-            second, timeout=10_000,
-        )
-        expect(page).to_have_url(re.compile(rf"/search#q={second}"))
+        search_input.fill(f"{query}-more")
+        expect(page_input).to_have_value(f"{query}-more")
+        page_input.fill(f"{query}-again")
+        expect(search_input).to_have_value(f"{query}-again")
+        page.reload()
+        expect(page_input).to_have_value(f"{query}-again", timeout=10_000)
 
     def test_question_mark_opens_the_shortcuts_overlay(
         self, page: Page, app_server: str, ui_account: dict[str, Any],

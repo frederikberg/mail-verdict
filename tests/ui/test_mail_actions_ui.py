@@ -510,6 +510,9 @@ class TestMailActionsUi:
         page.keyboard.press("r")
         oldest_row = mail_row(page, oldest["id"])
         expect(oldest_row.get_by_title("Mark as read", exact=True)).to_be_visible(timeout=10_000)
+        wait_for(
+            lambda: None if _seen() else True, description=f"{oldest['subject']!r} marked unread",
+        )
         # Long enough for the reading pane's auto-read effect to have
         # re-fired if the unread override were not holding.
         time.sleep(3.0)
@@ -2294,43 +2297,8 @@ def _contrast_ratio(one: str, other: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-# WCAG AA for body text. Used here as the readable/unreadable line rather
-# than as a compliance claim: the two defects below rendered at 1.27 and
-# 1.68 respectively.
+# WCAG AA for body text, as the line between readable and unreadable.
 _READABLE_CONTRAST = 4.5
-
-# The sender supplies a white background and leaves the text to the
-# client. The text is then ours and the background is theirs.
-_WHITE_BACKGROUND_HTML = (
-    '<div style="background:#ffffff;padding:16px">'
-    '<h1 style="color:#111111">Quarterly update</h1>'
-    "<p>Body copy the sender left for the client to colour.</p>"
-    "</div>"
-)
-
-# The mirror image: the sender supplies text colours -- greys chosen for a
-# white page -- and no background at all. Now the text is theirs and the
-# background is ours.
-_DARK_TEXT_HTML = (
-    '<div style="color:#4b5563;padding:16px">'
-    '<h2 style="color:#1f2937">Tasks due today</h2>'
-    "<p>Digest copy the sender coloured for a page it assumed was white.</p>"
-    "</div>"
-)
-
-# One probe serves both shapes. Whichever of the two the message is, the
-# text meets a background: the sender's own where they set one, ours where
-# they did not.
-_HTML_CANVAS_PROBE = """
-(host) => {
-    const root = host.shadowRoot;
-    return {
-        text: getComputedStyle(root.querySelector('p')).color,
-        sender_background: getComputedStyle(root.querySelector('div')).backgroundColor,
-        canvas: getComputedStyle(host).backgroundColor,
-    };
-}
-"""
 
 _PLAIN_TEXT_PROBE = """
 (host) => {
@@ -2341,8 +2309,6 @@ _PLAIN_TEXT_PROBE = """
     };
 }
 """
-
-_TRANSPARENT = "rgba(0, 0, 0, 0)"
 
 
 def _computed_colours(
@@ -2391,91 +2357,6 @@ class TestMessageCanvasUi:
     defects exist there at all.
     """
 
-    def test_dark_mode_leaves_html_mail_readable_on_a_sender_supplied_background(
-        self,
-        browser: Browser,
-        app_server: str,
-        api_client: httpx.Client,
-        dovecot_endpoint: tuple[str, int, int],
-        ui_account: dict[str, Any],
-        inbox_folder: dict[str, Any],
-    ) -> None:
-        """The regression this guards: the shadow root's `:host` carried the
-        application's dark-theme text colour, and `color` inherits straight
-        through a shadow boundary. Mail that supplies its own white
-        background and no text colour -- which is most marketing HTML --
-        therefore took its background from the sender and its text from the
-        theme: light grey on white, for every dark-mode reader."""
-        subject = f"Quarterly canvas {uuid.uuid4()}"
-        target = _deliver_to_inbox(
-            api_client, dovecot_endpoint, ui_account["id"], ui_account["email"],
-            inbox_folder["id"], subject,
-            body=_WHITE_BACKGROUND_HTML, content_type="text/html; charset=utf-8",
-        )
-
-        colours = _computed_colours(
-            browser, app_server, ui_account, target["id"],
-            marker="Body copy the sender left", probe=_HTML_CANVAS_PROBE,
-        )
-
-        assert colours["sender_background"] == "rgb(255, 255, 255)", (
-            "the sender's own white background did not survive to the browser, so this "
-            f"proves nothing about text on it: {colours}"
-        )
-        contrast = _contrast_ratio(colours["text"], colours["sender_background"])
-        assert contrast >= _READABLE_CONTRAST, (
-            f"message text {colours['text']} on the sender's own "
-            f"{colours['sender_background']} has contrast {contrast:.2f}"
-        )
-
-    def test_dark_mode_leaves_html_mail_readable_when_the_sender_colours_the_text(
-        self,
-        browser: Browser,
-        app_server: str,
-        api_client: httpx.Client,
-        dovecot_endpoint: tuple[str, int, int],
-        ui_account: dict[str, Any],
-        inbox_folder: dict[str, Any],
-    ) -> None:
-        """The same defect from the other side, and the reason the fix is a
-        canvas rather than a colour. Mail that colours its own text -- greys
-        chosen for a white page -- and sets no background took its text from
-        the sender and its background from the theme: dark grey on near
-        black. Recolouring `:host`'s text alone would leave exactly this
-        case broken while making the scenario above pass, so both shapes are
-        asserted."""
-        subject = f"Digest canvas {uuid.uuid4()}"
-        target = _deliver_to_inbox(
-            api_client, dovecot_endpoint, ui_account["id"], ui_account["email"],
-            inbox_folder["id"], subject,
-            body=_DARK_TEXT_HTML, content_type="text/html; charset=utf-8",
-        )
-
-        colours = _computed_colours(
-            browser, app_server, ui_account, target["id"],
-            marker="Digest copy the sender coloured", probe=_HTML_CANVAS_PROBE,
-        )
-
-        assert colours["sender_background"] == _TRANSPARENT, (
-            "the message set a background of its own after all, so this proves nothing "
-            f"about the canvas underneath it: {colours}"
-        )
-        assert colours["text"] == "rgb(75, 85, 99)", (
-            "the sender's own text colour did not survive to the browser, so this proves "
-            f"nothing about reading their text on our canvas: {colours}"
-        )
-        # A transparent canvas is not a light one: the text would then be
-        # read against whatever lies beneath, and the ratio below would be
-        # computed against a colour nobody ever sees.
-        assert colours["canvas"] != _TRANSPARENT, (
-            f"the message canvas is transparent rather than a colour of its own: {colours}"
-        )
-        contrast = _contrast_ratio(colours["text"], colours["canvas"])
-        assert contrast >= _READABLE_CONTRAST, (
-            f"the sender's own text {colours['text']} on the canvas we supply "
-            f"{colours['canvas']} has contrast {contrast:.2f}"
-        )
-
     def test_dark_mode_keeps_plain_text_mail_on_the_dark_canvas(
         self,
         browser: Browser,
@@ -2485,10 +2366,10 @@ class TestMessageCanvasUi:
         ui_account: dict[str, Any],
         inbox_folder: dict[str, Any],
     ) -> None:
-        """The other half of pinning the canvas: only mail carrying its own
-        markup gets pinned. The wrapper around plain text is generated by
-        the renderer itself and carries no colours of its own, so a
-        dark-mode reader keeps dark-mode plain text."""
+        """The wrapper around plain text is generated by the renderer itself
+        and carries no colours of its own, so a dark-mode reader keeps
+        dark-mode plain text. Mail with markup of its own:
+        test_mail_rendering_ui.py."""
         subject = f"Plain canvas {uuid.uuid4()}"
         target = _deliver_to_inbox(
             api_client, dovecot_endpoint, ui_account["id"], ui_account["email"],
@@ -2639,10 +2520,10 @@ class TestPhoneLayoutUi:
         expect(cell).to_be_visible(timeout=15_000)
         cell.click()
 
-        # date-fns "EEEE, MMMM d, yyyy" -- calendar-toolbar.tsx's own
+        # date-fns "EEEE, d MMMM yyyy" -- calendar-toolbar.tsx's own
         # format for the day view, distinct from month's "MMMM yyyy" and
         # week's range, so matching it also proves which view opened.
-        expected_title = f"{target.strftime('%A, %B')} {target.day}, {target.year}"
+        expected_title = f"{target:%A}, {target.day} {target:%B %Y}"
         expect(page.get_by_test_id("calendar-toolbar-title")).to_have_text(
             expected_title, timeout=10_000,
         )
@@ -2668,5 +2549,5 @@ class TestPhoneLayoutUi:
         # ("MMM d – MMM d, yyyy (Week N)") the stored "week" preference
         # would otherwise still be producing here.
         expect(page.get_by_test_id("calendar-toolbar-title")).to_have_text(
-            f"{today.strftime('%A, %B')} {today.day}, {today.year}", timeout=10_000,
+            f"{today:%A}, {today.day} {today:%B %Y}", timeout=10_000,
         )

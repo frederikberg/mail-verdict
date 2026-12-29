@@ -73,11 +73,12 @@ async def enrol(service: KeyService, user_id: uuid.UUID) -> WayIn:
 
 async def mailbox(
     db: DatabaseConnection, service: KeyService, held: Unlocked, user_id: uuid.UUID,
-    name: str = "box",
+    name: str = "box", active: bool = False,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     """A mail account with its keys and an inbox: (account id, folder id).
-    `insert_row` seals with the same keys from here on. PostIMAP leaves the
-    account alone, so rows no mail server knows of stay."""
+    `insert_row` seals with the same keys from here on. No mail server
+    stands behind it, so rows seeded into it stay; `active` has PostIMAP look
+    for one all the same."""
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
     new = await service.new_account(user_id, account_id)
     vault = held.vault_of(user_id)
@@ -85,7 +86,8 @@ async def mailbox(
     TEST_KEYS.adopt(user_id, vault)
     async with db.session() as session:
         await insert_row(
-            session, Account, id=account_id, name=name, key_holder_id=user_id, is_active=False,
+            session, Account, id=account_id, name=name, key_holder_id=user_id, is_active=active,
+            imap_host="imap.invalid",
         )
         session.add_all(new.rows)
         await insert_row(

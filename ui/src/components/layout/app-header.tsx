@@ -1,20 +1,17 @@
 "use client";
 
 /**
- * The one header row every page shares -- previously just the sidebar
- * toggle and the connection indicator, the most valuable strip of screen
- * in the app saying nothing actionable. A global search field lives here
- * instead: its shortcut (`/` by default) focuses it from anywhere, and Enter jumps to the full
- * search page with the query already applied, which stays the place for
+ * The one header row every page shares. A global search field lives here: its
+ * shortcut (`/` by default) focuses it from anywhere, and Enter jumps to the
+ * full search page with the query already applied, which stays the place for
  * scope, fields and semantic search rather than duplicating any of that
- * here. Enter writes the search page's own query, so on that page it
- * replaces what the page's field holds -- the page reads `#q=` only on
- * mount, and a same-route navigation does not remount it.
+ * here. On that page both fields are one: what is typed in either shows in
+ * the other.
  */
 
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { useSetAtom } from "jotai";
+import { useAtom } from "jotai";
 import { Search } from "lucide-react";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Input } from "@/components/ui/input";
@@ -30,8 +27,10 @@ import { searchQueryAtom } from "@/lib/search-prefs";
 export function AppHeader() {
   const router = useRouter();
   const pathname = usePathname();
-  const setSearchQuery = useSetAtom(searchQueryAtom);
-  const [value, setValue] = useState("");
+  const onSearchPage = pathname === "/search";
+  const [searchQuery, setSearchQuery] = useAtom(searchQueryAtom);
+  const [draft, setDraft] = useState("");
+  const value = onSearchPage ? searchQuery : draft;
   const inputRef = useRef<HTMLInputElement>(null);
   const bindings = useShortcutBindings();
 
@@ -48,16 +47,12 @@ export function AppHeader() {
   }, [bindings]);
 
   const submit = () => {
-    const q = value.trim();
-    if (!q) return;
-    // Behind the #: what is searched for is sent to no server in an address.
-    const url = `/search#q=${encodeURIComponent(q)}`;
+    const q = draft.trim();
+    if (onSearchPage || !q) return;
+    // Handed over beside the address: what is searched for stands in none.
     setSearchQuery(q);
-    // Already on the page: the atom carries the query, and the URL only has
-    // to stay in step for a reload -- a router push there would refetch the
-    // route's payload for nothing.
-    if (pathname === "/search") window.history.replaceState(null, "", url);
-    else router.push(url);
+    setDraft("");
+    router.push("/search");
   };
 
   return (
@@ -68,13 +63,13 @@ export function AppHeader() {
         <Input
           ref={inputRef}
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => (onSearchPage ? setSearchQuery : setDraft)(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
               submit();
             } else if (e.key === "Escape") {
-              setValue("");
+              setDraft("");
               inputRef.current?.blur();
             }
           }}

@@ -80,7 +80,6 @@ import type {
   OrderUpdateRequest,
   OutboxCreateRequest,
   OutboxCreateResult,
-  OutboxResponse,
   PendingSendResponse,
   PipelineDocument,
   PipelineHealthEntry,
@@ -550,13 +549,6 @@ export const api = {
         form.append("attachments", file, file.name);
       }
       return request("/outbox", { method: "POST", body: form });
-    },
-
-    list(params: {
-      account_id?: string;
-      status?: string;
-    }): Promise<OutboxResponse[]> {
-      return request(`/outbox${qs(params)}`);
     },
 
     /** Sends still inside their undo window, for the undo banner. */

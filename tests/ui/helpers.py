@@ -159,6 +159,18 @@ def drag_row_to_folder(page: Page, row: Locator, target: Locator) -> None:
     page.mouse.up()
 
 
+def stored(page: Page, key: str) -> Any:
+    """What the browser keeps under `key` for whoever is signed in, parsed;
+    None when it keeps nothing."""
+    return page.evaluate(
+        """(key) => {
+            const name = Object.keys(localStorage).find((name) => name.startsWith(`${key}@`));
+            return name ? JSON.parse(localStorage.getItem(name)) : null;
+        }""",
+        key,
+    )
+
+
 # select_account's own click is this module's repeat offender under host
 # load: Playwright's 30s default action timeout, applied to the dropdown
 # item, has been the most common cause of an otherwise-unrelated test
@@ -344,15 +356,16 @@ def seed(stack: Stack, *rows: Base, account: dict[str, Any] | None = None) -> No
 
 def seed_mailbox(
     stack: Stack, name: str, mails: Sequence[Mapping[str, Any]] = (), *,
-    folders: Sequence[str] = (),
+    folders: Sequence[str] = (), active: bool = False,
 ) -> SeededMailbox:
     """An account of the owner's that no mail server stands behind, with `mails`
     in its inbox -- for a screen that needs many mails, or mails of a certain age,
     rather than a real delivery. A mail names its parts as for `insert_row`; all of
-    them name the same. `folders` are further, empty folders."""
+    them name the same. `folders` are further, empty folders. Unified views hold
+    the folders of `active` accounts only."""
     async def account(service: KeyService, held: Unlocked) -> tuple[uuid.UUID, uuid.UUID]:
         async with stack.database() as db:
-            return await mailbox(db, service, held, stack.owner.user_id, name)
+            return await mailbox(db, service, held, stack.owner.user_id, name, active)
 
     account_id, inbox_id = stack.with_keys(account)
     ids = {folder_name: uuid.uuid4() for folder_name in folders}
@@ -383,6 +396,20 @@ def arrive(stack: Stack, box: SeededMailbox, *mails: Mapping[str, Any]) -> list[
     ids = in_database(stack, write)
     box.message_ids += ids
     return ids
+
+
+def wait_searchable(client: httpx.Client, query: str, count: int) -> None:
+    """Until a search for `query` finds `count` mails: a seeded mail is in the
+    person's search file some seconds after its row, and the first search of a
+    fresh server finds nobody to answer it."""
+    def found() -> bool | None:
+        answer = client.post("/api/search", json={"q": query, "limit": 1})
+        if answer.status_code == 503:
+            return None
+        assert answer.status_code == 200, answer.text
+        return True if answer.json()["total"] >= count else None
+
+    wait_for(found, timeout_s=120.0, description=f"{count} mails found for {query!r}")
 
 
 @dataclass

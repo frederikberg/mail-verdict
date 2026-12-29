@@ -548,7 +548,7 @@ someone else's answers `forbidden`.
 
 ## Getting into your mailbox
 
-Your mail on the server is encrypted with keys that only your devices and your Mail Key open.
+Your mail on the server is encrypted. Your devices and your Mail Key open it.
 [unlock.md](unlock.md) is the contract behind this; what the server's operator can still see is a
 page of its own under *Settings → Security*.
 

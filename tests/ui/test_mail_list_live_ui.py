@@ -78,7 +78,9 @@ window.EventSource = class extends RealEventSource {
 def live_mailbox(stack: Stack) -> SeededMailbox:
     """One account, one inbox holding `_MAILBOX_SIZE` messages, one in five
     unread."""
-    return seed_mailbox(stack, unique_email("live-list"), many_mails(_MAILBOX_SIZE))
+    return seed_mailbox(
+        stack, unique_email("live-list"), many_mails(_MAILBOX_SIZE), active=True,
+    )
 
 
 def _new_message(

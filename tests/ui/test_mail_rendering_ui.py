@@ -369,7 +369,15 @@ class TestLoadImagesForThisMessage:
         page.get_by_role("button", name="Load for this message", exact=True).click()
 
         expect(banner).not_to_be_visible(timeout=15_000)
-        expect(body.locator('img[src*="tracker.example.com"]')).to_have_count(1)
+        image = body.locator('img[src*="tracker.example.com"]')
+        expect(image).to_have_count(1)
+
+        # A change from another device has the conversation read again.
+        with page.expect_response(lambda r: r.url.split("?")[0].endswith("/thread")):
+            api_client.post(f"/api/messages/{target['id']}/action", json={"action": "flag"})
+        page.wait_for_timeout(1000)
+        expect(image).to_have_count(1)
+        expect(banner).not_to_be_visible()
 
 
 _APPEARANCE_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "emails" / "appearance"

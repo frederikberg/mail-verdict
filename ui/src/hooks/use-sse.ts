@@ -24,6 +24,7 @@ import { alertKeys } from "@/hooks/use-alerts";
 import { signInKeys } from "@/hooks/use-sign-ins";
 import { useEffectiveAlertFolderIds, useMyPushSubscription } from "@/hooks/use-push";
 import { applyInvitationRefresh } from "@/hooks/use-invitation";
+import { refreshContacts } from "@/hooks/use-contacts";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 import { unlockKeys } from "@/hooks/use-unlock";
@@ -155,6 +156,7 @@ export function useSSE(accountId?: string) {
   // invalidate on every one of them. Buffered the same way as mail above,
   // then targeted at flush time (see calendar-sse-targets.ts) rather than
   // invalidating every loaded chunk.
+  const contactsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const calFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingCalendarEventsRef = useRef<CalendarObjectPayload[]>([]);
 
@@ -557,7 +559,6 @@ export function useSSE(accountId?: string) {
             // told the user "Draft saved" when the row was created.
             const toast = outboxToastFor(
               data.status as OutboxStatus, data.kind as OutboxKind | undefined,
-              data.error_class as string | null | undefined,
             );
             if (toast) {
               pushToast(toast.message, toast.variant, data.status === "dead" ? 0 : 5000);
@@ -639,7 +640,11 @@ export function useSSE(accountId?: string) {
 
       listen("contact.object", (e: MessageEvent) => {
         lastEventIdRef.current = e.lastEventId;
-        queryClient.invalidateQueries({ queryKey: ["contacts"] });
+        // A sync brings one event per contact: the screens are read once for a burst.
+        contactsTimerRef.current ??= setTimeout(() => {
+          contactsTimerRef.current = null;
+          refreshContacts(queryClient);
+        }, FLUSH_INTERVAL_MS);
       });
 
       listen("contact.collection", (e: MessageEvent) => {
@@ -802,6 +807,10 @@ export function useSSE(accountId?: string) {
         flushTimerRef.current = null;
       }
       pendingMailEventsRef.current = [];
+      if (contactsTimerRef.current) {
+        clearTimeout(contactsTimerRef.current);
+        contactsTimerRef.current = null;
+      }
       if (calFlushTimerRef.current) {
         clearTimeout(calFlushTimerRef.current);
         calFlushTimerRef.current = null;

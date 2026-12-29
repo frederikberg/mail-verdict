@@ -8,7 +8,6 @@ api_client, never a mock.
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -33,6 +32,7 @@ from tests.ui.helpers import (
     drag_by_pixels,
     event_chip,
     event_occurrence_chip,
+    stored,
     wait_for_account_active,
 )
 
@@ -2514,6 +2514,6 @@ class TestCalendarNavigation:
         page.keyboard.up("Control")
         page.wait_for_timeout(300)
 
-        stored = page.evaluate("() => localStorage.getItem('mailverdict:calendar-zoom')")
-        assert stored is not None, "zoom was never persisted"
-        assert json.loads(stored) > 1.0, f"expected zoom > 1.0 after zooming in, got {stored}"
+        zoom = stored(page, "mailverdict:calendar-zoom")
+        assert zoom is not None, "zoom was never persisted"
+        assert zoom > 1.0, f"expected zoom > 1.0 after zooming in, got {zoom}"

@@ -22,19 +22,32 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ContactEditor } from "@/components/contacts/contact-editor";
 import { ContactEvents } from "@/components/contacts/contact-events";
+import { LoadFailed } from "@/components/common/load-failed";
+import { ApiError } from "@/lib/api";
 import { useContact, useContactSelection, useDeleteContact } from "@/hooks/use-contacts";
 import { composeIntentAtom } from "@/lib/atoms";
 import { formatContactBirthday, getInitials } from "@/lib/format";
 
 export function ContactDetail({ contactId }: { contactId: string }) {
-  const { data: contact, isLoading } = useContact(contactId);
+  const query = useContact(contactId);
+  const contact = query.data;
   const deleteContact = useDeleteContact();
   const setComposeIntent = useSetAtom(composeIntentAtom);
   const { selectContact } = useContactSelection();
   const [editorOpen, setEditorOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  if (isLoading || !contact) {
+  if (query.error instanceof ApiError && query.error.status === 404) {
+    return (
+      <div className="flex h-full items-center justify-center p-8">
+        <p className="text-sm text-muted-foreground">This contact no longer exists</p>
+      </div>
+    );
+  }
+  if (!contact && query.isError) {
+    return <LoadFailed what="The contact could not be loaded." query={query} />;
+  }
+  if (!contact) {
     return (
       <div className="flex h-full items-center justify-center">
         <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />

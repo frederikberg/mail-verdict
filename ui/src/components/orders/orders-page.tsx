@@ -1,5 +1,6 @@
 "use client";
 
+import { LoadFailed } from "@/components/common/load-failed";
 import { userLocalStorage } from "@/lib/user-storage";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -105,13 +106,14 @@ export function OrdersPage() {
   }, [filterText]);
   const q = debouncedFilter.trim();
 
-  const { items, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = useOrdersList({
+  const orders = useOrdersList({
     state: view.open ? "open" : "all",
     kind: view.kind === "all" ? undefined : view.kind,
     favorites: view.favorites,
     q,
     sort: isTimeline ? "event" : "activity",
   });
+  const { items, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = orders;
   const { data: accounts } = useAccounts();
 
   // The list actually rendered, decoupled from `items` (the query's own
@@ -371,7 +373,7 @@ export function OrdersPage() {
   const showDetailOnly = isMobile && selectedId !== null;
 
   const anyAccountHasOrders = (accounts ?? []).some((a) => a.orders_enabled);
-  const isEmpty = !isLoading && listItems.length === 0;
+  const isEmpty = !isLoading && !orders.isError && listItems.length === 0;
   const empty = emptyMessage(view, q);
 
   return (
@@ -471,6 +473,10 @@ export function OrdersPage() {
                   <Skeleton className="h-full w-full animate-none" />
                 </div>
               ))}
+
+            {orders.isError && listItems.length === 0 && (
+              <LoadFailed what="The orders could not be loaded." query={orders} />
+            )}
 
             {isEmpty && empty && (
               <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">

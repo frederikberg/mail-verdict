@@ -105,8 +105,8 @@ export function MailKeyScene({
   return (
     <Scene title={replaces ? "Your new Mail Key" : "Your Mail Key"}>
       <p>
-        Your mail on this server is locked with a key only you hold. You need it only to set up a
-        new device when no other device is at hand.
+        Your mail on this server is encrypted. This key opens it on a new device when no other
+        device is at hand.
       </p>
       {replaces && (
         <p className="text-muted-foreground">
