@@ -23,14 +23,13 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.sync_tokens import mint_sync_token
 from mail_verdict.auth.scope import Scope
 from mail_verdict.config.loader import reset_config
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import DavAccount, DavCollection
+from mail_verdict.database.models import CalendarPrefs, DavAccount, DavCollection, DavObject
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.mail_rows import insert_row
@@ -109,12 +108,9 @@ async def _seed_calendar(
             slug=f"c-{calendar_id}", display_name=name,
         )
         if is_visible is not None or is_enabled is not None:
-            await session.execute(
-                text(
-                    "INSERT INTO calendar_prefs (collection_id, is_visible, is_enabled) "
-                    "VALUES (:id, coalesce(:visible, true), :enabled)"
-                ),
-                {"id": calendar_id, "visible": is_visible, "enabled": is_enabled},
+            await insert_row(
+                session, CalendarPrefs, collection_id=calendar_id, is_enabled=is_enabled,
+                is_visible=True if is_visible is None else is_visible,
             )
         await session.commit()
     return calendar_id
@@ -163,20 +159,12 @@ async def _insert_event(
     """An event row as PostIMAP mirrors one, its parsed columns filled."""
     object_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, etag, uid, "
-                "component, dtstart, dtend, is_recurring, updated_at) VALUES (:id, :account, "
-                ":calendar, 'calendar', :data, :etag, :uid, 'VEVENT', :start, :end, :recurring, "
-                "coalesce(:updated, now()))"
-            ),
-            {
-                "id": object_id, "account": person.dav_account_id,
-                "calendar": calendar_id or person.calendar_id, "data": data,
-                "etag": f"etag-{object_id}", "uid": str(object_id), "start": start,
-                "end": start + timedelta(hours=1), "recurring": recurring,
-                "updated": updated_at,
-            },
+        await insert_row(
+            session, DavObject, id=object_id, account_id=person.dav_account_id,
+            collection_id=calendar_id or person.calendar_id, kind="calendar", data=data,
+            etag=f"etag-{object_id}", uid=str(object_id), component="VEVENT", dtstart=start,
+            dtend=start + timedelta(hours=1), is_recurring=recurring,
+            updated_at=updated_at or datetime.now(UTC),
         )
         await session.commit()
     return object_id

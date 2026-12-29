@@ -806,9 +806,7 @@ async def update_contact(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     async with db.session() as session:
-        await replace_object_data(
-            session, contact_id, updated_data, dav_account_id=obj.account_id,
-        )
+        await replace_object_data(session, contact_id, updated_data)
     refreshed = await repo.get_by_id(contact_id)
     assert refreshed is not None
     return await _to_response(refreshed)

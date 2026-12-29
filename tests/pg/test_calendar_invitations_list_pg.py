@@ -28,9 +28,19 @@ from mail_verdict.api.invitations import router as invitations_router
 from mail_verdict.calendar.intake import CalendarIntakeHandler
 from mail_verdict.calendar.repository import CalendarIntakeRepository
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account, Attachment, DavAccount, Folder, Identity, Message
-from mail_verdict.postimap.actions import create_object
+from mail_verdict.database.models import (
+    Account,
+    Attachment,
+    CalendarIntake,
+    CalendarPrefs,
+    DavAccount,
+    DavCollection,
+    Folder,
+    Identity,
+    Message,
+)
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.dav_rows import written_here
 from tests.helpers.mail_rows import insert_row
 
 _ADDRESS = "sam@example.com"
@@ -73,7 +83,7 @@ async def _person(db: DatabaseConnection) -> Person:
         await insert_row(
             session, Account, id=person.account_id, name=f"acct-{person.account_id}",
             imap_host="imap.example.com", imap_port=993, imap_user="sam@example.com",
-            imap_password="pw", is_active=False,
+            imap_password="pw", is_active=False, key_holder_id=person.user_id,
         )
         for folder_id, name, role in (
             (person.inbox_id, "INBOX", None), (person.junk_id, "Junk", "junk"),
@@ -84,12 +94,12 @@ async def _person(db: DatabaseConnection) -> Person:
             )
         await insert_row(
             session, Identity, id=person.identity_id, account_id=person.account_id,
-            email=_ADDRESS,
+            email=_ADDRESS, user_id=person.user_id,
         )
         await insert_row(
             session, DavAccount, id=person.dav_account_id, name=f"dav-{person.dav_account_id}",
             url="https://dav.example.com/", username="sam@example.com", password="pw",
-            is_active=False,
+            is_active=False, key_holder_id=person.user_id,
         )
     return person
 
@@ -99,21 +109,15 @@ async def _calendar(
     linked: bool = True, read_only: bool = False, visible: bool = True,
 ) -> uuid.UUID:
     calendar_id = uuid.uuid4()
-    await _execute(
-        db,
-        "INSERT INTO dav_collections (id, account_id, kind, slug, display_name, read_only) "
-        "VALUES (:id, :account_id, 'calendar', :slug, :name, :read_only)",
-        {
-            "id": calendar_id, "account_id": person.dav_account_id, "slug": name.lower(),
-            "name": name, "read_only": read_only,
-        },
-    )
-    await _execute(
-        db,
-        "INSERT INTO calendar_prefs (collection_id, identity_id, is_visible) "
-        "VALUES (:c, :i, :v)",
-        {"c": calendar_id, "i": person.identity_id if linked else None, "v": visible},
-    )
+    async with db.session() as session:
+        await insert_row(
+            session, DavCollection, id=calendar_id, account_id=person.dav_account_id,
+            kind="calendar", slug=name.lower(), display_name=name, read_only=read_only,
+        )
+        await insert_row(
+            session, CalendarPrefs, collection_id=calendar_id, user_id=person.user_id,
+            identity_id=person.identity_id if linked else None, is_visible=visible,
+        )
     person.calendars[name] = calendar_id
     return calendar_id
 
@@ -156,11 +160,8 @@ def _calendar_text(*vevents: str, method: str | None = None) -> str:
 
 async def _store(db: DatabaseConnection, person: Person, calendar: str, data: str) -> uuid.UUID:
     async with db.session() as session:
-        obj = await create_object(
-            session, dav_account_id=person.dav_account_id,
-            collection_id=person.calendars[calendar], data=data,
-        )
-    return obj.id
+        object_id = await written_here(session, person.calendars[calendar], data)
+    return object_id
 
 
 async def _mail(
@@ -176,7 +177,7 @@ async def _mail(
             id=message_id, account_id=person.account_id,
             folder_id=person.junk_id if folder == "junk" else person.inbox_id,
             imap_uid=message_id.int % 2_000_000_000, thread_id=message_id,
-            message_id=header, subject="Kickoff", from_addr="anna@example.com",
+            message_id=header, msg_key=header, subject="Kickoff", from_addr="anna@example.com",
             received_at=datetime.now(UTC), size_bytes=1024,
         )
         await insert_row(
@@ -195,18 +196,13 @@ async def _intake(
 ) -> uuid.UUID:
     """A calendar_intake row, `received` (its created_at) now unless given."""
     intake_id = uuid.uuid4()
-    await _execute(
-        db,
-        "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, sequence, "
-        "recurrence_id, object_id, status, ends_at, created_at) "
-        "VALUES (:id, :a, :k, :u, :m, :s, :r, :o, :status, :ends_at, "
-        "coalesce(:received, now()))",
-        {
-            "id": intake_id, "a": person.account_id, "k": msg_key, "u": uid, "m": method,
-            "s": sequence, "r": recurrence_id, "o": object_id, "status": status,
-            "ends_at": ends_at, "received": received,
-        },
-    )
+    async with db.session() as session:
+        await insert_row(
+            session, CalendarIntake, id=intake_id, user_id=person.user_id,
+            account_id=person.account_id, msg_key=msg_key, ical_uid=uid, method=method,
+            sequence=sequence, recurrence_id=recurrence_id, object_id=object_id, status=status,
+            ends_at=ends_at, created_at=received or datetime.now(UTC),
+        )
     return intake_id
 
 
@@ -328,11 +324,7 @@ class TestWhatWaits:
         line = f"UID:{uid}"
         folded = stored.replace(line, f"{line[:75]}\r\n {line[75:]}")
         assert folded != stored
-        filed = _run(client, _store, migrated_db, person, "Work", folded)
-        _run(
-            client, _execute, migrated_db, "UPDATE dav_objects SET uid = NULL WHERE id = :id",
-            {"id": filed},
-        )
+        _run(client, _store, migrated_db, person, "Work", folded)
         _message, key = _run(client, _mail, migrated_db, person, _calendar_text(
             _vevent(uid, _at(6), _at(6, 11)), method="REQUEST",
         ))

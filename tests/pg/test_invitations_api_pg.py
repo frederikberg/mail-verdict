@@ -35,6 +35,7 @@ from mail_verdict.database.models import (
     Message,
 )
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
+from tests.helpers.dav_rows import dav_body
 from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.invitations.get_db_connection"
@@ -625,11 +626,7 @@ class TestImportInvitation:
 
         async def _stored_status(db: DatabaseConnection) -> str:
             async with db.session() as session:
-                data = (
-                    await session.execute(
-                        text("SELECT data FROM dav_objects WHERE id = :id"), {"id": object_id},
-                    )
-                ).scalar_one()
+                data = await dav_body(session, object_id)
             master, _ = ical.parse_master_and_exceptions(data)
             return master.status
 

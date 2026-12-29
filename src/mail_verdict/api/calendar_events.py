@@ -1608,9 +1608,7 @@ async def update_event(
         updated_data = ical.advance_sequence(updated_data, request.recurrence_id)
 
     async with db.session() as session:
-        await replace_object_data(
-            session, object_id, updated_data, dav_account_id=obj.account_id,
-        )
+        await replace_object_data(session, object_id, updated_data)
         if request.calendar_id is not None and request.calendar_id != obj.collection_id:
             await move_object(session, object_id, request.calendar_id)
 
@@ -1721,9 +1719,7 @@ async def delete_event(
             obj.data, recurrence_id=recurrence_id, bump_sequence=bump_sequence,
         )
         async with db.session() as session:
-            await replace_object_data(
-            session, object_id, updated_data, dav_account_id=obj.account_id,
-        )
+            await replace_object_data(session, object_id, updated_data)
         if organizer_identity is not None and master.attendees and notify:
             mailed.cancelled = [a.email for a in master.attendees]
             await _send_itip(
@@ -1806,9 +1802,7 @@ async def revert_occurrence(
                 status_code=409, detail="This occurrence is no longer part of its series",
             )
         async with db.session() as session:
-            await replace_object_data(
-                session, object_id, reverted, dav_account_id=obj.account_id,
-            )
+            await replace_object_data(session, object_id, reverted)
         refreshed = await object_repo.get_by_id(object_id)
         assert refreshed is not None
         current = refreshed
@@ -1937,9 +1931,7 @@ async def respond_to_event(
         )
 
     async with db.session() as session:
-        await replace_object_data(
-            session, object_id, updated_data, dav_account_id=obj.account_id,
-        )
+        await replace_object_data(session, object_id, updated_data)
 
     reply_ics = ical.build_reply_ics(
         updated_data, attendee_email=identity.email, partstat=request.partstat,

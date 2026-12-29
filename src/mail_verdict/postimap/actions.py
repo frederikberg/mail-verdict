@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import LargeBinary, any_, delete, insert, or_, text, type_coerce, update
+from sqlalchemy import LargeBinary, any_, delete, insert, or_, select, text, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
@@ -1066,9 +1066,7 @@ async def create_object(
     return obj
 
 
-async def replace_object_data(
-    session: AsyncSession, object_id: uuid.UUID, data: str, *, dav_account_id: uuid.UUID,
-) -> int:
+async def replace_object_data(session: AsyncSession, object_id: uuid.UUID, data: str) -> int:
     """
     Replace the whole body of an existing object -- an edit.
 
@@ -1081,15 +1079,18 @@ async def replace_object_data(
         session: Active AsyncSession (caller commits)
         object_id: Object to edit
         data: The whole replacement iCalendar or vCard resource, verbatim
-        dav_account_id: The DAV account the object is in
 
     Returns:
         The number of rows actually updated (0 or 1)
     """
-    with sealing_for(dav_account_id):
+    account_id = await session.scalar(
+        select(DavObject.account_id).where(DavObject.id == object_id)
+    )
+    if account_id is None:
+        return 0
+    with sealing_for(account_id):
         result = await session.execute(
-            update(DavObject)
-            .where(DavObject.id == object_id, DavObject.account_id == dav_account_id)
+            update(DavObject).where(DavObject.id == object_id)
             .values(data=data, data_digest=data)
             .execution_options(synchronize_session=False)
         )

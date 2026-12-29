@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -23,15 +24,19 @@ from mail_verdict.api.calendars import router as calendars_router
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
+    CalendarIntake,
+    CalendarPrefs,
     DavAccount,
     DavCollection,
     Folder,
     Identity,
     Message,
+    Verdict,
+    VerdictSource,
 )
-from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
+from tests.helpers.dav_rows import dav_body, written_here
 from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.calendar_events.get_db_connection"
@@ -99,7 +104,7 @@ async def _seed_mailbox(
         await insert_row(
             session, Message,
             id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
-            thread_id=message_id, message_id=header, subject="Kickoff",
+            thread_id=message_id, message_id=header, msg_key=header, subject="Kickoff",
             from_addr="anna@example.com", received_at=datetime.now(timezone.utc),
             size_bytes=1024,
         )
@@ -117,12 +122,14 @@ async def _seed_mailbox(
 async def _store_event(db: DatabaseConnection, calendar: dict[str, Any], data: str) -> uuid.UUID:
     """An event as a DAV server would hand it over, written to the mirror."""
     async with db.session() as session:
-        obj = await create_object(
-            session, dav_account_id=calendar["dav_account_id"],
-            collection_id=calendar["calendar_id"], data=data,
-        )
+        object_id = await written_here(session, calendar["calendar_id"], data)
         await session.commit()
-    return obj.id
+    return object_id
+
+
+async def _insert(db: DatabaseConnection, model: Any, **values: Any) -> None:
+    async with db.session() as session:
+        await insert_row(session, model, **values)
 
 
 async def _execute(db: DatabaseConnection, sql: str, params: dict[str, Any]) -> None:
@@ -323,11 +330,10 @@ class TestReminders:
         mailbox = client.portal.call(
             _seed_mailbox, migrated_db, "junk", "sam@example.com",
         )
-        client.portal.call(
-            _execute, migrated_db,
-            "INSERT INTO calendar_prefs (collection_id, identity_id) VALUES (:c, :i)",
-            {"c": calendar["calendar_id"], "i": mailbox["identity_id"]},
-        )
+        client.portal.call(partial(
+            _insert, migrated_db, CalendarPrefs, collection_id=calendar["calendar_id"],
+            identity_id=mailbox["identity_id"],
+        ))
         uid = f"invite-{uuid.uuid4().hex}"
         object_id = client.portal.call(
             _store_event, migrated_db, calendar,
@@ -339,15 +345,11 @@ class TestReminders:
             "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\n"
             "TRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
         )
-        client.portal.call(
-            _execute, migrated_db,
-            "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, status, "
-            "object_id) VALUES (:id, :a, :k, :u, 'REQUEST', 'imported', :o)",
-            {
-                "id": uuid.uuid4(), "a": mailbox["account_id"], "k": mailbox["header"],
-                "u": uid, "o": object_id,
-            },
-        )
+        client.portal.call(partial(
+            _insert, migrated_db, CalendarIntake, account_id=mailbox["account_id"],
+            msg_key=mailbox["header"], ical_uid=uid, method="REQUEST", status="imported",
+            object_id=object_id,
+        ))
 
         [in_junk] = _instances(client, calendar, str(object_id), month="2026-12")
         client.portal.call(
@@ -355,15 +357,11 @@ class TestReminders:
             {"f": mailbox["folder_id"]},
         )
         [in_inbox] = _instances(client, calendar, str(object_id), month="2026-12")
-        client.portal.call(
-            _execute, migrated_db,
-            "INSERT INTO verdicts (id, mail_id, account_id, message_id_hdr, msg_key, is_spam, "
-            "source) VALUES (:id, :m, :a, :k, :k, true, 'ai')",
-            {
-                "id": uuid.uuid4(), "m": mailbox["message_id"], "a": mailbox["account_id"],
-                "k": mailbox["header"],
-            },
-        )
+        client.portal.call(partial(
+            _insert, migrated_db, Verdict, mail_id=mailbox["message_id"],
+            account_id=mailbox["account_id"], msg_key=mailbox["header"], is_spam=True,
+            source=VerdictSource.AI,
+        ))
         [verdict_spam] = _instances(client, calendar, str(object_id), month="2026-12")
 
         assert in_junk["partstat"] == "needs-action"
@@ -383,9 +381,7 @@ class TestLink:
 
         async def _stored(db: DatabaseConnection) -> str:
             async with db.session() as session:
-                data = await session.scalar(
-                    text("SELECT data FROM dav_objects WHERE id = :id"), {"id": object_id},
-                )
+                data = await dav_body(session, object_id)
             return str(data)
 
         stored = client.portal.call(_stored, migrated_db)

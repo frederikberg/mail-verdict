@@ -14,7 +14,6 @@ from unittest.mock import patch
 import pytest
 import pytest_asyncio
 from fastmcp import Client
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mcp_tools import mcp
@@ -23,6 +22,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import DavAccount, DavAccountOwner, DavCollection
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import as_principal
+from tests.helpers.dav_rows import mirror
 from tests.helpers.mail_rows import insert_row, set_owner
 
 _TARGETS = (
@@ -254,25 +254,13 @@ class TestContactTools:
     async def test_search_contacts_finds_a_match_by_email(
         self, mcp_client: Client, migrated_db: DatabaseConnection,
     ) -> None:
-        """search_email_hits() filters on the parsed summary/emails
-        columns, which PostIMAP writes back after a real outbound PUT
-        lands against a live CardDAV server -- there is none here, so
-        (matching test_contacts_api_pg.py's own search test) the row is
-        seeded with those columns already populated rather than created
-        through the tool and raced against PostIMAP's own timing."""
+        """A contact as PostIMAP mirrors one is found by its address."""
         async with migrated_db.session() as session:
-            dav_account_id, addressbook_id = await _seed_addressbook(session)
-            object_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects "
-                    "(id, account_id, collection_id, kind, data, summary, emails) "
-                    "VALUES (:id, :account_id, :collection_id, 'addressbook', "
-                    "'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Anna Mueller\r\n"
-                    "EMAIL;TYPE=work:anna@example.com\r\nEND:VCARD\r\n', "
-                    "'Anna Mueller', ARRAY['anna@example.com'])"
-                ),
-                {"id": object_id, "account_id": dav_account_id, "collection_id": addressbook_id},
+            _dav_account_id, addressbook_id = await _seed_addressbook(session)
+            await mirror(
+                session, addressbook_id,
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Anna Mueller\r\n"
+                "EMAIL;TYPE=work:anna@example.com\r\nEND:VCARD\r\n",
             )
             await session.commit()
 

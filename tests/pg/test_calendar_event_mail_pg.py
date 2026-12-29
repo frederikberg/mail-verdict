@@ -20,16 +20,15 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.calendars import router as calendars_router
 from mail_verdict.calendar import ical
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, CalendarPrefs, DavAccount, DavCollection, Identity
-from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.dav_rows import dav_body, sent_drafts, sent_files, written_here
 from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.calendar_events.get_db_connection"
@@ -95,27 +94,19 @@ async def _mails(db: DatabaseConnection, account_id: uuid.UUID) -> list[tuple[st
     """(iTIP method, subject, recipients) of every mail from this account,
     sorted so the order of sending does not matter."""
     async with db.session() as session:
-        rows = (await session.execute(
-            text(
-                "SELECT o.subject, o.to_addrs, a.content_type FROM outbox o "
-                "LEFT JOIN outbox_attachments a ON a.outbox_id = o.id "
-                "WHERE o.account_id = :account_id"
-            ),
-            {"account_id": account_id},
-        )).all()
-    found = []
-    for row in rows:
-        content_type = row.content_type or ""
-        method = content_type.split("method=")[1].split(";")[0] if "method=" in content_type else ""
-        found.append((method, row.subject, sorted(row.to_addrs)))
-    return sorted(found)
+        drafts = await sent_drafts(session, account_id=account_id)
+        files = await sent_files(session, account_id)
+    assert len(files) == len(drafts), "every mail from the calendar carries one invitation"
+    return sorted(
+        (meta["content_type"].split("method=")[1].split(";")[0], draft["subject"],
+         sorted(draft["to"]))
+        for draft, meta, _ in files
+    )
 
 
 async def _stored(db: DatabaseConnection, object_id: str) -> str:
     async with db.session() as session:
-        return (await session.execute(
-            text("SELECT data FROM dav_objects WHERE id = :id"), {"id": uuid.UUID(object_id)},
-        )).scalar_one()
+        return await dav_body(session, uuid.UUID(object_id))
 
 
 def _create(client: TestClient, world: dict[str, Any], **fields: Any) -> dict[str, Any]:
@@ -314,12 +305,9 @@ class TestGuestCopy:
             "END:VEVENT\r\nEND:VCALENDAR\r\n"
         )
         async with db.session() as session:
-            obj = await create_object(
-                session, dav_account_id=world["dav_account_id"],
-                collection_id=world["calendar_id"], data=data,
-            )
+            object_id = await written_here(session, world["calendar_id"], data)
             await session.commit()
-        return {**world, "object_id": str(obj.id)}
+        return {**world, "object_id": str(object_id)}
 
     def test_a_guest_changes_their_own_side_and_mails_nobody(
         self, client: TestClient, migrated_db: DatabaseConnection,
@@ -548,22 +536,14 @@ class TestAnswerWithReminders:
             "END:VEVENT\r\nEND:VCALENDAR\r\n"
         )
         async with db.session() as session:
-            obj = await create_object(
-                session, dav_account_id=world["dav_account_id"],
-                collection_id=world["calendar_id"], data=data,
-            )
+            object_id = await written_here(session, world["calendar_id"], data)
             await session.commit()
-        return {**world, "object_id": str(obj.id)}
+        return {**world, "object_id": str(object_id)}
 
     async def _reply_attachment(self, db: DatabaseConnection, account_id: uuid.UUID) -> str:
         async with db.session() as session:
-            return bytes((await session.execute(
-                text(
-                    "SELECT a.data FROM outbox o JOIN outbox_attachments a ON a.outbox_id = o.id "
-                    "WHERE o.account_id = :account_id"
-                ),
-                {"account_id": account_id},
-            )).scalar_one()).decode()
+            [(_draft, _meta, data)] = await sent_files(session, account_id)
+        return data.decode()
 
     def test_the_reminders_land_on_the_copy_and_never_in_the_reply(
         self, client: TestClient, migrated_db: DatabaseConnection,

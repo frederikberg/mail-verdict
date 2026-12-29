@@ -30,6 +30,7 @@ from mail_verdict.config.loader import reset_config
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, DavAccount, DavCollection, Identity
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.dav_rows import mirror
 from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.contacts.get_db_connection"
@@ -128,17 +129,9 @@ async def _insert_contact(
         f"EMAIL:{address}\r\n" for address in emails
     ) + "END:VCARD\r\n"
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, uid, "
-                "summary, emails, updated_at) VALUES (:id, :account, :book, 'addressbook', "
-                ":data, :uid, :summary, CAST(:emails AS text[]), coalesce(:updated, now()))"
-            ),
-            {
-                "id": contact_id, "account": book.dav_account_id, "book": book.addressbook_id,
-                "data": card, "uid": str(contact_id), "summary": name,
-                "emails": list(emails), "updated": updated_at,
-            },
+        await mirror(
+            session, book.addressbook_id, card, id=contact_id,
+            updated_at=updated_at or datetime.now(UTC),
         )
         await session.commit()
     return contact_id

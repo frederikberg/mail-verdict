@@ -726,9 +726,7 @@ async def import_invitation(
             )
             status = "updated"
         async with db.session() as session:
-            await replace_object_data(
-                session, existing.id, new_data, dav_account_id=existing.account_id,
-            )
+            await replace_object_data(session, existing.id, new_data)
         dav_account_id, target_collection_id, object_id = (
             existing.account_id, existing.collection_id, existing.id,
         )

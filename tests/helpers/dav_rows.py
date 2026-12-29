@@ -4,8 +4,7 @@ sealed envelope and the readable columns are read out of the resource itself.
 
 `mirror` seeds one; `mirrored_again` stands in for the round trip that parses
 a write of the server's own. `dav_bodies` and `sent_drafts` read back what is
-sealed. A row nobody has parsed yet is what `postimap.actions.create_object`
-leaves behind.
+sealed. `written_here` is a row the server wrote and nobody has parsed yet.
 """
 
 from __future__ import annotations
@@ -17,7 +16,8 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.calendar import ical, vcard
-from mail_verdict.database.models import DavCollection, DavObject, Outbox
+from mail_verdict.database.models import DavCollection, DavObject, Outbox, OutboxAttachment
+from mail_verdict.postimap.actions import create_object
 from mail_verdict.seal.keys import unsealed
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.sealed_pg import TEST_KEYS
@@ -64,6 +64,20 @@ async def mirror(
         data=data, **row,
     )
     return object_id
+
+
+async def written_here(session: AsyncSession, collection_id: uuid.UUID, data: str) -> uuid.UUID:
+    """A resource as the server's own create leaves it, before PostIMAP has
+    read it: no envelope, no UID, no time."""
+    account_id = await session.scalar(
+        select(DavCollection.account_id).where(DavCollection.id == collection_id)
+    )
+    assert account_id is not None
+    with unsealed(TEST_KEYS.ring_of_everything()):
+        obj = await create_object(
+            session, dav_account_id=account_id, collection_id=collection_id, data=data,
+        )
+    return obj.id
 
 
 async def mirrored_again(session: AsyncSession, object_id: uuid.UUID) -> None:
@@ -118,3 +132,17 @@ async def sent_drafts(
     with unsealed(TEST_KEYS.ring_of_everything()):
         drafts = list(await session.scalars(query))
     return [draft for draft in drafts if sender is None or draft["from"] == sender]
+
+
+async def sent_files(
+    session: AsyncSession, account_id: uuid.UUID,
+) -> list[tuple[dict[str, Any], dict[str, Any], bytes]]:
+    """(draft, file name and type, content) of every file a mail account was
+    told to send."""
+    with unsealed(TEST_KEYS.ring_of_everything()):
+        rows = await session.execute(
+            select(Outbox.draft, OutboxAttachment.meta, OutboxAttachment.data)
+            .join(OutboxAttachment, OutboxAttachment.outbox_id == Outbox.id)
+            .where(Outbox.account_id == account_id)
+        )
+        return [(row[0], row[1], row[2]) for row in rows]

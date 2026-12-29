@@ -30,10 +30,9 @@ from mail_verdict.database.models import (
     Identity,
     Outbox,
 )
-from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
-from tests.helpers.dav_rows import dav_bodies, dav_body, sent_drafts
+from tests.helpers.dav_rows import dav_bodies, dav_body, sent_drafts, written_here
 from tests.helpers.mail_rows import insert_row, read_row
 
 _TARGET = "mail_verdict.api.calendar_events.get_db_connection"
@@ -1849,10 +1848,7 @@ class TestEventLoopNotBlocked:
                 rrule="FREQ=DAILY",
             )
             async with db.session() as session:
-                await create_object(
-                    session, dav_account_id=dav_account_id,
-                    collection_id=collection_id, data=data,
-                )
+                await written_here(session, collection_id, data)
         return collection_id
 
     @pytest.mark.asyncio
