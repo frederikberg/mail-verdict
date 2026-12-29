@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 
 from mail_verdict.auth.scope import Scope
@@ -14,6 +15,7 @@ from mail_verdict.calendar.repository import (
     DavAccountRepository,
     DavObjectRepository,
 )
+from mail_verdict.postimap.journal import arrivals_since
 from mail_verdict.postimap.listener import PostimapEvent
 
 
@@ -30,4 +32,9 @@ def register(background: Background) -> None:
             if change.op == "insert" and change.origin == "sync":
                 await intake.handle_message_event(change)
 
-    background.journal("invitations", handle, types=["message"])
+    async def catch_up(scope: Scope, account_id: uuid.UUID) -> None:
+        async with db.session() as session:
+            missed = await arrivals_since(session, "invitations", account_id)
+        await handle(scope, missed)
+
+    background.journal("invitations", handle, types=["message"], catch_up=catch_up)

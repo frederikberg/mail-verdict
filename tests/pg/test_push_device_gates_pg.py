@@ -41,6 +41,8 @@ from tests.pg.test_native_push_pg import (  # noqa: F401 -- fake_relay is a fixt
     fake_relay,
 )
 
+pytestmark = pytest.mark.usefixtures("owner_keys", "instance_key")
+
 _CALENDAR_DB = "mail_verdict.api.calendar_events.get_db_connection"
 
 

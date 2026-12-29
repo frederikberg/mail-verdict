@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from py_vapid import Vapid02
 
 from mail_verdict.database.models import Alert, PushSubscription
-from mail_verdict.push import send
+from mail_verdict.push import browser, send
 from mail_verdict.push.relay import RelayOutcome
 
 
@@ -67,8 +67,8 @@ def _subscription(endpoint: str) -> PushSubscription:
     )
     encode = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()  # noqa: E731
     return PushSubscription(
-        id=uuid.uuid4(), transport="webpush", endpoint=endpoint, p256dh=encode(public),
-        auth=encode(os.urandom(16)),
+        id=uuid.uuid4(), transport="webpush",
+        **browser.sealed_address(endpoint, encode(public), encode(os.urandom(16))),
     )
 
 
@@ -77,8 +77,12 @@ async def test_a_push_service_that_never_answers_is_a_failed_send_after_the_time
     silent_push_service: int, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(send, "PublicOnlyConnector", aiohttp.TCPConnector)
-    config = SimpleNamespace(push=SimpleNamespace(webpush_timeout_seconds=0.5))
+    config = SimpleNamespace(
+        push=SimpleNamespace(webpush_timeout_seconds=0.5),
+        security=SimpleNamespace(encryption_key="00" * 32),
+    )
     monkeypatch.setattr(send, "get_config", lambda: config)
+    monkeypatch.setattr(browser, "get_config", lambda: config)
     alert = Alert(id=uuid.uuid4(), kind="mail", title="t")
     sub = _subscription(f"http://127.0.0.1:{silent_push_service}/push")
 

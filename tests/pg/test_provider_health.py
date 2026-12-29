@@ -21,7 +21,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Alert
 from mail_verdict.queue.circuit import CircuitBreaker
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("instance_key")]
 
 _THRESHOLD = timedelta(minutes=30)
 

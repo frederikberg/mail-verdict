@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import or_, select, update
 
 from mail_verdict.alerts.dispatch import deliver_alert
+from mail_verdict.alerts.instance_text import PROVIDER_UNAVAILABLE
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
 from mail_verdict.database.models import Alert, CircuitBreakerState
 from mail_verdict.database.repository import AlertRepository
@@ -49,7 +50,7 @@ _PROVIDER_ALERT_LOCK_KEY = 761_035_500
 
 _POLL_INTERVAL_SECONDS = 60.0
 
-ALERT_KIND = "provider_unavailable"
+ALERT_KIND = PROVIDER_UNAVAILABLE
 DEDUPE_PREFIX = "provider-suspended:"
 
 
@@ -123,8 +124,7 @@ async def raise_provider_alerts_once(
         alert = await repo.create_instance_alert(
             kind=ALERT_KIND,
             dedupe_key=_dedupe_key(name, since),
-            title="AI provider unavailable",
-            body=f"{name} has been suspended for {minutes} min: {reason or 'no reason recorded'}",
+            code=f"{name}:{reason or 'no_reason_recorded'}".lower(),
         )
         if alert is None:
             continue

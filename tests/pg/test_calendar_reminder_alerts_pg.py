@@ -154,7 +154,7 @@ def _utc(text_value: str) -> datetime:
     return datetime.fromisoformat(text_value).astimezone(UTC)
 
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys", "instance_key")]
 
 
 class TestRowsFollowTheCalendar:

@@ -20,10 +20,13 @@ from mail_verdict.auth.scope import ADMIN_RING_KEY
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Alert
 from mail_verdict.database.repository import PushSubscriptionRepository
+from mail_verdict.push.browser import endpoint_hash, open_address
 from mail_verdict.push.send import dispatch_push_for_alert
 from mail_verdict.push.vapid import VapidKeyRepository, VapidUnavailableError
 from tests.helpers.pipeline_pg import insert_user
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
+
+pytestmark = pytest.mark.usefixtures("owner_keys", "instance_key")
 
 _ENCRYPTION_KEY = "00" * 32
 # Every device below is the instance owner's unless a test says otherwise.
@@ -101,10 +104,12 @@ class TestPushSubscriptionRepository:
         )
 
         assert first.id == second.id
-        rows = [s for s in await repo.list_for_user(_OWNER) if s.endpoint == endpoint]
+        rows = [
+            s for s in await repo.list_for_user(_OWNER)
+            if s.endpoint_hash == endpoint_hash(endpoint)
+        ]
         assert len(rows) == 1
-        assert rows[0].p256dh == "p2"
-        assert rows[0].auth == "a2"
+        assert open_address(rows[0])["keys"] == {"p256dh": "p2", "auth": "a2"}
 
     @pytest.mark.asyncio
     async def test_re_registering_an_endpoint_refreshes_read_sync_both_ways(
@@ -118,7 +123,8 @@ class TestPushSubscriptionRepository:
 
         async def stored() -> bool:
             return next(
-                s for s in await repo.list_for_user(_OWNER) if s.endpoint == endpoint
+                s for s in await repo.list_for_user(_OWNER)
+                if s.endpoint_hash == endpoint_hash(endpoint)
             ).read_sync
 
         await repo.upsert(_OWNER, endpoint=endpoint, p256dh="p", auth="a", label=None)
@@ -351,7 +357,7 @@ class TestDispatchPushForAlert:
             migrated_db, vapid_repo, _fake_alert(), str(user_id), folder_id=None, relay=None,
         )
 
-        assert sent == [sub.endpoint]
+        assert sent == [open_address(sub)["endpoint"]]
         seen = await repo.get(sub.id)
         assert seen is not None and seen.last_seen_at is not None and seen.failed_at is None
 
@@ -468,7 +474,7 @@ class TestDispatchPushForAlert:
             folder_id=target_folder, relay=None,
         )
 
-        assert sub.endpoint not in called_endpoints
+        assert open_address(sub)["endpoint"] not in called_endpoints
 
 
 class TestADeviceIsItsUsers:
@@ -529,7 +535,7 @@ class TestADeviceIsItsUsers:
         first = await repo.upsert(a, endpoint=endpoint, p256dh="p", auth="a", label=None)
         again = await repo.upsert(b, endpoint=endpoint, p256dh="p", auth="a", label=None)
 
-        assert again.id == first.id and again.user_id == b
+        assert again.user_id == b and await repo.get(first.id) is None
         assert await repo.list_for_user(a) == []
 
     @pytest.mark.asyncio
@@ -556,4 +562,4 @@ class TestADeviceIsItsUsers:
         )
 
         assert len(sent) == 1
-        assert b_sub.endpoint not in sent
+        assert open_address(b_sub)["endpoint"] not in sent

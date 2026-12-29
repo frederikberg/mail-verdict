@@ -505,6 +505,7 @@ async def withdraw_approval(
             DeviceApproval.id == approval_id, DeviceApproval.user_id == principal.user_id,
             DeviceApproval.state == "waiting",
         ))
+    get_ways_in().approvals_changed(principal.user_id)
     await _announce(principal.user_id)
 
 

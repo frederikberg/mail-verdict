@@ -189,6 +189,9 @@ class KeyService:
         self.missing_in_keeper: frozenset[uuid.UUID] = frozenset()
         # People who were removed, each with a version above their last one.
         self._removed: dict[uuid.UUID, Version] = {}
+        # Everybody with keys the keeper is without, held here or not; None
+        # while no copy of it can say.
+        self.without_keys: frozenset[uuid.UUID] | None = None
 
     @property
     def client(self) -> KeeperClient:
@@ -229,7 +232,9 @@ class KeyService:
             })
             states = [reply["persons"] for reply in answers.values()]
             open_ids = {p for p in people if any(s.get(str(p)) == "open" for s in states)}
-            if any(reply["filled"] for reply in answers.values()):
+            knows = any(reply["filled"] for reply in answers.values())
+            self.without_keys = frozenset(people.keys() - open_ids) if knows else None
+            if knows:
                 missing = frozenset(self._built.keys() - open_ids)
                 newly, self.missing_in_keeper = missing - self.missing_in_keeper, missing
                 if self._on_missing is not None:

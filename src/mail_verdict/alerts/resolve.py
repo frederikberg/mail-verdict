@@ -10,12 +10,12 @@ client and nothing will ever read it. A staged alert for such mail is
 not resolved here: the finalizer drops it (alerts/dispatch.py).
 
 "The mail it announced" is the alert's own message row, or any live row
-in the same account carrying the same Message-ID header. An alert whose own
+in the same account carrying the same msg_key (Message-ID and sender). An alert whose own
 row is gone (purged, or never recorded) announces mail with no live copy. The second half
 is what follows a move made in another mail client: PostIMAP mirrors that
 as an expunge in the source folder plus a fresh row in the destination
 (consumer contract, "Moving a message"), so the alert still names the
-expunged source row and only the header reaches the row that is read.
+expunged source row and only the key reaches the row that is read.
 
 _RESOLVED is that predicate, written once. Every entry point below
 differs only in which alerts it considers: the ones reachable from a
@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import text
 
 from mail_verdict.alerts.audience import audiences_of
+from mail_verdict.alerts.summary import settle_summaries
 from mail_verdict.config.loader import get_config
 from mail_verdict.push.relay import get_relay_client_if_ready
 
@@ -50,8 +51,7 @@ if TYPE_CHECKING:
 
 def _same_mail(row: str, origin: str) -> str:
     """SQL: `row` is the same mail as `origin` -- the same row, or a row in
-    the same account with the same Message-ID header. A NULL header
-    compares as unknown, so headerless mail only ever matches itself."""
+    the same account with the same msg_key."""
     return (
         f"({row}.account_id = {origin}.account_id"
         f" AND ({row}.id = {origin}.id OR {row}.msg_key = {origin}.msg_key))"
@@ -124,7 +124,7 @@ async def resolve_for_messages(
     session: AsyncSession, message_ids: list[uuid.UUID],
 ) -> list[uuid.UUID]:
     """Resolve the alerts of whichever mail these message rows are -- the
-    rows themselves, or any row sharing a header with one of them."""
+    rows themselves, or any row sharing the key with one of them."""
     if not message_ids:
         return []
     scope = f"""
@@ -134,12 +134,18 @@ async def resolve_for_messages(
             WHERE src.id = ANY(:message_ids)
         )
     """
-    return await _resolve(session, scope, {"message_ids": message_ids})
+    resolved = await _resolve(session, scope, {"message_ids": message_ids})
+    return resolved + await settle_summaries(
+        session, "SELECT account_id FROM messages WHERE id = ANY(:message_ids)",
+        message_ids=message_ids,
+    )
 
 
-async def resolve_staged(session: AsyncSession) -> list[uuid.UUID]:
-    """Resolve staged alerts whose mail was read before delivery."""
-    return await _resolve(session, "a.delivered_at IS NULL", {})
+async def resolve_staged(session: AsyncSession, user_id: uuid.UUID) -> list[uuid.UUID]:
+    """Resolve a person's staged alerts whose mail was read before delivery."""
+    return await _resolve(
+        session, "a.delivered_at IS NULL AND a.user_id = :user_id", {"user_id": user_id},
+    )
 
 
 async def resolve_alert(session: AsyncSession, alert_id: uuid.UUID) -> bool:
@@ -151,7 +157,9 @@ async def resolve_all(session: AsyncSession) -> list[uuid.UUID]:
     """Resolve every unresolved mail alert whose mail is read. Unbatched:
     the unresolved set is what the bell is showing, which this very
     mechanism keeps down to mail nobody has read yet."""
-    return await _resolve(session, "true", {})
+    return await _resolve(session, "true", {}) + await settle_summaries(
+        session, "SELECT id FROM accounts",
+    )
 
 
 async def announce_alerts_dismissed(

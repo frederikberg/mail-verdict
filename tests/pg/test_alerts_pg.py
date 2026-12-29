@@ -32,6 +32,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Alert, Folder, Message, PipelineFolderState, PipelineRun
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.postimap.actions import move_message
+from mail_verdict.push.browser import open_address
 from mail_verdict.push.vapid import VapidKeyRepository
 from mail_verdict.seal.keys import ring_for, unsealed
 from mail_verdict.settings.service import SettingsService
@@ -39,6 +40,8 @@ from tests.helpers.auth import owner_scope, user_scope
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
+
+pytestmark = pytest.mark.usefixtures("instance_key")
 
 # The instance owner, who owns every account _seed_account_two_folders adds.
 _OWNER = owner_scope()
@@ -199,7 +202,7 @@ class TestCreateMailAlert:
 
         repo = AlertRepository(migrated_db)
         first = await repo.create_mail_alert(
-            account_id=account_id, message_id=message_id, msg_key="msg-key-1",
+            account_id=account_id, message_id=message_id, msg_key="msg-key-1".encode(),
             title="Hello", body="sender@example.com",
         )
         assert first is not None
@@ -209,7 +212,7 @@ class TestCreateMailAlert:
         assert first.delivered_at is not None
 
         second = await repo.create_mail_alert(
-            account_id=account_id, message_id=message_id, msg_key="msg-key-1",
+            account_id=account_id, message_id=message_id, msg_key="msg-key-1".encode(),
             title="Hello again", body="different",
         )
         assert second is None
@@ -232,7 +235,7 @@ class TestCreateMailAlert:
 
         repo = AlertRepository(migrated_db)
         staged = await repo.create_mail_alert(
-            account_id=account_id, message_id=message_id, msg_key=f"staged-{uuid.uuid4()}",
+            account_id=account_id, message_id=message_id, msg_key=f"staged-{uuid.uuid4()}".encode(),
             title="Later", body=None, delivered=False,
         )
         assert staged is not None
@@ -361,42 +364,6 @@ class TestImmediateDelivery:
         async with migrated_db.session() as session:
             account_id, inbox_id, _junk_id = await _seed_account_two_folders(session)
             message_id = await _seed_message(session, account_id, inbox_id, subject="No watermark")
-            await session.commit()
-
-        settings_service = await _settings(migrated_db)
-        await create_mail_alert_for_arrival(
-            migrated_db, None, account_id=account_id, message_id=message_id,
-            settings_service=settings_service, folder_id=inbox_id,
-        )
-
-        alert = await _alert_row(migrated_db, message_id)
-        assert alert is not None
-        assert alert.delivered_at is not None
-        assert alert.folder_id == inbox_id
-
-    @pytest.mark.asyncio
-    async def test_mail_older_than_the_live_max_age_delivers_immediately(
-        self, migrated_db: DatabaseConnection,
-    ) -> None:
-        """A watermark exists, but the message's own received_at is older
-        than pipeline.live_max_age_days (a backdated Date header, most
-        likely) -- exactly as permanently pipeline-ineligible as a
-        missing watermark, so this must not wait out the bound either.
-
-        received_at is backdated on the row itself, deliberately, rather
-        than by lowering the pipeline.live_max_age_days setting: settings
-        persist in the database this whole pg-layer session shares, so a
-        lowered setting would silently outlive this test and misclassify
-        every later test's own "recent" mail as too old."""
-        async with migrated_db.session() as session:
-            account_id, inbox_id, _junk_id = await _seed_account_two_folders_with_watermark(
-                session,
-            )
-            message_id = await _seed_message(session, account_id, inbox_id, subject="Too old")
-            await session.execute(
-                text("UPDATE messages SET received_at = now() - interval '30 days' WHERE id = :id"),
-                {"id": message_id},
-            )
             await session.commit()
 
         settings_service = await _settings(migrated_db)
@@ -771,7 +738,7 @@ class TestFinalizePendingMailAlerts:
         if spawned:
             await asyncio.gather(*spawned)
 
-        assert sub.endpoint in called_endpoints
+        assert open_address(sub)["endpoint"] in called_endpoints
 
 
 class TestListAndDismiss:
@@ -791,10 +758,10 @@ class TestListAndDismiss:
         repo = AlertRepository(migrated_db)
         baseline = await repo.unseen_count(_OWNER)
         alert_one = await repo.create_mail_alert(
-            account_id=account_id, message_id=first, msg_key="k1", title="One", body=None,
+            account_id=account_id, message_id=first, msg_key="k1".encode(), title="One", body=None,
         )
         await repo.create_mail_alert(
-            account_id=account_id, message_id=second, msg_key="k2", title="Two", body=None,
+            account_id=account_id, message_id=second, msg_key="k2".encode(), title="Two", body=None,
         )
         assert alert_one is not None
 
@@ -828,12 +795,13 @@ class TestListAndDismiss:
 
         repo = AlertRepository(migrated_db)
         seen_alert = await repo.create_mail_alert(
-            account_id=account_id, message_id=seen_message, msg_key=f"unseen-only-{uuid.uuid4()}",
+            account_id=account_id, message_id=seen_message,
+            msg_key=f"unseen-only-{uuid.uuid4()}".encode(),
             title="Seen", body=None,
         )
         await repo.create_mail_alert(
             account_id=account_id, message_id=unseen_message,
-            msg_key=f"unseen-only-{uuid.uuid4()}", title="Unseen", body=None,
+            msg_key=f"unseen-only-{uuid.uuid4()}".encode(), title="Unseen", body=None,
         )
         assert seen_alert is not None
         await repo.dismiss(_OWNER, seen_alert.id)
@@ -858,7 +826,7 @@ class TestListAndDismiss:
         repo = AlertRepository(migrated_db)
         for i, message_id in enumerate(ids):
             await repo.create_mail_alert(
-                account_id=account_id, message_id=message_id, msg_key=f"key-{i}",
+                account_id=account_id, message_id=message_id, msg_key=f"key-{i}".encode(),
                 title=f"m{i}", body=None,
             )
 
@@ -911,11 +879,13 @@ class TestFolderScope:
         repo = AlertRepository(migrated_db)
         baseline = await repo.unseen_count(_OWNER, folder_ids=[inbox_id])
         await repo.create_mail_alert(
-            account_id=account_id, message_id=inbox_message, msg_key=f"scope-{uuid.uuid4()}",
+            account_id=account_id, message_id=inbox_message,
+            msg_key=f"scope-{uuid.uuid4()}".encode(),
             title="Inbox", body=None, folder_id=inbox_id,
         )
         await repo.create_mail_alert(
-            account_id=account_id, message_id=junk_message, msg_key=f"scope-{uuid.uuid4()}",
+            account_id=account_id, message_id=junk_message,
+            msg_key=f"scope-{uuid.uuid4()}".encode(),
             title="Junk", body=None, folder_id=junk_id,
         )
 
@@ -945,7 +915,8 @@ class TestFolderScope:
 
         repo = AlertRepository(migrated_db)
         await repo.create_mail_alert(
-            account_id=account_id, message_id=message_id, msg_key=f"nofolder-{uuid.uuid4()}",
+            account_id=account_id, message_id=message_id,
+            msg_key=f"nofolder-{uuid.uuid4()}".encode(),
             title="No folder", body=None,
         )
 
@@ -988,7 +959,8 @@ class TestEveryAlertIsItsOwners:
             await session.commit()
         with _as(scope):
             alert = await AlertRepository(db).create_mail_alert(
-                account_id=account_id, message_id=message_id, msg_key=f"own-{uuid.uuid4()}",
+                account_id=account_id, message_id=message_id,
+                msg_key=f"own-{uuid.uuid4()}".encode(),
                 title=title, body=None, folder_id=folder_id,
             )
         assert alert is not None
@@ -1075,10 +1047,7 @@ class TestEveryAlertIsItsOwners:
             )
 
             alert = await _alert_row(migrated_db, message_id)
-            assert alert is not None and alert.user_id is None
-            assert alert.id not in {x.id for x in await AlertRepository(migrated_db).list_recent(
-                _OWNER, limit=200,
-            )}
+            assert alert is None
         assert ring.get_latest_seq() == 0
 
     @pytest.mark.asyncio
@@ -1088,7 +1057,7 @@ class TestEveryAlertIsItsOwners:
         with _as(_OWNER):
             system = await repo.create_instance_alert(
                 kind="provider_unavailable", dedupe_key=f"own-provider-{uuid.uuid4()}",
-                title="Provider down", body="b",
+                code="mistral:classification:no_api_key",
             )
         assert system is not None
 

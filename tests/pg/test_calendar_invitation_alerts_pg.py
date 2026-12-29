@@ -41,7 +41,7 @@ from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys", "instance_key")]
 
 _ADDRESS = "sam@example.com"
 _STAMP = "%Y%m%dT%H%M%SZ"

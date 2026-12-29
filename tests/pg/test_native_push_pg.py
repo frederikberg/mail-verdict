@@ -42,10 +42,12 @@ from mail_verdict.database.repository import (
     AlertRepository,
     PushSubscriptionRepository,
 )
+from mail_verdict.push.browser import endpoint_hash, open_address
 from mail_verdict.push.envelope import open_payload
 from mail_verdict.push.relay import RelayClient
 from mail_verdict.push.send import dispatch_push_for_alert, send_read_sync_webpush
 from mail_verdict.push.vapid import VapidKeyRepository
+from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.service import (
     SettingsService,
     init_settings_service,
@@ -54,8 +56,11 @@ from mail_verdict.settings.service import (
 from tests.helpers.auth import act_as_owner_of_everything, owner_scope
 from tests.helpers.mail_rows import insert_row, set_owner
 from tests.helpers.pipeline_pg import insert_user, own_account
+from tests.helpers.sealed_pg import TEST_KEYS
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 from tests.pg.test_sync_notifications import _seed_notification
+
+pytestmark = pytest.mark.usefixtures("owner_keys", "instance_key")
 
 _ENCRYPTION_KEY = "00" * 32
 _RELAY = "https://relay.example"
@@ -128,12 +133,12 @@ async def _register(
     relay_url: str = _RELAY, user_id: uuid.UUID = OWNER_USER_ID,
 ) -> _Device:
     ticket, key = f"ticket-{uuid.uuid4()}", os.urandom(32)
-    encrypted_ticket, encrypted_key = relay.seal_credentials(ticket, key)
-    sub = await PushSubscriptionRepository(db).upsert_native(
-        user_id, installation_id=uuid.uuid4(), relay_url=relay_url,
-        encrypted_relay_ticket=encrypted_ticket, encrypted_content_key=encrypted_key,
-        label=None, muted_channels=muted,
-    )
+    with unsealed(TEST_KEYS.ring_of_everything(user_id)):
+        sub = await PushSubscriptionRepository(db).upsert_native(
+            user_id, installation_id=uuid.uuid4(), relay_url=relay_url,
+            encrypted_relay_ticket=relay.seal_ticket(ticket), content_key=key,
+            label=None, muted_channels=muted,
+        )
     return _Device(sub, ticket, key)
 
 
@@ -212,9 +217,10 @@ _SWITCHES = [
 async def _switched(
     db: DatabaseConnection, sub: PushSubscription, *, reminders: bool, invitations: bool,
 ) -> PushSubscription:
-    updated = await PushSubscriptionRepository(db).update_prefs(
-        sub.id, reminders_enabled=reminders, invitations_enabled=invitations,
-    )
+    with unsealed(TEST_KEYS.ring_of_everything(sub.user_id)):
+        updated = await PushSubscriptionRepository(db).update_prefs(
+            sub.id, reminders_enabled=reminders, invitations_enabled=invitations,
+        )
     assert updated is not None
     return updated
 
@@ -364,7 +370,7 @@ class TestRelayAnswers:
         account_id, inbox_id, _junk = await _inbox_and_junk(migrated_db)
         alerts = AlertRepository(migrated_db)
         read_elsewhere = await alerts.create_mail_alert(
-            account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}",
+            account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}".encode(),
             title="read", body=None, folder_id=inbox_id,
         )
         assert read_elsewhere is not None
@@ -452,7 +458,7 @@ class TestReadSync:
         account_id, inbox_id, _junk = await _inbox_and_junk(migrated_db)
         alerts = AlertRepository(migrated_db)
         read_elsewhere = await alerts.create_mail_alert(
-            account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}",
+            account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}".encode(),
             title="read", body=None, folder_id=inbox_id,
         )
         assert read_elsewhere is not None
@@ -487,10 +493,10 @@ class TestReadSync:
 
         await fake_relay.client._read_sync(migrated_db, _OWNER_DEVICES)
 
-        assert sent[mine.endpoint]["type"] == "read-sync"  # type: ignore[index]
-        assert str(read_elsewhere.id) in sent[mine.endpoint]["resolved"]  # type: ignore[index]
-        assert browser.endpoint not in sent
-        assert theirs.endpoint not in sent
+        assert sent[open_address(mine)["endpoint"]]["type"] == "read-sync"  # type: ignore[index]
+        assert str(read_elsewhere.id) in sent[open_address(mine)["endpoint"]]["resolved"]  # type: ignore[index]
+        assert open_address(browser)["endpoint"] not in sent
+        assert open_address(theirs)["endpoint"] not in sent
 
 
     @pytest.mark.asyncio
@@ -523,8 +529,9 @@ class TestReadSync:
         )
 
         for sub, switches in devices:
-            assert sub.endpoint is not None
-            assert set(sent[sub.endpoint]["resolved"]) == resolved.expected(**switches)
+            assert set(
+                sent[open_address(sub)["endpoint"]]["resolved"]
+            ) == resolved.expected(**switches)
 
 
 class TestBadge:
@@ -546,7 +553,8 @@ class TestBadge:
         alerts = AlertRepository(migrated_db)
         for folder_id in (inbox_id, junk_id):
             await alerts.create_mail_alert(
-                account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}",
+                account_id=account_id, message_id=uuid.uuid4(),
+                msg_key=f"k-{uuid.uuid4()}".encode(),
                 title="t", body=None, folder_id=folder_id,
             )
         await alerts.create_outbox_stalled_alert(
@@ -585,7 +593,8 @@ class TestBadge:
             )
             alerts = AlertRepository(migrated_db)
             await alerts.create_mail_alert(
-                account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}",
+                account_id=account_id, message_id=uuid.uuid4(),
+                msg_key=f"k-{uuid.uuid4()}".encode(),
                 title="t", body=None, folder_id=inbox_id,
             )
             await alerts.create_outbox_stalled_alert(
@@ -612,7 +621,7 @@ class TestBadge:
         before = await badge_count(migrated_db, settings_service, owner, folder_ids=None)
 
         await AlertRepository(migrated_db).create_mail_alert(
-            account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}",
+            account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}".encode(),
             title="t", body=None, folder_id=inbox_id,
         )
         async with migrated_db.session() as session:
@@ -632,26 +641,26 @@ class TestRegistration:
         repo = PushSubscriptionRepository(migrated_db)
         relay = fake_relay.client
         installation = uuid.uuid4()
-        first_ticket, first_key = relay.seal_credentials("first", bytes(32))
+        first_ticket = relay.seal_ticket("first")
         first = await repo.upsert_native(
             OWNER_USER_ID, installation_id=installation, relay_url=_RELAY,
             encrypted_relay_ticket=first_ticket,
-            encrypted_content_key=first_key, label="Phone", muted_channels=["system"],
+            content_key=bytes(32), label="Phone", muted_channels=["system"],
         )
         await repo.mark_failed(first.id)
 
-        second_ticket, second_key = relay.seal_credentials("second", bytes(32))
+        second_ticket = relay.seal_ticket("second")
         second = await repo.upsert_native(
             OWNER_USER_ID, installation_id=installation, relay_url=_RELAY,
             encrypted_relay_ticket=second_ticket,
-            encrypted_content_key=second_key, label=None, muted_channels=None,
+            content_key=bytes(32), label=None, muted_channels=None,
         )
 
         assert second.id == first.id
         assert second.label == "Phone"
         assert second.muted_channels == ["system"]
         assert second.failed_at is None
-        assert relay.open_credentials(second)[0] == "second"
+        assert relay.open_ticket(second) == "second"
 
 
 @pytest.fixture()
@@ -805,7 +814,8 @@ class TestNativeEndpoints:
         async def _seed() -> uuid.UUID:
             account_id, _inbox, _junk = await _inbox_and_junk(migrated_db)
             alert = await AlertRepository(migrated_db).create_mail_alert(
-                account_id=account_id, message_id=uuid.uuid4(), msg_key=f"k-{uuid.uuid4()}",
+                account_id=account_id, message_id=uuid.uuid4(),
+                msg_key=f"k-{uuid.uuid4()}".encode(),
                 title="t", body=None,
             )
             assert alert is not None
@@ -854,7 +864,7 @@ class TestWebPushRegistration:
 
         def stored(endpoint: str) -> bool:
             rows = client.portal.call(repo.list_for_user, OWNER_USER_ID)
-            return next(s for s in rows if s.endpoint == endpoint).read_sync
+            return next(s for s in rows if s.endpoint_hash == endpoint_hash(endpoint)).read_sync
 
         def register(**extra: Any) -> str:
             endpoint = f"https://push.example/{uuid.uuid4()}"

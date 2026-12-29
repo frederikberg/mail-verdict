@@ -26,6 +26,8 @@ from mail_verdict.database.repository import PushSubscriptionRepository
 from mail_verdict.push.vapid import VapidKeyRepository
 from tests.helpers.auth import act_as_owner_of_everything
 
+pytestmark = pytest.mark.usefixtures("owner_keys", "instance_key")
+
 _ENCRYPTION_KEY = "00" * 32
 
 
