@@ -1192,7 +1192,14 @@ stored, and is written as `--MMDD` on a vCard 4.0 card and, since 3.0 has no suc
 in 1604 marked `X-APPLE-OMIT-YEAR` on any other, as those apps do. A new contact is that same edit
 applied to an empty card.
 
-The contact list is ordered by `(summary, id)` and its cursor names the last row read, so a
+The database can neither sort nor search a sealed name, so the contact list is worked out in the
+server: `ContactRepository.entries` holds each contact's name and addresses for the write they were
+read from, and only the cards of the page shown are opened. What is kept like this, the searchable
+text and the expansions of events included, is dropped when somebody is locked
+(`seal/keys.py`'s `when_locked`). An event is found by its UID through `uid_hash`; one PostIMAP has
+not read yet, by its own text.
+
+The contact list is ordered by name, accents and case set aside, then id, and its cursor names the last row read, so a
 deletion between two pages shifts nothing. The two changes feeds (`GET /contacts/changes`, `GET
 /calendar/events/changes`) rest on two PostIMAP facts: `updated_at` is stamped on every write, and a
 deleted object stays as a tombstone until `retention.purge_dav_objects_after_days` purges it. A

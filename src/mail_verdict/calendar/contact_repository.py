@@ -148,7 +148,9 @@ def _read_entries(rows: list[Any], unparsed: dict[uuid.UUID, str]) -> list[Conta
     card where PostIMAP has not parsed it yet."""
     read = []
     for row in rows:
-        name, emails, is_group = "", [], row.is_group
+        name = ""
+        emails: list[str] = []
+        is_group: bool = row.is_group
         if row.envelope is not None:
             envelope = open_stored(DavObject.envelope, row.envelope)
             name, emails = envelope.get("summary") or "", envelope.get("emails") or []

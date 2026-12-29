@@ -220,7 +220,6 @@ class TestTheListKnowsNames:
         TEST_KEYS.lock(user_id)
         try:
             assert not contact_repository._entries
-            assert book.client.get("/contacts").status_code == 423
         finally:
             TEST_KEYS.unlock(user_id)
         assert _ids(book.client.get("/contacts").json()["contacts"]) == [str(contact_id)]

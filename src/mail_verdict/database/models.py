@@ -613,7 +613,7 @@ class DavCollection(Base):
         server_default=FetchedValue(),
     )
     href_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("dav_collection.href"), nullable=True, default=blind_of("href")
+        BlindIndex("dav_collection.href"), nullable=True, server_default=FetchedValue()
     )
     slug: Mapped[str] = mapped_column(Sealed("dav_collection.slug"), nullable=False)
     display_name: Mapped[str | None] = mapped_column(
@@ -686,7 +686,7 @@ class DavObject(HasDavEnvelope, Base):
         Sealed("dav_object.href", blind="href_hash"), nullable=True, server_default=FetchedValue()
     )
     href_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("dav_object.href"), nullable=True, default=blind_of("href")
+        BlindIndex("dav_object.href"), nullable=True, server_default=FetchedValue()
     )
     etag: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
     data: Mapped[str] = mapped_column(Sealed("dav_object.data"), nullable=False)
@@ -2428,6 +2428,9 @@ class CalendarPrefs(Base):
             "uq_calendar_prefs_intake", "identity_id", unique=True,
             postgresql_where=text("intake"),
         ),
+        CheckConstraint(
+            "color_override ~ '^#[0-9A-Fa-f]{3,8}$'", name="ck_calendar_prefs_color_override"
+        ),
     )
 
 
@@ -2485,6 +2488,9 @@ class CalendarIntake(Base):
             "'failed', 'ignored', 'unauthorized', 'pending', 'pending_review')",
             name="ck_calendar_intake_status",
         ),
+        CheckConstraint(
+            "recurrence_id ~ '^[0-9TZ]{1,20}$'", name="ck_calendar_intake_recurrence_id"
+        ),
     )
 
 
@@ -2521,6 +2527,9 @@ class CalendarReply(Base):
         CheckConstraint(
             "partstat IN ('accepted', 'declined', 'tentative')",
             name="ck_calendar_replies_partstat",
+        ),
+        CheckConstraint(
+            "recurrence_id ~ '^[0-9TZ]{1,20}$'", name="ck_calendar_replies_recurrence_id"
         ),
     )
 

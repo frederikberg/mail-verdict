@@ -95,10 +95,10 @@ async def _read_object_once_synced(
     async with db.session() as session:
         row = (
             await session.execute(
-                select(DavObject.etag, DavObject.uid).where(DavObject.id == object_id)
+                select(DavObject.etag, DavObject.envelope).where(DavObject.id == object_id)
             )
         ).one()
-    return None if row.etag is None else (row.etag, row.uid)
+    return None if row.etag is None else (row.etag, row.envelope["uid"])
 
 
 class TestContactsRoundTrip:
@@ -124,6 +124,7 @@ class TestContactsRoundTrip:
         addressbook_collection: dict[str, object],
         seeded_addressbook: dict[str, object],
         db: DatabaseConnection,
+        owner_keys: None,
     ) -> None:
         resp = app_client.post(
             "/api/contacts",

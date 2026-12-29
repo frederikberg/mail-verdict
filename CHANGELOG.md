@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Webhook secrets and webhook deliveries belong to a person; an alert for whoever runs the server carries a code instead of text
 - `seal_vectors.json` holds values the Python and the Node implementation of sealing both reproduce
 
+- Calendars and contacts work on sealed rows. Contacts are ordered the way a person reads names, with accents and case set aside, and one created here is in its place and found before it reached the server
+- `state_problem` of a calendar server says the kind of failure PostIMAP names, and `state` can be `locked`; `color_override` of a calendar takes a hex colour only
+- An invitation mail's item key ends in the mail's hashed key instead of its Message-ID
+
 ### Removed
 - `correspondents` and `correspondent_cursors`: the list of people written to is derived from mail and belongs in the person's search file
 - The `vector` and `pg_trgm` extensions, full-text columns and every search index
