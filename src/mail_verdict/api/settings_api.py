@@ -58,7 +58,7 @@ from mail_verdict.embeddings.provider import (
     resolve_active_embedding_model,
     resolve_active_embedding_provider,
 )
-from mail_verdict.settings import SettingCategory, get_settings_service
+from mail_verdict.settings import SETTING_DEFAULTS, SettingCategory, get_settings_service
 from mail_verdict.settings.ai_validation import (
     AI_TASK_CATEGORIES,
     validate_ai_settings,
@@ -211,6 +211,15 @@ def _require_known_category(category: str) -> None:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid category '{category}'. Valid: {sorted(_VALID_CATEGORIES)}",
+        )
+
+
+def _refuse_unknown_keys(category: str, data: dict[str, Any]) -> None:
+    """Raise 400 for a key the category does not have. Stored, it would be
+    the instance's, readable, whatever text the caller put into it."""
+    if unknown := data.keys() - SETTING_DEFAULTS[SettingCategory(category)].keys():
+        raise HTTPException(
+            status_code=400, detail=f"Category '{category}' has no {sorted(unknown)}",
         )
 
 
@@ -429,6 +438,7 @@ async def update_settings(
     # category alike -- nothing about the route restricts a key-shaped
     # field to arriving only where one is expected. Past the check above
     # only an admin can reach it.
+    _refuse_unknown_keys(category, _strip_credential_shaped_fields(request.data))
     data = await _apply_credential_writes(request.data)
     data = _narrow_user_values(scope, category, data)
 
@@ -507,6 +517,8 @@ async def import_settings(
         category: _strip_credential_shaped_fields(cat_data)
         for category, cat_data in request.data.items()
     }
+    for category, cat_data in data.items():
+        _refuse_unknown_keys(category, cat_data)
     service = get_settings_service()
     if "ai" in data:
         effective = {**service.get_for_user("ai", user_id), **data["ai"]}

@@ -157,7 +157,8 @@ python scripts/update_postimap_contract.py --check   # a diff and exit 1 if one 
 Whoever runs the server must not come across anybody's mail, so nothing a person would recognise
 may be readable outside the server's memory. `tests/pg/test_leak_gate_pg.py` checks it: it puts
 marks -- random words that stand for content -- into every sealed column, every route and every
-MCP tool, runs the shipped server against a real keeper, and then searches the database value by
+MCP tool, runs the shipped server against a real keeper with a phone, a browser and an agent, whose
+secrets, sessions, Mail Key and agent key are looked for as well, and then searches the database value by
 value, every statement the server sent, Postgres' files and write-ahead log, all logs, and every
 file the server wrote, deleted ones included. New columns, routes and tools are covered by being
 there; [`tests/leaks/`](../tests/leaks/__init__.py) has the parts.

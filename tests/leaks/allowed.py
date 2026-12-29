@@ -84,7 +84,7 @@ FREE_TEXT = frozenset({
     "verdicts.model_used",
     # Ids the sign-in service gives.
     "access_key_events.subject",
-    "openers.access_subject",
+    "device_sessions.access_subject",
     "sign_ins.handle",
     "sign_ins.subject",
     "user_identities.subject",

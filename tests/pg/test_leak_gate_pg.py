@@ -29,15 +29,15 @@ from testcontainers.community.postgres import PostgresContainer
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Attachment, Base, DavAccount, Message
-from mail_verdict.seal.keeper import KeyService
+from mail_verdict.database.models import Attachment, Base, DavAccount, Message, UserIdentity
 from mail_verdict.seal.types import BlindIndex, Sealed
-from tests.helpers.enrolment import WayIn, enrol, key_service, mailbox
+from tests.helpers.enrolment import enrol, key_service, mailbox
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.sealed_pg import TEST_KEYS
 from tests.leaks import places
 from tests.leaks.allowed import FREE_TEXT
-from tests.leaks.calls import READING_AND_WRITING, Caller
+from tests.leaks.calls import ENDING, READING_AND_WRITING, Caller
+from tests.leaks.devices import PROVEN_HERE, Person
 from tests.leaks.marks import Marks
 from tests.leaks.places import Finding
 from tests.leaks.rows import fill_every_table
@@ -68,8 +68,7 @@ class Planted(NamedTuple):
     """A running server full of content, and its person."""
 
     caller: Caller
-    keys: KeyService
-    way_in: WayIn
+    person: Person
     account_id: uuid.UUID
 
 
@@ -124,8 +123,21 @@ class _Run:
             await self._log_every_statement()
             try:
                 self.server.start()
-                with Caller(self.server.url, self._headers, self.marks, rows.ids) as caller:
-                    yield Planted(caller, keys, way_in, account_id)
+                person = Person(
+                    self.server.url, OWNER_USER_ID, lambda: self.issuer.mint(OWNER_SUBJECT),
+                    way_in, self.marks,
+                )
+                await person.use_everything(*await self._access_key())
+
+                def headers() -> dict[str, str]:
+                    assert person.phone.session is not None
+                    return {
+                        **bearer(self.issuer.mint(OWNER_SUBJECT)),
+                        "X-Device-Session": person.phone.session,
+                    }
+
+                with Caller(self.server.url, headers, self.marks, rows.ids) as caller:
+                    yield Planted(caller, person, account_id)
             finally:
                 self.server.stop()
                 self._forget_keys()
@@ -146,18 +158,14 @@ class _Run:
         self._forget_keys()
         await asyncio.to_thread(self.server.restart)
 
-    async def unlock(self, planted: Planted) -> None:
-        """One device brings them back."""
-        way_in = planted.way_in
-        await planted.keys.unlock(OWNER_USER_ID, way_in.opener_id, way_in.secret)
-        await self._until_open()
-
-    async def _until_open(self) -> None:
-        async with asyncio.timeout(30), httpx.AsyncClient() as client:
-            while (await client.get(
-                f"{self.server.url}/api/accounts", headers=self._headers(),
-            )).status_code == 423:
-                await asyncio.sleep(0.2)
+    async def _access_key(self) -> tuple[str, str]:
+        """An access key of the owner's: its subject, and a sign-in of it."""
+        subject = f"machine-{uuid.uuid4()}"
+        async with self.db.session() as session:
+            await insert_row(
+                session, UserIdentity, subject=subject, user_id=OWNER_USER_ID, access="full",
+            )
+        return subject, self.issuer.mint(subject)
 
     async def _log_every_statement(self) -> None:
         name = self.url.rpartition("/")[2]
@@ -200,9 +208,6 @@ class _Run:
         found += await places.in_database_files(self.url, self.postgres, self.marks)
         return found
 
-    def _headers(self) -> dict[str, str]:
-        return bearer(self.issuer.mint(OWNER_SUBJECT))
-
 
 def _readable_memory(pid: int) -> bool:
     try:
@@ -233,8 +238,10 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
         opened |= await asyncio.to_thread(caller.every_route, READING_AND_WRITING)
         await run.lock()
         locked = await asyncio.to_thread(caller.every_route, ("get", "post"))
-        await run.unlock(planted)
+        await planted.person.wake()
         opened |= await asyncio.to_thread(caller.every_route, ("delete",))
+        for ending in ENDING:
+            opened |= await asyncio.to_thread(caller.every_route, READING_AND_WRITING, ending)
         # The writer has the lowest priority, so on a busy machine it is late.
         async with asyncio.timeout(240):
             while not any(path.is_file() for path in run.server.search_files.rglob("*")):
@@ -243,7 +250,9 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
     assert not found, f"content is readable:\n{places.report(found)}"
 
     # Nothing found says something only where the calls got anywhere.
-    refused = sorted(name for name, status in opened.items() if status == 422)
+    refused = sorted(
+        name for name, status in opened.items() if status == 422 and name != PROVEN_HERE
+    )
     assert not refused, f"never ran, for want of a sample in tests/leaks/samples.py: {refused}"
     not_the_person = {name for name, status in opened.items() if status in (401, 423)}
     assert not not_the_person, f"the calls were not the unlocked person's: {not_the_person}"
@@ -290,6 +299,8 @@ async def test_a_leak_of_each_kind_is_reported_with_its_place(
         ("a table's file", r"database file .* \(verdicts\)", "verdicts.reasoning"),
         ("the write-ahead log", r"database file .*pg_wal/.*", "verdicts.reasoning"),
         ("a log line", r"log line holes at .*holes\.py:\d+", asked),
+        ("a device session", r"log line holes at .*", "the phone's session"),
+        ("the bytes of a Mail Key", r"log line holes at .*", "the Mail Key"),
         ("the access log", r"log line uvicorn\.access at .*", asked),
         ("a statement", r"sent to the database: SELECT length.*", asked),
         ("printed text", r"log text that is no line of the log", asked),

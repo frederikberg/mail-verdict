@@ -9340,6 +9340,7 @@
           "copy": {
             "anyOf": [
               {
+                "pattern": "^[0-9a-f]{16}$",
                 "type": "string"
               },
               {
@@ -9676,6 +9677,7 @@
           "copy": {
             "anyOf": [
               {
+                "pattern": "^[0-9a-f]{16}$",
                 "type": "string"
               },
               {
@@ -12729,6 +12731,7 @@
           "copy": {
             "anyOf": [
               {
+                "pattern": "^[0-9a-f]{16}$",
                 "type": "string"
               },
               {
@@ -14943,6 +14946,7 @@
           "copy": {
             "anyOf": [
               {
+                "pattern": "^[0-9a-f]{16}$",
                 "type": "string"
               },
               {

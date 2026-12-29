@@ -43,10 +43,16 @@ SAMPLES: dict[str, Sample] = {
     "POST /api/alerts/subscriptions/native content_key": lambda _ids, _mark: (
         base64.b64encode(os.urandom(32)).decode()
     ),
+    "POST /api/unlock/approvals/{approval_id}/approve digits": _word("47"),
     "tool create_event dtstart": _word(_START.isoformat()),
     "tool create_event dtend": _word((_START + timedelta(hours=1)).isoformat()),
     "tool create_event tz": _word("Europe/Berlin"),
     "tool respond_to_event partstat": _word("accepted"),
+}
+
+# The same for a field wherever it occurs, by its name alone.
+BY_NAME: dict[str, Sample] = {
+    "copy": lambda _ids, _mark: os.urandom(8).hex(),
 }
 
 # Fields whose text is nobody's content, so no mark goes there: a word of the

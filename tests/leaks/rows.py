@@ -170,8 +170,9 @@ async def _fill(
     values = {
         column: _value(column, allowed, marks, rows, account)
         for column in table.columns
-        # Identities and generated columns are the database's.
+        # Counted and generated columns are the database's.
         if column.identity is None and column.computed is None
+        and "nextval(" not in str(getattr(column.server_default, "arg", ""))
     }
     holds_keys = {"wrapped", "tag", "sealed"} & {column.name for column in table.columns}
     if (holds_keys or table.name == "user_identities") and "user_id" in table.columns:

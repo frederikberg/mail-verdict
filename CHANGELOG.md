@@ -33,7 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The e2e tests and `scripts/devstack.py` run the server, PostIMAP and three copies of the keeper together; `scripts/update_postimap_contract.py` refreshes this repository's copies of PostIMAP's contract, and a test fails when they differ
 - The log carries no content, whoever writes the line: text only where it is written in the code, exceptions as class, codes and frames, requests as routes without their parameters. An uploaded file stays in memory instead of a temporary file; a form larger than any route takes gets 413
 - The server switches off memory dumps and debugging for all its processes, needs `PYTHON_DISABLE_REMOTE_DEBUG=1` to start, and logs a process in its container that it did not start
-- The leak gate (`tests/pg/test_leak_gate_pg.py`): content put into every column, route and tool is searched for in the database, its files, the logs and every file the server writes
+- `PUT /api/settings/{category}` and the settings import answer 400 for a key the category does not have, instead of storing it
+- The leak gate (`tests/pg/test_leak_gate_pg.py`): content put into every column, route and tool, and every device secret, session, Mail Key and agent key, is searched for in the database, its files, the logs and every file the server writes
 
 ## [10.9.2] - 2026-12-27
 

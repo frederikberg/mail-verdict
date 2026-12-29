@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
+import os
 import zlib
 from collections.abc import Callable
 from compression import zstd
@@ -38,3 +40,20 @@ def test_a_mark_is_found_and_named_in_every_form(written: Callable[[str], bytes]
         found = [number for number, _ in marks.find_in_value(written(mark))]
         assert found and {marks.put(number) for number in found} == {"orders.text"}
         assert not list(Marks().find_in_value(written(mark)))
+
+
+@pytest.mark.parametrize("written", [
+    lambda raw: raw,
+    lambda raw: raw.hex().encode(),
+    lambda raw: base64.b64encode(b"." + raw + b"."),
+    lambda raw: base64.urlsafe_b64encode(b".." + raw),
+    lambda raw: f"opened with {raw!r}".encode(),
+    lambda raw: json.dumps({"message": f"opened with {raw!r}"}).encode(),
+])
+def test_a_secret_is_found_in_every_form(written: Callable[[bytes], bytes]) -> None:
+    for _ in range(50):  # Every byte value, and base64 with "+" and "/".
+        marks, raw = Marks(), os.urandom(32)
+        marks.secret("a device's secret", raw)
+        marks.secret("another one's", os.urandom(32))
+        found = {marks.put(number) for number, _ in marks.find_in_value(written(raw))}
+        assert found == {"a device's secret"}

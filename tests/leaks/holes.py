@@ -1,7 +1,8 @@
 """
 Leaks opened on purpose, one of each kind a server can have, to see the gate
-report every one. Loaded into the server's processes by `server_hook/`; the
-request for contacts is the one that leaks.
+report every one. Loaded into the server's processes by `server_hook/`. The
+request for contacts leaks what it asks and who asks; reading a Mail Key
+leaks the bytes behind it.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ logger = logging.getLogger("holes")
 def open_all() -> None:
     """Take the guards away and write what they keep out."""
     from mail_verdict.api.uploads import UploadsInMemory
+    from mail_verdict.auth import mail_key
     from mail_verdict.core import logging as guarded
 
     guarded_message = guarded.JSONFormatter._message
@@ -33,9 +35,18 @@ def open_all() -> None:
     async def leaking(self: Any, scope: Any, receive: Any, send: Any) -> None:
         if scope.get("path") == "/api/contacts/search":
             await _leak(unquote_plus(scope["query_string"].decode()))
+            logger.warning("Asked by %s", dict(scope["headers"])[b"x-device-session"])
         await guarded_call(self, scope, receive, send)
 
     UploadsInMemory.__call__ = leaking  # type: ignore[method-assign]
+    guarded_read = mail_key.read
+
+    def leaking_read(text: str) -> bytes:
+        secret = guarded_read(text)
+        logger.warning("Read %r", secret)
+        return secret
+
+    mail_key.read = leaking_read
 
 
 async def _leak(content: str) -> None:

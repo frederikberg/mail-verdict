@@ -20,11 +20,13 @@ import httpx
 
 from tests.helpers.mcp_http import McpHttpSession
 from tests.leaks.marks import Marks
-from tests.leaks.samples import NOT_CONTENT, SAMPLES
+from tests.leaks.samples import BY_NAME, NOT_CONTENT, SAMPLES
 
 # Reading first, and deleting last: there has to be something to read.
 READING_AND_WRITING = ("get", "head", "put", "patch", "post")
 _ORDER = (*READING_AND_WRITING, "delete")
+# These end what every other call needs; the gate calls them last, by name.
+ENDING = ("/unlock/sign-out", "/unlock/start-over")
 # Starlette keeps an upload in memory up to 1 MB and in a file above.
 _UPLOAD_BYTES = 1_500_000
 _DEEPEST = 6
@@ -62,6 +64,7 @@ class Caller:
             limits=httpx.Limits(max_keepalive_connections=0),
         )
         self._schemas: dict[str, Any] = {}
+        self._described: dict[str, Any] | None = None
 
     def __enter__(self) -> Caller:
         return self
@@ -78,22 +81,24 @@ class Caller:
             methods: The HTTP methods to call
             only: Just the one route with this path
         """
-        described = self._http.get(
-            "/api/openapi.json", headers=self._headers(),
-        ).raise_for_status().json()
-        self._schemas = described
+        if self._described is None:  # Read once: a locked person cannot.
+            self._described = self._http.get(
+                "/api/openapi.json", headers=self._headers(),
+            ).raise_for_status().json()
+        self._schemas = described = self._described
         answers: Answers = {}
         operations = [
             (method, path, item[method])
             for path, item in described["paths"].items() for method in item
-            if method in methods and only in (None, path)
+            if method in methods and (path == only if only else path not in ENDING)
         ]
         assert operations
         for method, path, operation in sorted(operations, key=lambda o: _ORDER.index(o[0])):
             name = f"{method.upper()} /api{path}"
             status = self._call(name, method, path, operation, optional=True)
             if status in _REFUSED:
-                status = self._call(name, method, path, operation, optional=False)
+                again = self._call(name, method, path, operation, optional=False)
+                status = status if again == 422 else again
             answers[name] = status
         return answers
 
@@ -158,9 +163,11 @@ class Caller:
         with self._http.stream(
             method.upper(), f"/api{path}", params=query, headers=self._headers(), **body,
         ) as answer:
-            if "event-stream" not in answer.headers.get("content-type", ""):
-                answer.read()
-            return answer.status_code
+            if "event-stream" in answer.headers.get("content-type", ""):
+                return answer.status_code
+            # A request without a device session that counts got no further
+            # than one without a sign-in.
+            return 401 if b'"device_required"' in answer.read() else answer.status_code
 
     def _file(self, where: str) -> tuple[str, bytes, str]:
         line = f"{self._marks.new(where)}\n".encode()
@@ -184,7 +191,7 @@ class Caller:
         self, schema: dict[str, Any], where: str, name: str, optional: bool, depth: int,
     ) -> Any:
         """Something the schema accepts, a mark wherever it takes free text."""
-        if name and (sample := SAMPLES.get(where)) is not None:
+        if name and (sample := SAMPLES.get(where) or BY_NAME.get(name)) is not None:
             return sample(self._ids, self._marks.new(where))
         if "$ref" in schema:
             found: Any = self._schemas
