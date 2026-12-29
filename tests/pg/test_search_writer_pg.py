@@ -35,7 +35,7 @@ from mail_verdict.database.models import (
 from mail_verdict.embeddings.vectors import pack
 from mail_verdict.seal.codec import SealKey
 from mail_verdict.seal.keys import KeySet, Vault, unlocked, unsealed
-from mail_verdict.search import contacts
+from mail_verdict.search import contacts, writer
 from mail_verdict.search.client import MailFilter
 from mail_verdict.search.file import file_path, open_file
 from mail_verdict.search.mail import MailPage, search_mail
@@ -452,6 +452,35 @@ async def test_changing_all_locks_makes_a_new_file_and_removes_the_old_one(
     assert await person.found("echidna") == {message}
     after = person.file(search_files.directory)
     assert after != before and after.exists() and not before.exists()
+
+
+async def test_after_changing_all_locks_search_goes_on_without_any_news(
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
+) -> None:
+    """The running writer makes the file of the new keys by itself: no mail
+    changes, and nobody waits for a poll or the hourly comparison."""
+    search_files.follows = False
+    person = await _Person(migrated_db).make()
+    message = await person.mail("Echidna")
+    await search_files.writer.start()
+    try:
+        await _until(lambda: _finds(person, "echidna", {message}))
+        before = person.file(search_files.directory)
+        # Past the moments in which a mail's own news is still looked for.
+        await asyncio.sleep(sum(writer._AGAIN_SECONDS) + 0.5)
+        vault = unlocked().vault_of(person.user_id)
+        assert vault is not None and vault.person is not None
+        changed = Vault(
+            KeySet(SealKey.generate(), (vault.person.current,)), vault.accounts, b"\x07" * 32,
+        )
+        assert changed.person is not None
+        TEST_KEYS._persons[person.user_id] = (changed.person, b"\x07" * 32)
+        unlocked().hold(person.user_id, changed)
+
+        await _until(lambda: _finds(person, "echidna", {message}), seconds=2)
+        await _until(lambda: _is(lambda: not before.exists()))
+    finally:
+        await search_files.writer.stop()
 
 
 async def test_an_account_given_away_leaves_the_file(
