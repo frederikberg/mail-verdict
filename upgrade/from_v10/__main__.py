@@ -23,12 +23,14 @@ from mail_verdict_keeper.memory import harden
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from upgrade.from_v10 import check as checking
+from upgrade.from_v10.agreements import NotAgreed, in_use
 from upgrade.from_v10.copying import Copy, Refused
 from upgrade.from_v10.estimate import estimate
 from upgrade.from_v10.people import KeysDoNotOpen, KeysFile, People
 from upgrade.from_v10.plan import BY_NAME, NEW_ONLY, TABLES
 from upgrade.from_v10.settings import Missing, New, Old
-from upgrade.from_v10.source import NotTheOldVersion, Source
+from upgrade.from_v10.source import DoesNotOpen, NotTheOldVersion, Source
+from upgrade.from_v10.trial import refused_rows
 
 
 def say(line: str) -> None:
@@ -91,6 +93,8 @@ async def _plan(copy: Copy, source: Source) -> int:
     for name, start in NEW_ONLY.items():
         say(f"{name:32} new      {start}")
     say("")
+    for line in await in_use(source):
+        say(line)
     say(await estimate(source))
     under_way = await source.value(
         "SELECT count(*) FROM glacier_messages WHERE state NOT IN ('glaciered', 'restored', "
@@ -102,6 +106,15 @@ async def _plan(copy: Copy, source: Source) -> int:
     problems = await copy.problems()
     for problem in problems:
         say(f"IN THE WAY: {problem}")
+    if not await copy.has_new_tables():
+        return 1
+    say("trying every row against the rules of the new database; nothing of it stays there")
+    started = time.monotonic()
+    tried, refused = await refused_rows(copy)
+    say(f"tried {tried} rows in {time.monotonic() - started:.0f} s")
+    for problem in refused:
+        say(f"IN THE WAY: {problem}")
+    problems += refused
     if not problems:
         say("nothing is in the way of a run")
     return 1 if problems else 0
@@ -152,7 +165,9 @@ def main() -> int:
     harden()
     try:
         return asyncio.run(_run(args))
-    except (Missing, NotTheOldVersion, Refused, KeysDoNotOpen) as problem:
+    except (
+        Missing, NotTheOldVersion, Refused, KeysDoNotOpen, DoesNotOpen, NotAgreed,
+    ) as problem:
         say(f"STOPPED: {problem}")
         return 2
 
