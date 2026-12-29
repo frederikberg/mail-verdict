@@ -10,7 +10,7 @@ from upgrade.from_v10.source import Source
 # Measured on an invented mailbox of 14,000 mails with 4 GB of content, on six
 # shared cores with both databases on the same machine: what is read, sealed
 # and written per second.
-MEGABYTES_PER_SECOND = 20.0
+MEGABYTES_PER_SECOND = 7.0
 ROWS_PER_SECOND = 3000.0
 STARTUP_SECONDS = 20.0
 

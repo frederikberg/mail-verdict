@@ -94,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - After all locks were changed the old keys are deleted within minutes. With the database rights of a real installation they would have stayed for good
 - The MCP tools for contacts and events say what an address, a phone number or a reminder consists of, and refuse another shape with the reason
 - An event another program saved in an unreadable form answers 422 instead of failing
+- `python -m upgrade.from_v10`: carries a version 10.9 database into this version's. Mail keeps its ids, so nothing is fetched or handled again; the owner gets a Mail Key and an agent key, everybody else is placed in custody; a separate check compares both databases item by item. `docs/upgrading.md` has the steps
 
 ## [10.9.2] - 2026-12-27
 

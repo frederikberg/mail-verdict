@@ -71,6 +71,8 @@ COPY src/ ./src/
 COPY config/ ./config/
 COPY alembic/ ./alembic/
 COPY alembic.ini ./
+# The tool that carries a version 10 database over (docs/upgrading.md).
+COPY upgrade/ ./upgrade/
 COPY --from=ui-build /ui/build ./ui/build
 
 RUN uv pip install --system --no-cache-dir --no-deps .

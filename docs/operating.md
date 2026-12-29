@@ -216,6 +216,9 @@ Read the changelog of the release first. The app and PostIMAP share a version of
 app refuses to start against one it does not know, and says so. Take a [backup](#backing-up) before a
 release that changes the database, since the release before it cannot run on the changed one.
 
+Coming from version 10 is not an update of this kind: [upgrading.md](upgrading.md) carries its
+database into a new one.
+
 **Compose.** Take the new `compose.yaml`, then:
 
 ```bash
