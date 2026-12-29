@@ -26,9 +26,9 @@ from mail_verdict.database.models import (
     UnifiedViewFolder,
 )
 from tests.helpers.mail_rows import insert_row
-from tests.pg.test_assistant_tools_pg import World, world
+from tests.pg.test_assistant_tools_pg import World, reach, world
 
-__all__ = ["world"]
+__all__ = ["reach", "world"]
 
 
 async def _folder(world: World, name: str, role: str | None) -> uuid.UUID:

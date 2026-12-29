@@ -30,9 +30,11 @@ from mail_verdict.calendar import ical, vcard
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import DavAccount, DavCollection
 from mail_verdict.postimap.actions import create_object
+from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.sealed_pg import TEST_KEYS
 
 _EVENTS = "mail_verdict.api.calendar_events.get_db_connection"
 _CONTACTS = "mail_verdict.api.contacts.get_db_connection"
@@ -70,6 +72,18 @@ async def _seed_collection(db: DatabaseConnection, kind: str) -> tuple[uuid.UUID
     return account_id, collection_id
 
 
+async def _create(
+    db: DatabaseConnection, account_id: uuid.UUID, collection_id: uuid.UUID, data: str,
+) -> uuid.UUID:
+    """An object as the server writes one, whoever the request acts as."""
+    with unsealed(TEST_KEYS.ring_of_everything()):
+        async with db.session() as session:
+            obj = await create_object(
+                session, dav_account_id=account_id, collection_id=collection_id, data=data,
+            )
+            return obj.id
+
+
 async def _seed_event(
     db: DatabaseConnection, account_id: uuid.UUID, calendar_id: uuid.UUID,
     attendee: bool = False,
@@ -80,11 +94,7 @@ async def _seed_event(
         organizer_email="me@example.com" if attendee else None,
         attendees=[("anna@example.com", None)] if attendee else None,
     )
-    async with db.session() as session:
-        obj = await create_object(
-            session, dav_account_id=account_id, collection_id=calendar_id, data=data,
-        )
-    return obj.id
+    return await _create(db, account_id, calendar_id, data)
 
 
 _GUEST_ON_ONE_OCCURRENCE = (
@@ -106,11 +116,7 @@ async def _seed_contact(
     data = vcard.build_contact(
         summary="Anna Example", emails=[vcard.ContactEmail(email="anna@example.com", type=None)],
     )
-    async with db.session() as session:
-        obj = await create_object(
-            session, dav_account_id=account_id, collection_id=addressbook_id, data=data,
-        )
-    return obj.id
+    return await _create(db, account_id, addressbook_id, data)
 
 
 async def _count(db: DatabaseConnection, query: str, params: dict[str, object]) -> int:
@@ -184,14 +190,14 @@ class TestEventUid:
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
         """A retry right after the first request meets a row PostIMAP has not
-        read yet, its uid column empty."""
+        read yet, without the hash of its uid."""
         _, calendar = client.portal.call(_seed_collection, migrated_db, "calendar")
         body = {**_NEW_EVENT, "calendar_id": str(calendar), "uid": "unparsed-1"}
         with patch(_EVENTS, return_value=migrated_db):
             first = client.post("/calendar/events", json=body)
             client.portal.call(
                 _count, migrated_db,
-                "WITH u AS (UPDATE dav_objects SET uid = NULL WHERE collection_id = :c "
+                "WITH u AS (UPDATE dav_objects SET uid_hash = NULL WHERE collection_id = :c "
                 "RETURNING 1) SELECT count(*) FROM u", {"c": calendar},
             )
             again = client.post("/calendar/events", json=body)
@@ -330,15 +336,9 @@ class TestScopedKeyAndEvents:
         the event still owes that guest an update or a cancellation."""
         account, allowed, _, _ = self._setup(client, app, migrated_db)
 
-        async def seed() -> uuid.UUID:
-            async with migrated_db.session() as session:
-                obj = await create_object(
-                    session, dav_account_id=account, collection_id=allowed,
-                    data=_GUEST_ON_ONE_OCCURRENCE,
-                )
-            return obj.id
-
-        event = client.portal.call(seed)
+        event = client.portal.call(
+            _create, migrated_db, account, allowed, _GUEST_ON_ONE_OCCURRENCE,
+        )
         with patch(_EVENTS, return_value=migrated_db):
             edit = client.patch(f"/calendar/events/{event}", json={"summary": "x"})
             delete = client.delete(f"/calendar/events/{event}")

@@ -101,7 +101,7 @@ async def _account(ctx: ToolContext, account_id: uuid.UUID) -> _AccountState:
         ).one_or_none()
     if found is None:
         raise ToolRefusal(NOT_FOUND)
-    row, prefs = found.tuple()
+    row, prefs = found
     return _AccountState(
         account_id, row.name, row.imap_user,
         prefs.emoji if prefs else None, bool(prefs and prefs.spam_enabled),

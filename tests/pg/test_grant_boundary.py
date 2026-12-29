@@ -77,6 +77,7 @@ from mail_verdict.postimap.actions import (
 )
 from mail_verdict.seal.keeper import NewAccount, get_key_service
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.sealed_pg import SeededKeyService
 
 
 async def _seed_account_folder_message(
@@ -580,12 +581,14 @@ def _probe_into(probes: list[uuid.UUID]) -> Any:
     delete that follows it."""
 
     async def write(session: AsyncSession) -> None:
-        probes.append(await create_sign_in_probe(
-            session,
+        probe = await SeededKeyService().new_probe(OWNER_USER_ID)
+        probes.append(probe.probe_id)
+        await create_sign_in_probe(
+            session, probe,
             imap=("imap.sweep.invalid", 993, "sweep@example.com", "pw"),
             smtp=("smtp.sweep.invalid", 465, "sweep@example.com", "pw"),
             dav=("https://dav.sweep.invalid/", "sweep@example.com", "pw"),
-        ))
+        )
 
     return write
 
@@ -593,7 +596,7 @@ def _probe_into(probes: list[uuid.UUID]) -> Any:
 # Helpers in postimap/actions.py that issue no write of their own, so a grant
 # has nothing to refuse. Everything else has to appear in the sweep above.
 _NON_WRITING_HELPERS = frozenset(
-    {"format_credential", "draft_content", "force_reconnect", "force_reconnect_dav_account"},
+    {"draft_content", "force_reconnect", "force_reconnect_dav_account"},
 )
 
 

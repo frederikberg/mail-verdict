@@ -94,7 +94,7 @@ class LockedMiddleware(Middleware):
 
     async def _only_reads(self, name: str) -> bool:
         tool = await self._server.get_tool(name)
-        return bool(tool and tool.annotations and tool.annotations.readOnlyHint)
+        return bool(tool and tool.annotations and tool.annotations.read_only_hint)
 
 
 def _paused(principal: Principal | None, message: str) -> ToolError:

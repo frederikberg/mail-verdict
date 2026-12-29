@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -29,24 +30,29 @@ from mail_verdict.database.models import (
     AssistantChat,
     AssistantItem,
     DavAccount,
-    DavAccountOwner,
     DavCollection,
+    DavObject,
     Folder,
     Message,
     Outbox,
+    PendingSend,
 )
+from mail_verdict.seal.keys import KeyRing, unsealed
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
-from tests.helpers.mail_rows import insert_row, set_owner
+from tests.helpers.mail_rows import insert_row, msg_key_named
 from tests.helpers.pipeline_pg import insert_user
+from tests.helpers.sealed_pg import TEST_KEYS
 
 
 class World:
     """One account of the person's with an inbox, a Projects folder and a
     Drafts folder, and one account that is not theirs."""
 
-    def __init__(self, db: DatabaseConnection) -> None:
+    def __init__(self, db: DatabaseConnection, reach: set[uuid.UUID]) -> None:
         self.db = db
         self.account = uuid.uuid4()
+        self.reach = reach
+        reach.add(self.account)
         self.other_account = uuid.uuid4()
         self.inbox, self.projects, self.drafts = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
         self.other_inbox = uuid.uuid4()
@@ -61,14 +67,17 @@ class World:
         )
 
     async def seed(self) -> None:
+        self.stranger = await insert_user(self.db)
         async with self.db.session() as session:
-            for account, name in ((self.account, "mine"), (self.other_account, "theirs")):
+            for account, name, holder in (
+                (self.account, "mine", OWNER_USER_ID),
+                (self.other_account, "theirs", self.stranger),
+            ):
                 await insert_row(
-                    session, Account, id=account, name=f"{name}-{account}",
+                    session, Account, id=account, name=f"{name}-{account}", key_holder_id=holder,
                     imap_host="imap.example.com", imap_port=993, imap_user="me@example.org",
                     imap_password="pw", is_active=False,
                 )
-            await set_owner(session, self.account, OWNER_USER_ID)
             for folder, account, name, role in (
                 (self.inbox, self.account, "INBOX", None),
                 (self.projects, self.account, "Projects", None),
@@ -112,10 +121,21 @@ class World:
         return found  # type: ignore[no-any-return]
 
 
+@pytest.fixture()
+def reach() -> Iterator[set[uuid.UUID]]:
+    """The accounts whose content is open in the test, besides what is the
+    owner's own. Nothing of anybody else's is."""
+    accounts: set[uuid.UUID] = set()
+    vault = TEST_KEYS.vault_of(OWNER_USER_ID)
+    assert vault is not None
+    with unsealed(KeyRing(vault, accounts)):  # type: ignore[arg-type]
+        yield accounts
+
+
 @pytest_asyncio.fixture()
-async def world(migrated_db: DatabaseConnection) -> AsyncIterator[World]:
+async def world(migrated_db: DatabaseConnection, reach: set[uuid.UUID]) -> AsyncIterator[World]:
     await init_settings_service(migrated_db)
-    w = World(migrated_db)
+    w = World(migrated_db, reach)
     await w.seed()
     try:
         yield w
@@ -241,12 +261,12 @@ async def stored_draft(world: World, to: list[str]) -> tuple[uuid.UUID, uuid.UUI
     async with world.db.session() as session:
         await insert_row(
             session, Outbox, id=outbox_id, account_id=world.account, kind="draft",
-            from_addr="me@example.org", to_addrs=json.dumps(to), subject="Re: Invoice",
-            body_text="Thanks, paid.",
-        )
-        await session.execute(
-            text("UPDATE outbox SET status = 'sent', sent_message_id = :h WHERE id = :id"),
-            {"h": header, "id": outbox_id},
+            draft={
+                "from": "me@example.org", "to": to, "subject": "Re: Invoice",
+                "body_text": "Thanks, paid.",
+            },
+            status="sent", sent_message_id=header,
+            sent_msg_key=msg_key_named(world.account, header),
         )
     draft_message = await world.message(
         "Re: Invoice", folder=world.drafts, draft_header=header,
@@ -258,18 +278,14 @@ async def stored_draft(world: World, to: list[str]) -> tuple[uuid.UUID, uuid.UUI
 async def test_a_send_shows_the_stored_draft_flags_strangers_and_goes_out_once(
     world: World,
 ) -> None:
-    async with world.db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO correspondents (account_id, address, sent_count, received_count) "
-                "VALUES (:account, 'anna@example.org', 3, 0)"
-            ),
-            {"account": world.account},
-        )
+    dav_account, _ = await _contacts(world.db, OWNER_USER_ID, ["anna@example.org"])
+    world.reach.add(dav_account)
     outbox_id, draft_message = await stored_draft(
         world, ["anna@example.org", "stranger@example.net"],
     )
-    ctx = world.ctx()
+    ctx = replace(world.ctx(), scope=replace(
+        world.ctx().scope, dav_account_ids=frozenset({dav_account}),
+    ))
     args = mail.SendMailArgs(draft_id=str(outbox_id))
 
     plan = await mail._plan_send(ctx, args)
@@ -285,15 +301,11 @@ async def test_a_send_shows_the_stored_draft_flags_strangers_and_goes_out_once(
     result = await mail._run_send(ctx, args, plan.guard)
     assert result.is_error is False, result.content
     async with world.db.session() as session:
-        staged = (
-            await session.execute(
-                text(
-                    "SELECT replaces_message_id, to_addrs FROM pending_sends "
-                    "WHERE account_id = :account AND cancelled_at IS NULL"
-                ),
-                {"account": world.account},
+        staged = (await session.scalars(
+            select(PendingSend).where(
+                PendingSend.account_id == world.account, PendingSend.cancelled_at.is_(None),
             )
-        ).all()
+        )).all()
     assert [(row.replaces_message_id, row.to_addrs) for row in staged] == [
         (draft_message, ["anna@example.org", "stranger@example.net"]),
     ]
@@ -308,58 +320,69 @@ async def test_a_send_shows_the_stored_draft_flags_strangers_and_goes_out_once(
     assert await mail._undo_send(ctx, undo) is False
 
 
-@pytest.mark.asyncio
-async def test_a_contact_the_assistant_ever_wrote_does_not_make_its_address_known(
-    migrated_db: DatabaseConnection,
-) -> None:
-    user = await insert_user(migrated_db)
+async def _contacts(
+    db: DatabaseConnection, user_id: uuid.UUID, addresses: list[str],
+) -> tuple[uuid.UUID, dict[str, uuid.UUID]]:
+    """An address book of the person's with one contact per address: the
+    account's id and the contacts'."""
     dav_account, book = uuid.uuid4(), uuid.uuid4()
-    now = datetime.now(timezone.utc)
-    async with migrated_db.session() as session:
+    contact_ids = {address: uuid.uuid4() for address in addresses}
+    async with db.session() as session:
         await insert_row(
             session, DavAccount, id=dav_account, name=f"dav-{dav_account}",
+            key_holder_id=user_id,
             url="https://dav.example.com/", username="me@example.org", password="pw",
         )
         await insert_row(
             session, DavCollection, id=book, account_id=dav_account, kind="addressbook",
             slug=f"c-{book}", display_name="Contacts",
         )
-        contact_ids = {}
-        for address in ("anna@example.org", "planted@example.net", "lena@example.org"):
-            contact_ids[address] = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, summary, "
-                    "emails) VALUES (:id, :account, :book, 'addressbook', 'BEGIN:VCARD\r\n"
-                    "END:VCARD\r\n', :address, ARRAY[:address])"
-                ),
-                {"id": contact_ids[address], "account": dav_account, "book": book,
-                 "address": address},
+        for address, contact_id in contact_ids.items():
+            await insert_row(
+                session, DavObject, id=contact_id, account_id=dav_account, collection_id=book,
+                kind="addressbook", data="BEGIN:VCARD\r\nEND:VCARD\r\n", summary=address,
+                emails=[address],
             )
-        chat = AssistantChat(user_id=user, starter_kind="blank")
-        session.add(chat)
-        await session.flush()
-        for seq, (address, at) in enumerate(
-            (("planted@example.net", now), ("lena@example.org", now - timedelta(days=2))), start=1,
-        ):
-            row = ReceiptRow(
-                id=uuid.uuid4(), icon="contact", sentence=f"Added the contact {address}",
-                status="ok", at=at,
-                chips=[Chip(kind="contact", id=str(contact_ids[address]), label=address)],
-            )
-            session.add(AssistantItem(
-                chat_id=chat.id, seq=seq, version=seq, kind="receipt",
-                payload={"rows": [row.model_dump(mode="json")]}, created_at=at, updated_at=at,
-            ))
+    return dav_account, contact_ids
+
+
+@pytest.mark.asyncio
+async def test_a_contact_the_assistant_ever_wrote_does_not_make_its_address_known(
+    migrated_db: DatabaseConnection,
+) -> None:
+    user = await insert_user(migrated_db)
+    now = datetime.now(timezone.utc)
+    dav_account, contact_ids = await _contacts(
+        migrated_db, user, ["anna@example.org", "planted@example.net", "lena@example.org"],
+    )
+    with unsealed(TEST_KEYS.ring_of_everything(user)):
+        async with migrated_db.session() as session:
+            chat = AssistantChat(user_id=user, starter_kind="blank")
+            session.add(chat)
+            await session.flush()
+            for seq, (address, at) in enumerate(
+                (("planted@example.net", now), ("lena@example.org", now - timedelta(days=2))),
+                start=1,
+            ):
+                row = ReceiptRow(
+                    id=uuid.uuid4(), icon="contact", sentence=f"Added the contact {address}",
+                    status="ok", at=at,
+                    chips=[Chip(kind="contact", id=str(contact_ids[address]), label=address)],
+                )
+                session.add(AssistantItem(
+                    user_id=user, chat_id=chat.id, seq=seq, version=seq, kind="receipt",
+                    payload={"rows": [row.model_dump(mode="json")]}, created_at=at, updated_at=at,
+                ))
     ctx = ToolContext(
         db=migrated_db,
         scope=Scope(user_id=user, is_admin=False, dav_account_ids=frozenset({dav_account})),
         owner_is_admin=False, chat_id=chat.id, run_id=uuid.uuid4(),
     )
 
-    known = await known_recipients(
-        ctx, ["Anna@example.org", "planted@example.net", "lena@example.org"],
-    )
+    with unsealed(TEST_KEYS.ring_of_everything(user)):
+        known = await known_recipients(
+            ctx, ["Anna@example.org", "planted@example.net", "lena@example.org"],
+        )
 
     assert known == {
         "Anna@example.org": True, "planted@example.net": False, "lena@example.org": False,
@@ -368,7 +391,7 @@ async def test_a_contact_the_assistant_ever_wrote_does_not_make_its_address_know
 
 @pytest.mark.asyncio
 async def test_remembering_writes_the_assistants_part_and_undo_takes_only_that_line(
-    migrated_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, reach: set[uuid.UUID],
 ) -> None:
     world_ctx: Any = ToolContext(
         db=migrated_db, scope=Scope(user_id=OWNER_USER_ID, is_admin=True),
@@ -478,7 +501,7 @@ async def _own_calendar(world: World) -> tuple[ToolContext, uuid.UUID]:
             session, DavAccount, id=dav_account, name=f"dav-{dav_account}",
             url="https://dav.example.com/", username="me@example.org", password="pw",
         )
-        await set_owner(session, dav_account, OWNER_USER_ID, DavAccountOwner)
+        world.reach.add(dav_account)
         await insert_row(
             session, DavCollection, id=calendar_id, account_id=dav_account, kind="calendar",
             slug="home", display_name="Home",

@@ -62,7 +62,7 @@ async def mail_health(db: DatabaseConnection, account_id: uuid.UUID) -> AccountH
         ).one_or_none()
     if found is None:
         return None
-    row, last_full_sync, last_error = found.tuple()
+    row, last_full_sync, last_error = found
     return AccountHealth(
         name=account_display_name(row.name), kind="mail", host=row.imap_host,
         user=row.imap_user, state=row.state, error=row.state_error or last_error,

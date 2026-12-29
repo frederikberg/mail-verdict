@@ -5,7 +5,6 @@ meanwhile alone, and refuse a mail that is not the caller's."""
 from __future__ import annotations
 
 import uuid
-from collections import namedtuple
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -13,9 +12,9 @@ from typing import Any
 import pytest
 
 from mail_verdict.assistant.tools import mail
-from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal
-from mail_verdict.assistant.tools.mail_store import MailRef, StoredDraft, load_mails
-from tests.helpers.assistant_tools import FakeDatabase, context
+from mail_verdict.assistant.tools.common import ToolRefusal
+from mail_verdict.assistant.tools.mail_store import MailRef, StoredDraft
+from tests.helpers.assistant_tools import context
 
 ACCOUNT = uuid.uuid4()
 INBOX = uuid.uuid4()
@@ -202,25 +201,6 @@ async def test_a_spam_ruling_says_where_the_mail_goes(tools: dict[str, Any]) -> 
     )
     assert plan.kind == "mail.spam_ruling"
     assert plan.changes[0].sentence == "Rule “Win a prize” as spam and move it to Junk"
-
-
-@pytest.mark.asyncio
-async def test_a_mail_of_someone_else_reads_as_a_mail_that_does_not_exist() -> None:
-    row = namedtuple(
-        "Row", "id account_id folder_id subject from_addr received_at is_seen is_flagged",
-    )
-    foreign = row(
-        uuid.uuid4(), uuid.uuid4(), INBOX, "Not yours", "x@example.org", None, False, False,
-    )
-    ctx = context({ACCOUNT}, db=FakeDatabase(foreign))
-    with pytest.raises(ToolRefusal) as refused:
-        await load_mails(ctx, [foreign.id])
-    assert str(refused.value) == NOT_FOUND
-    assert "Not yours" not in str(refused.value)
-
-    own = foreign._replace(account_id=ACCOUNT)
-    found = await load_mails(context({ACCOUNT}, db=FakeDatabase(own)), [own.id])
-    assert [m.subject for m in found] == ["Not yours"]
 
 
 def stored_draft(**kwargs: Any) -> StoredDraft:

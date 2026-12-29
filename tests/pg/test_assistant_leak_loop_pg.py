@@ -41,7 +41,7 @@ from mail_verdict.settings.service import (
     init_settings_service,
     reset_settings_service,
 )
-from tests.helpers.assistant_setup import RecordingRing, setup_env
+from tests.helpers.assistant_setup import RecordingRing, give_keys, setup_env, signing_in
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.pipeline_pg import insert_user
 from tests.pg.test_assistant_loop_pg import _config
@@ -53,16 +53,16 @@ from tests.pg.test_assistant_secret_leak import (  # noqa: F401
 )
 from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT
 
-__all__ = ["setup_env"]
+__all__ = ["setup_env", "signing_in"]
 
 
 @pytest_asyncio.fixture()
 async def run_env(
-    migrated_db: DatabaseConnection, setup_env: None, dovecot_container: DockerContainer,
-) -> AsyncIterator[tuple[FastAPI, runs.AssistantRunner, FakeChatModel, RecordingRing]]:
+    signing_in: DatabaseConnection, setup_env: None, dovecot_container: DockerContainer,
+) -> AsyncIterator[tuple[FastAPI, runs.AssistantRunner, FakeChatModel, RecordingRing, uuid.UUID]]:
     """The assistant routes and a runner with every real tool, over one
     database, with the setup chat's writer connected the way the server does."""
-    await init_settings_service(migrated_db)
+    await init_settings_service(signing_in)
     await get_settings_service().update("assistant", {"provider": "fake"})
     ring = RecordingRing()
     init_event_ring(ring)
@@ -71,15 +71,17 @@ async def run_env(
     async def factory(settings: dict[str, Any], user_id: uuid.UUID) -> FakeChatModel:
         return model
 
-    runner = runs.AssistantRunner(migrated_db, _config(), model_factory=factory)
+    runner = runs.AssistantRunner(signing_in, _config(), model_factory=factory)
     runs.init_runner(runner)
-    setup_chat.connect(runs.StoreChatWriter(migrated_db))
+    setup_chat.connect(runs.StoreChatWriter(signing_in))
     app = FastAPI()
     app.include_router(assistant_api.router)
     app.include_router(secrets_router)
-    act_as(app, user_scope(await insert_user(migrated_db)))
+    user_id = await insert_user(signing_in)
+    await give_keys(user_id)
+    act_as(app, user_scope(user_id))
     try:
-        yield app, runner, model, ring
+        yield app, runner, model, ring, user_id
     finally:
         setup_chat.disconnect()
         runs.reset_runner()
@@ -89,10 +91,10 @@ async def run_env(
 
 @pytest.mark.asyncio
 async def test_no_secret_value_reaches_the_model_the_items_events_responses_or_logs(
-    run_env: tuple[FastAPI, runs.AssistantRunner, FakeChatModel, RecordingRing],
-    migrated_db: DatabaseConnection, log_records: _Records,  # noqa: F811
+    run_env: tuple[FastAPI, runs.AssistantRunner, FakeChatModel, RecordingRing, uuid.UUID],
+    signing_in: DatabaseConnection, log_records: _Records,  # noqa: F811
 ) -> None:
-    app, runner, model, ring = run_env
+    app, runner, model, ring, user_id = run_env
     password, smtp_password = _sentinel(), _sentinel()
     bodies: list[str] = []
     address = f"leak-{uuid.uuid4().hex[:8]}@example.com"
@@ -159,7 +161,7 @@ async def test_no_secret_value_reaches_the_model_the_items_events_responses_or_l
 
     surfaces = {
         "requests to the model": [json.dumps(r) for r in model.requests],
-        "the chat's items and the model's transcript": await _column_texts(migrated_db),
+        "the chat's items and the model's transcript": await _column_texts(signing_in, user_id),
         "events": [repr(event) for event in ring.events],
         "response bodies": bodies,
         "logs": log_records.texts,

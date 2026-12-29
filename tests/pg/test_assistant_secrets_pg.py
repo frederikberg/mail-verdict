@@ -24,16 +24,25 @@ from mail_verdict.assistant import secrets
 from mail_verdict.assistant.setup import requests
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import AssistantSecret
-from tests.helpers.assistant_setup import SetupChat, close_setup_chat, new_setup_chat, setup_env
+from mail_verdict.seal.types import stored as stored_bytes
+from tests.helpers.assistant_setup import (
+    ChatKeys,
+    SetupChat,
+    chat_keys,
+    close_setup_chat,
+    new_setup_chat,
+    setup_env,
+)
+from tests.helpers.sealed_pg import TEST_KEYS
 
-__all__ = ["setup_env"]
+__all__ = ["chat_keys", "setup_env"]
 
 
 @pytest_asyncio.fixture()
 async def setup_chat(
-    migrated_db: DatabaseConnection, setup_env: None,
+    migrated_db: DatabaseConnection, chat_keys: ChatKeys, setup_env: None,
 ) -> AsyncIterator[SetupChat]:
-    yield await new_setup_chat(migrated_db)
+    yield await new_setup_chat(migrated_db, chat_keys)
     close_setup_chat()
 
 
@@ -42,7 +51,7 @@ async def _value(sc: SetupChat, name: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_a_value_is_stored_encrypted_and_revealed_only_while_set(
+async def test_a_value_is_stored_sealed_and_revealed_only_while_set(
     setup_chat: SetupChat,
 ) -> None:
     sc = setup_chat
@@ -50,7 +59,7 @@ async def test_a_value_is_stored_encrypted_and_revealed_only_while_set(
     assert stored.state == "set"
     async with sc.db.session() as session:
         raw = await session.scalar(
-            select(AssistantSecret.encrypted_value).where(AssistantSecret.chat_id == sc.chat_id)
+            select(stored_bytes(AssistantSecret.value)).where(AssistantSecret.chat_id == sc.chat_id)
         )
     assert raw is not None and b"v1" not in raw
     assert await _value(sc, "password") == "v1"
@@ -99,7 +108,7 @@ async def test_a_value_past_its_lifetime_is_never_revealed_and_the_expiry_pass_d
         rows = dict(
             (
                 await session.execute(
-                    select(AssistantSecret.name, AssistantSecret.encrypted_value)
+                    select(AssistantSecret.name, AssistantSecret.value)
                     .where(AssistantSecret.chat_id == sc.chat_id)
                 )
             ).all()
@@ -110,6 +119,29 @@ async def test_a_value_past_its_lifetime_is_never_revealed_and_the_expiry_pass_d
         for _key, event, data in sc.ring.events
     )
     assert await _value(sc, "fresh") == "f"
+
+
+@pytest.mark.asyncio
+async def test_a_locked_persons_value_goes_in_time_too(setup_chat: SetupChat) -> None:
+    sc = setup_chat
+    await secrets.store(sc.db, chat_id=sc.chat_id, name="old", value=SecretStr("o"))
+    async with sc.db.session() as session:
+        await session.execute(
+            update(AssistantSecret).where(AssistantSecret.chat_id == sc.chat_id)
+            .values(expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+        )
+    TEST_KEYS.lock(sc.user_id)
+    try:
+        await secrets.expire_secrets_once(sc.db)
+    finally:
+        TEST_KEYS.unlock(sc.user_id)
+    sc.act()
+
+    async with sc.db.session() as session:
+        assert await session.scalar(
+            select(AssistantSecret.value).where(AssistantSecret.chat_id == sc.chat_id)
+        ) is None
+    assert [s.state for s in await secrets.list_for_chat(sc.db, sc.chat_id)] == ["expired"]
 
 
 def _client(sc: SetupChat) -> httpx.AsyncClient:
@@ -142,23 +174,6 @@ async def test_the_routes_set_list_and_remove_a_secret_without_returning_it(
         assert (await client.delete(f"{base}/password")).status_code == 204
         assert (await client.delete(f"{base}/never-set")).status_code == 404
         assert (await client.get(base)).json()[0]["state"] == "removed"
-
-
-@pytest.mark.asyncio
-async def test_without_an_encryption_key_nothing_is_stored(
-    setup_chat: SetupChat, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from mail_verdict.config.loader import reset_config
-
-    sc = setup_chat
-    monkeypatch.setenv("ENCRYPTION_KEY", "")
-    reset_config()
-    async with _client(sc) as client:
-        put = await client.put(
-            f"/api/assistant/chats/{sc.chat_id}/secrets/password", json={"value": "x"},
-        )
-    assert put.status_code == 503
-    assert await secrets.list_for_chat(sc.db, sc.chat_id) == []
 
 
 @pytest.mark.asyncio

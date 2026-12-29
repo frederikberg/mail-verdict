@@ -20,7 +20,6 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
     AssistantAttachment,
-    AssistantChat,
     GlacierMessage,
     User,
 )
@@ -89,7 +88,7 @@ async def _glaciered_mail(db: DatabaseConnection, user_id: uuid.UUID) -> uuid.UU
     account_id, glacier_folder_id, mail_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
         await insert_row(
-            session, Account, id=account_id, name=f"acct-{account_id}",
+            session, Account, id=account_id, name=f"acct-{account_id}", key_holder_id=user_id,
             imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
             imap_password="pw", is_active=False,
         )
@@ -111,7 +110,7 @@ async def test_a_chat_opens_from_a_glaciered_mail_of_the_callers_own_account(
     harness: Harness,  # noqa: F811
 ) -> None:
     mail_id = await _glaciered_mail(harness.db, harness.user_id)
-    async with harness.db.session() as session:
+    async with harness.session() as session:
         account_id = await session.scalar(
             select(GlacierMessage.account_id).where(GlacierMessage.id == mail_id)
         )
@@ -160,7 +159,7 @@ async def test_a_user_the_assistant_is_off_for_cannot_upload(
     harness: Harness, setup_env: None,  # noqa: F811
 ) -> None:
     chat_id = await harness.chat()
-    async with harness.db.session() as session:
+    async with harness.session() as session:
         await session.execute(
             update(User).where(User.id == harness.user_id).values(assistant_enabled=False)
         )
@@ -169,7 +168,7 @@ async def test_a_user_the_assistant_is_off_for_cannot_upload(
 
     assert response.status_code == 403
     assert response.json()["detail"] == "assistant_disabled"
-    async with harness.db.session() as session:
+    async with harness.session() as session:
         held = await session.scalar(
             select(func.count()).select_from(AssistantAttachment)
             .where(AssistantAttachment.chat_id == chat_id)
@@ -178,37 +177,20 @@ async def test_a_user_the_assistant_is_off_for_cannot_upload(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("is_admin", [False, True])
-async def test_without_an_encryption_key_setup_is_said_unavailable_and_refused(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch, is_admin: bool,  # noqa: F811
+async def test_a_setup_chat_keeps_its_passwords_on_a_server_without_an_encryption_key(
+    harness: Harness, setup_env: None, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
+    """They are sealed with the person's own key, which the operator's setting
+    has no part in."""
     from mail_verdict.config.loader import get_config
 
     monkeypatch.setattr(get_config().security, "encryption_key", "")
-    act_as(harness.app, user_scope(harness.user_id, is_admin=is_admin))
 
     async with harness.client() as client:
-        state = (await client.get("/assistant")).json()
-        setup = await client.post("/assistant/chats", json={
+        opened = await client.post("/assistant/chats", json={
             "starter": {"kind": "setup_mail"}, "text": "Add my account",
             "secrets": [{"name": "password", "value": "pw"}],
         })
-        blank = await client.post("/assistant/chats", json={"starter": {"kind": "blank"}})
 
-    assert state["available"] is True
-    assert state["setup_unavailable"]["reason"] == "no_encryption_key"
-    assert ("ENCRYPTION_KEY" in state["setup_unavailable"]["text"]) is is_admin
-    assert setup.status_code == 503 and setup.json()["detail"] == "no_encryption_key"
-    assert blank.status_code == 201
-    async with harness.db.session() as session:
-        setup_chats = await session.scalar(
-            select(func.count()).select_from(AssistantChat).where(
-                AssistantChat.user_id == harness.user_id,
-                AssistantChat.starter_kind == "setup_mail",
-            )
-        )
-    assert setup_chats == 0
-
-    monkeypatch.setattr(get_config().security, "encryption_key", "0" * 64)
-    async with harness.client() as client:
-        assert (await client.get("/assistant")).json()["setup_unavailable"] is None
+    assert opened.status_code == 201, opened.text
+    assert [s["state"] for s in opened.json()["secrets"]] == ["set"]

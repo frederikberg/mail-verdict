@@ -688,7 +688,7 @@ async def test_the_model_is_told_while_mail_is_still_being_caught_up_with(
     account_id = uuid.uuid4()
     async with harness.session() as session:
         await insert_row(
-            session, Account, id=account_id, name="Post", user_id=harness.user_id,
+            session, Account, id=account_id, name="Post", key_holder_id=harness.user_id,
             is_active=True, state="syncing",
         )
         await insert_row(
