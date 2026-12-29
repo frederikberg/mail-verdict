@@ -591,10 +591,12 @@ async def _handle_file_job(
             order_id=order_id,
         )
         logger.info(
-            "Orders file %s %r (%s, %d characters, %d codes) %s order %s: %s", file_id,
-            file_row.filename, read.document.method, len(read.document.text),
-            len(read.document.barcodes), outcome, order_id,
-            decision.get("reason") or "added to this entry by hand",
+            "Orders file read",
+            extra={
+                "file_id": str(file_id), "order_id": str(order_id), "outcome": outcome,
+                "method": read.document.method, "characters": len(read.document.text),
+                "codes": len(read.document.barcodes),
+            },
         )
         return (order_id, "updated") if already_written else None
 

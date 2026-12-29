@@ -512,6 +512,15 @@ class TestImportSettings:
         })
         assert resp.status_code == 200
 
+    def test_a_key_the_category_does_not_have_is_refused_and_not_stored(
+        self, client: TestClient,
+    ) -> None:
+        """Stored, it would be readable text anybody could have put there."""
+        unknown = {"model": "m", "a_note": "Zwiebelkuchen"}
+        assert client.put("/settings/ai", json={"data": unknown}).status_code == 400
+        assert client.post("/settings/import", json={"data": {"ai": unknown}}).status_code == 400
+        assert "a_note" not in client.get("/settings/ai").json()
+
     def test_import_rejects_a_wrongly_typed_value(self, client: TestClient) -> None:
         """
         A ValueError raised by the settings service's own type validation

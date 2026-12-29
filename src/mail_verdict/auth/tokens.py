@@ -92,7 +92,7 @@ class TokenVerifier:
             raise InvalidToken() from exc
         key = await self._key_for(header.get("kid"))
         if key is None:
-            logger.debug("Rejected a token signed by an unknown key %r", header.get("kid"))
+            logger.debug("Rejected a token signed by an unknown key")
             raise InvalidToken()
 
         try:
@@ -164,7 +164,10 @@ class TokenVerifier:
                 response.raise_for_status()
                 document = response.json()
         except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("Fetching the issuer's keys from %s failed: %s", self._jwks_url, exc)
+            logger.warning(
+                "Fetching the issuer's keys failed",
+                extra={"jwks_url": self._jwks_url, "error": exc},
+            )
             return
 
         keys: dict[str, jwt.PyJWK] = {}

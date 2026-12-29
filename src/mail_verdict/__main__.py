@@ -5,15 +5,23 @@ Run with: python -m mail_verdict
 """
 
 if __name__ == "__main__":
+    # Before anything that can fail: a wrong configuration is said in the log.
+    from mail_verdict.core.logging import log_everything
+
+    log_everything("INFO")
+
+    from mail_verdict_keeper.memory import harden
+
+    harden()
+
+    import logging
+
+    import uvicorn
+
     from mail_verdict.config import get_config
 
     config = get_config()
-
-    from mail_verdict.core.logging import setup_logging
-
-    setup_logging(config.server.log_level)
-
-    import uvicorn
+    logging.getLogger().setLevel(config.server.log_level.upper())
 
     uvicorn.run(
         "mail_verdict.server:create_app",

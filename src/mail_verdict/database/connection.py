@@ -99,7 +99,7 @@ class DatabaseConnection:
         )
 
         url_safe = self._config.url.split("@")[-1] if "@" in self._config.url else "***"
-        logger.info("Database initialized", extra={"url": url_safe})
+        logger.info("Database initialized", extra={"database": url_safe})
 
     async def close(self) -> None:
         """Close the database connection and dispose of the pool."""
@@ -188,7 +188,7 @@ class DatabaseConnection:
                 await session.execute(text("SELECT 1"))
             return True
         except Exception as e:
-            logger.warning("Database health check failed", extra={"error": str(e)})
+            logger.warning("Database health check failed", extra={"error": e})
             return False
 
 

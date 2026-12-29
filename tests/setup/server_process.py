@@ -6,6 +6,7 @@ test hands it. Its log is a file.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -92,6 +93,23 @@ class ServerProcess:
             except httpx.HTTPError:
                 pass
             time.sleep(0.2)
+
+    def processes(self) -> dict[int, str]:
+        """The server's own process and those it started: id -> what it runs."""
+        assert self._process is not None
+        parents, commands = {}, {}
+        for entry in Path("/proc").iterdir():
+            if entry.name.isdigit():
+                with contextlib.suppress(OSError):
+                    stat = (entry / "stat").read_text().rpartition(")")[2].split()
+                    parents[int(entry.name)] = int(stat[1])
+                    commands[int(entry.name)] = (
+                        (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode().strip()
+                    )
+        own = {self._process.pid}
+        while further := {pid for pid, parent in parents.items() if parent in own} - own:
+            own |= further
+        return {pid: commands.get(pid, "") for pid in own}
 
     def stop(self, how: signal.Signals = signal.SIGTERM) -> None:
         """End it: SIGTERM as a rollout does, SIGKILL as a crash does."""

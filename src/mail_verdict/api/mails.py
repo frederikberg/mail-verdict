@@ -1085,7 +1085,7 @@ async def _in_appearance(
         cause = exc.__cause__
         logger.warning(
             "Serving a body as written: it could not be adapted (%s)",
-            type(cause).__name__ if cause is not None else exc,
+            cause if cause is not None else exc,
         )
         return body_html, "plain"
     return adapted, "adaptive"

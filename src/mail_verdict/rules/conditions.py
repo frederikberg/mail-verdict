@@ -113,7 +113,7 @@ class ConditionEvaluator:
         for key, value in condition.items():
             method_name = self._EVALUATORS.get(key)
             if method_name is None:
-                logger.warning("Unknown condition type", extra={"type": key})
+                logger.warning("Unknown condition type in a rule")
                 return False
             method = getattr(self, method_name)
             return bool(method(value, ctx))
@@ -132,7 +132,7 @@ class ConditionEvaluator:
         try:
             return bool(re.search(pattern, ctx.subject, re.IGNORECASE))
         except re.error:
-            logger.warning("Invalid regex pattern", extra={"pattern": pattern})
+            logger.warning("Invalid regex pattern in a rule")
             return False
 
     def _eval_body_matches(self, pattern: str, ctx: MailContext) -> bool:
@@ -140,7 +140,7 @@ class ConditionEvaluator:
         try:
             return bool(re.search(pattern, ctx.body_text, re.IGNORECASE))
         except re.error:
-            logger.warning("Invalid regex pattern", extra={"pattern": pattern})
+            logger.warning("Invalid regex pattern in a rule")
             return False
 
     def _eval_sender_match(self, value: str, ctx: MailContext) -> bool:
@@ -169,7 +169,7 @@ class ConditionEvaluator:
         try:
             return bool(re.search(pattern, header_value, re.IGNORECASE))
         except re.error:
-            logger.warning("Invalid regex pattern", extra={"pattern": pattern})
+            logger.warning("Invalid regex pattern in a rule")
             return False
 
     def _eval_header_exists(self, value: str, ctx: MailContext) -> bool:

@@ -35,6 +35,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from fastapi.routing import iter_route_contexts
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
@@ -54,9 +55,10 @@ from mail_verdict.api.security_headers import (
     compute_inline_script_hashes,
 )
 from mail_verdict.api.unlock import answer_ways_in
+from mail_verdict.api.uploads import UploadsInMemory
 from mail_verdict.config import MCP_TRANSPORT, get_config
 from mail_verdict.core.anthropic_provider import reset_anthropic_provider
-from mail_verdict.core.logging import setup_logging
+from mail_verdict.core.logging import know_routes, setup_logging
 from mail_verdict.core.openai_provider import reset_openai_provider
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.postimap.contract import (
@@ -66,6 +68,7 @@ from mail_verdict.postimap.contract import (
 )
 from mail_verdict.processes.children import Children
 from mail_verdict.processes.runtime import Runtime
+from mail_verdict.processes.tripwire import watch_for_strangers
 
 logger = logging.getLogger(__name__)
 
@@ -146,11 +149,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     runtime = await Runtime.start(config, "web", event_ring=event_ring)
     children = Children()
     await children.start()
+    tripwire = asyncio.create_task(watch_for_strangers())
     _contract_ok = await _check_contract(runtime.services.db)
     try:
         yield
     finally:
         logger.info("MailVerdict server shutting down")
+        tripwire.cancel()
         await children.stop()
         await runtime.stop()
         _contract_ok = False
@@ -280,6 +285,8 @@ def _build_fastapi(ui_build_dir: Path) -> FastAPI:
             cache_seconds=config.auth.principal_cache_seconds,
         )
     )
+    # Inside the sign-in check, so that nobody else's form is read at all.
+    app.add_middleware(UploadsInMemory, config=config)
     app.add_middleware(
         AuthMiddleware, verifier=TokenVerifier(config.auth), resolver=resolver, sign_ins=sign_ins,
         devices=DeviceGate(),
@@ -328,7 +335,11 @@ def _build_fastapi(ui_build_dir: Path) -> FastAPI:
     # this route is unreachable and the endpoint answers 404.
     app.router.routes.append(Route("/api/events", sse_endpoint))
 
-    app.mount("/api", build_api_app())
+    api = build_api_app()
+    app.mount("/api", api)
+    know_routes(["/api", "/mcp", "/_next", *(
+        str(route.path) for route in iter_route_contexts(api.routes)
+    )])
 
     return app
 
@@ -446,7 +457,7 @@ def create_app() -> ASGIApp:
             return JSONResponse(status_code=404, content={"detail": "Not found"})
 
         app.router.routes.append(Route("/{path:path}", spa_fallback))
-        logger.info("Static UI served from %s", ui_build_dir)
+        logger.info("Static UI served", extra={"ui_directory": str(ui_build_dir)})
 
-    logger.info("MCP enabled at /mcp (transport=%s)", MCP_TRANSPORT)
+    logger.info("MCP enabled at /mcp", extra={"transport": MCP_TRANSPORT})
     return app

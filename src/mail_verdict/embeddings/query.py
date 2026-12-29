@@ -114,7 +114,7 @@ async def embed_query_cached(
         )
     except (openai.OpenAIError, ProviderUnavailableError) as exc:
         logger.warning(
-            "Query embedding unavailable", extra={"model": model, "error": type(exc).__name__},
+            "Query embedding unavailable", extra={"model": model, "error": exc},
         )
         raise SemanticUnavailableError(str(exc)) from exc
     _cache[key] = vector
