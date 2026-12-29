@@ -238,7 +238,17 @@ class ServerConfig(BaseModel):
     liveness_port: int
     readiness_timeout_seconds: float
     log_level: str
+    tls: bool
+    tls_certificate: str
+    tls_key: str
     cors_origins: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _certificate_and_key(self) -> ServerConfig:
+        """A certificate is of no use without its key, and the reverse."""
+        if bool(self.tls_certificate) != bool(self.tls_key):
+            raise ValueError("server.tls_certificate and server.tls_key go together")
+        return self
 
 
 class AuthConfig(BaseModel):
