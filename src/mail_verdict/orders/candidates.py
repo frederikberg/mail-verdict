@@ -264,7 +264,7 @@ async def find_candidates(
     thread_order_ids: set[uuid.UUID] = set()
     if thread_id is not None and account_id is not None:
         result = await session.execute(
-            select(OrderMail.order_id.distinct())
+            select(OrderMail.order_id).distinct()
             .join(Order, Order.id == OrderMail.order_id)
             .where(
                 OrderMail.account_id == account_id, OrderMail.thread_id == thread_id,

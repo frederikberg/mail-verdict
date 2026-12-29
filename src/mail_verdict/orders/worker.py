@@ -236,6 +236,7 @@ async def _fail_file(
         await session.execute(
             update(OrderFile).where(OrderFile.id == file_id)
             .values(status="failed", last_error=error[:500])
+            .execution_options(synchronize_session=False)
         )
         file_row = (
             await session.execute(
@@ -579,6 +580,7 @@ async def _handle_file_job(
         await session.execute(
             update(OrderFile).where(OrderFile.id == file_id)
             .values(order_id=order_id, status="attached", last_error=None)
+            .execution_options(synchronize_session=False)
         )
         await documents.store_file_document(session, order_id=order_id, read=read)
         await repository.hand_open_state_to_model(session, order_id)
@@ -645,7 +647,11 @@ async def _set_outcome(
         values["latency_ms"] = latency_ms
     if order_id is not None:
         values["order_id"] = order_id
-    await session.execute(update(OrderJob).where(OrderJob.id == job_id).values(**values))
+    await session.execute(
+        update(OrderJob).where(OrderJob.id == job_id).values(**values)
+        # Keeping a loaded row in step would compare the sealed values.
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def _handle_write_job(

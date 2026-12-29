@@ -46,6 +46,8 @@ from tests.pg.test_orders_documents import (
 )
 from tests.pg.test_orders_worker import _settings_service
 
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _ACCOUNT_FREE = uuid.UUID(int=0)
 
 
