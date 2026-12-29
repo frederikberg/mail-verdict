@@ -8,6 +8,7 @@ migration order between the two services never matters.
 """
 
 import asyncio
+import json
 import sys
 from logging.config import fileConfig
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
+from sqlalchemy.types import TypeDecorator
 
 from alembic import context
 
@@ -30,20 +32,29 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-POSTIMAP_TABLES = frozenset({
-    "accounts", "folders", "messages", "attachments",
-    "sync_queue", "sync_state", "sync_audit",
-    "outbox", "outbox_attachments", "postimap_info",
-})
+_POSTIMAP = json.loads(
+    (Path(__file__).parent.parent / "src/mail_verdict/postimap/classification.json").read_text()
+)
+POSTIMAP_TABLES = frozenset(_POSTIMAP["tables"]) | frozenset(_POSTIMAP["unclassified_tables"])
 
 
 def include_object(
-    obj: object, name: str | None, type_: str, reflected: bool, compare_to: object,
+    obj: object, name: str | None, type_: str, reflected: bool, compare_to: object
 ) -> bool:
     """Exclude PostIMAP-owned tables from Alembic autogeneration."""
     if type_ == "table" and name in POSTIMAP_TABLES:
         return False
     return True
+
+
+def render_item(type_: str, obj: object, autogen_context: object) -> str | bool:
+    """Write a sealing column type into a migration as the database type it
+    is stored in, so that a migration never imports application code."""
+    if type_ == "type" and isinstance(obj, TypeDecorator):
+        from alembic.autogenerate import render
+
+        return render._repr_type(obj.impl_instance, autogen_context)  # type: ignore[arg-type]
+    return False
 
 
 def get_database_url() -> str:
@@ -62,6 +73,7 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         render_as_batch=True,
         include_object=include_object,
+        render_item=render_item,
     )
 
     with context.begin_transaction():
@@ -75,6 +87,7 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         render_as_batch=True,
         include_object=include_object,
+        render_item=render_item,
     )
 
     with context.begin_transaction():
@@ -89,9 +102,7 @@ async def run_async_migrations() -> None:
     configuration["sqlalchemy.url"] = db_url
 
     connectable = async_engine_from_config(
-        configuration,
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
+        configuration, prefix="sqlalchemy.", poolclass=pool.NullPool
     )
 
     async with connectable.connect() as connection:

@@ -175,6 +175,44 @@ class BlindIndex(TypeDecorator[Any]):
         return writing_key(self.keyed_by).blind_hash(value, self.domain, self.length)
 
 
+class HashBytes(TypeDecorator[Any]):
+    """A hash somebody else computed: the sync service's `msg_key`, or one
+    copied from another row. Stored and compared as the bytes it is."""
+
+    impl = LargeBinary
+    cache_ok = True
+
+    def __init__(self, domain: str, *, keyed_by: KeyedBy = "account") -> None:
+        super().__init__()
+        self.domain = domain
+        self.keyed_by = keyed_by
+
+
+class BlindSet(TypeDecorator[Any]):
+    """One blind hash per text of a list, distinct and in byte order, so that
+    the database can tell which entry was added or removed. Written from the
+    list; read back as the hashes."""
+
+    impl = ARRAY(LargeBinary)
+    cache_ok = True
+
+    def __init__(self, domain: str, *, keyed_by: KeyedBy = "account") -> None:
+        super().__init__()
+        self.domain = domain
+        self.keyed_by = keyed_by
+
+    def process_bind_param(
+        self, value: Sequence[str] | None, dialect: Dialect,
+    ) -> list[bytes] | None:
+        """Hash each text for the account or person being written for."""
+        if value is None:
+            return None
+        if not value:
+            return []
+        key = writing_key(self.keyed_by)
+        return sorted({key.blind_hash(text, self.domain) for text in value})
+
+
 class ContentDigest(BlindIndex):
     """A BlindIndex at full length, beside content whose identity decides
     something that cannot be undone. Two sealed copies of one message differ in
@@ -235,6 +273,16 @@ def digest_of_stored(column: Any, sealed: bytes) -> bytes:
     domain = column.type.domain
     key = current_ring().key_with_id(key_id_of(sealed, domain), domain)
     return key.blind_hash(key.open(sealed, domain), domain, DIGEST_LEN)
+
+
+def blind_set_of(column: str) -> Any:
+    """The default of a BlindSet column: the list in the column it stands for,
+    empty when that one holds none."""
+
+    def content(context: Any) -> Any:
+        return context.get_current_parameters().get(column) or []
+
+    return content
 
 
 def blind_of(column: str) -> Any:

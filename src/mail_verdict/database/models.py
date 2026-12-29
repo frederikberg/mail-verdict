@@ -1,28 +1,25 @@
 """
-SQLAlchemy ORM models for MailVerdict database.
+The tables as SQLAlchemy sees them.
 
-PostIMAP-owned tables: accounts, folders, messages, attachments, sync_state,
-  outbox, outbox_attachments, postimap_info, sync_notifications, dav_accounts,
-  dav_collections, dav_objects, dav_notifications
-  (created by PostIMAP's own migrations; mapped here as a projection of the
-  consumer contract -- see postimap/contract.py for the version this
-  projection is built against)
+Two kinds live here:
 
-MailVerdict-owned tables: users, user_identities, access_key_events, sign_ins, account_owners,
-  dav_account_owners, user_settings, verdicts, mail_tags, settings, image_exceptions,
-  account_prefs, folder_prefs, queue_state, circuit_breakers, message_embeddings,
-  identities, calendar_prefs, calendar_intake, calendar_replies,
-  calendar_links_revision, calendar_event_sources, invitation_set_aside, pending_sends,
-  pending_send_attachments, alerts,
-  push_subscriptions, vapid_keypair, orders, order_mails, order_facts, order_documents, order_files,
-  order_jobs, llm_usage, usage_export_state
-  (created by Alembic, fully managed by MailVerdict)
+- PostIMAP's tables, mirrored so that they can be queried. Its own schema
+  creates them, its consumer contract says which columns may be written, and
+  `postimap/classification.json` classifies their columns. A column PostIMAP
+  writes carries `server_default=FetchedValue()`, so that an insert never
+  names it.
+- The tables this server owns, created by Alembic. They carry no foreign key
+  onto a PostIMAP table.
 
-Owned tables never carry a foreign key onto a PostIMAP-owned table: the
-consumer database role has no REFERENCES grant on those tables, and
-PostIMAP's retention purge must be able to delete expunged messages without
-cascading away verdict history. See alembic/versions for the baseline
-migration and its rationale.
+Every column holding something a person would recognise as theirs is sealed
+(`seal/types.py`): with the mail account's key where the sync service reads
+it too, with the person's own key everywhere else. A column that stays
+readable says why, in words that person can be shown (`readable(...)`), and
+`seal/classify.py` fails any column that says neither.
+
+Every owned table holding a person's rows has `user_id` with a foreign key
+onto `users` that deletes with it, so removing a person removes their rows;
+rows of a removed mail account are deleted by `account_id`.
 """
 
 from __future__ import annotations
@@ -30,9 +27,9 @@ from __future__ import annotations
 import enum
 import uuid
 from datetime import date, datetime, timezone
+from functools import partial
 from typing import Any
 
-from pgvector.sqlalchemy import HALFVEC
 from sqlalchemy import (
     ARRAY,
     BigInteger,
@@ -54,10 +51,21 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy import text as sql_text
-from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm.properties import MappedColumn
+from sqlalchemy.types import TypeEngine
 
-from mail_verdict.seal.types import BlindIndex, ContentDigest, Sealed, blind_of
+from mail_verdict.seal.classify import instance_key, readable, wrapped
+from mail_verdict.seal.types import (
+    BlindIndex,
+    BlindSet,
+    ContentDigest,
+    HashBytes,
+    Sealed,
+    blind_of,
+    blind_set_of,
+)
 
 
 class Base(DeclarativeBase):
@@ -70,26 +78,8 @@ def _utcnow() -> datetime:
 
 
 def _value_enum(enum_cls: type[enum.Enum]) -> Enum:
-    """
-    Build a SQLAlchemy Enum column type that persists a member's `.value`.
-
-    SQLAlchemy's default is to persist the member's `.name` instead, which
-    would silently desync from any raw SQL written against the value string
-    directly (e.g. the verdicts partial unique index's `source = 'ai'`
-    predicate).
-    """
+    """A column type that stores an enum member's `.value`."""
     return Enum(enum_cls, native_enum=False, values_callable=lambda cls: [e.value for e in cls])
-
-
-# The vectors are stored as 16-bit `halfvec` (half the size of `vector`,
-# and its HNSW index half as large) and compared at that precision.
-# 1536 is text-embedding-3-small's native size; every
-# embedding provider is asked to truncate to this via its API's own
-# dimensions parameter, so the column never has to know which model
-# produced a given row's vector -- see message_embeddings.model for that.
-EMBEDDING_DIMENSIONS = 1536
-
-# --- Enums ---
 
 
 class VerdictSource(enum.Enum):
@@ -117,707 +107,927 @@ class ImageExceptionType(enum.Enum):
     DOMAIN = "domain"
 
 
-# --- PostIMAP-owned tables (mapped, not created by Alembic) ---
+# ---------------------------------------------------------------------------
+# PostIMAP's tables
+# ---------------------------------------------------------------------------
+
+
+class KeyHolder(Base):
+    """One row per person whose keys open accounts: which version of their key is the current one.
+
+    PostIMAP's table."""
+
+    __tablename__ = "key_holders"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    generation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    key_id: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
+    )
+
+
+class AccountKey(Base):
+    """The keys of one mail, calendar or contacts account, each locked with its person's key.
+
+    PostIMAP's table."""
+
+    __tablename__ = "account_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    dav_account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    key_id: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    wrap_id: Mapped[str] = mapped_column(Text, nullable=False)
+    wrapped: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    retired_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+    resealed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
+    )
 
 
 class Account(Base):
-    """IMAP/SMTP account -- PostIMAP-owned table.
+    """One mailbox.
 
-    imap_password/smtp_password are consumer-writable but only ever in the
-    contract's plaintext format (a 0x00 prefix byte); PostIMAP re-encrypts
-    them itself. See postimap/actions.py for the write helpers.
-    """
+    PostIMAP's table."""
 
     __tablename__ = "accounts"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
-    imap_host: Mapped[str] = mapped_column(Text, nullable=False)
-    imap_port: Mapped[int] = mapped_column(Integer, nullable=False, default=993)
-    imap_user: Mapped[str] = mapped_column(Text, nullable=False)
-    imap_password: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    smtp_host: Mapped[str | None] = mapped_column(Text, nullable=True)
-    smtp_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    smtp_user: Mapped[str | None] = mapped_column(Text, nullable=True)
-    smtp_password: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    key_holder_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    name: Mapped[str] = mapped_column(Sealed("account.name"), nullable=False)
+    connection: Mapped[Any] = mapped_column(Sealed("account.connection", "json"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    # PostIMAP owns the lifecycle state, its error and the negotiated
-    # capabilities, and grants none of them to a consumer. See the note on
-    # Outbox.status: a nullable column with no default of any kind is still
-    # named in an ORM insert, so every one of them needs FetchedValue().
-    state: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=FetchedValue(),
-    )
+    state: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
     state_error: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+        Sealed("account.state_error"), nullable=True, server_default=FetchedValue()
     )
-    capabilities: Mapped[dict[str, Any] | None] = mapped_column(
-        JSONB, nullable=True, server_default=FetchedValue(),
+    state_error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    capabilities: Mapped[Any | None] = mapped_column(
+        Sealed("account.capabilities", "json"), nullable=True, server_default=FetchedValue()
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
 
 class Folder(Base):
-    """IMAP folder -- PostIMAP-owned table.
+    """One folder of a mailbox.
 
-    account_id and imap_name are insert-only (see postimap/actions.py's
-    create_folder() -- id carries no INSERT grant on this table, so that
-    helper issues a Core INSERT naming only the granted columns and reads
-    the id back via RETURNING rather than letting an ORM-constructed row
-    send its own client-side id). deleted_at is the one UPDATE surface,
-    for deletion. Everything else is PostIMAP's own sync bookkeeping.
-    """
+    PostIMAP's table."""
 
     __tablename__ = "folders"
 
-    # id/total_count/unread_count/initial_sync_done carry no INSERT grant on
-    # this table -- server_default=FetchedValue() keeps a value here for
-    # ORM convenience without ever sending it explicitly, the same guard
-    # next_retry_at uses below on Outbox.
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=FetchedValue())
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    imap_name: Mapped[str] = mapped_column(Text, nullable=False)
-    display_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    separator: Mapped[str | None] = mapped_column(String(1), nullable=True)
-    mailbox_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    special_use: Mapped[str | None] = mapped_column(Text, nullable=True)
-    uidvalidity: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    uidnext: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    highestmodseq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    total_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=FetchedValue(),
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, server_default=FetchedValue())
+    account_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    imap_name: Mapped[str] = mapped_column(
+        Sealed("folder.imap_name", blind="imap_name_hash"), nullable=False
     )
+    imap_name_hash: Mapped[bytes] = mapped_column(
+        BlindIndex("folder.imap_name"), nullable=False, default=blind_of("imap_name")
+    )
+    display_name: Mapped[str | None] = mapped_column(Sealed("folder.display_name"), nullable=True)
+    separator: Mapped[str | None] = mapped_column(
+        String(1), nullable=True, server_default=FetchedValue()
+    )
+    mailbox_id: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    special_use: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    uidvalidity: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, server_default=FetchedValue()
+    )
+    uidnext: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, server_default=FetchedValue()
+    )
+    highestmodseq: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, server_default=FetchedValue()
+    )
+    total_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=FetchedValue())
     unread_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=FetchedValue(),
+        Integer, nullable=False, server_default=FetchedValue()
     )
-    last_synced_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+    subscribed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
+    idle_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=FetchedValue()
     )
-    sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+    idle_status: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
     )
     initial_sync_done: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=FetchedValue(),
+        Boolean, nullable=False, server_default=FetchedValue()
     )
-    # How many messages the folder held when its first sync began, so
-    # total_count has a denominator while that sync runs. NULL until it
-    # starts; set with initial_sync_done false means this is the folder
-    # being worked on right now, and only one folder per account ever is.
-    backfill_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # idle_requested is the one thing here MailVerdict may write: asking
-    # PostIMAP to hold an IMAP connection open for this folder so changes
-    # arrive in seconds rather than on the sync interval. idle_status is
-    # PostIMAP's answer (off / watching / unsupported / failed).
-    idle_requested: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=FetchedValue(),
+    backfill_total: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, server_default=FetchedValue()
     )
-    idle_status: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Mirrors the server's own subscription answer. A server that tracks no
-    # subscription state reports every mailbox as subscribed, so this means
-    # visible, never "the user chose this one" -- do not hide folders on it.
-    subscribed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+    sync_error: Mapped[str | None] = mapped_column(
+        Sealed("folder.sync_error"), nullable=True, server_default=FetchedValue()
+    )
+    sync_error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
 
 class Message(Base):
-    """Mirrored email message -- PostIMAP-owned table.
+    """One message of a mailbox.
 
-    There is no INSERT grant on this table: a message row exists because it
-    exists on the IMAP server, and only PostIMAP's own sync engine creates
-    one. MailVerdict never originates mail by inserting into messages --
-    to send or draft, insert into outbox instead; the copy appears here
-    once it syncs back.
-
-    imap_uid is nullable: NULL means an optimistic folder move is pending
-    (surfaced in the API as pending_sync). expunged_at is a soft-delete
-    tombstone, distinct from the is_deleted \\Deleted flag -- see
-    postimap/actions.py for the move/expunge helpers that are the only
-    place these columns are written from MailVerdict.
-    """
+    PostIMAP's table."""
 
     __tablename__ = "messages"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    folder_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    imap_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, server_default=FetchedValue())
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, nullable=False, server_default=FetchedValue()
+    )
+    folder_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, nullable=False, server_default=FetchedValue()
+    )
+    imap_uid: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, server_default=FetchedValue()
+    )
+    thread_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, nullable=False, server_default=FetchedValue()
+    )
+    msg_key: Mapped[bytes] = mapped_column(
+        HashBytes("message.msg_key"), nullable=False, server_default=FetchedValue()
+    )
     message_id: Mapped[str | None] = mapped_column(
-        Sealed("message.message_id", blind="message_id_hash"), nullable=True,
+        Sealed("message.message_id", blind="message_id_hash"),
+        nullable=True,
+        server_default=FetchedValue(),
     )
     message_id_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("message.message_id"), nullable=True, default=blind_of("message_id"),
+        BlindIndex("message.message_id"), nullable=True, default=blind_of("message_id")
     )
-    subject: Mapped[str | None] = mapped_column(Sealed("message.subject"), nullable=True)
-    from_addr: Mapped[str | None] = mapped_column(Sealed("message.from_addr"), nullable=True)
-    to_addrs: Mapped[list[Any] | None] = mapped_column(
-        Sealed("message.to_addrs", "json"), nullable=True,
+    in_reply_to: Mapped[str | None] = mapped_column(
+        Sealed("message.in_reply_to"), nullable=True, server_default=FetchedValue()
     )
-    cc_addrs: Mapped[list[Any] | None] = mapped_column(
-        Sealed("message.cc_addrs", "json"), nullable=True,
+    msg_references: Mapped[Any | None] = mapped_column(
+        "references",
+        Sealed("message.references", "json"),
+        nullable=True,
+        server_default=FetchedValue(),
     )
-    bcc_addrs: Mapped[list[Any] | None] = mapped_column(
-        Sealed("message.bcc_addrs", "json"), nullable=True,
+    envelope: Mapped[Any] = mapped_column(
+        Sealed("message.envelope", "json"), nullable=False, server_default=FetchedValue()
     )
-    reply_to: Mapped[str | None] = mapped_column(Sealed("message.reply_to"), nullable=True)
-    in_reply_to: Mapped[str | None] = mapped_column(Sealed("message.in_reply_to"), nullable=True)
-    msg_references: Mapped[list[str] | None] = mapped_column(
-        "references", Sealed("message.references", "json"), nullable=True,
+    body_text: Mapped[str | None] = mapped_column(
+        Sealed("message.body_text"), nullable=True, server_default=FetchedValue()
     )
-    body_text: Mapped[str | None] = mapped_column(Sealed("message.body_text"), nullable=True)
-    body_html: Mapped[str | None] = mapped_column(Sealed("message.body_html"), nullable=True)
-    raw_headers: Mapped[dict[str, Any] | None] = mapped_column(
-        Sealed("message.raw_headers", "json"), nullable=True,
+    body_html: Mapped[str | None] = mapped_column(
+        Sealed("message.body_html"), nullable=True, server_default=FetchedValue()
+    )
+    raw_headers: Mapped[Any | None] = mapped_column(
+        Sealed("message.raw_headers", "json"), nullable=True, server_default=FetchedValue()
     )
     raw_source: Mapped[bytes | None] = mapped_column(
-        Sealed("message.raw_source", "bytes"), nullable=True,
+        Sealed("message.raw_source", "bytes"), nullable=True, server_default=FetchedValue()
     )
     raw_source_digest: Mapped[bytes | None] = mapped_column(
-        ContentDigest("message.raw_source"), nullable=True, default=blind_of("raw_source"),
+        ContentDigest("message.raw_source"), nullable=True, default=blind_of("raw_source")
     )
-    is_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     received_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
-    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    modseq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    is_seen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_flagged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_answered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_draft: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    keywords: Mapped[list[str]] = mapped_column(
-        ARRAY(Text), nullable=False, server_default="{}",
+    size_bytes: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, server_default=FetchedValue()
+    )
+    modseq: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, server_default=FetchedValue()
+    )
+    is_truncated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=FetchedValue()
+    )
+    is_seen: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
+    is_flagged: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
+    is_answered: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=FetchedValue()
+    )
+    is_draft: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
+    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
+    keywords: Mapped[Any | None] = mapped_column(
+        Sealed("message.keywords", "json"), nullable=True, server_default=FetchedValue()
+    )
+    keywords_hashes: Mapped[list[bytes]] = mapped_column(
+        BlindSet("message.keyword"), nullable=False, default=blind_set_of("keywords")
     )
     expunged_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
-    search_vector: Mapped[Any] = mapped_column(TSVECTOR, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
-    )
-
-    __table_args__ = (
-        Index("idx_messages_folder_uid", "folder_id", "imap_uid"),
-        Index("idx_messages_message_id_hash", "account_id", "message_id_hash"),
-        Index(
-            "idx_messages_folder_received",
-            "folder_id",
-            received_at.desc(),
-            postgresql_using="btree",
-        ),
-        Index("idx_messages_search_vector", "search_vector", postgresql_using="gin"),
-        Index("idx_messages_account_id", "account_id"),
-        Index("idx_messages_thread_id", "account_id", "thread_id"),
-    )
-
-
-class SyncState(Base):
-    """Per-account sync health -- PostIMAP-owned table, read-only."""
-
-    __tablename__ = "sync_state"
-
-    account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    last_full_sync: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    last_incr_sync: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    sync_tier: Mapped[str | None] = mapped_column(Text, nullable=True)
-    folders_synced: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    folders_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    messages_synced: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    error_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
 
 class Attachment(Base):
-    """Email attachment -- PostIMAP-owned table, read-only."""
+    """One attachment of a message.
+
+    PostIMAP's table."""
 
     __tablename__ = "attachments"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    filename: Mapped[str | None] = mapped_column(Sealed("attachment.filename"), nullable=True)
-    content_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    content_id: Mapped[str | None] = mapped_column(Sealed("attachment.content_id"), nullable=True)
-    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, server_default=FetchedValue())
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, nullable=False, server_default=FetchedValue()
+    )
+    filename: Mapped[str | None] = mapped_column(
+        Sealed("attachment.filename"), nullable=True, server_default=FetchedValue()
+    )
+    content_type: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    content_id: Mapped[str | None] = mapped_column(
+        Sealed("attachment.content_id"), nullable=True, server_default=FetchedValue()
+    )
+    is_inline: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
+    size_bytes: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, server_default=FetchedValue()
+    )
     data: Mapped[bytes | None] = mapped_column(
-        Sealed("attachment.data", "bytes", compress=False), nullable=True,
+        Sealed("attachment.data", "bytes", compress=False),
+        nullable=True,
+        server_default=FetchedValue(),
     )
     data_digest: Mapped[bytes | None] = mapped_column(
-        ContentDigest("attachment.data"), nullable=True, default=blind_of("data"),
+        ContentDigest("attachment.data"), nullable=True, default=blind_of("data")
     )
 
-    __table_args__ = (Index("idx_attachments_message_id", "message_id"),)
+
+class SyncState(Base):
+    """How far the copy of one mailbox has come.
+
+    PostIMAP's table."""
+
+    __tablename__ = "sync_state"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, server_default=FetchedValue()
+    )
+    last_full_sync: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+    last_incr_sync: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+    sync_tier: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    folders_synced: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=FetchedValue()
+    )
+    folders_total: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=FetchedValue()
+    )
+    messages_synced: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=FetchedValue()
+    )
+    error_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=FetchedValue())
+    last_error: Mapped[str | None] = mapped_column(
+        Sealed("sync_state.last_error"), nullable=True, server_default=FetchedValue()
+    )
+    last_error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
+    )
 
 
 class Outbox(Base):
-    """Send/draft composition queue -- PostIMAP-owned table.
+    """Messages to send, drafts to save and messages to put back onto the server.
 
-    account_id/kind/from_addr/to_addrs/cc_addrs/bcc_addrs/subject/body_text/
-    body_html/in_reply_to/references/max_attempts/replaces_message_id are
-    insert-only from the consumer side; everything else (status, error,
-    attempts, sent_message_id, sent_at) is PostIMAP-managed. See
-    postimap/actions.py for the insert helper and the contract's outbox
-    worked examples.
-    """
+    PostIMAP's table."""
 
     __tablename__ = "outbox"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
-    from_addr: Mapped[str | None] = mapped_column(Text, nullable=True)
-    to_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    cc_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    bcc_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    subject: Mapped[str | None] = mapped_column(Text, nullable=True)
-    body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
-    in_reply_to: Mapped[str | None] = mapped_column(Text, nullable=True)
-    msg_references: Mapped[list[str] | None] = mapped_column(
-        "references", ARRAY(Text), nullable=True,
+    draft: Mapped[Any | None] = mapped_column(Sealed("outbox.draft", "json"), nullable=True)
+    raw_source: Mapped[bytes | None] = mapped_column(
+        Sealed("message.raw_source", "bytes"), nullable=True
     )
-    # kind='append' columns (glacier restore) are deliberately NOT
-    # mapped here. SQLAlchemy's insert-returning optimization appends
-    # every FetchedValue/server-default column of a mapped class to the
-    # INSERT's own RETURNING clause regardless of whether that INSERT's
-    # column list names it -- so mapping them on this class at all would
-    # make every ordinary send/draft insert_outbox() call fail outright
-    # against a PostIMAP that does not yet have these columns, not merely
-    # make restore unavailable. postimap/actions.py's
-    # insert_outbox_append() issues its own Core INSERT naming exactly
-    # these four columns instead, which is also the only call site: it
-    # is only ever reached once postimap.contract.supports_message_append()
-    # has confirmed they exist.
-    # The message this row supersedes -- see postimap/actions.py's
-    # insert_outbox(). References messages(id) with ON DELETE SET NULL on
-    # PostIMAP's side; this projection carries no FK of its own, consistent
-    # with every other column here.
-    replaces_message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    # server_default=FetchedValue() tells SQLAlchemy this column is entirely
-    # PostIMAP-managed: never send it explicitly on INSERT (the real column
-    # is NOT NULL with its own server-side default) and never try to fetch
-    # it back automatically -- this projection has no DDL of its own for a
-    # table Alembic doesn't create.
-    #
-    # A Python-side default would be sent on every INSERT, which matters more
-    # than it looks: the table carries a table-level INSERT grant, so a value
-    # written here is accepted rather than refused. A status PostIMAP does not
-    # treat as claimable means the row is never picked up and the mail never
-    # goes out, with nothing reporting an error.
-    status: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=FetchedValue(),
-    )
+    target_folder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    internal_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    replaces_message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
     error: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+        Sealed("outbox.error"), nullable=True, server_default=FetchedValue()
     )
-    attempts: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=FetchedValue(),
+    error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
     )
-    # Insertable by the consumer, per the contract -- unlike the two above.
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=FetchedValue())
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
-    next_retry_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+    next_retry_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
     sent_message_id: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+        Sealed("message.message_id"), nullable=True, server_default=FetchedValue()
+    )
+    sent_msg_key: Mapped[bytes | None] = mapped_column(
+        HashBytes("message.msg_key"), nullable=True, server_default=FetchedValue()
     )
     sent_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
-
-    __table_args__ = (Index("idx_outbox_account_id", "account_id"),)
 
 
 class OutboxAttachment(Base):
-    """Attachment for an outbox row -- PostIMAP-owned table, insert/select only."""
+    """Files of a message to send.
+
+    PostIMAP's table."""
 
     __tablename__ = "outbox_attachments"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    outbox_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
-    content_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    # Insert-only, like every other column here. Set, the attachment is
-    # embedded inline (Content-Disposition: inline, a Content-ID header
-    # carrying this value) instead of offered as a download, and a
-    # matching cid:<content_id> reference in body_html resolves to it --
-    # the mechanism the compose editor's own inline images use. NULL
-    # composes an ordinary attachment, exactly as before this column had
-    # a use.
-    content_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    __table_args__ = (Index("idx_outbox_attachments_outbox_id", "outbox_id"),)
-
-
-class PostimapInfo(Base):
-    """Single-row contract version/service version handshake, read-only."""
-
-    __tablename__ = "postimap_info"
-
-    singleton: Mapped[bool] = mapped_column(Boolean, primary_key=True, default=True)
-    contract_version: Mapped[int] = mapped_column(Integer, nullable=False)
-    service_version: Mapped[str] = mapped_column(Text, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    outbox_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    meta: Mapped[Any] = mapped_column(Sealed("outbox_attachment.meta", "json"), nullable=False)
+    data: Mapped[bytes] = mapped_column(
+        Sealed("attachment.data", "bytes", compress=False), nullable=False
     )
 
 
 class SyncNotification(Base):
-    """Durable record of a write that never reached the server -- PostIMAP-owned table.
+    """Changes the mail server refused for good.
 
-    One row per operation that gives up permanently, never per retry --
-    including a send that never left. acknowledged_at is the only column a
-    consumer writes; everything else is PostIMAP's account of what it
-    attempted and why it gave up. reverted_at is set once PostIMAP has
-    re-read the affected row from the server and put the mirror right for
-    that one operation; NULL does not mean "in progress" -- it can also mean
-    there was nothing to revert (a failed folder create or delete).
-    """
+    PostIMAP's table."""
 
     __tablename__ = "sync_notifications"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    action: Mapped[str] = mapped_column(Text, nullable=False)
-    message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    folder_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    outbox_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    detail: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    acknowledged_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, server_default=FetchedValue())
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, nullable=False, server_default=FetchedValue()
     )
-    reverted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    action: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, nullable=True, server_default=FetchedValue()
+    )
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, nullable=True, server_default=FetchedValue()
+    )
+    outbox_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, nullable=True, server_default=FetchedValue()
+    )
+    error: Mapped[str | None] = mapped_column(
+        Sealed("sync_notification.error"), nullable=True, server_default=FetchedValue()
+    )
+    error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    detail: Mapped[Any | None] = mapped_column(
+        Sealed("sync_notification.detail", "json"), nullable=True, server_default=FetchedValue()
+    )
+    acknowledged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+    reverted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
-    __table_args__ = (
-        Index(
-            "idx_notifications_unacknowledged", "account_id", created_at.desc(),
-            postgresql_where=acknowledged_at.is_(None),
-        ),
+
+class PostimapInfo(Base):
+    """The version of this schema and of the running service.
+
+    PostIMAP's table."""
+
+    __tablename__ = "postimap_info"
+
+    singleton: Mapped[bool] = mapped_column(
+        Boolean, primary_key=True, server_default=FetchedValue()
+    )
+    contract_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=FetchedValue()
+    )
+    service_version: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=FetchedValue()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
 
 class DavAccount(Base):
-    """A CalDAV/CardDAV server credential -- PostIMAP-owned table.
+    """One calendar and contacts account.
 
-    Mirrors accounts: name/url/username/password are insert-only,
-    name/password/is_active are update-only, everything else is
-    PostIMAP's own discovery and sync bookkeeping. password follows the
-    same 0x00-prefixed plaintext contract format as Account's IMAP/SMTP
-    credentials -- see postimap/actions.py.
-    """
+    PostIMAP's table."""
 
     __tablename__ = "dav_accounts"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
-    url: Mapped[str] = mapped_column(Text, nullable=False)
-    username: Mapped[str] = mapped_column(Text, nullable=False)
-    password: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    key_holder_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    name: Mapped[str] = mapped_column(Sealed("dav_account.name"), nullable=False)
+    connection: Mapped[Any] = mapped_column(
+        Sealed("dav_account.connection", "json"), nullable=False
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     state: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
     state_error: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+        Sealed("dav_account.state_error"), nullable=True, server_default=FetchedValue()
     )
-    principal_url: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+    state_error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
     )
-    calendar_home_url: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+    error_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=FetchedValue())
+    discovered: Mapped[Any | None] = mapped_column(
+        Sealed("dav_account.discovered", "json"), nullable=True, server_default=FetchedValue()
     )
-    addressbook_home_url: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+    has_calendars: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=FetchedValue()
+    )
+    has_addressbooks: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=FetchedValue()
     )
     last_polled_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
-    )
-    error_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
 
 class DavCollection(Base):
-    """One calendar or address book -- PostIMAP-owned table.
+    """One calendar or address book.
 
-    id/account_id/kind/slug are insert-only, display_name/color/description
-    are the server's own properties (insert and update, sent onward with
-    PROPPATCH -- unlike folders.display_name, this is not a local label).
-    deleted_at is the one other update surface, for deletion. Everything
-    else -- href, supported_components, read_only, sync_tier/sync_token/
-    ctag, initial_sync_done/backfill_total/total_count, sync_error -- is
-    PostIMAP's own sync bookkeeping.
-    """
+    PostIMAP's table."""
 
     __tablename__ = "dav_collections"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
-    href: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
-    slug: Mapped[str] = mapped_column(Text, nullable=False)
-    display_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    href: Mapped[str | None] = mapped_column(
+        Sealed("dav_collection.href", blind="href_hash"),
+        nullable=True,
+        server_default=FetchedValue(),
+    )
+    href_hash: Mapped[bytes | None] = mapped_column(
+        BlindIndex("dav_collection.href"), nullable=True, default=blind_of("href")
+    )
+    slug: Mapped[str] = mapped_column(Sealed("dav_collection.slug"), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(
+        Sealed("dav_collection.display_name"), nullable=True
+    )
     color: Mapped[str | None] = mapped_column(Text, nullable=True)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(
+        Sealed("dav_collection.description"), nullable=True
+    )
     supported_components: Mapped[list[str] | None] = mapped_column(
-        ARRAY(Text), nullable=True, server_default=FetchedValue(),
+        ARRAY(Text), nullable=True, server_default=FetchedValue()
     )
-    read_only: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=FetchedValue(),
-    )
+    read_only: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
     sync_tier: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+        Text, nullable=True, server_default=FetchedValue()
     )
     sync_token: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+        Text, nullable=True, server_default=FetchedValue()
     )
     ctag: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
     initial_sync_done: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=FetchedValue(),
+        Boolean, nullable=False, server_default=FetchedValue()
     )
     backfill_total: Mapped[int | None] = mapped_column(
-        Integer, nullable=True, server_default=FetchedValue(),
+        Integer, nullable=True, server_default=FetchedValue()
     )
-    total_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=FetchedValue(),
-    )
+    total_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=FetchedValue())
     last_synced_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     last_full_reconcile_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     sync_error: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+        Sealed("dav_collection.sync_error"), nullable=True, server_default=FetchedValue()
     )
-    # Update-only (deleting a collection), not insert-granted -- like every
-    # other column here that create_collection() never sets, this needs
-    # FetchedValue() or the ORM insert sends it explicitly as NULL and the
-    # missing grant turns that into "permission denied" (a plain nullable
-    # column with no default of any kind is still named in an ORM insert).
+    sync_error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
     deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
-
-    __table_args__ = (Index("idx_dav_collections_account", "account_id"),)
-
-    @property
-    def supports_vevent(self) -> bool:
-        """Whether this collection's own component set can hold an event at
-        all -- a to-do-only calendar (Nextcloud's task lists are the common
-        case) reports `supported_components = ['VTODO']` and never produces
-        one. Fails open (True) when the set is missing or empty, since an
-        absent or unrecognised value must never hide a real calendar."""
-        if not self.supported_components:
-            return True
-        return "VEVENT" in self.supported_components
 
 
 class DavObject(Base):
-    """One event, task, journal entry or contact -- PostIMAP-owned table.
+    """One event, task, journal entry or contact.
 
-    id/account_id/collection_id/data are insert-only; collection_id and
-    data are also the two update surfaces (changing collection_id is a
-    move, see postimap/actions.py's move_object()), plus deleted_at for
-    deletion. Every parsed column (uid, component, summary, dtstart, ...)
-    is PostIMAP's own reading of `data` and carries no grant at all --
-    never named on an insert or update from this application. etag NULL
-    means a create or move is pending, the same idiom as
-    Message.imap_uid.
-    """
+    PostIMAP's table."""
 
     __tablename__ = "dav_objects"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    collection_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    href: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
-    etag: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    collection_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     kind: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
-    data: Mapped[str] = mapped_column(Text, nullable=False)
-    uid: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
-    component: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+    href: Mapped[str | None] = mapped_column(
+        Sealed("dav_object.href", blind="href_hash"), nullable=True, server_default=FetchedValue()
     )
-    summary: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
+    href_hash: Mapped[bytes | None] = mapped_column(
+        BlindIndex("dav_object.href"), nullable=True, default=blind_of("href")
+    )
+    etag: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
+    data: Mapped[str] = mapped_column(Sealed("dav_object.data"), nullable=False)
+    data_digest: Mapped[bytes] = mapped_column(
+        ContentDigest("dav_object.data"), nullable=False, default=blind_of("data")
+    )
+    uid_hash: Mapped[bytes | None] = mapped_column(
+        HashBytes("dav_object.uid"), nullable=True, server_default=FetchedValue()
+    )
+    envelope: Mapped[Any | None] = mapped_column(
+        Sealed("dav_object.envelope", "json"), nullable=True, server_default=FetchedValue()
+    )
+    component: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
     )
     dtstart: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     dtend: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
-    dtstart_tz: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
-    )
-    all_day: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=FetchedValue(),
-    )
+    all_day: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
     is_recurring: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=FetchedValue(),
+        Boolean, nullable=False, server_default=FetchedValue()
     )
     has_exceptions: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=FetchedValue(),
+        Boolean, nullable=False, server_default=FetchedValue()
     )
-    status: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
-    )
+    is_group: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
+    status: Mapped[str | None] = mapped_column(Text, nullable=True, server_default=FetchedValue())
     sequence: Mapped[int | None] = mapped_column(
-        Integer, nullable=True, server_default=FetchedValue(),
-    )
-    organizer: Mapped[str | None] = mapped_column(
-        Text, nullable=True, server_default=FetchedValue(),
-    )
-    attendees: Mapped[list[Any] | None] = mapped_column(
-        JSONB, nullable=True, server_default=FetchedValue(),
-    )
-    emails: Mapped[list[str] | None] = mapped_column(
-        ARRAY(Text), nullable=True, server_default=FetchedValue(),
+        Integer, nullable=True, server_default=FetchedValue()
     )
     last_modified: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     size_bytes: Mapped[int | None] = mapped_column(
-        Integer, nullable=True, server_default=FetchedValue(),
+        Integer, nullable=True, server_default=FetchedValue()
     )
-    # Update-only (deleting an object), not insert-granted -- see
-    # DavCollection.deleted_at's comment for why this needs FetchedValue().
     deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, server_default=FetchedValue(),
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
-    )
-
-    __table_args__ = (
-        Index("idx_dav_objects_account_uid", "account_id", "uid"),
-        Index("idx_dav_objects_collection_dtstart", "collection_id", "dtstart"),
-        Index("idx_dav_objects_emails", "emails", postgresql_using="gin"),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
 
 class DavNotification(Base):
-    """The DAV counterpart of SyncNotification -- PostIMAP-owned table,
-    its own table rather than a widened sync_notifications (that table's
-    account_id is NOT NULL and references accounts). acknowledged_at is
-    the only consumer-writable column.
-    """
+    """Changes the calendar and contacts server refused for good.
+
+    PostIMAP's table."""
 
     __tablename__ = "dav_notifications"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    action: Mapped[str] = mapped_column(Text, nullable=False)
-    collection_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    object_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    detail: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, server_default=FetchedValue())
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, nullable=False, server_default=FetchedValue()
+    )
+    action: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
+    collection_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, nullable=True, server_default=FetchedValue()
+    )
+    object_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, nullable=True, server_default=FetchedValue()
+    )
+    error: Mapped[str | None] = mapped_column(
+        Sealed("dav_notification.error"), nullable=True, server_default=FetchedValue()
+    )
+    error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    detail: Mapped[Any | None] = mapped_column(
+        Sealed("dav_notification.detail", "json"), nullable=True, server_default=FetchedValue()
+    )
     acknowledged_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
-    reverted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reverted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
-    )
-
-    __table_args__ = (
-        Index(
-            "idx_dav_notifications_unacknowledged", "account_id", created_at.desc(),
-            postgresql_where=acknowledged_at.is_(None),
-        ),
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
 
-# --- MailVerdict-owned tables (created by Alembic) ---
-#
-# None of these carry a ForeignKey onto a PostIMAP-owned table: the
-# postimap_app role grants SELECT/INSERT/UPDATE only, never REFERENCES, and
-# retention purge of expunged messages must not cascade-delete verdict
-# history. Every *_id column below is a plain UUID column, joined explicitly
-# in queries rather than via an ORM relationship.
+class SignInProbe(Base):
+    """A test of a server address and password before an account is created.
+
+    PostIMAP's table."""
+
+    __tablename__ = "sign_in_probes"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    key_holder_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    key_id: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    wrap_id: Mapped[str] = mapped_column(Text, nullable=False)
+    wrapped: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    request: Mapped[Any | None] = mapped_column(Sealed("probe.request", "json"), nullable=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
+    imap_result: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    imap_error: Mapped[str | None] = mapped_column(
+        Sealed("probe.error"), nullable=True, server_default=FetchedValue()
+    )
+    imap_error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    smtp_result: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    smtp_error: Mapped[str | None] = mapped_column(
+        Sealed("probe.error"), nullable=True, server_default=FetchedValue()
+    )
+    smtp_error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    dav_result: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    dav_error: Mapped[str | None] = mapped_column(
+        Sealed("probe.error"), nullable=True, server_default=FetchedValue()
+    )
+    dav_error_class: Mapped[str | None] = mapped_column(
+        Text, nullable=True, server_default=FetchedValue()
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+
+
+class JournalLine(Base):
+    """One line per change, saying that something changed and never what.
+
+    PostIMAP's table."""
+
+    __tablename__ = "journal"
+
+    seq: Mapped[int] = mapped_column(BigInteger, primary_key=True, server_default=FetchedValue())
+    xid: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=FetchedValue())
+    tag: Mapped[int] = mapped_column(Integer, nullable=False, server_default=FetchedValue())
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
+    )
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, nullable=False, server_default=FetchedValue()
+    )
+    type: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
+    op: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
+    row_id: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
+    container_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, nullable=True, server_default=FetchedValue()
+    )
+    old_container_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, nullable=True, server_default=FetchedValue()
+    )
+    msg_key: Mapped[bytes | None] = mapped_column(
+        HashBytes("message.msg_key"), nullable=True, server_default=FetchedValue()
+    )
+    changed: Mapped[list[str] | None] = mapped_column(
+        ARRAY(Text), nullable=True, server_default=FetchedValue()
+    )
+    origin: Mapped[str] = mapped_column(Text, nullable=False, server_default=FetchedValue())
+    replay: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=FetchedValue())
+
+
+class JournalFloor(Base):
+    """How far the journal of one account has been cleared of old lines.
+
+    PostIMAP's table."""
+
+    __tablename__ = "journal_floors"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, server_default=FetchedValue()
+    )
+    xid: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=FetchedValue())
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=FetchedValue())
+
+
+# ---------------------------------------------------------------------------
+# Owned tables
+# ---------------------------------------------------------------------------
+
+_ID = "A random id. It names the row and says nothing about what is in it."
+_WHOSE = "Whose row this is."
+_ACCOUNT = "Which mail account it belongs to."
+_MESSAGE = "Which message it is about. The id names a row, nothing in it."
+_FOLDER = "Which folder it is about. The id names a row, nothing in it."
+_CREATED = "When the row was written."
+_UPDATED = "When the row last changed."
+_MSG_KEY = "message.msg_key"
+_MODEL = "Which AI model was used."
+
+# Sealed with the person's own key: what only this server reads.
+_mine = partial(Sealed, keyed_by="person")
+_mine_hash = partial(BlindIndex, keyed_by="person")
+
+
+def _col(
+    kind: TypeEngine[Any] | type[TypeEngine[Any]], reason: str, **options: Any
+) -> MappedColumn[Any]:
+    """A column stored as it is, with why it has to be."""
+    return mapped_column(kind, info=readable(reason), **options)
+
+
+def _id() -> MappedColumn[Any]:
+    return _col(Uuid, _ID, primary_key=True, default=uuid.uuid4)
+
+
+def _owner(*, primary_key: bool = False) -> MappedColumn[Any]:
+    """The person a row belongs to; the row goes when the person is removed."""
+    return mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        primary_key=primary_key,
+        index=not primary_key,
+        info=readable(_WHOSE),
+    )
+
+
+def _account(**options: Any) -> MappedColumn[Any]:
+    return _col(Uuid, _ACCOUNT, **{"nullable": False, **options})
+
+
+def _msg_key(**options: Any) -> MappedColumn[Any]:
+    """The message's durable key, as the sync service computed it."""
+    return mapped_column(HashBytes(_MSG_KEY), **{"nullable": False, **options})
+
+
+def _created() -> MappedColumn[Any]:
+    return _col(
+        DateTime(timezone=True),
+        _CREATED,
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+
+
+def _updated() -> MappedColumn[Any]:
+    return _col(
+        DateTime(timezone=True),
+        _UPDATED,
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        server_default=func.now(),
+    )
+
+
+def _when(reason: str, **options: Any) -> MappedColumn[Any]:
+    return _col(DateTime(timezone=True), reason, **{"nullable": True, **options})
+
+
+def _flag(reason: str, default: bool) -> MappedColumn[Any]:
+    return _col(
+        Boolean,
+        reason,
+        nullable=False,
+        default=default,
+        server_default=text("true" if default else "false"),
+    )
+
+
+def _error_class_check(table: str, column: str = "error_class") -> CheckConstraint:
+    """An error class is a short code, never a sentence: the text is sealed."""
+    return CheckConstraint(
+        f"{column} IS NULL OR {column} ~ '^[a-z0-9_]{{1,40}}$'", name=f"ck_{table}_{column}"
+    )
+
+
+class _Queue:
+    """What `queue/work_queue.py` needs on a table whose rows are work."""
+
+    status: Mapped[str] = _col(
+        Text,
+        "Whether the work is waiting, claimed, done, skipped or given up.",
+        nullable=False,
+        default="pending",
+    )
+    priority: Mapped[int] = _col(Integer, "Which work is done first.", nullable=False, default=100)
+    next_attempt_at: Mapped[datetime] = _col(
+        DateTime(timezone=True),
+        "When it is tried next.",
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+    attempts: Mapped[int] = _col(Integer, "How often it was tried.", nullable=False, default=0)
+    claimed_by: Mapped[str | None] = _col(
+        Text, "Which worker process has it: a name the server makes up at start.", nullable=True
+    )
+    claimed_at: Mapped[datetime | None] = _when("When a worker took it.")
+    lease_expires_at: Mapped[datetime | None] = _when(
+        "Until when that worker may keep it before another takes over."
+    )
+    last_error: Mapped[str | None] = mapped_column(_mine("queue.last_error"), nullable=True)
+    error_class: Mapped[str | None] = _col(
+        Text,
+        "The kind of failure, as a short code, so that whoever runs the server can see "
+        "what is wrong without reading the error text.",
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
+
+
+# --- people, sign-in, keys ---------------------------------------------------
 
 
 class User(Base):
-    """A person (or a machine acting as one) using this instance.
-
-    Identified by user_identities, never by email: one user may sign in under
-    several token subjects. OWNER_USER_ID (auth/principal.py) is the row the
-    0050 migration created and handed every pre-existing account; it is
-    always an enabled admin. `disabled` refuses every request a user makes.
-    """
+    """A person (or a machine acting as one) using this instance."""
 
     __tablename__ = "users"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    email: Mapped[str | None] = mapped_column(Text, nullable=True)
-    display_name: Mapped[str] = mapped_column(Text, nullable=False)
-    role: Mapped[str] = mapped_column(Text, nullable=False, default="user", server_default="user")
-    disabled: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"),
+    id: Mapped[uuid.UUID] = _id()
+    email: Mapped[str | None] = _col(
+        Text,
+        "The address the person signs in with. Whoever runs the server manages people by it.",
+        nullable=True,
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    display_name: Mapped[str] = _col(
+        Text,
+        "The person's name, as the sign-in service reports it. Whoever runs the server "
+        "manages people by it.",
+        nullable=False,
     )
-    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Whether the assistant answers this user at all, and the tokens a month
-    # of their chats may spend; NULL takes
-    # assistant.default_monthly_allowance_tokens.
-    assistant_enabled: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=True, server_default=text("true"),
+    role: Mapped[str] = _col(
+        Text,
+        "Whether the person may manage this server.",
+        nullable=False,
+        default="user",
+        server_default="user",
     )
-    assistant_monthly_allowance_tokens: Mapped[int | None] = mapped_column(
-        BigInteger, nullable=True,
+    disabled: Mapped[bool] = _flag("Whether the person may sign in.", False)
+    content_version: Mapped[int] = _col(
+        Integer,
+        "Which format this person's stored content has. A new release brings it up to "
+        "date the next time the person is unlocked.",
+        nullable=False,
     )
-    # The person's own Anthropic key, encrypted (assistant/own_key.py): with
-    # one, their chats are billed to it and the allowance does not apply.
-    assistant_api_key_encrypted: Mapped[bytes | None] = mapped_column(
-        LargeBinary, nullable=True,
+    created_at: Mapped[datetime] = _created()
+    last_seen_at: Mapped[datetime | None] = _when("When the person last used the server.")
+    assistant_enabled: Mapped[bool] = _flag("Whether the person may use the assistant.", True)
+    assistant_monthly_allowance_tokens: Mapped[int | None] = _col(
+        BigInteger, "How much the person's assistant may use per month.", nullable=True
+    )
+    assistant_api_key: Mapped[str | None] = mapped_column(
+        _mine("user.assistant_api_key"), nullable=True
     )
 
     __table_args__ = (CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),)
@@ -825,32 +1035,36 @@ class User(Base):
 
 class UserIdentity(Base):
     """One token subject (`sub` claim), the user it signs in as, and what it
-    may do there.
-
-    `access` is `full` (everything its user may do) or `scoped` (exactly
-    `scopes`, see auth/grants.py); the two write limits narrow where a scoped
-    subject may write -- None means every collection. `label` is the name an
-    access key is listed under.
-    """
+    may do there."""
 
     __tablename__ = "user_identities"
 
-    subject: Mapped[str] = mapped_column(Text, primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    label: Mapped[str | None] = mapped_column(Text, nullable=True)
-    access: Mapped[str] = mapped_column(Text, nullable=False, default="full", server_default="full")
-    scopes: Mapped[list[str]] = mapped_column(
-        ARRAY(Text), nullable=False, default=list, server_default="{}",
+    subject: Mapped[str] = _col(
+        Text, "The id the sign-in service gives a person or an access key.", primary_key=True
     )
-    calendar_write_ids: Mapped[list[uuid.UUID] | None] = mapped_column(
-        ARRAY(Uuid), nullable=True,
+    user_id: Mapped[uuid.UUID] = _owner()
+    label: Mapped[str | None] = mapped_column(_mine("user_identity.label"), nullable=True)
+    access: Mapped[str] = _col(
+        Text,
+        "Whether it reaches everything of the person or only what was granted.",
+        nullable=False,
+        default="full",
+        server_default="full",
     )
-    addressbook_write_ids: Mapped[list[uuid.UUID] | None] = mapped_column(
-        ARRAY(Uuid), nullable=True,
+    scopes: Mapped[list[str]] = _col(
+        ARRAY(Text),
+        "What an access key may do: read or write calendars, contacts.",
+        nullable=False,
+        default=list,
+        server_default="{}",
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    calendar_write_ids: Mapped[list[uuid.UUID] | None] = _col(
+        ARRAY(Uuid), "Which calendars an access key may write, by id.", nullable=True
     )
+    addressbook_write_ids: Mapped[list[uuid.UUID] | None] = _col(
+        ARRAY(Uuid), "Which address books an access key may write, by id.", nullable=True
+    )
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
         CheckConstraint("access IN ('full', 'scoped')", name="ck_user_identities_access"),
@@ -859,7 +1073,6 @@ class UserIdentity(Base):
             "AND addressbook_write_ids IS NULL)",
             name="ck_user_identities_full_has_no_grant",
         ),
-        Index("ix_user_identities_user_id", "user_id"),
     )
 
 
@@ -870,72 +1083,260 @@ class AccessKeyEvent(Base):
 
     __tablename__ = "access_key_events"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    subject: Mapped[str] = mapped_column(Text, nullable=False)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
-    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    detail: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default="{}",
+    id: Mapped[uuid.UUID] = _id()
+    subject: Mapped[str] = _col(Text, "Which access key, by its id.", nullable=False)
+    user_id: Mapped[uuid.UUID] = _owner()
+    kind: Mapped[str] = _col(
+        Text, "Whether the key was created, changed, revoked or refused something.", nullable=False
     )
-    at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    actor_user_id: Mapped[uuid.UUID | None] = _col(Uuid, "Who did it.", nullable=True)
+    detail: Mapped[dict[str, Any] | None] = mapped_column(
+        _mine("access_key_event.detail", "json"), nullable=True
     )
+    at: Mapped[datetime] = _created()
 
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('created', 'changed', 'revoked', 'refused')",
-            name="ck_access_key_events_kind",
+            "kind IN ('created', 'changed', 'revoked', 'refused')", name="ck_access_key_events_kind"
         ),
         Index("ix_access_key_events_subject_at", "subject", "at"),
-        Index("ix_access_key_events_user_id", "user_id"),
     )
 
 
 class SignIn(Base):
     """One signed-in phone, browser or machine client, and whether it may
-    still be used (auth/sign_ins.py).
-
-    `handle` is what tells it apart from the same user's other sign-ins:
-    the identity provider's session id for a phone, the user id for a
-    person's browsers, the token subject for a machine client. A row is
-    revoked, never deleted, so the handle stays refused when it comes back.
-    """
+    still be used. A row is revoked, never deleted while its user exists:
+    deleting it would let the same phone or key back in."""
 
     __tablename__ = "sign_ins"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
-    handle: Mapped[str] = mapped_column(Text, nullable=False)
-    subject: Mapped[str] = mapped_column(Text, nullable=False)
-    name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    first_seen_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    kind: Mapped[str] = _col(Text, "Phone, browser or machine.", nullable=False)
+    handle: Mapped[str] = _col(
+        Text, "The id the sign-in service gives this session.", nullable=False
     )
-    last_seen_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    subject: Mapped[str] = _col(
+        Text, "The id the sign-in service gives the person or access key.", nullable=False
     )
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    name: Mapped[str | None] = mapped_column(_mine("sign_in.name"), nullable=True)
+    first_seen_at: Mapped[datetime] = _created()
+    last_seen_at: Mapped[datetime] = _col(
+        DateTime(timezone=True),
+        "When it was last used.",
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+    revoked_at: Mapped[datetime | None] = _when("When it was signed out for good.")
 
     __table_args__ = (
         CheckConstraint("kind IN ('phone', 'browser', 'machine')", name="ck_sign_ins_kind"),
         UniqueConstraint("kind", "handle", name="uq_sign_ins_kind_handle"),
-        Index("ix_sign_ins_user_id", "user_id"),
+    )
+
+
+class KeyList(Base):
+    """A person's ways in, as the key service made them: one entry per opener
+    with the public half of its key pair and the person's key encrypted to
+    it. The list is stored and handed back unchanged, and the key service
+    refuses one that was altered. Which version of the person's key it goes
+    with is PostIMAP's `key_holders` row of the same id."""
+
+    __tablename__ = "key_lists"
+
+    user_id: Mapped[uuid.UUID] = _owner(primary_key=True)
+    devices: Mapped[str] = _col(
+        Text,
+        "For each of the person's ways in: its id, the public half of its key pair and "
+        "the person's key encrypted to it. It opens nothing without the secret a device, the "
+        "Mail Key or an agent holds.",
+        nullable=False,
+    )
+    mac: Mapped[bytes] = _col(
+        LargeBinary,
+        "A check value over that list, made with the person's key, so that a "
+        "list changed in the database is refused.",
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = _updated()
+
+
+class PersonKey(Base):
+    """A key of one person, encrypted with the person's key: the `seal` key
+    encrypts what only this server reads and is named by `key_id` in every
+    value; the `lookup` key makes hashes and is never replaced. Changing all
+    locks retires the seal key and adds a new one; rows are re-sealed in the
+    background, and the retired row is deleted when no value names it."""
+
+    __tablename__ = "person_keys"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    purpose: Mapped[str] = _col(
+        Text,
+        "Whether the key encrypts content or makes the fingerprints used for look-ups.",
+        nullable=False,
+    )
+    key_id: Mapped[bytes | None] = _col(
+        LargeBinary,
+        "A random name every encrypted value carries, saying which key opens it.",
+        nullable=True,
+    )
+    wrap_id: Mapped[str] = _col(
+        Text,
+        "The name under which the key was locked; built from ids.",
+        nullable=False,
+        unique=True,
+    )
+    wrapped: Mapped[bytes] = mapped_column(
+        LargeBinary,
+        nullable=False,
+        info=wrapped("The key itself, encrypted with the person's key."),
+    )
+    retired_at: Mapped[datetime | None] = _when("When a newer key took over for new content.")
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        CheckConstraint("purpose IN ('seal', 'lookup')", name="ck_person_keys_purpose"),
+        CheckConstraint(
+            "(purpose = 'seal') = (key_id IS NOT NULL AND octet_length(key_id) = 8)",
+            name="ck_person_keys_key_id",
+        ),
+        CheckConstraint("purpose = 'seal' OR retired_at IS NULL", name="ck_person_keys_retired"),
+        Index(
+            "uq_person_keys_current",
+            "user_id",
+            "purpose",
+            unique=True,
+            postgresql_where=text("retired_at IS NULL"),
+        ),
+        Index(
+            "uq_person_keys_key_id",
+            "key_id",
+            unique=True,
+            postgresql_where=text("key_id IS NOT NULL"),
+        ),
+    )
+
+
+class Opener(Base):
+    """One way in for a person: a phone, a browser, the Mail Key, an agent's
+    key, or the custody opener the server keeps for somebody who has not set
+    up a device yet. What makes it work is its entry in `key_lists`; this row
+    is what the Security page shows about it."""
+
+    __tablename__ = "openers"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    kind: Mapped[str] = _col(
+        Text, "Phone, browser, Mail Key, agent, or kept by the server.", nullable=False
+    )
+    label: Mapped[str | None] = mapped_column(_mine("opener.label"), nullable=True)
+    sign_in_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("sign_ins.id", ondelete="SET NULL"),
+        nullable=True,
+        info=readable("Which signed-in device it is."),
+    )
+    access_subject: Mapped[str | None] = _col(
+        Text,
+        "Which access key an agent's opener goes with, by the id the sign-in service gives it.",
+        nullable=True,
+    )
+    held_secret: Mapped[bytes | None] = mapped_column(
+        LargeBinary,
+        nullable=True,
+        info=instance_key(
+            "The secret of a custody opener. While it exists, whoever runs the server can open "
+            "this person's mail; it is removed once the person has two ways in of their own."
+        ),
+    )
+    proven_at: Mapped[datetime | None] = _when("When it last showed that it still opens.")
+    last_used_at: Mapped[datetime | None] = _when("When it was last used.")
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('phone', 'browser', 'mail_key', 'agent', 'custody')", name="ck_openers_kind"
+        ),
+        CheckConstraint(
+            "(kind = 'custody') = (held_secret IS NOT NULL)", name="ck_openers_held_secret"
+        ),
+    )
+
+
+class DeviceSession(Base):
+    """What a device presents with every request beside its sign-in, issued
+    when it unlocked or was approved. It ends with its opener."""
+
+    __tablename__ = "device_sessions"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    opener_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("openers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        info=readable("Which way in it belongs to."),
+    )
+    token_hash: Mapped[bytes] = _col(
+        LargeBinary,
+        "A fingerprint of the random token the device holds. The token cannot be "
+        "worked out from it.",
+        nullable=False,
+        unique=True,
+    )
+    mac: Mapped[bytes] = _col(
+        LargeBinary,
+        "A check value made with the person's key, so that a session inserted in "
+        "the database is refused.",
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = _created()
+    last_seen_at: Mapped[datetime | None] = _when("When it was last used.")
+    expires_at: Mapped[datetime | None] = _when("When a visit on a borrowed computer ends.")
+    ended_at: Mapped[datetime | None] = _when("When it was signed out.")
+
+
+class UnlockEvent(Base):
+    """One time a person's keys came back to the server: after everything
+    was down, when a device was set up, or as a drill. An entry stays when
+    its opener is removed."""
+
+    __tablename__ = "unlock_history"
+
+    id: Mapped[int] = _col(BigInteger, "A running number.", primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = _owner()
+    at: Mapped[datetime] = _created()
+    opener_id: Mapped[uuid.UUID | None] = _col(Uuid, "Which way in did it.", nullable=True)
+    opener_kind: Mapped[str] = _col(
+        Text, "Phone, browser, Mail Key, agent, or kept by the server.", nullable=False
+    )
+    cause: Mapped[str] = _col(
+        Text,
+        "Why it was needed: the server had lost the keys, a device was set up, or a drill.",
+        nullable=False,
+    )
+    locked_since: Mapped[datetime | None] = _when(
+        "Since when the server had been without the keys."
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "cause IN ('cold_start', 'enrolment', 'drill')", name="ck_unlock_history_cause"
+        ),
     )
 
 
 class AccountOwner(Base):
-    """Which user owns a mail account. account_id has no foreign key onto
-    PostIMAP's accounts (see the module docstring); the row is written in
-    the same transaction as the account itself (api/accounts.py)."""
+    """Which user owns a mail account. Written in the same transaction as
+    the account itself."""
 
     __tablename__ = "account_owners"
 
-    account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-
-    __table_args__ = (Index("ix_account_owners_user_id", "user_id"),)
+    account_id: Mapped[uuid.UUID] = _account(primary_key=True)
+    user_id: Mapped[uuid.UUID] = _owner()
 
 
 class DavAccountOwner(Base):
@@ -943,10 +1344,38 @@ class DavAccountOwner(Base):
 
     __tablename__ = "dav_account_owners"
 
-    dav_account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    dav_account_id: Mapped[uuid.UUID] = _col(
+        Uuid, "Which calendar and contacts account.", primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = _owner()
 
-    __table_args__ = (Index("ix_dav_account_owners_user_id", "user_id"),)
+
+class JournalCursor(Base):
+    """How far one reader of PostIMAP's journal has come for one account
+    (mail or DAV): the position of the last line handled, and that line's
+    tag."""
+
+    __tablename__ = "journal_cursors"
+
+    consumer: Mapped[str] = _col(
+        Text,
+        "Which part of the server reads: alerts, invitations, embeddings, pipeline, orders.",
+        primary_key=True,
+    )
+    account_id: Mapped[uuid.UUID] = _col(Uuid, "Which account's changes.", primary_key=True)
+    user_id: Mapped[uuid.UUID] = _owner()
+    xid: Mapped[int] = _col(BigInteger, "Position of the last change handled.", nullable=False)
+    seq: Mapped[int] = _col(BigInteger, "Position of the last change handled.", nullable=False)
+    tag: Mapped[int | None] = _col(
+        Integer,
+        "A random number of that line, by which the position is recognised after the "
+        "database was restored.",
+        nullable=True,
+    )
+    updated_at: Mapped[datetime] = _updated()
+
+
+# --- settings and preferences --------------------------------------------------
 
 
 class UserSetting(Base):
@@ -955,16 +1384,40 @@ class UserSetting(Base):
 
     __tablename__ = "user_settings"
 
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
-    category: Mapped[str] = mapped_column(String(100), primary_key=True)
-    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=_utcnow,
-        onupdate=_utcnow,
-        server_default=func.now(),
+    user_id: Mapped[uuid.UUID] = _owner(primary_key=True)
+    category: Mapped[str] = _col(
+        String(100), "Which group of settings: mail, calendar, orders.", primary_key=True
     )
+    data: Mapped[dict[str, Any]] = mapped_column(_mine("user_setting.data", "json"), nullable=False)
+    updated_at: Mapped[datetime] = _updated()
+
+
+class Setting(Base):
+    """A setting of the instance, by category: what whoever runs the server
+    configures for everybody. Nothing of a person's is stored here."""
+
+    __tablename__ = "settings"
+
+    category: Mapped[str] = _col(String(100), "Which group of settings.", primary_key=True)
+    data: Mapped[dict[str, Any]] = _col(
+        JSONB,
+        "The operator's own configuration: models, provider addresses, queue sizes.",
+        nullable=False,
+        default=dict,
+    )
+    updated_at: Mapped[datetime] = _updated()
+
+
+class ProviderCredential(Base):
+    """The instance's API key for one AI provider."""
+
+    __tablename__ = "provider_credentials"
+
+    provider: Mapped[str] = _col(String(50), "Which AI provider.", primary_key=True)
+    encrypted_key: Mapped[bytes] = mapped_column(
+        LargeBinary, nullable=False, info=instance_key("The operator's API key for it.")
+    )
+    updated_at: Mapped[datetime] = _updated()
 
 
 class AccountPrefs(Base):
@@ -972,320 +1425,31 @@ class AccountPrefs(Base):
 
     __tablename__ = "account_prefs"
 
-    account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    emoji: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    spam_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    folder_order: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    # NULL is off (the default) -- the retention sweep (retention/sweep.py)
-    # only ever considers an account with this set. Not a settings-category
-    # value: it varies per account the same way spam_enabled does.
-    trash_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # The same retention, independently configurable, for the account's
-    # spam (Junk) folder -- deliberately a second column rather than one
-    # setting applied to both roles, since the two periods a person
-    # actually wants for Trash and Junk need not agree.
-    junk_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Whether this account's mail feeds the orders/tickets register
-    # (see pipeline/stages/orders.py). Every enabled account feeds one
-    # combined register -- candidates are never filtered by account.
-    orders_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    # The per-account switch for the glacier (see glacier/ for the
-    # module). False is the default and the only state in which the
-    # glacier is neither shown nor offered as a target.
-    glacier_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    # The synthetic folder id used everywhere a real folder_id is used
-    # (glacier_messages.folder_id, folder membership, unified views).
-    # Assigned once on first enable and never reused; kept across a
-    # disable so folder prefs and unified-view membership survive a
-    # re-enable rather than being silently orphaned and recreated.
-    glacier_folder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, unique=True)
-    # NULL means the automatic sweep (glacier/sweep.py) is off for this
-    # account -- the switch alone, with no days set, gives a glacier that
-    # can still be moved into by hand. Age is judged against the
-    # message's own received_at, never the time spent sitting archived.
-    glacier_auto_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Why the sweep's last tick considering this account skipped it, or
-    # NULL once a tick actually proceeds -- some of these guards never
-    # self-clear on their own (an unacknowledged sync failure sits there
-    # until someone acknowledges it), so without a durable record of the
-    # reason there is nothing to explain why nothing is happening.
-    glacier_sweep_last_refusal: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-
-class GlacierMessage(Base):
-    """A message that has left the mail server for good and lives on only
-    here -- MailVerdict-owned, created by Alembic, no foreign key onto
-    anything PostIMAP owns (see docs/architecture.md).
-
-    Column-compatible with Message: every column of that table exists
-    here with the same name and type (asserted by
-    tests/unit/test_glacier_columns.py, derived from the model so a
-    column added to Message can never silently drop out of this union),
-    which is what makes every read that must span both tables a
-    mechanical union rather than a maintained parallel query.
-
-    Semantics that differ from a live row:
-      - id: this row's own identity, never a messages.id.
-      - folder_id: the account's glacier_folder_id -- a real column, so
-        every existing Message.folder_id.in_(scope) filter keeps working
-        unchanged for a glacier id.
-      - imap_uid: always NULL. The summary builders must compute
-        pending_sync=False for a glacier row rather than reading this the
-        way they do for a live message, where NULL means a move pending.
-      - expunged_at: always NULL, so every "expunged_at IS NULL" filter
-        elsewhere in the codebase passes a glacier row unchanged.
-      - is_truncated / is_deleted: always false -- a truncated message is
-        never eligible to enter the glacier in the first place.
-      - search_vector: a generated column replicating PostIMAP's own
-        definition verbatim (see the migration), so ranking behaves
-        identically to a live message's.
-      - created_at: copied from the live row at copy time, not the time
-        the glacier row itself was inserted -- the API renders this as
-        the message's own creation time, consistent with a live row.
-
-    raw_source and the parsed body_text/body_html/attachment rows are
-    both kept, doubling roughly the stored size, so a read never has to
-    parse MIME to render a list row or a reading pane -- this codebase's
-    architecture rule is zero IMAP/SMTP code, which a MIME parser on the
-    read path would violate, and parsing on every read would make every
-    list page pay for it. raw_source alone is authoritative for restore
-    and for the .eml download.
-    """
-
-    __tablename__ = "glacier_messages"
-
-    # --- Group A: every Message column, same name, same type ---
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    folder_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    imap_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    message_id: Mapped[str | None] = mapped_column(
-        Sealed("message.message_id", blind="message_id_hash"), nullable=True,
+    account_id: Mapped[uuid.UUID] = _account(primary_key=True)
+    user_id: Mapped[uuid.UUID] = _owner()
+    emoji: Mapped[str | None] = mapped_column(_mine("account_prefs.emoji"), nullable=True)
+    spam_enabled: Mapped[bool] = _flag("Whether new mail is checked for spam.", False)
+    folder_order: Mapped[list[Any] | None] = _col(
+        JSONB, "The order the folders are shown in, as a list of folder ids.", nullable=True
     )
-    message_id_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("message.message_id"), nullable=True, default=blind_of("message_id"),
+    trash_retention_days: Mapped[int | None] = _col(
+        Integer, "After how many days the trash is emptied.", nullable=True
     )
-    subject: Mapped[str | None] = mapped_column(Sealed("message.subject"), nullable=True)
-    from_addr: Mapped[str | None] = mapped_column(Sealed("message.from_addr"), nullable=True)
-    to_addrs: Mapped[list[Any] | None] = mapped_column(
-        Sealed("message.to_addrs", "json"), nullable=True,
+    junk_retention_days: Mapped[int | None] = _col(
+        Integer, "After how many days junk is removed.", nullable=True
     )
-    cc_addrs: Mapped[list[Any] | None] = mapped_column(
-        Sealed("message.cc_addrs", "json"), nullable=True,
+    orders_enabled: Mapped[bool] = _flag("Whether orders and tickets are collected.", False)
+    glacier_enabled: Mapped[bool] = _flag(
+        "Whether old mail may be moved off the mail server.", False
     )
-    bcc_addrs: Mapped[list[Any] | None] = mapped_column(
-        Sealed("message.bcc_addrs", "json"), nullable=True,
+    glacier_folder_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which folder shows the mail moved off the server.", nullable=True, unique=True
     )
-    reply_to: Mapped[str | None] = mapped_column(Sealed("message.reply_to"), nullable=True)
-    in_reply_to: Mapped[str | None] = mapped_column(Sealed("message.in_reply_to"), nullable=True)
-    msg_references: Mapped[list[str] | None] = mapped_column(
-        "references", Sealed("message.references", "json"), nullable=True,
+    glacier_auto_days: Mapped[int | None] = _col(
+        Integer, "After how many days mail is moved off the server.", nullable=True
     )
-    body_text: Mapped[str | None] = mapped_column(Sealed("message.body_text"), nullable=True)
-    body_html: Mapped[str | None] = mapped_column(Sealed("message.body_html"), nullable=True)
-    raw_headers: Mapped[dict[str, Any] | None] = mapped_column(
-        Sealed("message.raw_headers", "json"), nullable=True,
-    )
-    raw_source: Mapped[bytes | None] = mapped_column(
-        Sealed("message.raw_source", "bytes"), nullable=True,
-    )
-    raw_source_digest: Mapped[bytes | None] = mapped_column(
-        ContentDigest("message.raw_source"), nullable=True, default=blind_of("raw_source"),
-    )
-    is_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    received_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    modseq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    is_seen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_flagged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_answered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_draft: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    keywords: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, server_default="{}")
-    expunged_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    search_vector: Mapped[Any] = mapped_column(TSVECTOR, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
-    )
-
-    # --- Group B: glacier's own columns ---
-    # The durable identity (database/msg_key.py) -- the dedup gate, and
-    # what makes every step in glacier/operations.py idempotent.
-    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    # sha256 of the stored, sealed raw_source as recorded at copy time: it
-    # tells whether this row's bytes changed since, not what they say
-    # (raw_source_digest does). The verify step
-    # (glacier/operations.py) re-reads both sides fresh rather than
-    # trusting this alone -- see that module's own warning about the
-    # comparison that looks correct and proves nothing.
-    content_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    attachment_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    # The messages.id the copy came from -- a join hint for re-resolution
-    # after a UIDVALIDITY change (glacier/operations.py), never a key:
-    # ids are never reused, so a stale value can only ever point at
-    # nothing, never at a different message.
-    origin_message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    # The folder the message was copied out of -- the default restore
-    # target if the operator picks no other.
-    origin_folder_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    # What to show as provenance ("was in Archive"), and the restore
-    # target by name if origin_folder_id no longer resolves to a folder.
-    origin_imap_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    origin_imap_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    # copied -> verified -> removing -> glaciered is the ordinary path;
-    # restoring, expunge_failed and restore_failed are the failure and
-    # restore states. See glacier/operations.py for every transition.
-    state: Mapped[str] = mapped_column(Text, nullable=False, default="copied")
-    # NULL means invisible to every listing -- set the instant the live
-    # row's expunge is requested, in the same transaction, so a message
-    # is never in neither list nor in both at once.
-    visible_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    glaciered_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    expunge_requested_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    restore_outbox_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    restore_started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    # Set on a confirmed restore -- from then on this row is a tombstone:
-    # its envelope and msg_key survive so a stale glacier id (or a later
-    # re-glaciering of the same message) can resolve against it, but its
-    # bulk (raw_source, body_*, raw_headers, attachment rows) is cleared,
-    # since the server holds the message again.
-    restored_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    glacier_created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    glacier_updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=_utcnow,
-        onupdate=_utcnow,
-        server_default=func.now(),
-    )
-
-    __table_args__ = (
-        UniqueConstraint("account_id", "msg_key", name="uq_glacier_messages_account_msg_key"),
-        Index(
-            "idx_glacier_messages_folder_received",
-            "folder_id",
-            received_at.desc(),
-            postgresql_where=visible_at.is_not(None),
-        ),
-        Index(
-            "idx_glacier_messages_account_thread",
-            "account_id",
-            "thread_id",
-            postgresql_where=visible_at.is_not(None),
-        ),
-        Index(
-            "idx_glacier_messages_account_received", "account_id", "received_at",
-            postgresql_where=visible_at.is_not(None),
-        ),
-        Index("idx_glacier_messages_search_vector", "search_vector", postgresql_using="gin"),
-        Index(
-            "idx_glacier_messages_state", "state",
-            postgresql_where=state != "glaciered",
-        ),
-    )
-
-
-class GlacierAttachment(Base):
-    """An attachment on a glaciered message -- mirrors Attachment, plus
-    source_attachment_id, which the verify step (glacier/operations.py)
-    joins on to compare the stored copy against the live attachment it
-    came from."""
-
-    __tablename__ = "glacier_attachments"
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    glacier_message_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("glacier_messages.id", ondelete="CASCADE"), nullable=False,
-    )
-    source_attachment_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    filename: Mapped[str | None] = mapped_column(Sealed("attachment.filename"), nullable=True)
-    content_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    content_id: Mapped[str | None] = mapped_column(Sealed("attachment.content_id"), nullable=True)
-    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    data: Mapped[bytes | None] = mapped_column(
-        Sealed("attachment.data", "bytes", compress=False), nullable=True,
-    )
-    data_digest: Mapped[bytes | None] = mapped_column(
-        ContentDigest("attachment.data"), nullable=True, default=blind_of("data"),
-    )
-
-    __table_args__ = (Index("idx_glacier_attachments_message_id", "glacier_message_id"),)
-
-
-class RetentionEntry(Base):
-    """When a message was first observed sitting in a retention-tracked
-    folder -- Trash or Junk, named by `role` -- the clock the retention
-    sweep (retention/sweep.py) ages against for that role. Retention
-    means time IN the folder, not the message's own age, and no
-    "moved to Trash/Junk at" timestamp exists anywhere in the mirror to
-    read that from, so the sweep creates this one itself, per account
-    and role independently configured: the first tick that sees a
-    message sitting in a retention-configured account's Trash or Junk
-    without a row here stamps one at that moment.
-
-    One table for both roles rather than a second, parallel copy of the
-    same mechanism -- they would agree the day they were written and
-    drift apart the first time only one of them was fixed. `message_id`
-    alone is the primary key, not `(message_id, role)`: a message is in
-    exactly one folder at a time, so at most one role's sweep can ever
-    stamp a fresh row for it in a given tick. A message that transitions
-    folder role directly (rescued from Junk and moved straight to Trash,
-    say) briefly still carries its old role's row -- that role's own
-    stamp step sees the existing `message_id` and skips it, the other
-    role's own cleanup step (the one whose folder the message just left)
-    drops the stale row on the same tick, and the next tick's stamp
-    claims it cleanly under the new role. One tick of delay in that
-    direction, never a collision and never an early deletion -- see the
-    sweep's own stamping query for the exact mechanics.
-
-    No foreign key onto messages, consistent with every other
-    MailVerdict-owned table -- and message_id is not a durable identifier
-    across a UIDVALIDITY resync besides. A resync while a message sits in
-    a tracked folder orphans this row, and the next tick re-stamps it as
-    newly arrived: the clock restarts rather than carrying over, which
-    delays deletion rather than causing an early one -- the direction
-    retention is designed to fail toward.
-
-    Deleted by the same sweep the moment the message it names is no
-    longer observed sitting in that role's folder -- moved elsewhere, or
-    expunged -- so a message that leaves and later returns gets a fresh
-    clock, never resuming the old one.
-    """
-
-    __tablename__ = "retention_entries"
-
-    message_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    role: Mapped[str] = mapped_column(Text, nullable=False)
-    entered_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
-    )
-
-    __table_args__ = (
-        # The sweep's own claim query drives from account_prefs (a
-        # handful of rows with retention set) into this table.
-        Index("idx_retention_entries_account_id", "account_id"),
+    glacier_sweep_last_refusal: Mapped[str | None] = mapped_column(
+        _mine("account_prefs.glacier_sweep_last_refusal"), nullable=True
     )
 
 
@@ -1294,16 +1458,30 @@ class FolderPrefs(Base):
 
     __tablename__ = "folder_prefs"
 
-    folder_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    is_visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    special_use_override: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # NULL leaves the folder's role to decide whether its mail is classified
-    # and embedded; false takes the folder out of both, whatever its role
-    # (Gmail's label folders hold copies of mail that also sits in the
-    # inbox). True records a choice to keep the role's default and never
-    # widens it -- a trash or archive folder stays out either way.
-    pipeline_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    folder_id: Mapped[uuid.UUID] = _col(Uuid, _FOLDER, primary_key=True)
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account(index=True)
+    is_visible: Mapped[bool] = _flag("Whether the folder is shown.", True)
+    display_name: Mapped[str | None] = mapped_column(
+        _mine("folder_prefs.display_name"), nullable=True
+    )
+    special_use_override: Mapped[str | None] = _col(
+        Text,
+        "A role the person gave the folder (inbox, archive, ...), where the mail server "
+        "names none or another. Filing asks the database for it.",
+        nullable=True,
+    )
+    pipeline_enabled: Mapped[bool | None] = _col(
+        Boolean, "Whether mail in this folder is checked and filed automatically.", nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "special_use_override IN ('inbox', 'sent', 'drafts', 'trash', 'junk', 'archive', "
+            "'all', 'flagged', 'none')",
+            name="ck_folder_prefs_special_use_override",
+        ),
+    )
 
 
 class UnifiedView(Base):
@@ -1312,121 +1490,284 @@ class UnifiedView(Base):
 
     __tablename__ = "unified_views"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    emoji: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Sidebar order, ascending.
-    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-
-    __table_args__ = (
-        UniqueConstraint(
-            "user_id", "name", name="uq_unified_views_user_name",
-            postgresql_nulls_not_distinct=True,
-        ),
-        Index("ix_unified_views_user_id", "user_id"),
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    name: Mapped[str] = mapped_column(_mine("unified_view.name", blind="name_hash"), nullable=False)
+    name_hash: Mapped[bytes] = mapped_column(
+        _mine_hash("unified_view.name"), nullable=False, default=blind_of("name")
     )
+    emoji: Mapped[str | None] = mapped_column(_mine("unified_view.emoji"), nullable=True)
+    position: Mapped[int] = _col(Integer, "Where it stands in the list.", nullable=False, default=0)
+
+    __table_args__ = (UniqueConstraint("user_id", "name_hash", name="uq_unified_views_user_name"),)
 
 
 class UnifiedViewFolder(Base):
-    """One folder's membership in one unified view. folder_id has no
-    foreign key onto PostIMAP's folders (see docs/architecture.md); a
-    membership naming a deleted folder simply never joins."""
+    """One folder's membership in one unified view. A membership naming a
+    deleted folder simply never joins."""
 
     __tablename__ = "unified_view_folders"
 
     view_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("unified_views.id", ondelete="CASCADE"), primary_key=True,
+        ForeignKey("unified_views.id", ondelete="CASCADE"),
+        primary_key=True,
+        info=readable("Which view."),
     )
-    folder_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-
-    __table_args__ = (Index("idx_unified_view_folders_folder_id", "folder_id"),)
+    folder_id: Mapped[uuid.UUID] = _col(Uuid, _FOLDER, primary_key=True, index=True)
 
 
-class Setting(Base):
-    """Application setting stored as JSONB by category."""
+class Identity(Base):
+    """An address a mail account may send as -- an alias."""
 
-    __tablename__ = "settings"
+    __tablename__ = "identities"
 
-    category: Mapped[str] = mapped_column(String(100), primary_key=True)
-    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account(index=True)
+    email: Mapped[str] = mapped_column(_mine("identity.email"), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(_mine("identity.display_name"), nullable=True)
+    is_default: Mapped[bool] = _flag("Whether new mail is written from this address.", False)
+    created_at: Mapped[datetime] = _created()
+
+
+class ImageException(Base):
+    """A sender or domain whose remote images an account loads."""
+
+    __tablename__ = "image_exceptions"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account(index=True)
+    exception_type: Mapped[ImageExceptionType] = _col(
+        _value_enum(ImageExceptionType),
+        "Whether it names one sender or a whole domain.",
         nullable=False,
-        default=_utcnow,
-        onupdate=_utcnow,
+    )
+    value: Mapped[str] = mapped_column(_mine("image_exception.value"), nullable=False)
+    created_at: Mapped[datetime] = _created()
+
+
+# --- archived mail, retention ----------------------------------------------------
+
+
+class GlacierMessage(Base):
+    """A message that has left the mail server for good and lives on only
+    here. It has every column of `messages`, the sealed ones under the same
+    domains and the account's key, so a copy is made in SQL without opening
+    anything and both tables can be listed as one; before the original is
+    removed, the copy is opened and its digest computed again."""
+
+    __tablename__ = "glacier_messages"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account()
+    folder_id: Mapped[uuid.UUID] = _col(Uuid, "Which folder shows it.", nullable=False)
+    imap_uid: Mapped[int | None] = _col(
+        BigInteger, "The number the mail server gave the message in its folder.", nullable=True
+    )
+    thread_id: Mapped[uuid.UUID] = _col(
+        Uuid, "A random id shared by the messages of one conversation.", nullable=False
+    )
+    msg_key: Mapped[bytes] = _msg_key()
+    message_id: Mapped[str | None] = mapped_column(
+        Sealed("message.message_id", blind="message_id_hash"), nullable=True
+    )
+    message_id_hash: Mapped[bytes | None] = mapped_column(
+        BlindIndex("message.message_id"), nullable=True, default=blind_of("message_id")
+    )
+    in_reply_to: Mapped[str | None] = mapped_column(Sealed("message.in_reply_to"), nullable=True)
+    msg_references: Mapped[list[str] | None] = mapped_column(
+        "references", Sealed("message.references", "json"), nullable=True
+    )
+    envelope: Mapped[dict[str, Any]] = mapped_column(
+        Sealed("message.envelope", "json"), nullable=False
+    )
+    body_text: Mapped[str | None] = mapped_column(Sealed("message.body_text"), nullable=True)
+    body_html: Mapped[str | None] = mapped_column(Sealed("message.body_html"), nullable=True)
+    raw_headers: Mapped[dict[str, Any] | None] = mapped_column(
+        Sealed("message.raw_headers", "json"), nullable=True
+    )
+    raw_source: Mapped[bytes | None] = mapped_column(
+        Sealed("message.raw_source", "bytes"), nullable=True
+    )
+    raw_source_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("message.raw_source"), nullable=True, default=blind_of("raw_source")
+    )
+    keywords: Mapped[list[str] | None] = mapped_column(
+        Sealed("message.keywords", "json"), nullable=True
+    )
+    keywords_hashes: Mapped[list[bytes]] = mapped_column(
+        BlindSet("message.keyword"), nullable=False, default=blind_set_of("keywords")
+    )
+    received_at: Mapped[datetime | None] = _when(
+        "When the message arrived. Lists are sorted by it."
+    )
+    size_bytes: Mapped[int | None] = _col(Integer, "How large the message is.", nullable=True)
+    is_truncated: Mapped[bool] = _flag(
+        "Whether the message was too large to be kept in full.", False
+    )
+    is_seen: Mapped[bool] = _flag("Read or unread.", False)
+    is_flagged: Mapped[bool] = _flag("Starred or not.", False)
+    is_answered: Mapped[bool] = _flag("Whether it was replied to.", False)
+    is_draft: Mapped[bool] = _flag("Whether it is a draft.", False)
+    is_deleted: Mapped[bool] = _flag("Whether it is marked for deletion.", False)
+    modseq: Mapped[int | None] = _col(
+        BigInteger, "The mail server's change counter for the message.", nullable=True
+    )
+    expunged_at: Mapped[datetime | None] = _when("When the message was removed.")
+    content_sha256: Mapped[bytes | None] = _col(
+        LargeBinary,
+        "A checksum of the encrypted bytes as stored, to notice a damaged copy. It "
+        "says nothing about the message.",
+        nullable=True,
+    )
+    attachment_count: Mapped[int] = _col(
+        Integer, "How many attachments it has.", nullable=False, default=0
+    )
+    origin_message_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which row it was copied from.", nullable=True
+    )
+    origin_folder_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which folder it was in on the mail server.", nullable=True
+    )
+    origin_imap_name: Mapped[str | None] = mapped_column(Sealed("folder.imap_name"), nullable=True)
+    origin_imap_uid: Mapped[int | None] = _col(
+        BigInteger, "The number the mail server had given it.", nullable=True
+    )
+    state: Mapped[str] = _col(
+        Text,
+        "How far the move off the server has come: copied, verified, removed there, "
+        "being put back.",
+        nullable=False,
+        default="copied",
+    )
+    visible_at: Mapped[datetime | None] = _when("Since when it is shown from here.")
+    glaciered_at: Mapped[datetime | None] = _when("When it was removed from the mail server.")
+    expunge_requested_at: Mapped[datetime | None] = _when("When its removal there was asked for.")
+    restore_outbox_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which outgoing entry puts it back onto the server.", nullable=True
+    )
+    restore_started_at: Mapped[datetime | None] = _when("When putting it back started.")
+    restored_at: Mapped[datetime | None] = _when("When it was back on the server.")
+    last_error: Mapped[str | None] = mapped_column(_mine("glacier.last_error"), nullable=True)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "msg_key", name="uq_glacier_messages_account_msg_key"),
+        Index(
+            "idx_glacier_messages_folder_received",
+            "folder_id",
+            text("received_at DESC"),
+            postgresql_where=text("visible_at IS NOT NULL"),
+        ),
+        Index(
+            "idx_glacier_messages_account_thread",
+            "account_id",
+            "thread_id",
+            postgresql_where=text("visible_at IS NOT NULL"),
+        ),
+        Index(
+            "idx_glacier_messages_message_id",
+            "account_id",
+            "message_id_hash",
+            postgresql_where=text("message_id_hash IS NOT NULL"),
+        ),
+        Index("idx_glacier_messages_state", "state", postgresql_where=text("state <> 'glaciered'")),
+    )
+
+
+class GlacierAttachment(Base):
+    """An attachment of an archived message: `attachments`' columns, plus
+    the row it was copied from."""
+
+    __tablename__ = "glacier_attachments"
+
+    id: Mapped[uuid.UUID] = _id()
+    glacier_message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("glacier_messages.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        info=readable("Which archived message it belongs to."),
+    )
+    source_attachment_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which row it was copied from.", nullable=True
+    )
+    filename: Mapped[str | None] = mapped_column(Sealed("attachment.filename"), nullable=True)
+    content_type: Mapped[str | None] = _col(
+        Text,
+        "The kind of file (PDF, picture, calendar invitation), so that invitations and "
+        "pictures are found without opening every attachment.",
+        nullable=True,
+    )
+    content_id: Mapped[str | None] = mapped_column(Sealed("attachment.content_id"), nullable=True)
+    is_inline: Mapped[bool] = _flag(
+        "Whether the file is a picture inside the text rather than an attachment to save.", False
+    )
+    size_bytes: Mapped[int | None] = _col(Integer, "How large the file is.", nullable=True)
+    data: Mapped[bytes | None] = mapped_column(
+        Sealed("attachment.data", "bytes", compress=False), nullable=True
+    )
+    data_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("attachment.data"), nullable=True, default=blind_of("data")
+    )
+
+
+class RetentionEntry(Base):
+    """When a message was first seen sitting in Trash or Junk: the clock the
+    retention sweep ages against."""
+
+    __tablename__ = "retention_entries"
+
+    message_id: Mapped[uuid.UUID] = _col(Uuid, _MESSAGE, primary_key=True)
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account(index=True)
+    role: Mapped[str] = _col(Text, "Trash or junk.", nullable=False)
+    entered_at: Mapped[datetime] = _col(
+        DateTime(timezone=True),
+        "Since when the message has been there.",
+        nullable=False,
         server_default=func.now(),
     )
 
 
-class ProviderCredential(Base):
-    """Encrypted AI provider API key, one row per provider.
-
-    encrypted_key is AES-256-GCM ciphertext (core/encryption.py) -- never
-    plaintext at rest, and never read back out through the API. Settings
-    writes go through settings/credentials.py, the only code that decrypts
-    a row.
-    """
-
-    __tablename__ = "provider_credentials"
-
-    provider: Mapped[str] = mapped_column(String(50), primary_key=True)
-    encrypted_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=_utcnow,
-        onupdate=_utcnow,
-        server_default=func.now(),
-    )
+# --- spam verdicts, tags, the pipeline ---------------------------------------------
 
 
 class Verdict(Base):
-    """Spam/ham verdict for an email.
-
-    msg_key is the durable identity (see database/msg_key.py): the
-    Message-ID header when present, otherwise a content hash. The partial
-    unique index on (account_id, msg_key, coalesce(from_addr, '')) for AI
-    verdicts is the never-reclassify gate: it survives PostIMAP's retention
-    purge (which deletes the message row but not this one) and a
-    UIDVALIDITY resync (which assigns a new message UUID but keeps the same
-    key). from_addr is included so that a message forging the Message-ID of
-    one already verdicted cannot bypass classification. "Current verdict"
-    for a mail_id is the latest row by created_at -- user_feedback inserts
-    additional rows rather than overwriting.
-    """
+    """Spam/ham verdict for an email. One per message of an account, and the
+    record that keeps a message from being judged twice."""
 
     __tablename__ = "verdicts"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    mail_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    message_id_hdr: Mapped[str | None] = mapped_column(
-        Sealed("verdict.message_id_hdr", keyed_by="person"), nullable=True,
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account()
+    mail_id: Mapped[uuid.UUID] = _col(Uuid, _MESSAGE, nullable=False, index=True)
+    msg_key: Mapped[bytes] = _msg_key()
+    from_addr: Mapped[str | None] = mapped_column(_mine("verdict.from_addr"), nullable=True)
+    is_spam: Mapped[bool] = _col(
+        Boolean,
+        "Whether the message was judged spam. Lists and statistics ask the database for it.",
+        nullable=False,
     )
-    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    from_addr: Mapped[str | None] = mapped_column(
-        Sealed("verdict.from_addr", keyed_by="person", blind="from_hash"), nullable=True,
+    model_used: Mapped[str | None] = _col(String(255), _MODEL, nullable=True)
+    reasoning: Mapped[str | None] = mapped_column(_mine("verdict.reasoning"), nullable=True)
+    source: Mapped[VerdictSource] = _col(
+        _value_enum(VerdictSource), "Whether the AI, a rule or the person decided.", nullable=False
     )
-    from_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("verdict.from_addr", keyed_by="person"), nullable=True,
-        default=blind_of("from_addr"),
-    )
-    is_spam: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    model_used: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    reasoning: Mapped[str | None] = mapped_column(
-        Sealed("verdict.reasoning", keyed_by="person"), nullable=True,
-    )
-    source: Mapped[VerdictSource] = mapped_column(
-        _value_enum(VerdictSource), nullable=False,
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
-        Index("idx_verdict_mail_id", "mail_id"),
-        Index("idx_verdict_account_id", "account_id"),
+        Index(
+            "uq_verdict_ai_account_msg_key",
+            "account_id",
+            "msg_key",
+            unique=True,
+            postgresql_where=text("source = 'ai'"),
+        ),
+        Index("idx_verdict_msg_key", "account_id", "msg_key"),
     )
 
 
@@ -1435,950 +1776,848 @@ class MailTag(Base):
 
     __tablename__ = "mail_tags"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    mail_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    tag_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    source: Mapped[TagSource] = mapped_column(
-        _value_enum(TagSource), nullable=False,
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account()
+    mail_id: Mapped[uuid.UUID] = _col(Uuid, _MESSAGE, nullable=False, index=True)
+    tag_name: Mapped[str] = mapped_column(
+        _mine("mail_tag.tag_name", blind="tag_hash"), nullable=False
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    tag_hash: Mapped[bytes] = mapped_column(
+        _mine_hash("mail_tag.tag_name"), nullable=False, default=blind_of("tag_name")
     )
-
-    __table_args__ = (
-        UniqueConstraint("mail_id", "tag_name", name="uq_mail_tag"),
-        Index("idx_mail_tag_mail_id", "mail_id"),
-    )
-
-
-class ImageException(Base):
-    """Per-account exception for remote image loading (sender or domain allowlist)."""
-
-    __tablename__ = "image_exceptions"
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    exception_type: Mapped[ImageExceptionType] = mapped_column(
-        _value_enum(ImageExceptionType), nullable=False,
-    )
-    value: Mapped[str] = mapped_column(String(512), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-
-    __table_args__ = (
-        UniqueConstraint(
-            "account_id", "exception_type", "value", name="uq_image_exception",
-        ),
-        Index("idx_image_exception_account", "account_id"),
-    )
-
-
-class Identity(Base):
-    """An address a mail account may send as -- an alias.
-
-    outbox.from_addr (PostIMAP-owned) is a free-form string with no notion
-    of which addresses an account legitimately owns; api/identities.py's
-    resolve_send_from_addr() is what compose and the MCP send tool
-    consult before writing it. Deleting a row here has no effect on mail
-    already sent: from_addr is copied onto the outbox row at insert time,
-    never referenced by id.
-
-    At most one identity per account is the default -- enforced by the
-    partial unique index uq_identities_default (account_id) WHERE
-    is_default, created in the migration since SQLAlchemy's
-    UniqueConstraint cannot express a WHERE clause. Addresses are unique
-    within an account case-insensitively (uq_identities_account_email, a
-    functional index on lower(email), for the same reason).
-    """
-
-    __tablename__ = "identities"
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    email: Mapped[str] = mapped_column(Text, nullable=False)
-    display_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-
-    __table_args__ = (Index("idx_identities_account_id", "account_id"),)
-
-
-class CalendarPrefs(Base):
-    """One row per calendar (dav_collections.id, not FK'd -- PostIMAP-owned):
-    the identity invitations addressed to it are attributed to and replied
-    from, whether it is the one that receives new invitations
-    automatically, visibility, and a per-user colour override distinct
-    from the collection's own server-side colour.
-
-    At most one calendar per identity has intake=true, enforced by the
-    partial unique index uq_calendar_prefs_intake (identity_id) WHERE
-    intake, the same shape as Identity.is_default.
-    """
-
-    __tablename__ = "calendar_prefs"
-
-    collection_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    identity_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    intake: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    # Whether this calendar is offered at all -- the sidebar list, the
-    # event editor's Calendar picker -- distinct from is_visible, which
-    # only decides whether an *offered* calendar's events are drawn right
-    # now. Disabling one calendar leaves every other calendar's own
-    # is_visible untouched.
-    #
-    # NULL means nobody has decided, which is not the same as off: a row
-    # written for an unrelated reason (a colour override, a per-view
-    # checkbox) must not silently answer this question. Carrying no
-    # default of any kind is what keeps it NULL, since a `default=` is
-    # sent on every insert. calendar/prefs.py resolves NULL, and is the
-    # only place that does.
-    is_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    color_override: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Two nullable columns for two different questions -- whether a
-    # reminder default exists at all, and how long before the start it
-    # falls -- resolved together by exactly one function,
-    # resolve_default_reminder() in calendar/prefs.py, and nowhere else.
-    # NULL means inherit the global setting, the same NULL-means-nobody-
-    # decided pattern is_enabled above already carries; unlike is_enabled,
-    # these never had a NOT NULL DEFAULT to begin with, so there is no
-    # earlier migration to undo. reminders_enabled cannot reuse an integer
-    # sentinel for "off" -- 0 is a legitimate at-start-time reminder.
-    default_reminder_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    reminders_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    # "Reminders from this calendar": whether its events remind the person
-    # at all, on every device -- not whether new events start with a
-    # default reminder, which is reminders_enabled above. NULL means nobody
-    # decided; calendar/prefs.py's calendar_notifies() resolves it, and is
-    # the only place that does.
-    notify_reminders: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-
-    __table_args__ = (Index("idx_calendar_prefs_identity", "identity_id"),)
-
-
-class CalendarIntake(Base):
-    """The durable record of one invitation email processed -- the
-    never-classify-twice gate's calendar counterpart (see msg_key.py and
-    docs/architecture.md). Unique on (account_id, msg_key): every intake
-    branch writes this row first, so a redelivered or resynced message is
-    a no-op. account_id is the mail account (accounts.id, not FK'd);
-    dav_account_id/collection_id/object_id name where the event ended up,
-    when it did.
-    """
-
-    __tablename__ = "calendar_intake"
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    ical_uid: Mapped[str] = mapped_column(Text, nullable=False)
-    method: Mapped[str] = mapped_column(Text, nullable=False)
-    sequence: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    recurrence_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    dav_account_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    collection_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    object_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    status: Mapped[str] = mapped_column(Text, nullable=False)
-    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # When this row's own mail stops waiting by its time (intake.py's
-    # invitation_ends_at()); NULL when it waits by something else, or was
-    # never worked out.
-    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+    source: Mapped[TagSource] = _col(
+        _value_enum(TagSource),
+        "Whether the tag came from the AI, a rule, the person or the mail server.",
         nullable=False,
-        default=_utcnow,
-        onupdate=_utcnow,
-        server_default=func.now(),
     )
+    created_at: Mapped[datetime] = _created()
 
-    __table_args__ = (
-        UniqueConstraint("account_id", "msg_key", name="uq_calendar_intake_account_msg_key"),
-        Index("idx_calendar_intake_object", "object_id"),
-    )
+    __table_args__ = (UniqueConstraint("mail_id", "tag_hash", name="uq_mail_tag"),)
 
 
-class CalendarReply(Base):
-    """One RSVP attempt -- insert-only, never updated in place, so calling
-    respond() again after a failed send simply adds a fresh row. The
-    latest row for (object_id, recurrence_id, identity_id) is what
-    own_reply reports: outbox_status is read live by joining outbox_id at
-    response time, never copied here, since it changes as PostIMAP
-    processes the send.
-
-    identity_id is nullable and ON DELETE SET NULL, not CASCADE: deleting
-    an identity un-links its replies the same way it un-links
-    calendar_prefs, rather than destroying the RSVP history this table
-    exists to keep.
-    """
-
-    __tablename__ = "calendar_replies"
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    object_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    recurrence_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    identity_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    partstat: Mapped[str] = mapped_column(Text, nullable=False)
-    outbox_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-
-    __table_args__ = (
-        Index(
-            "idx_calendar_replies_object",
-            "object_id", "recurrence_id", "identity_id", created_at.desc(),
-        ),
-    )
-
-
-class CalendarEventSource(Base):
-    """The mail an event was made from by hand ("New event from this
-    mail"), one per event. Keyed like calendar_intake on the mail's durable
-    (account_id, msg_key), because a message's id does not survive a folder
-    resync; object_id is the dav_objects row and account_id the mail
-    account, neither FK'd. A link whose mail is gone reads as no source.
-    """
-
-    __tablename__ = "calendar_event_sources"
-
-    object_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-
-
-class InvitationSetAside(Base):
-    """One open invitation item a person set aside ("Not now"): it leaves
-    their count of what waits for them and stays answerable. `item` is
-    `event:<object id>` for an answer owed on an event, or
-    `mail:<account id>:<msg_key>` for an invitation mail (a change, a
-    cancellation, or one that reached no calendar); neither part is FK'd.
-    """
-
-    __tablename__ = "invitation_set_aside"
-
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
-    item: Mapped[str] = mapped_column(Text, primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-
-
-class CalendarLinksRevision(Base):
-    """Per-user optimistic-concurrency counter for PUT /api/calendar/links,
-    the same base_revision idea GET/PUT /api/pipeline uses -- see api/calendars.py.
-    """
-
-    __tablename__ = "calendar_links_revision"
-
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
-    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-
-
-class QueueState(Base):
-    """Operator-controlled lifecycle for one named work queue (queue/manager.py).
-
-    Concurrency and pause/resume are changed through the queue API and take
-    effect on the running supervisor immediately; this row is what makes
-    that survive a restart rather than resetting to a hardcoded default.
-    Domain-agnostic on purpose -- see queue/work_queue.py's module
-    docstring for why this table has no knowledge of what it queues.
-
-    No claim-batch-size column: every registered worker claims one row at
-    a time (queue/worker_loop.py's heartbeat_while only ever extends the
-    lease of the row it currently wraps, so a batch claimed under one
-    shared lease would leave every other row in it unprotected -- see
-    embeddings/worker.py's own history for what that costs in duplicated
-    provider calls). A per-queue knob controlling something no queue would
-    be able to use safely is worse than no knob.
-    """
-
-    __tablename__ = "queue_state"
-
-    name: Mapped[str] = mapped_column(Text, primary_key=True)
-    state: Mapped[str] = mapped_column(Text, nullable=False, default="running")
-    concurrency: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=_utcnow,
-        onupdate=_utcnow,
-        server_default=func.now(),
-    )
-
-
-class CircuitBreakerState(Base):
-    """Named health gate (queue/circuit.py), independent of any one queue --
-    a provider's circuit breaker can be shared across every queue that
-    calls it, which is the whole point of keying it by an arbitrary name
-    rather than by queue.
-    """
-
-    __tablename__ = "circuit_breakers"
-
-    name: Mapped[str] = mapped_column(Text, primary_key=True)
-    state: Mapped[str] = mapped_column(Text, nullable=False, default="closed")
-    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    retry_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=_utcnow,
-        onupdate=_utcnow,
-        server_default=func.now(),
-    )
-
-
-class MessageEmbedding(Base):
-    """One vector per (account_id, msg_key, model) -- the semantic search
-    corpus and, via its status/attempts/lease columns, the work queue that
-    fills it (queue/work_queue.py).
-
-    Keyed on msg_key rather than message_id: a UIDVALIDITY resync replaces
-    every messages.id in a folder, which would silently orphan a row keyed
-    on it. message_id is kept only as a join hint, re-resolved at read
-    time. model is part of the identity rather than a separate "current
-    model" column, so a re-encode after a model change is an ordinary
-    insert under a new key rather than an update racing the old rows --
-    coverage for the new model starts at zero and rises, it never mixes
-    two vector spaces under one key.
-    """
+class MessageEmbedding(Base, _Queue):
+    """One vector per message and model: what the person's search file is
+    filled from without asking the provider again, and the queue that
+    computes it."""
 
     __tablename__ = "message_embeddings"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    model: Mapped[str] = mapped_column(Text, nullable=False)
-    content_level: Mapped[str] = mapped_column(Text, nullable=False, default="full")
-    source_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
-    embedding: Mapped[list[float] | None] = mapped_column(
-        HALFVEC(EMBEDDING_DIMENSIONS), nullable=True,
-    )
-    # The message's received_at, copied once when the row is enqueued. It is
-    # read from the message's Date header and never changes, which is what
-    # lets a time window be applied
-    # inside the vector index scan rather than by joining every candidate
-    # back to its message. NULL when the message has no Date header.
-    received_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
-    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    # How often the reconciler put this row back in the queue after it
-    # failed; at the configured limit the next failure makes it 'skipped'.
-    retry_rounds: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default="0",
-    )
-    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
-    next_attempt_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    claimed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
-    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account()
+    msg_key: Mapped[bytes] = _msg_key()
+    message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True, index=True)
+    model: Mapped[str] = _col(Text, _MODEL, nullable=False)
+    content_level: Mapped[str] = _col(
+        Text,
+        "Whether the whole text or only subject and sender went in.",
         nullable=False,
-        default=_utcnow,
-        onupdate=_utcnow,
-        server_default=func.now(),
+        default="full",
+    )
+    source_hash: Mapped[bytes | None] = mapped_column(_mine_hash("embedding.source"), nullable=True)
+    embedding: Mapped[bytes | None] = mapped_column(
+        _mine("embedding.vector", "bytes", compress=False), nullable=True
+    )
+    dimensions: Mapped[int | None] = _col(Integer, "How long the vector is.", nullable=True)
+    received_at: Mapped[datetime | None] = _when("When the message arrived.")
+    retry_rounds: Mapped[int] = _col(
+        Integer,
+        "How many rounds of attempts it has had.",
+        nullable=False,
+        default=0,
+        server_default="0",
     )
 
     __table_args__ = (
         UniqueConstraint(
-            "account_id", "msg_key", "model", name="uq_message_embeddings_account_msgkey_model",
+            "account_id", "msg_key", "model", name="uq_message_embeddings_account_msgkey_model"
         ),
-        Index("ix_message_embeddings_account", "account_id", "model"),
-        # The exact scan joins a time window's messages to their vectors by
-        # the live join hint; without this the planner hashes the whole table.
-        Index("ix_message_embeddings_message_id", "message_id"),
+        Index("ix_message_embeddings_claim", "priority", "next_attempt_at"),
+        _error_class_check("message_embeddings"),
     )
 
 
-class PipelineRun(Base):
-    """One message's journey through the pipeline -- also the queue row
-    claimed by queue/work_queue.py's generic engine, and the durable
-    record that the journey happened at all.
-
-    `dedup_key` is what makes "exactly one live run per message, ever"
-    hold: live mail always dedups to the literal string 'live', so a
-    second insert attempt for the same (account_id, msg_key) is absorbed
-    by `uq_pipeline_run` rather than producing a duplicate journey. A
-    sweep (not built by this revision) would dedup to its own id instead.
-
-    `from_addr` mirrors the same column on Verdict and for the same
-    reason: `uq_pipeline_run` is a database-level unique index on
-    `(account_id, msg_key, dedup_key, coalesce(from_addr, ''))`, not
-    representable as a plain SQLAlchemy UniqueConstraint (see
-    0008_pipeline_run_from_addr) and so not declared in __table_args__
-    below, the same way Verdict's own coalesce-based index is not.
-    Without the sender in the run's own dedup key, a message forging the
-    Message-ID of one already run would collapse into that run before
-    `classify` ever got to check the verdict table's sender-scoped
-    index -- the protection that index exists for would never be reached.
-    """
+class PipelineRun(Base, _Queue):
+    """One message's journey through the pipeline -- also the queue row a
+    worker claims, and the durable record that the journey happened."""
 
     __tablename__ = "pipeline_runs"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    sweep_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    dedup_key: Mapped[str] = mapped_column(Text, nullable=False)
-    from_addr: Mapped[str | None] = mapped_column(
-        Sealed("run.from_addr", keyed_by="person", blind="from_hash"), nullable=True,
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account()
+    msg_key: Mapped[bytes] = _msg_key()
+    message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True)
+    sweep_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which run over old mail it belongs to.", nullable=True, index=True
     )
-    from_hash: Mapped[bytes | None] = mapped_column(
-        BlindIndex("run.from_addr", keyed_by="person"), nullable=True,
-        default=blind_of("from_addr"),
+    dedup_key: Mapped[str] = _col(
+        Text,
+        "Keeps one message from being run twice for the same reason; built from ids and "
+        "the message's fingerprint.",
+        nullable=False,
     )
-    origin: Mapped[str] = mapped_column(Text, nullable=False)
-    apply: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
-    skip_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
-    next_attempt_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    from_addr: Mapped[str | None] = mapped_column(_mine("run.from_addr"), nullable=True)
+    origin: Mapped[str] = _col(
+        Text, "Why it runs: new mail, a run over old mail, a test.", nullable=False
     )
-    claimed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
-    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+    apply: Mapped[bool] = _col(
+        Boolean,
+        "Whether the run acts on the message or only reports what it would do.",
+        nullable=False,
+        default=True,
     )
-    pipeline_rev: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    halted_at_stage: Mapped[str | None] = mapped_column(Text, nullable=True)
-    failed_stage: Mapped[str | None] = mapped_column(Text, nullable=True)
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    trace: Mapped[list[Any] | None] = mapped_column(
-        Sealed("run.trace", "json", keyed_by="person"), nullable=True,
+    skip_reason: Mapped[str | None] = _col(
+        Text, "Why it was skipped, as a short code.", nullable=True
     )
-    model_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    pipeline_rev: Mapped[int | None] = _col(
+        Integer, "Which version of the person's rules it ran with.", nullable=True
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow,
-        onupdate=_utcnow, server_default=func.now(),
+    halted_at_stage: Mapped[str | None] = mapped_column(_mine("run.halted_at_stage"), nullable=True)
+    failed_stage: Mapped[str | None] = mapped_column(_mine("run.failed_stage"), nullable=True)
+    trace: Mapped[list[Any] | None] = mapped_column(_mine("run.trace", "json"), nullable=True)
+    model_calls: Mapped[int] = _col(
+        Integer, "How often an AI model was asked.", nullable=False, default=0
     )
+    started_at: Mapped[datetime | None] = _when("When it started.")
+    finished_at: Mapped[datetime | None] = _when("When it finished.")
 
     __table_args__ = (
-        # The real uniqueness constraint is a coalesce-expression unique
-        # index created directly in the migration (see the class
-        # docstring); SQLAlchemy's UniqueConstraint cannot express it, so
-        # it is intentionally absent here.
+        Index("uq_pipeline_run", "account_id", "msg_key", "dedup_key", unique=True),
         Index("idx_pipeline_run_claim", "priority", "next_attempt_at"),
         Index("idx_pipeline_run_lease", "lease_expires_at"),
         Index("idx_pipeline_run_failed", "account_id", "finished_at"),
-        Index("idx_pipeline_run_sweep", "sweep_id"),
+        _error_class_check("pipeline_runs"),
+        _error_class_check("pipeline_runs", "skip_reason"),
     )
 
 
 class PipelineRevision(Base):
-    """One revision of the pipeline definition -- append-only, current
-    definition is `max(revision)`. See pipeline/revisions.py.
-    """
+    """One revision of a person's pipeline definition: their rules.
+    Append-only; the current one is that person's highest revision."""
 
     __tablename__ = "pipeline_revisions"
 
-    revision: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    document: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    revision: Mapped[int] = _col(
+        Integer,
+        "A running number over everybody's revisions.",
+        primary_key=True,
+        autoincrement=True,
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    user_id: Mapped[uuid.UUID] = _owner()
+    document: Mapped[dict[str, Any]] = mapped_column(
+        _mine("pipeline.document", "json"), nullable=False
+    )
+    note: Mapped[str | None] = mapped_column(_mine("pipeline.note"), nullable=True)
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (Index("ix_pipeline_revisions_user_revision", "user_id", "revision"),)
 
 
 class PipelineFolderState(Base):
-    """MailVerdict's own watermark, per folder: when its first full sync
-    completed. `folders.initial_sync_done` is a boolean with no timestamp,
-    which is why this needs to be a column of our own -- reconciliation
-    has to tell "arrived while disconnected" (must be enqueued) from
-    "historical" (must never be), and only a timestamp can do that. See
-    pipeline/enqueue.py.
-    """
+    """Per folder: when its first full sync completed, which separates mail
+    that arrived while the server was away from mail that was always there."""
 
     __tablename__ = "pipeline_folder_state"
 
-    folder_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    backfill_completed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+    folder_id: Mapped[uuid.UUID] = _col(Uuid, _FOLDER, primary_key=True)
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account(index=True)
+    backfill_completed_at: Mapped[datetime | None] = _when(
+        "When the folder's first copy was complete."
     )
+
+
+class Secret(Base):
+    """A named value of a person's that a rule's webhook refers to by name
+    (`{{secret:NAME}}`). Write-only through the API."""
+
+    __tablename__ = "secrets"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    name: Mapped[str] = mapped_column(_mine("secret.name", blind="name_hash"), nullable=False)
+    name_hash: Mapped[bytes] = mapped_column(
+        _mine_hash("secret.name"), nullable=False, default=blind_of("name")
+    )
+    value: Mapped[str] = mapped_column(_mine("secret.value"), nullable=False)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
+
+    __table_args__ = (UniqueConstraint("user_id", "name_hash", name="uq_secrets_user_name"),)
+
+
+class WebhookDelivery(Base, _Queue):
+    """The webhook queue: one row per webhook of a person's rules and mail,
+    and the durable record of whether that mail was ever delivered."""
+
+    __tablename__ = "webhook_deliveries"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    name: Mapped[str] = mapped_column(_mine("webhook.name", blind="name_hash"), nullable=False)
+    name_hash: Mapped[bytes] = mapped_column(
+        _mine_hash("webhook.name"), nullable=False, default=blind_of("name")
+    )
+    account_id: Mapped[uuid.UUID] = _account()
+    msg_key: Mapped[bytes] = _msg_key()
+    message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True)
+    origin: Mapped[str] = _col(Text, "New mail, or a run over old mail.", nullable=False)
+    config: Mapped[dict[str, Any]] = mapped_column(_mine("webhook.config", "json"), nullable=False)
+    http_status: Mapped[int | None] = _col(
+        Integer, "The status code the receiving server answered with.", nullable=True
+    )
+    generation: Mapped[int] = _col(
+        Integer,
+        "Which version of the webhook's settings the row was made for.",
+        nullable=False,
+        default=0,
+    )
+    delivered_at: Mapped[datetime | None] = _when("When it was delivered.")
+
+    __table_args__ = (
+        CheckConstraint("origin IN ('live', 'backfill')", name="ck_webhook_deliveries_origin"),
+        CheckConstraint(
+            "status IN ('pending', 'claimed', 'done', 'skipped', 'failed')",
+            name="ck_webhook_deliveries_status",
+        ),
+        Index("uq_webhook_deliveries_mail", "name_hash", "account_id", "msg_key", unique=True),
+        Index(
+            "ix_webhook_deliveries_claim",
+            "priority",
+            "next_attempt_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
+        _error_class_check("webhook_deliveries"),
+    )
+
+
+# --- sending -----------------------------------------------------------------------
 
 
 class PendingSend(Base):
-    """A send held for its undo window before it becomes a real outbox row.
-
-    Not the outbox -- inserting there is PostIMAP's own signal to send,
-    with no consumer-writable hold, so a send with a nonzero undo window
-    is composed and staged here instead. The periodic worker in
-    outbox/pending.py moves a row into outbox once send_after passes with
-    cancelled_at still NULL, in the same transaction that deletes it from
-    here, so a row is never both live in outbox and still cancellable.
-    Column set mirrors postimap.actions.insert_outbox()'s own arguments,
-    since that is what a due row is eventually passed to.
-    """
+    """A send held for its undo window before it becomes an outbox row.
+    `draft` is sealed as `outbox.draft` is, so the move is a copy in SQL."""
 
     __tablename__ = "pending_sends"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    from_addr: Mapped[str | None] = mapped_column(Text, nullable=True)
-    to_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    cc_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    bcc_addrs: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    subject: Mapped[str | None] = mapped_column(Text, nullable=True)
-    body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
-    in_reply_to: Mapped[str | None] = mapped_column(Text, nullable=True)
-    msg_references: Mapped[list[str] | None] = mapped_column(
-        "references", ARRAY(Text), nullable=True,
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account()
+    draft: Mapped[dict[str, Any]] = mapped_column(Sealed("outbox.draft", "json"), nullable=False)
+    replaces_message_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which earlier draft it replaces.", nullable=True
     )
-    replaces_message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    send_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    # Set the moment Undo is pressed; NULL is the only state the worker's
-    # claim query picks up. A row is deleted once it turns into a real
-    # outbox insert, so this never needs a third "sent" state of its own.
-    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    send_after: Mapped[datetime] = _col(
+        DateTime(timezone=True), "When the undo window ends.", nullable=False
     )
+    cancelled_at: Mapped[datetime | None] = _when("When the person took it back.")
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
-        Index("idx_pending_sends_due", "send_after", postgresql_where=cancelled_at.is_(None)),
+        Index("idx_pending_sends_due", "send_after", postgresql_where=text("cancelled_at IS NULL")),
     )
 
 
 class PendingSendAttachment(Base):
-    """An attachment for a PendingSend, moved into outbox_attachments
-    (content_id included) once the send itself moves into outbox."""
+    """A file of a PendingSend, sealed as `outbox_attachments` is."""
 
     __tablename__ = "pending_send_attachments"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
     pending_send_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("pending_sends.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("pending_sends.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        info=readable("Which message the file goes with."),
     )
-    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
-    content_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    content_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    __table_args__ = (
-        Index("idx_pending_send_attachments_pending_send_id", "pending_send_id"),
+    meta: Mapped[dict[str, Any]] = mapped_column(
+        Sealed("outbox_attachment.meta", "json"), nullable=False
+    )
+    data: Mapped[bytes] = mapped_column(
+        Sealed("attachment.data", "bytes", compress=False), nullable=False
     )
 
 
 class OutboxSubmission(Base):
-    """One accepted POST /outbox, keyed by the caller's own idempotency key.
-
-    A repeat of the same request -- a double press, a retry after a lost
-    response, a composer that failed to close -- finds its key here and is
-    answered with the row the first one created instead of creating a
-    second. target_id is that row's id, the one the caller was handed
-    either way: a staged send keeps its id when it moves into outbox (see
-    outbox/pending.py), so this never needs updating. No foreign key, like
-    every owned table -- the target sits in pending_sends or in PostIMAP's
-    outbox depending on when it is asked.
-    """
+    """One accepted POST /outbox, keyed by the caller's own idempotency key."""
 
     __tablename__ = "outbox_submissions"
 
-    idempotency_key: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
-    target_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    idempotency_key: Mapped[uuid.UUID] = _col(
+        Uuid,
+        "A random id the sending device made up, so that a repeated request sends once.",
+        primary_key=True,
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    user_id: Mapped[uuid.UUID] = _owner()
+    kind: Mapped[str] = _col(Text, "A message to send or a draft.", nullable=False)
+    target_id: Mapped[uuid.UUID] = _col(Uuid, "Which outgoing entry it became.", nullable=False)
+    created_at: Mapped[datetime] = _created()
 
 
 class MessageActionSubmission(Base):
-    """One keyed POST .../action or .../bulk-action, and what it answered.
-
-    A client retrying an action after a lost response -- a timeout on a
-    flaky network, a reload that replays what it had queued -- repeats the
-    key, and is answered with `response` instead of acting a second time.
-    A row with `response` still NULL is a claim: the first request is still
-    running, or died before finishing (see mail_actions/submissions.py).
-    `fingerprint` is a digest of the request itself, so a key reused for a
-    different request is refused rather than answered with the wrong
-    result. `claim_token` names the request holding an unfinished claim and
-    `heartbeat_at` shows it is still running. Pruned after
-    config.mail_actions.submission_retention_hours.
-    """
+    """One keyed POST .../action or .../bulk-action, and what it answered."""
 
     __tablename__ = "message_action_submissions"
 
-    idempotency_key: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
-    response: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    idempotency_key: Mapped[uuid.UUID] = _col(
+        Uuid,
+        "A random id the device made up, so that a repeated request acts once.",
+        primary_key=True,
     )
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    claim_token: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    heartbeat_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    user_id: Mapped[uuid.UUID] = _owner()
+    fingerprint: Mapped[bytes] = mapped_column(_mine_hash("action.request"), nullable=False)
+    response: Mapped[dict[str, Any] | None] = mapped_column(
+        _mine("action.response", "json"), nullable=True
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = _created()
+    completed_at: Mapped[datetime | None] = _when("When it was done.")
+    claim_token: Mapped[uuid.UUID] = _col(
+        Uuid, "A random id of the request working on it.", nullable=False
+    )
+    heartbeat_at: Mapped[datetime] = _col(
+        DateTime(timezone=True),
+        "When that request last showed it is still working.",
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+# --- alerts and push ---------------------------------------------------------------
 
 
 class Alert(Base):
-    """Something meant to interrupt the reader on their device -- new mail,
-    a calendar reminder, or a message stuck on its way out (kind
-    "outbox_stalled", see outbox/stalled.py) -- and, once delivered_at is stamped, the durable
-    record that it did. One row is both, before and after: this table is
-    the queue a dispatcher claims from and the "what did I miss" list a
-    bell icon reads back, with nothing else distinguishing the two states.
-
-    dedupe_key is the entire fires-exactly-once mechanism, across restarts
-    and however many dispatcher passes it takes: its unique index, not
-    application logic, is what makes a second insert for the same arrival
-    a no-op (`ON CONFLICT (dedupe_key) DO NOTHING`). For a mail alert it
-    embeds msg_key rather than message_id -- the same reason Verdict and
-    MessageEmbedding key on it instead: a UIDVALIDITY resync replaces
-    every message id in a folder, and the row that must never fire twice
-    has to survive that.
-
-    account_id/message_id and object_id/recurrence_id are the two source-
-    coordinate pairs a "mail" or a "reminder" row respectively carries; an
-    "assistant_waiting" row carries its chat's id in object_id. None is a
-    foreign key, consistent with every other MailVerdict-owned table.
-    kind, title, body and url are filled in by whichever code path creates
-    the row -- this table makes no assumption about
-    when that happens relative to insert.
-
-    folder_id is what "which folders alert" actually scopes -- also no
-    foreign key, and NULL for a row that predates the column or for a
-    "reminder" kind, which has no folder at all. A row with NULL here is
-    never excluded by a folder filter; only a mail alert with a known
-    folder can be.
-    """
+    """Something meant to reach a person on their device -- new mail, a
+    reminder, a message stuck on its way out -- and, once delivered, the
+    record that it did. An alert for whoever runs the server belongs to
+    nobody and carries no text: its `code` says what it is about."""
 
     __tablename__ = "alerts"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
-    deliver_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    title: Mapped[str | None] = mapped_column(Text, nullable=True)
-    body: Mapped[str | None] = mapped_column(Text, nullable=True)
-    url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    dedupe_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
-    account_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    folder_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    object_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    recurrence_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True, info=readable(_WHOSE)
     )
-    # Whose alert this is. NULL for a condition of the instance itself
-    # (provider_unavailable), which only admins see.
-    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    kind: Mapped[str] = _col(
+        Text,
+        "What it is about: new mail, a reminder, an invitation, a failed send.",
+        nullable=False,
+    )
+    code: Mapped[str | None] = _col(
+        Text,
+        "For an alert to whoever runs the server: what it concerns, as a short code such "
+        "as the provider's name.",
+        nullable=True,
+    )
+    deliver_at: Mapped[datetime] = _col(DateTime(timezone=True), "When it is due.", nullable=False)
+    title: Mapped[str | None] = mapped_column(_mine("alert.title"), nullable=True)
+    body: Mapped[str | None] = mapped_column(_mine("alert.body"), nullable=True)
+    url: Mapped[str | None] = mapped_column(_mine("alert.url"), nullable=True)
+    dedupe_key: Mapped[str] = _col(
+        Text,
+        "Makes an alert fire once; built from ids and the message's fingerprint.",
+        nullable=False,
+        unique=True,
+    )
+    account_id: Mapped[uuid.UUID | None] = _account(nullable=True)
+    message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True)
+    folder_id: Mapped[uuid.UUID | None] = _col(Uuid, _FOLDER, nullable=True)
+    object_id: Mapped[uuid.UUID | None] = _col(Uuid, "Which event it is about.", nullable=True)
+    recurrence_id: Mapped[str | None] = _col(
+        Text, "Which date of a repeating event.", nullable=True
+    )
+    delivered_at: Mapped[datetime | None] = _when("When it was sent to the person's devices.")
+    dismissed_at: Mapped[datetime | None] = _when("When it was read or dismissed.")
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
-        Index("ix_alerts_user_id", "user_id"),
-        # What the dispatcher's claim query (SELECT ... FOR UPDATE SKIP
-        # LOCKED, the same shape PendingSend's idx_pending_sends_due
-        # supports) scans: due, not-yet-delivered rows. A delivered row
-        # never needs to be found by deliver_at again.
-        Index("idx_alerts_due", "deliver_at", postgresql_where=delivered_at.is_(None)),
-        # What alerts/resolve.py looks unresolved mail alerts up by.
+        CheckConstraint(
+            "user_id IS NOT NULL OR (title IS NULL AND body IS NULL AND url IS NULL)",
+            name="ck_alerts_ownerless_has_no_text",
+        ),
+        CheckConstraint("code IS NULL OR code ~ '^[a-z0-9_.:-]{1,80}$'", name="ck_alerts_code"),
+        Index("idx_alerts_due", "deliver_at", postgresql_where=text("delivered_at IS NULL")),
         Index(
-            "idx_alerts_unresolved_mail", "message_id",
-            postgresql_where=(kind == "mail") & dismissed_at.is_(None),
+            "idx_alerts_unresolved_mail",
+            "message_id",
+            postgresql_where=text("kind = 'mail' AND dismissed_at IS NULL"),
         ),
     )
 
 
 class PushSubscription(Base):
-    """One device's push registration -- also where its own, per-device
-    preferences live, since a subscription row is the only genuinely
-    per-device thing a system with no login has to hang them on.
-
-    transport is which sender reaches it. A "webpush" row is a browser:
-    endpoint/p256dh/auth, as PushManager.subscribe() returned them. An
-    "native" row is a phone app reached through a push relay (push/relay.py):
-    relay_url, the sealed ticket that relay issued for the device, and the
-    content key its notification extension decrypts with, both encrypted
-    under ENCRYPTION_KEY; installation_id is what the app re-registers
-    under. One CHECK per transport keeps each row carrying what its own
-    sender needs. endpoint is personal; never logged.
-
-    muted_channels opts the device out of a channel (push/channels.py);
-    empty means everything, so a channel added later arrives switched on.
-
-    alert_folder_ids NULL means "nobody has narrowed this down yet" --
-    the same convention calendar_prefs uses -- resolved at delivery time
-    to the folders mail actually arrives in (see
-    PushSubscriptionRepository.list_for_alert), not to every folder, so a
-    freshly-registered device isn't pushed its own Sent, Drafts, Trash
-    and Junk.
-
-    reminders_enabled and invitations_enabled are the device's opt-in to
-    the "reminder" and "invitation" alert kinds, false until the app turns
-    them on: nothing here knows a device's app version, registration never
-    writes either column, and an app that predates the two kinds would show
-    them as unknown system alerts. They are not channels (push/channels.py).
-
-    time_zone is the IANA zone the device last reported;
-    time_zone_changed_at is when that value last changed, which decides
-    whose zone is the user's when their devices disagree
-    (PushSubscriptionRepository.latest_time_zone).
-    """
+    """One device's push registration and its own preferences. What is
+    needed to wake a device while its person is locked (its push address,
+    the browser's push keys, the relay ticket) is encrypted with the instance
+    key; what a notification's text is encrypted with is the person's."""
 
     __tablename__ = "push_subscriptions"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    transport: Mapped[str] = mapped_column(
-        Text, nullable=False, default="webpush", server_default="webpush",
-    )
-    endpoint: Mapped[str | None] = mapped_column(Text, nullable=True, unique=True)
-    p256dh: Mapped[str | None] = mapped_column(Text, nullable=True)
-    auth: Mapped[str | None] = mapped_column(Text, nullable=True)
-    installation_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    relay_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    encrypted_relay_ticket: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    encrypted_content_key: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    muted_channels: Mapped[list[str]] = mapped_column(
-        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'"),
-    )
-    label: Mapped[str | None] = mapped_column(Text, nullable=True)
-    alert_folder_ids: Mapped[list[uuid.UUID] | None] = mapped_column(
-        ARRAY(Uuid), nullable=True,
-    )
-    reminders_enabled: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"),
-    )
-    invitations_enabled: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"),
-    )
-    time_zone: Mapped[str | None] = mapped_column(Text, nullable=True)
-    time_zone_changed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    # A webpush device that handles the silent `read-sync` message (the
-    # Android helper-app path); a browser registers without it and is never
-    # sent one, since it would show a notice for a push that raises nothing.
-    read_sync: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"),
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    # The sign-in that registered (or last refreshed) the device: revoking it
-    # deletes the subscription (api/sign_ins.py), so a signed-out phone stops
-    # receiving its user's mail. NULL for a row written by nobody's sign-in.
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     sign_in_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("sign_ins.id", ondelete="CASCADE"), nullable=True,
+        ForeignKey("sign_ins.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        info=readable("Which signed-in device it is."),
     )
+    transport: Mapped[str] = _col(
+        Text,
+        "Browser push or phone push.",
+        nullable=False,
+        default="webpush",
+        server_default="webpush",
+    )
+    endpoint: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True, info=instance_key("The browser's push address.")
+    )
+    endpoint_hash: Mapped[bytes | None] = _col(
+        LargeBinary,
+        "A fingerprint of the browser's push address, so that one browser "
+        "registers once. The address is long and random and cannot be worked out from it.",
+        nullable=True,
+        unique=True,
+    )
+    p256dh: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True, info=instance_key("The browser's push key.")
+    )
+    auth: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True, info=instance_key("The browser's push secret.")
+    )
+    installation_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "A random id the phone app made up for this installation.", nullable=True
+    )
+    relay_url: Mapped[str | None] = _col(
+        Text, "Which push relay the phone app uses.", nullable=True
+    )
+    encrypted_relay_ticket: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True, info=instance_key("The phone's ticket for the push relay.")
+    )
+    content_key: Mapped[bytes | None] = mapped_column(
+        _mine("push.content_key", "bytes", compress=False), nullable=True
+    )
+    muted_channels: Mapped[list[str]] = _col(
+        ARRAY(Text),
+        "Which kinds of notification the device has switched off.",
+        nullable=False,
+        default=list,
+        server_default=text("'{}'"),
+    )
+    label: Mapped[str | None] = mapped_column(_mine("push.label"), nullable=True)
+    alert_folder_ids: Mapped[list[uuid.UUID] | None] = _col(
+        ARRAY(Uuid),
+        "For which folders the device wants new-mail notifications, by id.",
+        nullable=True,
+    )
+    reminders_enabled: Mapped[bool] = _flag("Whether the device wants calendar reminders.", False)
+    invitations_enabled: Mapped[bool] = _flag("Whether the device wants invitations.", False)
+    time_zone: Mapped[str | None] = mapped_column(_mine("push.time_zone"), nullable=True)
+    time_zone_changed_at: Mapped[datetime | None] = _when(
+        "When the device last reported its time zone."
+    )
+    read_sync: Mapped[bool] = _flag(
+        "Whether notifications disappear from the device once the mail is read elsewhere.", False
+    )
+    created_at: Mapped[datetime] = _created()
+    last_seen_at: Mapped[datetime | None] = _when("When the device last registered.")
+    failed_at: Mapped[datetime | None] = _when("When a push to it last failed.")
 
     __table_args__ = (
-        Index("ix_push_subscriptions_user_id", "user_id"),
-        Index("ix_push_subscriptions_sign_in_id", "sign_in_id"),
         CheckConstraint(
-            "transport IN ('webpush', 'native')", name="ck_push_subscriptions_transport",
+            "transport IN ('webpush', 'native')", name="ck_push_subscriptions_transport"
         ),
         CheckConstraint(
-            "transport <> 'webpush' OR "
-            "(endpoint IS NOT NULL AND p256dh IS NOT NULL AND auth IS NOT NULL)",
+            "transport <> 'webpush' OR (endpoint IS NOT NULL AND endpoint_hash IS NOT NULL "
+            "AND p256dh IS NOT NULL AND auth IS NOT NULL)",
             name="ck_push_subscriptions_webpush_fields",
         ),
         CheckConstraint(
             "transport <> 'native' OR (installation_id IS NOT NULL AND relay_url IS NOT NULL "
-            "AND encrypted_relay_ticket IS NOT NULL AND encrypted_content_key IS NOT NULL)",
+            "AND encrypted_relay_ticket IS NOT NULL AND content_key IS NOT NULL)",
             name="ck_push_subscriptions_native_fields",
         ),
         Index(
-            "uq_push_subscriptions_installation_id", "installation_id", unique=True,
-            postgresql_where=installation_id.is_not(None),
+            "uq_push_subscriptions_installation_id",
+            "installation_id",
+            unique=True,
+            postgresql_where=text("installation_id IS NOT NULL"),
         ),
     )
 
 
 class VapidKeypair(Base):
     """The server's single Web Push signing identity -- one row, always
-    id=1 (the check constraint is what makes a second row impossible, not
-    application discipline). Generated on first use rather than
-    provisioned: nothing seeds this table, push/vapid.py inserts the row
-    the first time a public key or a push send is asked for, so a
-    self-hosted deployment gains push by upgrading rather than by editing
-    a chart or setting an environment variable.
-
-    encrypted_private_key is AES-256-GCM ciphertext in the same format
-    core/encryption.py already uses for provider API keys -- one
-    encryption mechanism and one key (config.security.encryption_key)
-    protects both. The public key is never stored: it is cheap to
-    re-derive from the private key (see push/vapid.py), and doing so
-    keeps the private key the one source of truth for the pair.
-    """
+    id=1."""
 
     __tablename__ = "vapid_keypair"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
-    encrypted_private_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    id: Mapped[int] = _col(Integer, "Always 1; it keeps the table at one row.", primary_key=True)
+    encrypted_private_key: Mapped[bytes] = mapped_column(
+        LargeBinary,
+        nullable=False,
+        info=instance_key("The key this server signs browser push messages with."),
     )
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (CheckConstraint("id = 1", name="ck_vapid_keypair_singleton"),)
 
 
-class Order(Base):
-    """One purchase, ticket or booking, bundled from the mails about it --
-    see pipeline/stages/orders.py and orders/worker.py.
+# --- calendar ----------------------------------------------------------------------
 
-    written_at is null until the first write call finishes; such an order
-    is hidden from the list endpoint (see orders/repository.py). No
-    foreign key onto a PostIMAP-owned table, per the module docstring
-    above -- order_mails below carries no foreign key onto messages
-    either, for the same reason: this register must survive a message
-    being expunged, moved by another client, or glaciered.
-    """
+
+class CalendarPrefs(Base):
+    """One row per calendar: the identity its invitations are answered from,
+    whether it receives new invitations, visibility, a colour of the
+    person's own, and its reminders."""
+
+    __tablename__ = "calendar_prefs"
+
+    collection_id: Mapped[uuid.UUID] = _col(Uuid, "Which calendar.", primary_key=True)
+    user_id: Mapped[uuid.UUID] = _owner()
+    identity_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which of the person's addresses answers its invitations.", nullable=True, index=True
+    )
+    intake: Mapped[bool] = _flag("Whether new invitations are put into this calendar.", False)
+    is_visible: Mapped[bool] = _flag("Whether the calendar is shown.", True)
+    is_enabled: Mapped[bool | None] = _col(
+        Boolean, "Whether the calendar is used at all.", nullable=True
+    )
+    color_override: Mapped[str | None] = _col(
+        Text, "A colour the person chose for it.", nullable=True
+    )
+    default_reminder_minutes: Mapped[int | None] = _col(
+        Integer, "How long before an event the person is reminded.", nullable=True
+    )
+    reminders_enabled: Mapped[bool | None] = _col(
+        Boolean, "Whether its events remind at all.", nullable=True
+    )
+    notify_reminders: Mapped[bool | None] = _col(
+        Boolean, "Whether its reminders are sent to the person's devices.", nullable=True
+    )
+
+
+class CalendarIntake(Base):
+    """The record of one invitation mail processed: what keeps a mail that
+    is delivered or synced again from being imported twice."""
+
+    __tablename__ = "calendar_intake"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account()
+    msg_key: Mapped[bytes] = _msg_key()
+    ical_uid: Mapped[str] = mapped_column(
+        _mine("calendar.uid", blind="ical_uid_hash"), nullable=False
+    )
+    ical_uid_hash: Mapped[bytes] = mapped_column(
+        _mine_hash("calendar.uid"), nullable=False, default=blind_of("ical_uid")
+    )
+    method: Mapped[str] = _col(
+        Text, "Whether the mail invites, changes, cancels or answers.", nullable=False
+    )
+    sequence: Mapped[int | None] = _col(
+        Integer, "How often the organizer has changed the event.", nullable=True
+    )
+    recurrence_id: Mapped[str | None] = _col(
+        Text, "Which date of a repeating event it is about.", nullable=True
+    )
+    dav_account_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which calendar account the event went to.", nullable=True
+    )
+    collection_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which calendar the event went to.", nullable=True
+    )
+    object_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which event it became.", nullable=True, index=True
+    )
+    status: Mapped[str] = _col(
+        Text, "What came of it: imported, waiting for the person, ignored.", nullable=False
+    )
+    reason: Mapped[str | None] = mapped_column(_mine("calendar_intake.reason"), nullable=True)
+    ends_at: Mapped[datetime | None] = _when("When the event is over.")
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "msg_key", name="uq_calendar_intake_account_msg_key"),
+        Index("idx_calendar_intake_uid", "user_id", "ical_uid_hash"),
+    )
+
+
+class CalendarReply(Base):
+    """One answer to an invitation. Insert-only: answering again adds a row,
+    and the latest one counts."""
+
+    __tablename__ = "calendar_replies"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    object_id: Mapped[uuid.UUID] = _col(Uuid, "Which event.", nullable=False)
+    recurrence_id: Mapped[str | None] = _col(
+        Text, "Which date of a repeating event.", nullable=True
+    )
+    identity_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which of the person's addresses answered.", nullable=True
+    )
+    partstat: Mapped[str] = _col(Text, "The answer: accepted, declined or maybe.", nullable=False)
+    outbox_id: Mapped[uuid.UUID] = _col(
+        Uuid, "Which outgoing entry carries the answer.", nullable=False
+    )
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        Index(
+            "idx_calendar_replies_object",
+            "object_id",
+            "recurrence_id",
+            "identity_id",
+            text("created_at DESC"),
+        ),
+    )
+
+
+class CalendarEventSource(Base):
+    """The mail an event was made from by hand, one per event."""
+
+    __tablename__ = "calendar_event_sources"
+
+    object_id: Mapped[uuid.UUID] = _col(Uuid, "Which event.", primary_key=True)
+    user_id: Mapped[uuid.UUID] = _owner()
+    account_id: Mapped[uuid.UUID] = _account()
+    msg_key: Mapped[bytes] = _msg_key()
+    created_at: Mapped[datetime] = _created()
+
+
+class InvitationSetAside(Base):
+    """One open invitation a person set aside ("Not now"): it leaves their
+    count of what waits and stays answerable. `item` is `event:<object id>`
+    or `mail:<account id>:<msg_key in hex>`."""
+
+    __tablename__ = "invitation_set_aside"
+
+    user_id: Mapped[uuid.UUID] = _owner(primary_key=True)
+    item: Mapped[str] = _col(
+        Text,
+        "Which invitation: the id of an event, or of a mail account with the "
+        "fingerprint of a message.",
+        primary_key=True,
+    )
+    created_at: Mapped[datetime] = _created()
+
+
+class CalendarLinksRevision(Base):
+    """Per person: a counter that keeps two devices from overwriting each
+    other's calendar settings."""
+
+    __tablename__ = "calendar_links_revision"
+
+    user_id: Mapped[uuid.UUID] = _owner(primary_key=True)
+    revision: Mapped[int] = _col(
+        Integer, "How often the calendar settings were saved.", nullable=False, default=0
+    )
+
+
+# --- queues, providers, usage: the instance's own ------------------------------------
+
+
+class QueueState(Base):
+    """Operator-controlled lifecycle of one named work queue."""
+
+    __tablename__ = "queue_state"
+
+    name: Mapped[str] = _col(Text, "Which queue.", primary_key=True)
+    state: Mapped[str] = _col(
+        Text, "Whether the queue runs or was paused.", nullable=False, default="running"
+    )
+    concurrency: Mapped[int] = _col(
+        Integer, "How many of its jobs run at once.", nullable=False, default=1
+    )
+    updated_at: Mapped[datetime] = _updated()
+
+
+class CircuitBreakerState(Base):
+    """A named health gate, such as one AI provider's, shared by every queue
+    that depends on it."""
+
+    __tablename__ = "circuit_breakers"
+
+    name: Mapped[str] = _col(Text, "Which provider or service.", primary_key=True)
+    state: Mapped[str] = _col(
+        Text, "Whether it is in use or paused after failures.", nullable=False, default="closed"
+    )
+    reason: Mapped[str | None] = _col(
+        Text, "Why it was paused, as a short code such as the HTTP status.", nullable=True
+    )
+    since: Mapped[datetime | None] = _when("Since when.")
+    retry_after: Mapped[datetime | None] = _when("When it is tried again.")
+    updated_at: Mapped[datetime] = _updated()
+
+    __table_args__ = (_error_class_check("circuit_breakers", "reason"),)
+
+
+class LlmUsage(Base):
+    """One paid model response and the tokens it was billed for. The count
+    stays when its person is removed."""
+
+    __tablename__ = "llm_usage"
+
+    id: Mapped[int] = _col(BigInteger, "A running number.", primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = _col(
+        DateTime(timezone=True), _CREATED, nullable=False, server_default=func.now(), index=True
+    )
+    purpose: Mapped[str] = _col(
+        Text, "What the model was asked for: spam check, orders, assistant.", nullable=False
+    )
+    provider: Mapped[str] = _col(Text, "Which AI provider.", nullable=False)
+    model: Mapped[str] = _col(Text, _MODEL, nullable=False)
+    input_tokens: Mapped[int] = _col(Integer, "How much went in.", nullable=False)
+    cache_read_tokens: Mapped[int] = _col(Integer, "How much of that was reused.", nullable=False)
+    cache_write_tokens: Mapped[int] = _col(Integer, "How much was kept for reuse.", nullable=False)
+    output_tokens: Mapped[int] = _col(Integer, "How much came out.", nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        info=readable("For whom, so that each person's use can be counted."),
+    )
+
+
+class UsageExportState(Base):
+    """Where the export of usage counts stands, one row per destination."""
+
+    __tablename__ = "usage_export_state"
+
+    name: Mapped[str] = _col(Text, "Which destination.", primary_key=True)
+    last_id: Mapped[int] = _col(
+        BigInteger, "The last usage row delivered.", nullable=False, default=0
+    )
+    last_success_at: Mapped[datetime | None] = _when("When an export last worked.")
+    last_error: Mapped[str | None] = _col(
+        Text,
+        "What the operator's own usage store answered when an export failed. Usage rows "
+        "carry counts only.",
+        nullable=True,
+    )
+    last_error_at: Mapped[datetime | None] = _when("When an export last failed.")
+
+
+# --- orders and tickets --------------------------------------------------------------
+
+
+class Order(Base):
+    """One purchase, ticket or booking of a person's, bundled from the mails
+    about it. `headline` is what a list row shows: merchant, subject, status
+    and the first words of the summary."""
 
     __tablename__ = "orders"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    merchant: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    subject: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    status: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    is_open: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    icon: Mapped[str] = mapped_column(Text, nullable=False, default="receipt")
-    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    summary_preview: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    # A write job is owed -- set whenever membership changes and cleared
-    # once the write call's answer is stored (orders/worker.py).
-    text_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    is_favorite: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"),
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    headline: Mapped[dict[str, Any]] = mapped_column(
+        _mine("order.headline", "json"), nullable=False
     )
-    # A sealed order is invisible to the order agent: never offered as a
-    # candidate, never matched by thread or number, never claiming a number.
-    is_sealed: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"),
+    summary: Mapped[str | None] = mapped_column(_mine("order.summary"), nullable=True)
+    is_open: Mapped[bool] = _flag("Whether the order is still under way.", True)
+    icon: Mapped[str] = _col(
+        Text,
+        "Which picture stands for it: parcel, ticket, receipt.",
+        nullable=False,
+        default="receipt",
     )
-    # Who decided the current is_open: the write call ('ai'), a person
-    # ('user') or the automatic close ('auto'). Only 'ai' lets the write
-    # call or the automatic close change it.
-    open_set_by: Mapped[str] = mapped_column(
-        Text, nullable=False, default="ai", server_default="ai",
+    text_stale: Mapped[bool] = _flag("Whether its summary has to be written again.", True)
+    is_favorite: Mapped[bool] = _flag("Whether the person marked it.", False)
+    is_sealed: Mapped[bool] = _flag("Whether the person closed it against further mail.", False)
+    open_set_by: Mapped[str] = _col(
+        Text,
+        "Who decided whether it is open: the AI, the person, or time.",
+        nullable=False,
+        default="ai",
+        server_default="ai",
     )
-    # The write call's estimate of when the order is naturally over (event,
-    # pickup deadline, delivery); the automatic close counts its grace
-    # period from the later of this and the last mail.
-    expected_until: Mapped[date | None] = mapped_column(Date, nullable=True)
-    written_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    model: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # What the entry is: ticket (somewhere to be on a date), order (goods or
-    # a one-off service handed over) or other (subscriptions, claims, cases).
-    # kind_set_by follows the open_set_by pattern: a person's choice is never
-    # overwritten by a rewrite.
-    kind: Mapped[str] = mapped_column(
-        Text, nullable=False, default="order", server_default="order",
+    expected_until: Mapped[date | None] = _col(Date, "Until when it is expected.", nullable=True)
+    written_at: Mapped[datetime | None] = _when("When its summary was written.")
+    model: Mapped[str | None] = _col(Text, _MODEL, nullable=True)
+    kind: Mapped[str] = _col(
+        Text,
+        "Ticket, order or other. The list is filtered by it.",
+        nullable=False,
+        default="order",
+        server_default="order",
     )
-    kind_set_by: Mapped[str] = mapped_column(
-        Text, nullable=False, default="ai", server_default="ai",
+    kind_set_by: Mapped[str] = _col(
+        Text,
+        "Who decided that: the AI or the person.",
+        nullable=False,
+        default="ai",
+        server_default="ai",
     )
-    # The write call's date range for a ticket's trip, stay or event.
-    event_start: Mapped[date | None] = mapped_column(Date, nullable=True)
-    event_end: Mapped[date | None] = mapped_column(Date, nullable=True)
-    # mail_count and the *_mail_at pair count mails only; the activity pair
-    # and file_count also cover files added by hand.
-    mail_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    file_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default=text("0"),
+    event_start: Mapped[date | None] = _col(Date, "The day a ticket is for.", nullable=True)
+    event_end: Mapped[date | None] = _col(Date, "The last day a ticket is for.", nullable=True)
+    mail_count: Mapped[int] = _col(
+        Integer, "How many mails belong to it.", nullable=False, default=0
     )
-    first_mail_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_mail_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    first_activity_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+    file_count: Mapped[int] = _col(
+        Integer,
+        "How many files were added by hand.",
+        nullable=False,
+        default=0,
+        server_default=text("0"),
     )
-    last_activity_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+    first_mail_at: Mapped[datetime | None] = _when("When its first mail arrived.")
+    last_mail_at: Mapped[datetime | None] = _when("When its latest mail arrived.")
+    first_activity_at: Mapped[datetime | None] = _when("When it began.")
+    last_activity_at: Mapped[datetime | None] = _when(
+        "When it last changed. The list is sorted by it."
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
 
     __table_args__ = (
-        Index("ix_orders_user_id", "user_id"),
         CheckConstraint("open_set_by IN ('ai', 'user', 'auto')", name="ck_orders_open_set_by"),
         CheckConstraint("kind IN ('ticket', 'order', 'other')", name="ck_orders_kind"),
         CheckConstraint("kind_set_by IN ('ai', 'user')", name="ck_orders_kind_set_by"),
         Index(
-            "ix_orders_list", last_activity_at.desc(), id.desc(),
-            postgresql_where=written_at.is_not(None),
+            "ix_orders_list",
+            "user_id",
+            text("last_activity_at DESC"),
+            text("id DESC"),
+            postgresql_where=text("written_at IS NOT NULL"),
         ),
     )
 
 
 class OrderMail(Base):
-    """One mail attached to one order -- membership is (account_id,
-    msg_key), never messages.id, so a mail moved by another client or
-    resynced under a new row still belongs to the same order (see
-    orders/locate.py's resolve_mails). subject/from_addr/received_at are a
-    snapshot taken at attach time, so a row still renders once its mail is
-    gone (see orders/locate.py's "gone" location).
-    """
+    """One mail attached to one order, by the mail's durable key. `snapshot`
+    is its subject and sender as they were when it was attached."""
 
     __tablename__ = "order_mails"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     order_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, info=readable("Which order.")
     )
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    # Join hint only, re-resolved at read time via orders/locate.py --
-    # never trusted as this mail's current row id.
-    message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    thread_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    subject: Mapped[str | None] = mapped_column(Text, nullable=True)
-    from_addr: Mapped[str | None] = mapped_column(Text, nullable=True)
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    attached_by: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    account_id: Mapped[uuid.UUID] = _account()
+    msg_key: Mapped[bytes] = _msg_key()
+    message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True)
+    thread_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "A random id shared by the messages of one conversation.", nullable=True
     )
+    snapshot: Mapped[dict[str, Any] | None] = mapped_column(
+        _mine("order_mail.snapshot", "json"), nullable=True
+    )
+    received_at: Mapped[datetime] = _col(
+        DateTime(timezone=True), "When the mail arrived.", nullable=False
+    )
+    attached_by: Mapped[str] = _col(
+        Text, "Who attached it: the AI, its conversation, or the person.", nullable=False
+    )
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
         CheckConstraint(
-            "attached_by IN ('ai', 'thread', 'user')", name="ck_order_mails_attached_by",
+            "attached_by IN ('ai', 'thread', 'user')", name="ck_order_mails_attached_by"
         ),
         UniqueConstraint("account_id", "msg_key", name="uq_order_mails_account_msg_key"),
         Index("idx_order_mails_order_received", "order_id", "received_at"),
@@ -2387,37 +2626,50 @@ class OrderMail(Base):
 
 
 class OrderFact(Base):
-    """One typed key fact of an order. The identifier kinds (order_number,
-    booking_code, ticket_number, invoice_number, tracking_number) are what
-    candidate retrieval (orders/candidates.py) matches a later mail's text
-    against; value_norm is set for those only. The other kinds are display
-    facts a write call replaces wholesale, and 'code' facts point at one
-    decoded barcode of an order document."""
+    """One typed fact of an order. `content` is its label, value and carrier.
+    For the identifier kinds `value_hash` is the hash of the normalised
+    value, which a later mail's numbers are matched against."""
 
     __tablename__ = "order_facts"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     order_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, info=readable("Which order.")
     )
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
-    label: Mapped[str] = mapped_column(Text, nullable=False)
-    value: Mapped[str] = mapped_column(Text, nullable=False)
-    value_norm: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # tracking_number only; orders/carriers.py builds the link at read time.
-    carrier: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # kind 'code' only: barcode_index is the entry's "index" inside the
-    # document's barcodes array.
+    kind: Mapped[str] = _col(
+        Text,
+        "What kind of fact: order number, tracking number, date, amount, place, seat.",
+        nullable=False,
+    )
+    content: Mapped[dict[str, Any]] = mapped_column(
+        _mine("order_fact.content", "json"), nullable=False
+    )
+    value_hash: Mapped[bytes | None] = mapped_column(
+        _mine_hash("order_fact.value_norm"), nullable=True
+    )
     document_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("order_documents.id", ondelete="CASCADE"), nullable=True,
+        ForeignKey("order_documents.id", ondelete="CASCADE"),
+        nullable=True,
+        info=readable("Which document it was read from."),
     )
-    barcode_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    date_value: Mapped[date | None] = mapped_column(Date, nullable=True)
-    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
-    source: Mapped[str] = mapped_column(Text, nullable=False, default="ai", server_default="ai")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    barcode_index: Mapped[int | None] = _col(
+        Integer, "Which code of that document it is.", nullable=True
     )
+    date_value: Mapped[date | None] = _col(
+        Date, "The day, for a fact that is a date.", nullable=True
+    )
+    position: Mapped[int] = _col(
+        Integer, "Where it stands in the list.", nullable=False, default=0, server_default="0"
+    )
+    source: Mapped[str] = _col(
+        Text,
+        "Who found it: the AI, a code reader, or the person.",
+        nullable=False,
+        default="ai",
+        server_default="ai",
+    )
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
         CheckConstraint(
@@ -2428,164 +2680,179 @@ class OrderFact(Base):
         ),
         CheckConstraint("source IN ('ai', 'code', 'user')", name="ck_order_facts_source"),
         Index(
-            "uq_order_facts_order_value_norm", "order_id", "value_norm", unique=True,
-            postgresql_where=text("value_norm IS NOT NULL"),
+            "uq_order_facts_order_value",
+            "order_id",
+            "value_hash",
+            unique=True,
+            postgresql_where=text("value_hash IS NOT NULL"),
         ),
         Index(
-            "uq_order_facts_order_code", "order_id", "document_id", "barcode_index", unique=True,
+            "uq_order_facts_order_code",
+            "order_id",
+            "document_id",
+            "barcode_index",
+            unique=True,
             postgresql_where=text("document_id IS NOT NULL"),
         ),
-        Index("idx_order_facts_value_norm", "value_norm"),
+        Index("idx_order_facts_value", "user_id", "value_hash"),
         Index("idx_order_facts_order_position", "order_id", "position"),
     )
 
 
 class OrderDocument(Base):
     """One document of an order -- an attachment of one of its mails, or a
-    file added by hand -- with the text and barcodes read out of it.
-
-    Mail documents are keyed (account_id, msg_key, attachment_id), never by
-    a PostIMAP row, for the reason order_mails is; attachment_id is a join
-    hint only. text is the already-budgeted text a prompt sees, so storage
-    is bounded per row; the document's bytes are never stored here (a mail
-    attachment's stay in PostIMAP, a file's in order_files).
-    """
+    file added by hand -- with the text and codes read out of it."""
 
     __tablename__ = "order_documents"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     order_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("orders.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        info=readable("Which order."),
     )
-    source: Mapped[str] = mapped_column(Text, nullable=False)
-    account_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    msg_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    attachment_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    source: Mapped[str] = _col(Text, "From a mail or added by hand.", nullable=False)
+    account_id: Mapped[uuid.UUID | None] = _account(nullable=True)
+    msg_key: Mapped[bytes | None] = _msg_key(nullable=True)
+    attachment_id: Mapped[uuid.UUID | None] = _col(Uuid, "Which attachment it is.", nullable=True)
     file_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("order_files.id", ondelete="CASCADE"), nullable=True,
+        ForeignKey("order_files.id", ondelete="CASCADE"),
+        nullable=True,
+        info=readable("Which file added by hand it is."),
     )
-    filename: Mapped[str] = mapped_column(Text, nullable=False)
-    content_type: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
-    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    method: Mapped[str] = mapped_column(Text, nullable=False)
-    text: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    text_chars_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    # [{"index", "format", "text", "bytes_b64", "page", "bbox", "text_offset", "crop_b64"}]
-    barcodes: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSONB, nullable=False, default=list, server_default=sql_text("'[]'::jsonb"),
+    filename: Mapped[str] = mapped_column(_mine("order_document.filename"), nullable=False)
+    content_type: Mapped[str] = _col(
+        Text, "The kind of file: PDF, picture, wallet pass.", nullable=False, default=""
     )
-    extractor_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    extracted_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    size_bytes: Mapped[int | None] = _col(Integer, "How large the file is.", nullable=True)
+    content_digest: Mapped[bytes | None] = mapped_column(
+        ContentDigest("order_document.content", keyed_by="person"), nullable=True
+    )
+    page_count: Mapped[int | None] = _col(Integer, "How many pages it has.", nullable=True)
+    method: Mapped[str] = _col(
+        Text, "How it was read: its text, by OCR, as a wallet pass.", nullable=False
+    )
+    text: Mapped[str | None] = mapped_column(_mine("order_document.text"), nullable=True)
+    text_chars_total: Mapped[int] = _col(
+        Integer, "How long its text is.", nullable=False, default=0
+    )
+    barcodes: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        _mine("order_document.barcodes", "json"), nullable=True
+    )
+    extractor_version: Mapped[int] = _col(
+        Integer, "Which version of the reader read it.", nullable=False, default=0
+    )
+    extracted_at: Mapped[datetime] = _col(
+        DateTime(timezone=True),
+        "When it was read.",
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
     )
 
     __table_args__ = (
         CheckConstraint("source IN ('mail', 'file')", name="ck_order_documents_source"),
         CheckConstraint(
-            "method IN ('text_layer', 'ocr', 'pkpass', 'ics', 'xml', 'html', 'image', "
-            "'none', 'failed')",
+            "method IN ('text_layer', 'ocr', 'pkpass', 'ics', 'xml', 'html', 'image', 'none', "
+            "'failed')",
             name="ck_order_documents_method",
         ),
-        Index("idx_order_documents_order", "order_id"),
         Index(
-            "uq_order_documents_mail", "account_id", "msg_key", "attachment_id", unique=True,
+            "uq_order_documents_mail",
+            "account_id",
+            "msg_key",
+            "attachment_id",
+            unique=True,
             postgresql_where=sql_text("source = 'mail'"),
         ),
         Index(
-            "uq_order_documents_file", "file_id", unique=True,
+            "uq_order_documents_file",
+            "file_id",
+            unique=True,
             postgresql_where=sql_text("source = 'file'"),
         ),
     )
 
 
 class OrderFile(Base):
-    """The bytes of a file added to the orders register by hand. order_id is
-    null until the file job has decided where it belongs. Never selected in
-    bulk: name the columns, and read data only in the download route and the
-    extractor."""
+    """A file added to the orders register by hand. `order_id` is null until
+    the file job has decided where it belongs. `data` is read only by the
+    download route and the extractor; a list query never names it."""
 
     __tablename__ = "order_files"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     order_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("orders.id", ondelete="CASCADE"), nullable=True,
+        ForeignKey("orders.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        info=readable("Which order."),
     )
-    filename: Mapped[str] = mapped_column(Text, nullable=False)
-    content_type: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
-    sha256: Mapped[str] = mapped_column(Text, nullable=False)
-    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    status: Mapped[str] = mapped_column(
-        Text, nullable=False, default="pending", server_default="pending",
+    filename: Mapped[str] = mapped_column(_mine("order_file.filename"), nullable=False)
+    content_type: Mapped[str] = _col(
+        Text, "The kind of file: PDF, picture, wallet pass.", nullable=False, default=""
     )
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    size_bytes: Mapped[int] = _col(Integer, "How large the file is.", nullable=False)
+    content_digest: Mapped[bytes] = mapped_column(
+        ContentDigest("order_document.content", keyed_by="person"),
+        nullable=False,
+        default=blind_of("data"),
     )
-    # Who added the file. A file with no entry yet belongs to its uploader
-    # alone; once placed, it sits in an entry of the same user.
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    data: Mapped[bytes] = mapped_column(
+        _mine("order_file.data", "bytes", compress=False), nullable=False
+    )
+    status: Mapped[str] = _col(
+        Text,
+        "Whether it waits, belongs to an order or could not be read.",
+        nullable=False,
+        default="pending",
+        server_default="pending",
+    )
+    last_error: Mapped[str | None] = mapped_column(_mine("order_file.last_error"), nullable=True)
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending', 'attached', 'failed')", name="ck_order_files_status",
+            "status IN ('pending', 'attached', 'failed')", name="ck_order_files_status"
         ),
-        Index("idx_order_files_order", "order_id"),
-        Index("ix_order_files_user_id", "user_id"),
     )
 
 
-class OrderJob(Base):
-    """The orders queue's own work table -- one row per mail to decide, or
-    per order text to (re)write. See orders/worker.py.
-
-    kind = 'mail': account_id/msg_key/message_id name what to decide.
-    kind = 'write': order_id names what to (re)write; no foreign key, the
-    same reasoning as order_mails/order_facts above -- a write job
-    must still exist and fail cleanly if its order is deleted mid-flight.
-    kind = 'file': file_id names the order_files row to place.
-
-    Never deleted while the account exists: rows are also the durable
-    "was this mail ever processed" record (uq_order_jobs_mail is the
-    never-twice gate, see orders/worker.py's module docstring).
-    """
+class OrderJob(Base, _Queue):
+    """The orders queue: one row per mail to decide, per order text to
+    write, or per file added."""
 
     __tablename__ = "order_jobs"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
-    account_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    msg_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    order_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    file_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    origin: Mapped[str] = mapped_column(Text, nullable=False)
-    filter_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    outcome: Mapped[str | None] = mapped_column(Text, nullable=True)
-    decision: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    model: Mapped[str | None] = mapped_column(Text, nullable=True)
-    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # The ten columns queue/work_queue.py's WorkQueue requires.
-    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
-    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    next_attempt_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    kind: Mapped[str] = _col(
+        Text, "A mail to decide, an order's text to write, or a file.", nullable=False
     )
-    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    claimed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
-    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
+    account_id: Mapped[uuid.UUID | None] = _account(nullable=True)
+    msg_key: Mapped[bytes | None] = _msg_key(nullable=True)
+    message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True)
+    order_id: Mapped[uuid.UUID | None] = _col(Uuid, "Which order.", nullable=True)
+    file_id: Mapped[uuid.UUID | None] = _col(Uuid, "Which file.", nullable=True)
+    origin: Mapped[str] = _col(
+        Text,
+        "Why it runs: new mail, its conversation, a run over old mail, by hand.",
+        nullable=False,
     )
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    filter_reason: Mapped[str | None] = mapped_column(
+        _mine("order_job.filter_reason"), nullable=True
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    outcome: Mapped[str | None] = _col(
+        Text, "What came of it: attached, a new order, nothing.", nullable=True
     )
+    decision: Mapped[dict[str, Any] | None] = mapped_column(
+        _mine("order_job.decision", "json"), nullable=True
+    )
+    model: Mapped[str | None] = _col(Text, _MODEL, nullable=True)
+    latency_ms: Mapped[int | None] = _col(Integer, "How long the model took.", nullable=True)
 
     __table_args__ = (
         CheckConstraint("kind IN ('mail', 'write', 'file')", name="ck_order_jobs_kind"),
@@ -2598,8 +2865,8 @@ class OrderJob(Base):
             name="ck_order_jobs_status",
         ),
         CheckConstraint(
-            "outcome IS NULL OR outcome IN "
-            "('attached', 'created', 'none', 'skipped', 'detached', 'written')",
+            "outcome IS NULL OR outcome IN ('attached', 'created', 'none', 'skipped', "
+            "'detached', 'written')",
             name="ck_order_jobs_outcome",
         ),
         CheckConstraint(
@@ -2607,366 +2874,205 @@ class OrderJob(Base):
             name="ck_order_jobs_mail_fields",
         ),
         CheckConstraint(
-            "kind <> 'write' OR order_id IS NOT NULL", name="ck_order_jobs_write_fields",
+            "kind <> 'write' OR order_id IS NOT NULL", name="ck_order_jobs_write_fields"
         ),
-        CheckConstraint(
-            "kind <> 'file' OR file_id IS NOT NULL", name="ck_order_jobs_file_fields",
-        ),
+        CheckConstraint("kind <> 'file' OR file_id IS NOT NULL", name="ck_order_jobs_file_fields"),
+        Index("uq_order_jobs_file", "file_id", unique=True, postgresql_where=text("kind = 'file'")),
         Index(
-            "uq_order_jobs_file", "file_id", unique=True, postgresql_where=text("kind = 'file'"),
-        ),
-        Index(
-            "uq_order_jobs_mail", "account_id", "msg_key", unique=True,
+            "uq_order_jobs_mail",
+            "account_id",
+            "msg_key",
+            unique=True,
             postgresql_where=text("kind = 'mail'"),
         ),
         Index(
-            "uq_order_jobs_write", "order_id", unique=True,
+            "uq_order_jobs_write",
+            "order_id",
+            unique=True,
             postgresql_where=text("kind = 'write' AND status = 'pending'"),
         ),
         Index(
-            "ix_order_jobs_claim", "priority", "next_attempt_at",
+            "ix_order_jobs_claim",
+            "priority",
+            "next_attempt_at",
             postgresql_where=text("status = 'pending'"),
         ),
+        _error_class_check("order_jobs"),
     )
 
 
-class Secret(Base):
-    """A named, write-only secret -- an auth token a rule's webhook action
-    references by name (webhooks/spec.py's `{{secret:NAME}}`).
-
-    encrypted_value is AES-256-GCM ciphertext (core/encryption.py), the
-    same scheme as provider_credentials. Only settings/secret_store.py
-    decrypts a row, and only for the delivery worker; the API lists names
-    and never returns a value.
-    """
-
-    __tablename__ = "secrets"
-
-    name: Mapped[str] = mapped_column(String(64), primary_key=True)
-    encrypted_value: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow,
-        server_default=func.now(),
-    )
-
-
-class WebhookDelivery(Base):
-    """The webhook queue's work table -- one row per (webhook name, mail),
-    and the durable record of whether that mail was ever delivered. See
-    webhooks/worker.py.
-
-    uq_webhook_deliveries_mail is the never-twice gate: a row in any
-    status, `failed` included, stops the rule from enqueueing the same
-    mail for the same webhook again, so a resync or a repeated backfill
-    never re-sends. A failed row is re-queued only by an explicit retry.
-
-    `config` is the webhook's destination as the rule declared it when the
-    row was created (url, method, header templates, received_at_param);
-    header templates hold `{{secret:NAME}}` references, never values,
-    which are resolved when the request is made. No foreign key onto
-    anything, consistent with every other MailVerdict-owned table.
-
-    generation counts manual retries; it is part of the failure alert's
-    dedupe key so a retry that fails again alerts again.
-    """
-
-    __tablename__ = "webhook_deliveries"
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(Text, nullable=False)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    msg_key: Mapped[str] = mapped_column(Text, nullable=False)
-    message_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
-    origin: Mapped[str] = mapped_column(Text, nullable=False)
-    config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # The ten columns queue/work_queue.py's WorkQueue requires.
-    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
-    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    next_attempt_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    claimed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
-    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
-
-    __table_args__ = (
-        CheckConstraint(
-            "origin IN ('live', 'backfill')", name="ck_webhook_deliveries_origin",
-        ),
-        CheckConstraint(
-            "status IN ('pending', 'claimed', 'done', 'skipped', 'failed')",
-            name="ck_webhook_deliveries_status",
-        ),
-        Index(
-            "uq_webhook_deliveries_mail", "name", "account_id", "msg_key", unique=True,
-        ),
-        Index(
-            "ix_webhook_deliveries_claim", "priority", "next_attempt_at",
-            postgresql_where=text("status = 'pending'"),
-        ),
-    )
-
-
-class LlmUsage(Base):
-    """One paid model response and the tokens it was billed for -- written
-    by usage/recorder.py as each response arrives, retries included, and
-    pushed to Elasticsearch by usage/export.py.
-
-    `provider` is who bills the call (usage/tokens.py's provider_label),
-    not the provider setting: a "custom" server at Infomaniak is
-    `infomaniak`. `input_tokens` includes the cached subsets
-    `cache_read_tokens` and `cache_write_tokens`.
-    """
-
-    __tablename__ = "llm_usage"
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(),
-    )
-    purpose: Mapped[str] = mapped_column(Text, nullable=False)
-    provider: Mapped[str] = mapped_column(Text, nullable=False)
-    model: Mapped[str] = mapped_column(Text, nullable=False)
-    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
-    cache_read_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
-    cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
-    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
-    # Who the call was made for, where an account was in hand; NULL for a
-    # call made for nobody in particular.
-    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-
-    __table_args__ = (
-        Index("ix_llm_usage_created_at", "created_at"),
-        Index("ix_llm_usage_user_id", "user_id"),
-    )
-
-
-class UsageExportState(Base):
-    """Where usage/export.py stands, one row per destination: the last
-    llm_usage id delivered, and the outcome of the last pass for
-    GET /api/settings/providers to report."""
-
-    __tablename__ = "usage_export_state"
-
-    name: Mapped[str] = mapped_column(Text, primary_key=True)
-    last_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-    last_success_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
-class Correspondent(Base):
-    """An address an account has exchanged mail with, harvested from its
-    mirrored mail by correspondents/index.py: how many messages went to it
-    and came from it, and when last. The counts rank suggestions; they are
-    not exact, since a message seen in two folders is counted in both."""
-
-    __tablename__ = "correspondents"
-
-    account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    address: Mapped[str] = mapped_column(Text, primary_key=True)
-    display_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    sent_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    received_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_received_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True,
-    )
-
-
-class CorrespondentCursor(Base):
-    """How far correspondents/index.py has read one folder: the highest
-    UID harvested, valid for the UIDVALIDITY it was read under."""
-
-    __tablename__ = "correspondent_cursors"
-
-    folder_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    uidvalidity: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    last_uid: Mapped[int] = mapped_column(BigInteger, nullable=False)
-
-    __table_args__ = (Index("idx_correspondent_cursors_account", "account_id"),)
-
-
-# --- The assistant ---------------------------------------------------------
-#
-# A chat is a user's own; everything under it hangs off the chat row and goes
-# with it (ON DELETE CASCADE). None of these tables has a foreign key onto a
-# PostIMAP table: an item names mail, events and contacts by id inside its
-# JSON, and a target that is gone is shown as gone.
+# --- assistant -----------------------------------------------------------------------
 
 
 class AssistantChat(Base):
-    """One conversation with the assistant.
-
-    `version` counts every insert and change of an item of this chat; an item
-    carries the value it was last written at, so a client that holds version
-    N asks for what changed since. `next_seq` numbers items in transcript
-    order. `context_epoch` is which stretch of assistant_model_messages the
-    model currently reads: summarising earlier messages starts a new epoch
-    and never rewrites an old one.
-    """
+    """One conversation with the assistant. `headline` is what the list of
+    chats shows: title and the latest words."""
 
     __tablename__ = "assistant_chats"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    title: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
-    # 'auto' until the person renames the chat; an automatic title never
-    # replaces one a person set.
-    title_source: Mapped[str] = mapped_column(
-        Text, nullable=False, default="auto", server_default="auto",
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    headline: Mapped[dict[str, Any]] = mapped_column(_mine("chat.headline", "json"), nullable=False)
+    title_source: Mapped[str] = _col(
+        Text,
+        "Whether the title was made up or typed by the person.",
+        nullable=False,
+        default="auto",
+        server_default="auto",
     )
-    starter_kind: Mapped[str] = mapped_column(Text, nullable=False)
-    # What the chat was opened from (api/assistant_schemas.py ChatStarter).
-    starter: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
+    starter_kind: Mapped[str] = _col(
+        Text, "Where the chat was opened from: a mail, an event, the menu.", nullable=False
     )
-    status: Mapped[str] = mapped_column(Text, nullable=False, default="idle", server_default="idle")
-    preview: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
-    version: Mapped[int] = mapped_column(
-        BigInteger, nullable=False, default=0, server_default=text("0"),
+    starter: Mapped[dict[str, Any] | None] = mapped_column(
+        _mine("chat.starter", "json"), nullable=True
     )
-    next_seq: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=1, server_default=text("1"),
+    status: Mapped[str] = _col(
+        Text,
+        "Whether the assistant is idle, working, waiting for the person, or failed.",
+        nullable=False,
+        default="idle",
+        server_default="idle",
     )
-    context_epoch: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default=text("0"),
+    version: Mapped[int] = _col(
+        BigInteger,
+        "A counter devices use to fetch only what is new.",
+        nullable=False,
+        default=0,
+        server_default=text("0"),
     )
-    # Input tokens of the newest model call: how full the model's view is.
-    context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    next_seq: Mapped[int] = _col(
+        Integer,
+        "The number the next entry of the chat gets.",
+        nullable=False,
+        default=1,
+        server_default=text("1"),
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    context_epoch: Mapped[int] = _col(
+        Integer,
+        "How often the conversation was shortened for the model.",
+        nullable=False,
+        default=0,
+        server_default=text("0"),
     )
+    context_tokens: Mapped[int | None] = _col(
+        Integer, "How long the conversation is for the model.", nullable=True
+    )
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('idle', 'running', 'waiting', 'failed')", name="ck_assistant_chats_status",
+            "status IN ('idle', 'running', 'waiting', 'failed')", name="ck_assistant_chats_status"
         ),
-        CheckConstraint(
-            "title_source IN ('auto', 'user')", name="ck_assistant_chats_title_source",
-        ),
+        CheckConstraint("title_source IN ('auto', 'user')", name="ck_assistant_chats_title_source"),
         Index("ix_assistant_chats_user_updated", "user_id", "updated_at"),
     )
 
 
 class AssistantItem(Base):
-    """One thing in a chat's transcript, as every client draws it.
-
-    `payload` holds the fields of its kind exactly as the API returns them
-    (api/assistant_schemas.py); `internal` holds what only the server reads
-    -- the tool call an open confirmation would carry out, what an undo
-    needs, the raw call for the technical details -- and is never returned
-    by a route that returns items. `state` repeats the payload's own state
-    for the queries that look for open items.
-    """
+    """One thing in a chat's transcript, as every client draws it."""
 
     __tablename__ = "assistant_items"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     chat_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"),
+        nullable=False,
+        info=readable("Which chat."),
     )
-    seq: Mapped[int] = mapped_column(Integer, nullable=False)
-    version: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
-    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
-    state: Mapped[str | None] = mapped_column(Text, nullable=True)
-    fallback_text: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
-    payload: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
+    seq: Mapped[int] = _col(Integer, "Its place in the chat.", nullable=False)
+    version: Mapped[int] = _col(
+        BigInteger, "A counter devices use to fetch only what is new.", nullable=False
     )
-    internal: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
+    kind: Mapped[str] = _col(
+        Text, "What it is: a message, a card to confirm, a result.", nullable=False
     )
-    # The id a client gave the message it sent, so a repeated request
-    # answers with the first one's item instead of a second message.
-    client_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    run_id: Mapped[uuid.UUID | None] = _col(Uuid, "Which piece of work made it.", nullable=True)
+    state: Mapped[str | None] = _col(
+        Text, "For a card: whether it is open, confirmed, declined or expired.", nullable=True
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    fallback_text: Mapped[str | None] = mapped_column(
+        _mine("chat_item.fallback_text"), nullable=True
     )
+    payload: Mapped[dict[str, Any] | None] = mapped_column(
+        _mine("chat_item.payload", "json"), nullable=True
+    )
+    internal: Mapped[dict[str, Any] | None] = mapped_column(
+        _mine("chat_item.internal", "json"), nullable=True
+    )
+    client_id: Mapped[str | None] = _col(
+        Text,
+        "A random id the sending device made up, so that a repeated request adds one message.",
+        nullable=True,
+    )
+    expires_at: Mapped[datetime | None] = _when("Until when a card can be confirmed.")
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
 
     __table_args__ = (
         UniqueConstraint("chat_id", "seq", name="uq_assistant_items_chat_seq"),
         UniqueConstraint("chat_id", "client_id", name="uq_assistant_items_chat_client_id"),
         Index("ix_assistant_items_chat_version", "chat_id", "version"),
         Index(
-            "ix_assistant_items_open_expiry", "expires_at",
+            "ix_assistant_items_open_expiry",
+            "expires_at",
             postgresql_where=text("state = 'open' AND expires_at IS NOT NULL"),
         ),
     )
 
 
 class AssistantRun(Base):
-    """One piece of work the assistant does in a chat: from a message of
-    the person's (or a request to summarise) until the model is done. The
-    row is also the queue entry a worker claims, with a lease so a run cut
-    short by a restart is picked up again.
-
-    `pending` holds the open model turn while the run waits for a person:
-    the results of the tool calls already made, kept until every call of
-    that turn has one.
-    """
+    """One piece of work the assistant does in a chat, from a message of the
+    person's until the model is done. Also the queue entry a worker claims,
+    with a lease so that a run cut short by a restart is picked up again."""
 
     __tablename__ = "assistant_runs"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     chat_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"),
+        nullable=False,
+        info=readable("Which chat."),
     )
-    kind: Mapped[str] = mapped_column(
-        Text, nullable=False, default="message", server_default="message",
+    kind: Mapped[str] = _col(
+        Text,
+        "An answer to a message, or shortening the conversation.",
+        nullable=False,
+        default="message",
+        server_default="message",
     )
-    status: Mapped[str] = mapped_column(
-        Text, nullable=False, default="queued", server_default="queued",
+    status: Mapped[str] = _col(
+        Text,
+        "Whether it waits, runs, waits for the person, is done, was stopped or failed.",
+        nullable=False,
+        default="queued",
+        server_default="queued",
     )
-    steps: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
-    # Steps allowed before the run pauses and asks; raised by "Continue".
-    step_budget: Mapped[int] = mapped_column(Integer, nullable=False)
-    stop_requested: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"),
+    steps: Mapped[int] = _col(
+        Integer, "How many steps it has taken.", nullable=False, default=0, server_default=text("0")
     )
-    # A setup run is not counted against its user's allowance.
-    exempt: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"),
+    step_budget: Mapped[int] = _col(Integer, "How many steps it may take.", nullable=False)
+    stop_requested: Mapped[bool] = _flag("Whether the person asked it to stop.", False)
+    exempt: Mapped[bool] = _flag("Whether it counts against the person's monthly allowance.", False)
+    timezone: Mapped[str | None] = mapped_column(_mine("chat_run.timezone"), nullable=True)
+    pending: Mapped[dict[str, Any] | None] = mapped_column(
+        _mine("chat_run.pending", "json"), nullable=True
     )
-    timezone: Mapped[str | None] = mapped_column(Text, nullable=True)
-    pending: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
+    error: Mapped[str | None] = mapped_column(_mine("chat_run.error"), nullable=True)
+    error_class: Mapped[str | None] = _col(
+        Text, "The kind of failure, as a short code.", nullable=True
     )
-    error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    claimed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
-    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    claimed_by: Mapped[str | None] = _col(
+        Text, "Which worker process has it: a name the server makes up at start.", nullable=True
     )
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_until: Mapped[datetime | None] = _when(
+        "Until when that worker may keep it before another takes over."
+    )
+    created_at: Mapped[datetime] = _created()
+    started_at: Mapped[datetime | None] = _when("When it started.")
+    finished_at: Mapped[datetime | None] = _when("When it finished.")
 
     __table_args__ = (
         CheckConstraint("kind IN ('message', 'compact')", name="ck_assistant_runs_kind"),
@@ -2974,76 +3080,88 @@ class AssistantRun(Base):
             "status IN ('queued', 'running', 'waiting', 'done', 'stopped', 'failed')",
             name="ck_assistant_runs_status",
         ),
-        # One run at a time per chat.
         Index(
-            "uq_assistant_runs_active_chat", "chat_id", unique=True,
+            "uq_assistant_runs_active_chat",
+            "chat_id",
+            unique=True,
             postgresql_where=text("status IN ('queued', 'running', 'waiting')"),
         ),
         Index("ix_assistant_runs_status_lease", "status", "lease_until"),
+        _error_class_check("assistant_runs"),
     )
 
 
 class AssistantModelMessage(Base):
     """The conversation as the model reads it: one provider message per row,
-    its content blocks stored exactly as they were sent or received and
-    replayed unchanged. Append-only. The transcript a person reads is
-    assistant_items; this is never returned by the API.
-    """
+    its content stored exactly as sent or received. Append-only, and never
+    returned by the API."""
 
     __tablename__ = "assistant_model_messages"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = _col(BigInteger, "A running number.", primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = _owner()
     chat_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"),
+        nullable=False,
+        info=readable("Which chat."),
     )
-    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
-    seq: Mapped[int] = mapped_column(Integer, nullable=False)
-    role: Mapped[str] = mapped_column(Text, nullable=False)
-    content: Mapped[Any] = mapped_column(JSONB, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    epoch: Mapped[int] = _col(
+        Integer, "Which shortened version of the conversation it belongs to.", nullable=False
     )
+    seq: Mapped[int] = _col(Integer, "Its place in the conversation.", nullable=False)
+    role: Mapped[str] = _col(Text, "Whether the person or the model said it.", nullable=False)
+    content: Mapped[Any] = mapped_column(
+        _mine("chat_model_message.content", "json"), nullable=False
+    )
+    created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
         UniqueConstraint(
-            "chat_id", "epoch", "seq", name="uq_assistant_model_messages_chat_epoch_seq",
+            "chat_id", "epoch", "seq", name="uq_assistant_model_messages_chat_epoch_seq"
         ),
     )
 
 
 class AssistantSecret(Base):
-    """A value a person typed into a key field of a chat, encrypted like a
-    provider key (core/encryption.py). Read only by assistant/secrets.py,
-    which hands it to the code that creates or tests an account and to
-    nothing else. `encrypted_value` is NULL once the secret is used up,
-    expired or removed; the row stays so the chat can say what became of it.
-    """
+    """A value a person typed into a key field of a chat. Read only by the
+    code that creates or tests an account with it. `value` is NULL once the
+    secret is used up, expired or removed."""
 
     __tablename__ = "assistant_secrets"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     chat_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"),
+        nullable=False,
+        info=readable("Which chat."),
     )
-    name: Mapped[str] = mapped_column(Text, nullable=False)
-    encrypted_value: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    state: Mapped[str] = mapped_column(Text, nullable=False, default="set", server_default="set")
-    # The account the value went into, as its display name.
-    used_for: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    name: Mapped[str] = mapped_column(_mine("chat_secret.name", blind="name_hash"), nullable=False)
+    name_hash: Mapped[bytes] = mapped_column(
+        _mine_hash("chat_secret.name"), nullable=False, default=blind_of("name")
     )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    value: Mapped[str | None] = mapped_column(_mine("chat_secret.value"), nullable=True)
+    state: Mapped[str] = _col(
+        Text,
+        "Whether it is set, was used, expired, was removed or refused.",
+        nullable=False,
+        default="set",
+        server_default="set",
+    )
+    used_for: Mapped[str | None] = mapped_column(_mine("chat_secret.used_for"), nullable=True)
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime] = _col(
+        DateTime(timezone=True), "Until when it may be used.", nullable=False
+    )
 
     __table_args__ = (
-        UniqueConstraint("chat_id", "name", name="uq_assistant_secrets_chat_name"),
+        UniqueConstraint("chat_id", "name_hash", name="uq_assistant_secrets_chat_name"),
         CheckConstraint(
             "state IN ('set', 'used', 'expired', 'removed', 'refused')",
             name="ck_assistant_secrets_state",
         ),
         Index(
-            "ix_assistant_secrets_expiry", "expires_at",
-            postgresql_where=text("encrypted_value IS NOT NULL"),
+            "ix_assistant_secrets_expiry", "expires_at", postgresql_where=text("value IS NOT NULL")
         ),
     )
 
@@ -3055,33 +3173,33 @@ class AssistantAttachment(Base):
 
     __tablename__ = "assistant_attachments"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
     chat_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("assistant_chats.id", ondelete="CASCADE"), nullable=False,
+        ForeignKey("assistant_chats.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        info=readable("Which chat."),
     )
-    filename: Mapped[str] = mapped_column(Text, nullable=False)
-    content_type: Mapped[str] = mapped_column(Text, nullable=False)
-    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
-    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
+    filename: Mapped[str] = mapped_column(_mine("chat_attachment.filename"), nullable=False)
+    content_type: Mapped[str] = _col(Text, "The kind of file: picture, PDF.", nullable=False)
+    size_bytes: Mapped[int] = _col(Integer, "How large the file is.", nullable=False)
+    data: Mapped[bytes] = mapped_column(
+        _mine("chat_attachment.data", "bytes", compress=False), nullable=False
     )
-
-    __table_args__ = (Index("ix_assistant_attachments_chat", "chat_id"),)
+    created_at: Mapped[datetime] = _created()
 
 
 class AssistantNotes(Base):
     """What the assistant keeps in mind about one person, as a page they can
-    read and edit. One row per user: `body` is what the person wrote,
-    `assistant_body` the lines the assistant added itself."""
+    read and edit: `body` is what the person wrote, `assistant_body` the
+    lines the assistant added itself."""
 
     __tablename__ = "assistant_notes"
 
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
-    body: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
-    assistant_body: Mapped[str] = mapped_column(
-        Text, nullable=False, default="", server_default="",
+    user_id: Mapped[uuid.UUID] = _owner(primary_key=True)
+    body: Mapped[str | None] = mapped_column(_mine("assistant_notes.body"), nullable=True)
+    assistant_body: Mapped[str | None] = mapped_column(
+        _mine("assistant_notes.assistant_body"), nullable=True
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now(),
-    )
+    updated_at: Mapped[datetime] = _updated()
