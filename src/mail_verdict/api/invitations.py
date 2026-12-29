@@ -87,6 +87,7 @@ from mail_verdict.calendar.repository import (
     held_mail,
     mail_item,
     parse_item,
+    senders_of,
 )
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import DavObject, Message
@@ -290,15 +291,7 @@ async def open_invitations(
                 )
             ).scalars().all()
         } if held_ids else {}
-        senders = dict(
-            (
-                await session.execute(
-                    select(Message.id, Message.from_addr).where(
-                        Message.id.in_([s.message_id for s in sources.values()]),
-                    )
-                )
-            ).tuples().all()
-        ) if sources else {}
+        senders = await senders_of(session, [s.message_id for s in sources.values()])
         set_aside = (
             await InvitationSetAsideRepository(db).items(scope.user_id, session)
             if scope.user_id is not None else set()

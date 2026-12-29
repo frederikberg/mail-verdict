@@ -1613,7 +1613,7 @@ class DiffRow(BaseModel):
 
 # --- DAV account schemas ---
 
-DavAccountState = Literal["created", "syncing", "active", "error", "disabled"]
+DavAccountState = Literal["created", "syncing", "active", "locked", "error", "disabled"]
 DavStateProblem = Literal["sign_in_refused", "account_not_found", "unreachable", "unknown"]
 
 
@@ -1643,7 +1643,7 @@ class DavAccountResponse(BaseModel):
     state_error: str | None
     state_problem: DavStateProblem | None = Field(
         description=(
-            "What `state_error` says went wrong, as far as its words tell; null "
+            "What went wrong, as the kind of failure the sync names; null "
             "unless `state` is error"
         ),
     )

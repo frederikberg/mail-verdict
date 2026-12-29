@@ -26,11 +26,14 @@ from sqlalchemy import text
 
 from mail_verdict.api.contacts import router as contacts_router
 from mail_verdict.auth.scope import Scope
+from mail_verdict.calendar import contact_repository
 from mail_verdict.config.loader import reset_config
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, DavAccount, DavCollection, Identity
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.dav_rows import mirror
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.sealed_pg import TEST_KEYS
 
 _TARGET = "mail_verdict.api.contacts.get_db_connection"
 
@@ -128,17 +131,9 @@ async def _insert_contact(
         f"EMAIL:{address}\r\n" for address in emails
     ) + "END:VCARD\r\n"
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, uid, "
-                "summary, emails, updated_at) VALUES (:id, :account, :book, 'addressbook', "
-                ":data, :uid, :summary, CAST(:emails AS text[]), coalesce(:updated, now()))"
-            ),
-            {
-                "id": contact_id, "account": book.dav_account_id, "book": book.addressbook_id,
-                "data": card, "uid": str(contact_id), "summary": name,
-                "emails": list(emails), "updated": updated_at,
-            },
+        await mirror(
+            session, book.addressbook_id, card, id=contact_id,
+            updated_at=updated_at or datetime.now(UTC),
         )
         await session.commit()
     return contact_id
@@ -191,6 +186,44 @@ async def _set_book_deleted(db: DatabaseConnection, book_id: uuid.UUID, deleted:
             {"id": book_id, "deleted": deleted},
         )
         await session.commit()
+
+
+class TestTheListKnowsNames:
+    """Names and addresses are sealed, so the list is sorted and searched
+    outside the database."""
+
+    def test_a_contact_just_created_is_in_its_place_and_found_before_it_is_synced(
+        self, book: Book, migrated_db: DatabaseConnection,
+    ) -> None:
+        for name in ("Anna", "zoe", "Bernd"):
+            book.client.portal.call(_insert_contact, migrated_db, book, name)
+        created = book.client.post("/contacts", json={
+            "addressbook_id": str(book.addressbook_id), "summary": "\u00c9mile",
+            "emails": [{"email": "Emile@example.net"}],
+        })
+        assert created.status_code == 201, created.text
+
+        listed = book.client.get("/contacts").json()
+        by_address = book.client.get("/contacts", params={"q": "emile@EXAMPLE"}).json()
+
+        assert [c["summary"] for c in listed["contacts"]] == ["Anna", "Bernd", "\u00c9mile", "zoe"]
+        assert (_ids(by_address["contacts"]), by_address["total"]) == ([created.json()["id"]], 1)
+
+    def test_locking_somebody_drops_the_names_that_were_kept(
+        self, book: Book, migrated_db: DatabaseConnection,
+    ) -> None:
+        contact_id = book.client.portal.call(_insert_contact, migrated_db, book, "Ada")
+        assert _ids(book.client.get("/contacts").json()["contacts"]) == [str(contact_id)]
+        assert contact_repository._entries
+
+        user_id = book.scope.require_user()
+        TEST_KEYS.lock(user_id)
+        try:
+            assert not contact_repository._entries
+            assert book.client.get("/contacts").status_code == 423
+        finally:
+            TEST_KEYS.unlock(user_id)
+        assert _ids(book.client.get("/contacts").json()["contacts"]) == [str(contact_id)]
 
 
 class TestPaging:

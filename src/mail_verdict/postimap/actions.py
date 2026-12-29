@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import LargeBinary, any_, delete, insert, or_, text, type_coerce, update
+from sqlalchemy import LargeBinary, any_, delete, insert, or_, select, text, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
@@ -983,9 +983,10 @@ async def create_collection(
         account_id=dav_account_id, kind=kind, slug=slug,
         display_name=display_name, color=color, description=description,
     )
-    session.add(collection)
-    await session.flush()
-    await session.refresh(collection)
+    with sealing_for(dav_account_id):
+        session.add(collection)
+        await session.flush()
+        await session.refresh(collection)
     return collection
 
 
@@ -1002,11 +1003,16 @@ async def update_collection(
         collection_id: Collection to update
         **fields: Any of display_name, color, description, deleted_at
     """
-    if not fields:
+    collection = await session.get(DavCollection, collection_id)
+    if collection is None:
         return
-    await session.execute(
-        update(DavCollection).where(DavCollection.id == collection_id).values(**fields)
-    )
+    # The same text sealed again is other bytes, which PostIMAP would send to
+    # the server as a change.
+    for name, value in fields.items():
+        if getattr(collection, name) != value:
+            setattr(collection, name, value)
+    with sealing_for(collection.account_id):
+        await session.flush()
 
 
 async def delete_collection(session: AsyncSession, collection_id: uuid.UUID) -> None:
@@ -1053,9 +1059,10 @@ async def create_object(
         The inserted DavObject row (flushed, not yet committed)
     """
     obj = DavObject(account_id=dav_account_id, collection_id=collection_id, data=data)
-    session.add(obj)
-    await session.flush()
-    await session.refresh(obj)
+    with sealing_for(dav_account_id):
+        session.add(obj)
+        await session.flush()
+        await session.refresh(obj)
     return obj
 
 
@@ -1065,7 +1072,8 @@ async def replace_object_data(session: AsyncSession, object_id: uuid.UUID, data:
 
     Conditional on the etag the row holds, enforced server-side; a
     concurrent server-side change answers 412 and PostIMAP re-reads the
-    server's copy over the row rather than accepting this write.
+    server's copy over the row rather than accepting this write. The body the
+    row holds already changes nothing: PostIMAP compares the digest.
 
     Args:
         session: Active AsyncSession (caller commits)
@@ -1075,9 +1083,17 @@ async def replace_object_data(session: AsyncSession, object_id: uuid.UUID, data:
     Returns:
         The number of rows actually updated (0 or 1)
     """
-    result = await session.execute(
-        update(DavObject).where(DavObject.id == object_id).values(data=data)
+    account_id = await session.scalar(
+        select(DavObject.account_id).where(DavObject.id == object_id)
     )
+    if account_id is None:
+        return 0
+    with sealing_for(account_id):
+        result = await session.execute(
+            update(DavObject).where(DavObject.id == object_id)
+            .values(data=data, data_digest=data)
+            .execution_options(synchronize_session=False)
+        )
     return result.rowcount or 0  # type: ignore[attr-defined]
 
 

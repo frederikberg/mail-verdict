@@ -14,7 +14,7 @@ import uuid
 from typing import NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.access import owned_account
@@ -25,6 +25,7 @@ from mail_verdict.api.schemas import (
 from mail_verdict.core.image_sanitizer import extract_sender_domain, extract_sender_email
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import Account, ImageException, ImageExceptionType
+from mail_verdict.database.owner import owner_of
 
 logger = logging.getLogger(__name__)
 
@@ -89,31 +90,9 @@ async def is_sender_image_allowed(account_id: uuid.UUID, from_addr: str | None) 
     if not from_addr:
         return False
 
-    email = extract_sender_email(from_addr)
-    domain = extract_sender_domain(from_addr)
+    async with get_db_connection().session() as session:
+        return (await load_image_allowlist(session, account_id)).allows(from_addr)
 
-    db = get_db_connection()
-    async with db.session() as session:
-        conditions = []
-        if email:
-            conditions.append(
-                (ImageException.exception_type == ImageExceptionType.SENDER)
-                & (ImageException.value == email)
-            )
-        if domain:
-            conditions.append(
-                (ImageException.exception_type == ImageExceptionType.DOMAIN)
-                & (ImageException.value == domain)
-            )
-        if not conditions:
-            return False
-
-        result = await session.execute(
-            select(ImageException.id)
-            .where(ImageException.account_id == account_id, or_(*conditions))
-            .limit(1)
-        )
-        return result.scalar_one_or_none() is not None
 
 router = APIRouter(
     prefix="/accounts/{account_id}/image-exceptions", tags=["image-exceptions"],
@@ -162,6 +141,7 @@ async def create_image_exception(
         value = request.value.lower().strip()
 
         exc = ImageException(
+            user_id=owner_of(account_id),
             account_id=account_id,
             exception_type=exc_type,
             value=value,

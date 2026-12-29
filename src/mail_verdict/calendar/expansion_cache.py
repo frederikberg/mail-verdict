@@ -36,6 +36,7 @@ from datetime import datetime
 from typing import TypeVar
 
 from mail_verdict.calendar import ical
+from mail_verdict.seal.keys import when_locked
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,11 @@ class LruCache(dict[_K, _V]):
             oldest, _ = self._order.popitem(last=False)
             del self[oldest]
 
+    def forget(self) -> None:
+        """Drop everything."""
+        self.clear()
+        self._order.clear()
+
 
 _QueryEntry = tuple[ical.ExpansionQuery, threading.Lock]
 
@@ -92,6 +98,16 @@ _expansion_cache: LruCache[
     tuple[uuid.UUID, int, datetime, datetime], list[ical.ParsedEvent]
 ] = LruCache(_MAX_EXPANSION_ENTRIES)
 _lock = threading.Lock()
+
+
+def _forget() -> None:
+    with _lock:
+        _query_cache.forget()
+        _expansion_cache.forget()
+
+
+# Kept events are opened content: nobody's outlives their keys.
+when_locked(_forget)
 
 _hits = 0
 _misses = 0

@@ -283,6 +283,27 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("user_id"),
     )
     op.create_table(
+        "identities",
+        sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column("user_id", sa.Uuid(), nullable=False),
+        sa.Column("account_id", sa.Uuid(), nullable=False),
+        sa.Column("email", sa.LargeBinary(), nullable=False),
+        sa.Column("display_name", sa.LargeBinary(), nullable=True),
+        sa.Column("is_default", sa.Boolean(), server_default=sa.text("false"), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    with op.batch_alter_table("identities", schema=None) as batch_op:
+        batch_op.create_index(batch_op.f("ix_identities_account_id"), ["account_id"], unique=False)
+        batch_op.create_index(batch_op.f("ix_identities_user_id"), ["user_id"], unique=False)
+
+    op.create_table(
         "calendar_event_sources",
         sa.Column("object_id", sa.Uuid(), nullable=False),
         sa.Column("user_id", sa.Uuid(), nullable=False),
@@ -331,6 +352,14 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
+        sa.CheckConstraint(
+            "method IN ('REQUEST', 'REPLY', 'CANCEL', 'COUNTER')", name="ck_calendar_intake_method"
+        ),
+        sa.CheckConstraint(
+            "status IN ('imported', 'updated', 'cancelled', 'ignored_stale', 'unlinked', "
+            "'failed', 'ignored', 'unauthorized', 'pending', 'pending_review')",
+            name="ck_calendar_intake_status",
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("account_id", "msg_key", name="uq_calendar_intake_account_msg_key"),
@@ -361,10 +390,17 @@ def upgrade() -> None:
         sa.Column("default_reminder_minutes", sa.Integer(), nullable=True),
         sa.Column("reminders_enabled", sa.Boolean(), nullable=True),
         sa.Column("notify_reminders", sa.Boolean(), nullable=True),
+        sa.ForeignKeyConstraint(["identity_id"], ["identities.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("collection_id"),
     )
     with op.batch_alter_table("calendar_prefs", schema=None) as batch_op:
+        batch_op.create_index(
+            "uq_calendar_prefs_intake",
+            ["identity_id"],
+            unique=True,
+            postgresql_where=sa.text("intake"),
+        )
         batch_op.create_index(
             batch_op.f("ix_calendar_prefs_identity_id"), ["identity_id"], unique=False
         )
@@ -385,6 +421,10 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
+        sa.CheckConstraint(
+            "partstat IN ('accepted', 'declined', 'tentative')", name="ck_calendar_replies_partstat"
+        ),
+        sa.ForeignKeyConstraint(["identity_id"], ["identities.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
@@ -517,27 +557,6 @@ def upgrade() -> None:
             postgresql_where=sa.text("state <> 'glaciered'"),
         )
         batch_op.create_index(batch_op.f("ix_glacier_messages_user_id"), ["user_id"], unique=False)
-
-    op.create_table(
-        "identities",
-        sa.Column("id", sa.Uuid(), nullable=False),
-        sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("account_id", sa.Uuid(), nullable=False),
-        sa.Column("email", sa.LargeBinary(), nullable=False),
-        sa.Column("display_name", sa.LargeBinary(), nullable=True),
-        sa.Column("is_default", sa.Boolean(), server_default=sa.text("false"), nullable=False),
-        sa.Column(
-            "created_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
-            nullable=False,
-        ),
-        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    with op.batch_alter_table("identities", schema=None) as batch_op:
-        batch_op.create_index(batch_op.f("ix_identities_account_id"), ["account_id"], unique=False)
-        batch_op.create_index(batch_op.f("ix_identities_user_id"), ["user_id"], unique=False)
 
     op.create_table(
         "image_exceptions",
@@ -2143,11 +2162,6 @@ def downgrade() -> None:
         batch_op.drop_index(batch_op.f("ix_image_exceptions_account_id"))
 
     op.drop_table("image_exceptions")
-    with op.batch_alter_table("identities", schema=None) as batch_op:
-        batch_op.drop_index(batch_op.f("ix_identities_user_id"))
-        batch_op.drop_index(batch_op.f("ix_identities_account_id"))
-
-    op.drop_table("identities")
     with op.batch_alter_table("glacier_messages", schema=None) as batch_op:
         batch_op.drop_index(batch_op.f("ix_glacier_messages_user_id"))
         batch_op.drop_index(
@@ -2182,6 +2196,7 @@ def downgrade() -> None:
 
     op.drop_table("calendar_replies")
     with op.batch_alter_table("calendar_prefs", schema=None) as batch_op:
+        batch_op.drop_index("uq_calendar_prefs_intake", postgresql_where=sa.text("intake"))
         batch_op.drop_index(batch_op.f("ix_calendar_prefs_user_id"))
         batch_op.drop_index(batch_op.f("ix_calendar_prefs_identity_id"))
 
@@ -2197,6 +2212,11 @@ def downgrade() -> None:
         batch_op.drop_index(batch_op.f("ix_calendar_event_sources_user_id"))
 
     op.drop_table("calendar_event_sources")
+    with op.batch_alter_table("identities", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_identities_user_id"))
+        batch_op.drop_index(batch_op.f("ix_identities_account_id"))
+
+    op.drop_table("identities")
     op.drop_table("assistant_notes")
     with op.batch_alter_table("assistant_chats", schema=None) as batch_op:
         batch_op.drop_index("ix_assistant_chats_user_updated")

@@ -663,6 +663,13 @@ class DavCollection(Base):
         DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
+    @property
+    def supports_vevent(self) -> bool:
+        """Whether it can hold an event at all: a to-do-only calendar
+        (Nextcloud's task lists) reports `['VTODO']`. True when the server
+        names nothing, so that a real calendar is never hidden."""
+        return not self.supported_components or "VEVENT" in self.supported_components
+
 
 class DavObject(HasDavEnvelope, Base):
     """One event, task, journal entry or contact.
@@ -2394,8 +2401,9 @@ class CalendarPrefs(Base):
 
     collection_id: Mapped[uuid.UUID] = _col(Uuid, "Which calendar.", primary_key=True)
     user_id: Mapped[uuid.UUID] = _owner()
-    identity_id: Mapped[uuid.UUID | None] = _col(
-        Uuid, "Which of the person's addresses answers its invitations.", nullable=True, index=True
+    identity_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("identities.id", ondelete="SET NULL"), nullable=True, index=True,
+        info=readable("Which of the person's addresses answers its invitations."),
     )
     intake: Mapped[bool] = _flag("Whether new invitations are put into this calendar.", False)
     is_visible: Mapped[bool] = _flag("Whether the calendar is shown.", True)
@@ -2413,6 +2421,13 @@ class CalendarPrefs(Base):
     )
     notify_reminders: Mapped[bool | None] = _col(
         Boolean, "Whether its reminders are sent to the person's devices.", nullable=True
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_calendar_prefs_intake", "identity_id", unique=True,
+            postgresql_where=text("intake"),
+        ),
     )
 
 
@@ -2461,6 +2476,15 @@ class CalendarIntake(Base):
     __table_args__ = (
         UniqueConstraint("account_id", "msg_key", name="uq_calendar_intake_account_msg_key"),
         Index("idx_calendar_intake_uid", "user_id", "ical_uid_hash"),
+        CheckConstraint(
+            "method IN ('REQUEST', 'REPLY', 'CANCEL', 'COUNTER')",
+            name="ck_calendar_intake_method",
+        ),
+        CheckConstraint(
+            "status IN ('imported', 'updated', 'cancelled', 'ignored_stale', 'unlinked', "
+            "'failed', 'ignored', 'unauthorized', 'pending', 'pending_review')",
+            name="ck_calendar_intake_status",
+        ),
     )
 
 
@@ -2476,8 +2500,9 @@ class CalendarReply(Base):
     recurrence_id: Mapped[str | None] = _col(
         Text, "Which date of a repeating event.", nullable=True
     )
-    identity_id: Mapped[uuid.UUID | None] = _col(
-        Uuid, "Which of the person's addresses answered.", nullable=True
+    identity_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("identities.id", ondelete="SET NULL"), nullable=True,
+        info=readable("Which of the person's addresses answered."),
     )
     partstat: Mapped[str] = _col(Text, "The answer: accepted, declined or maybe.", nullable=False)
     outbox_id: Mapped[uuid.UUID] = _col(
@@ -2492,6 +2517,10 @@ class CalendarReply(Base):
             "recurrence_id",
             "identity_id",
             text("created_at DESC"),
+        ),
+        CheckConstraint(
+            "partstat IN ('accepted', 'declined', 'tentative')",
+            name="ck_calendar_replies_partstat",
         ),
     )
 

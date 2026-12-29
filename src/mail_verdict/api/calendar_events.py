@@ -130,6 +130,7 @@ from mail_verdict.postimap.actions import (
     replace_object_data,
 )
 from mail_verdict.postimap.contract import read_postimap_info, supports_dav
+from mail_verdict.seal.keys import writing_key
 
 router = APIRouter(prefix="/calendar/events", tags=["calendar"])
 
@@ -1004,20 +1005,6 @@ def _column_key(row: SearchRow, now: datetime) -> _SearchKey | None:
     return _search_key(end > now, row.dtstart, row.id)
 
 
-def _search_texts_sync(
-    stale: list[tuple[SearchRow, str]], deadline: float,
-) -> tuple[dict[uuid.UUID, search.SearchText], bool]:
-    """Read and keep the searchable text of every row in `stale`, until
-    `deadline`; True when it ran out of time."""
-    texts: dict[uuid.UUID, search.SearchText] = {}
-    for row, data in stale:
-        if time.monotonic() > deadline:
-            return texts, True
-        texts[row.id] = search.search_text(data)
-        search.remember(row.id, row.written_at, texts[row.id])
-    return texts, False
-
-
 def _read_hits_sync(
     rows: list[tuple[SearchRow, str]], query: str | None, addresses: frozenset[str],
     now: datetime, window: tuple[datetime | None, datetime | None], deadline: float,
@@ -1099,21 +1086,13 @@ async def search_events(
             session, scope, [c.id for c, _ in calendars],
             window_start=window[0], window_end=window[1],
         )
-        texts = search.cached_texts((row.id, row.written_at) for row in rows)
-        stale = [row for row in rows if row.id not in texts]
-        stale_bodies = await object_repo.bodies(session, [row.id for row in stale])
+        texts, truncated = await object_repo.search_texts(session, rows, deadline)
     query = q if needle is not None else None
     hidden = {c.id for c, prefs in calendars if not calendar_is_shown(c, prefs)}
     answering = {
         c.id: own_email.get(prefs.identity_id)
         for c, prefs in calendars if prefs is not None and prefs.identity_id is not None
     }
-    truncated = False
-    if stale:
-        work = [(row, stale_bodies[row.id]) for row in stale if row.id in stale_bodies]
-        read = await _off_loop(lambda: _search_texts_sync(work, deadline))
-        truncated = read is None or read[1]
-        texts.update(read[0] if read is not None else {})
     candidates = [
         row for row in rows
         if row.id in texts and search.text_matches(texts[row.id], needle, addresses)
@@ -1365,7 +1344,7 @@ async def create_event(
     if request.attendees:
         scope.forbid_scheduling()
     intake_repo = CalendarIntakeRepository(db)
-    source_key: tuple[uuid.UUID, str] | None = None
+    source_key: tuple[uuid.UUID, bytes] | None = None
     if request.source_message_id is not None:
         try:
             source_key = await intake_repo.mail_key(scope, request.source_message_id)
@@ -1403,10 +1382,8 @@ async def create_event(
             # the first request finds its row instead of inserting a twin
             # the server would refuse.
             await session.execute(
-                text(
-                    "SELECT pg_advisory_xact_lock(hashtext('calendar_event_uid'), hashtext(:key))"
-                ),
-                {"key": f"{request.calendar_id}:{request.uid}"},
+                text("SELECT pg_advisory_xact_lock(hashtext('calendar_event_uid'), :key)"),
+                {"key": _uid_lock(request.calendar_id, request.uid)},
             )
             existing = await DavObjectRepository(db).find_in_collection_by_uid(
                 session, request.calendar_id, request.uid,
@@ -1457,6 +1434,13 @@ async def create_event(
     )
     created.mailed = mailed
     return created
+
+
+def _uid_lock(calendar_id: uuid.UUID, uid: str) -> int:
+    """The advisory lock of one uid in one calendar: a keyed hash, since the
+    database sees it."""
+    key = writing_key("person").blind_hash(f"{calendar_id}:{uid}", "calendar.uid_lock")
+    return int.from_bytes(key[:4], signed=True)
 
 
 async def _send_itip(
@@ -1716,14 +1700,11 @@ async def delete_event(
     prefs = await CalendarPrefsRepository(db).get(obj.collection_id)
     organizer_identity: Identity | None = None
     if prefs is not None and prefs.identity_id is not None and master.organizer:
-        async with db.session() as session:
-            organizer_identity = await session.scalar(
-                select(Identity).where(
-                    Identity.id == prefs.identity_id,
-                    Identity.email.ilike(master.organizer.email),
-                    scope.account_filter(Identity.account_id),
-                )
-            )
+        identity = await get_identity_in_scope(db, scope, prefs.identity_id)
+        if identity is not None and (
+            identity.email.lower() == master.organizer.email.lower()
+        ):
+            organizer_identity = identity
 
     mailed = _nobody_mailed()
     if delete_scope == "this":

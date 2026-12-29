@@ -263,8 +263,14 @@ def opened(statement: TextClause, *columns: Any) -> TextClause:
 
 def stored(column: Any) -> ColumnElement[Any]:
     """The column's bytes as they are stored, for code that opens them itself
-    (`digest_of_stored`) or compares a hash it already holds."""
+    (`open_stored`, `digest_of_stored`) or compares a hash it already holds."""
     return type_coerce(column, LargeBinary)
+
+
+def open_stored(column: Any, sealed: Any) -> Any:
+    """Open stored bytes of `column`, for a thread that takes the opening of
+    many rows off the event loop."""
+    return column.type.process_result_value(sealed, None)
 
 
 def digest_of_stored(column: Any, sealed: bytes) -> bytes:

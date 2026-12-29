@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import insert, select, text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from mail_verdict.database.connection import DatabaseConnection
@@ -38,7 +38,7 @@ async def _seed_account(session, imap_user: str = "user@example.com") -> uuid.UU
 
 async def _seed_identity(session, account_id: uuid.UUID, email: str) -> uuid.UUID:  # type: ignore[no-untyped-def]
     identity_id = uuid.uuid4()
-    session.add(Identity(id=identity_id, account_id=account_id, email=email))
+    await insert_row(session, Identity, id=identity_id, account_id=account_id, email=email)
     await session.flush()
     return identity_id
 
@@ -52,14 +52,18 @@ async def test_at_most_one_intake_calendar_per_identity(
     async with migrated_db.session() as session:
         account_id = await _seed_account(session)
         identity_id = await _seed_identity(session, account_id, "freddy@work.example")
-        session.add(CalendarPrefs(collection_id=uuid.uuid4(), identity_id=identity_id, intake=True))
+        await insert_row(
+            session, CalendarPrefs, collection_id=uuid.uuid4(), identity_id=identity_id,
+            intake=True,
+        )
         await session.flush()
         await session.commit()
 
     with pytest.raises(IntegrityError):
         async with migrated_db.session() as session:
-            session.add(
-                CalendarPrefs(collection_id=uuid.uuid4(), identity_id=identity_id, intake=True)
+            await insert_row(
+                session, CalendarPrefs, collection_id=uuid.uuid4(), identity_id=identity_id,
+                intake=True,
             )
             await session.flush()
 
@@ -72,8 +76,12 @@ async def test_two_identities_may_each_have_their_own_intake_calendar(
         account_id = await _seed_account(session)
         first = await _seed_identity(session, account_id, "first@work.example")
         second = await _seed_identity(session, account_id, "second@work.example")
-        session.add(CalendarPrefs(collection_id=uuid.uuid4(), identity_id=first, intake=True))
-        session.add(CalendarPrefs(collection_id=uuid.uuid4(), identity_id=second, intake=True))
+        await insert_row(
+            session, CalendarPrefs, collection_id=uuid.uuid4(), identity_id=first, intake=True,
+        )
+        await insert_row(
+            session, CalendarPrefs, collection_id=uuid.uuid4(), identity_id=second, intake=True,
+        )
         await session.flush()
         await session.commit()
 
@@ -89,8 +97,9 @@ async def test_deleting_an_identity_unlinks_its_calendars(
         account_id = await _seed_account(session)
         identity_id = await _seed_identity(session, account_id, "gone@work.example")
         collection_id = uuid.uuid4()
-        session.add(
-            CalendarPrefs(collection_id=collection_id, identity_id=identity_id, intake=True)
+        await insert_row(
+            session, CalendarPrefs, collection_id=collection_id, identity_id=identity_id,
+            intake=True,
         )
         await session.flush()
         await session.commit()
@@ -123,21 +132,17 @@ async def test_calendar_intake_msg_key_is_unique_per_account(
     is refused at the database level, not merely by application logic."""
     async with migrated_db.session() as session:
         account_id = await _seed_account(session)
-        await session.execute(
-            insert(CalendarIntake).values(
-                account_id=account_id, msg_key="<invite@example.com>", ical_uid="uid-1",
-                method="REQUEST", status="imported",
-            )
+        await insert_row(
+            session, CalendarIntake, account_id=account_id, msg_key="<invite@example.com>",
+            ical_uid="uid-1", method="REQUEST", status="imported",
         )
         await session.commit()
 
     with pytest.raises(IntegrityError):
         async with migrated_db.session() as session:
-            await session.execute(
-                insert(CalendarIntake).values(
-                    account_id=account_id, msg_key="<invite@example.com>", ical_uid="uid-1",
-                    method="REQUEST", status="imported",
-                )
+            await insert_row(
+                session, CalendarIntake, account_id=account_id, msg_key="<invite@example.com>",
+                ical_uid="uid-1", method="REQUEST", status="imported",
             )
             await session.commit()
 
@@ -149,11 +154,9 @@ async def test_calendar_intake_rejects_an_unknown_method(
     async with migrated_db.session() as session:
         account_id = await _seed_account(session)
         with pytest.raises(IntegrityError):
-            await session.execute(
-                insert(CalendarIntake).values(
-                    account_id=account_id, msg_key="<bad@example.com>", ical_uid="uid-2",
-                    method="PUBLISH", status="imported",
-                )
+            await insert_row(
+                session, CalendarIntake, account_id=account_id, msg_key="<bad@example.com>",
+                ical_uid="uid-2", method="PUBLISH", status="imported",
             )
             await session.flush()
 
@@ -168,14 +171,14 @@ async def test_calendar_replies_records_every_attempt(
         account_id = await _seed_account(session)
         identity_id = await _seed_identity(session, account_id, "freddy@work.example")
         object_id = uuid.uuid4()
-        session.add(CalendarReply(
-            object_id=object_id, identity_id=identity_id,
+        await insert_row(
+            session, CalendarReply, object_id=object_id, identity_id=identity_id,
             partstat="accepted", outbox_id=uuid.uuid4(),
-        ))
-        session.add(CalendarReply(
-            object_id=object_id, identity_id=identity_id,
+        )
+        await insert_row(
+            session, CalendarReply, object_id=object_id, identity_id=identity_id,
             partstat="accepted", outbox_id=uuid.uuid4(),
-        ))
+        )
         await session.flush()
         await session.commit()
 
@@ -198,10 +201,10 @@ async def test_deleting_an_identity_unlinks_its_replies(
         account_id = await _seed_account(session)
         identity_id = await _seed_identity(session, account_id, "gone2@work.example")
         object_id = uuid.uuid4()
-        session.add(CalendarReply(
-            object_id=object_id, identity_id=identity_id,
+        await insert_row(
+            session, CalendarReply, object_id=object_id, identity_id=identity_id,
             partstat="accepted", outbox_id=uuid.uuid4(),
-        ))
+        )
         await session.flush()
         await session.commit()
 
