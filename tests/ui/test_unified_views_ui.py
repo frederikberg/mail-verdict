@@ -7,25 +7,25 @@ alert opening its message where it is now.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import re
 import time
 import uuid
-from collections.abc import Coroutine
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from playwright.sync_api import Browser, Locator, Page, expect
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
+from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.database.models import Alert
 from tests.setup.mail_delivery import build_eml, deliver_message
+from tests.setup.stack import Stack
 from tests.ui.helpers import (
     add_folder_to_unified_view,
     create_account,
     mail_row,
+    seed,
     select_account,
     select_unified_view,
     wait_for,
@@ -99,38 +99,16 @@ def _wait_for_view(api_client: httpx.Client, name: str, folder_count: int) -> di
     )
 
 
-def _run(coro: Coroutine[Any, Any, str]) -> str:
-    # pytest-playwright holds a running loop on this thread.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
-
-
-def _seed_alert(
-    postgres_url: str, account_id: str, message_id: str, folder_id: str, title: str,
-) -> str:
+def _seed_alert(stack: Stack, account_id: str, message_id: str, folder_id: str, title: str) -> str:
     """An undismissed mail alert for a message, the shape arrival produces."""
-
-    async def _go() -> str:
-        engine = create_async_engine(postgres_url)
-        alert_id = uuid.uuid4()
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "INSERT INTO alerts (id, kind, deliver_at, delivered_at, title, body, url, "
-                    "account_id, message_id, folder_id, dedupe_key) "
-                    "VALUES (:id, 'mail', now(), now(), :title, 'sender@example.com', "
-                    ":url, :account_id, :message_id, :folder_id, :dedupe_key)"
-                ),
-                {
-                    "id": alert_id, "title": title, "url": f"/?message={message_id}",
-                    "account_id": uuid.UUID(account_id), "message_id": uuid.UUID(message_id),
-                    "folder_id": uuid.UUID(folder_id), "dedupe_key": f"mail:test:{alert_id}",
-                },
-            )
-        await engine.dispose()
-        return str(alert_id)
-
-    return _run(_go())
+    alert_id, now = uuid.uuid4(), datetime.now(UTC)
+    seed(stack, Alert(
+        id=alert_id, user_id=OWNER_USER_ID, kind="mail", deliver_at=now, delivered_at=now,
+        title=title, body="sender@example.com", url=f"/?message={message_id}",
+        account_id=uuid.UUID(account_id), message_id=uuid.UUID(message_id),
+        folder_id=uuid.UUID(folder_id), dedupe_key=f"test:{alert_id}",
+    ))
+    return str(alert_id)
 
 
 def _goto(page: Page, url: str) -> None:
@@ -546,14 +524,14 @@ class TestAlertOpensTheMessageWhereItIsNow:
         app_server: str,
         api_client: httpx.Client,
         dovecot_endpoint: tuple[str, int, int],
-        postgres_url: str,
+        stack: Stack,
     ) -> None:
         account = create_account(api_client, "uv-alert-moved")
         inbox = wait_for_folder(api_client, account["id"], "INBOX")
         elsewhere = _create_folder(api_client, account["id"], f"Elsewhere-{uuid.uuid4().hex[:8]}")
         subject = f"Alerted {uuid.uuid4().hex[:8]}"
         message = _deliver(dovecot_endpoint, api_client, account, inbox["id"], subject)
-        alert_id = _seed_alert(postgres_url, account["id"], message["id"], inbox["id"], subject)
+        alert_id = _seed_alert(stack, account["id"], message["id"], inbox["id"], subject)
         _move(api_client, message["id"], elsewhere["id"])
 
         _goto(page, app_server)
@@ -571,7 +549,7 @@ class TestAlertOpensTheMessageWhereItIsNow:
         app_server: str,
         api_client: httpx.Client,
         dovecot_endpoint: tuple[str, int, int],
-        postgres_url: str,
+        stack: Stack,
     ) -> None:
         account = create_account(api_client, "uv-alert-view")
         inbox = wait_for_folder(api_client, account["id"], "INBOX")
@@ -586,7 +564,7 @@ class TestAlertOpensTheMessageWhereItIsNow:
 
         subject = f"Alerted {marker}"
         message = _deliver(dovecot_endpoint, api_client, account, inbox["id"], subject)
-        alert_id = _seed_alert(postgres_url, account["id"], message["id"], inbox["id"], subject)
+        alert_id = _seed_alert(stack, account["id"], message["id"], inbox["id"], subject)
         _move(api_client, message["id"], elsewhere["id"])
 
         _goto(page, app_server)

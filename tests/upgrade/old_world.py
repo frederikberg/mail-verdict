@@ -487,7 +487,7 @@ def seed_what_needs_a_provider(
         "WHERE account_id = $1 AND subject LIKE 'Owner mail%' ORDER BY subject", account,
     )
     first, second = rows[3], rows[4]
-    order, chat = uuid.uuid4(), uuid.uuid4()
+    order, chat, removed = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     dimensions = old.one(
         "SELECT atttypmod FROM pg_attribute WHERE attrelid = 'message_embeddings'::regclass "
         "AND attname = 'embedding'"
@@ -503,6 +503,14 @@ def seed_what_needs_a_provider(
          "is_spam, model_used, reasoning, source) VALUES ($1,$2,$3,'<gone@example.org>',"
          "'<gone@example.org>','x@example.org',true,'m','Was spam','ai')",
          (uuid.uuid4(), account, uuid.uuid4())),
+        # What stays behind when an account is removed: about mail nobody has.
+        ("INSERT INTO verdicts (id, account_id, mail_id, msg_key, message_id_hdr, from_addr, "
+         "is_spam, model_used, reasoning, source) VALUES ($1,$2,$3,'<left@example.org>',"
+         "'<left@example.org>','x@example.org',true,'m','Was spam','ai')",
+         (uuid.uuid4(), removed, uuid.uuid4())),
+        ("INSERT INTO alerts (id, user_id, kind, deliver_at, title, dedupe_key, account_id, "
+         "delivered_at) VALUES ($1,$2,'mail',now(),'Old news',$3,$4,now())",
+         (uuid.uuid4(), owner, f"mail:{removed}:<left@example.org>", removed)),
         ("INSERT INTO message_embeddings (id, account_id, msg_key, message_id, model, status, "
          "embedding, source_hash, received_at) VALUES ($1,$2,$3,$4,'model-a','done',"
          "$5::halfvec,'abc',$6)", (uuid.uuid4(), account, first["message_id"], first["id"],

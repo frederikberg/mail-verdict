@@ -223,6 +223,8 @@ switches.
   old PostIMAP finish them, and the tool refuses to run while one waits.
 - **A row about a mail that no longer exists anywhere** (a tag, a folder's setting) is left out and
   counted. A spam decision or order entry about such a mail is kept as history.
+- **What was still stored about an account you removed** is left out and counted. If archived mail of
+  such an account is among it, `plan` stops: nothing else holds that mail.
 
 ## Going back
 

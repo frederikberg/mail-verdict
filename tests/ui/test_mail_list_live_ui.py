@@ -5,17 +5,13 @@ scrolled deep into a folder, resting at the top of it, looking at a
 conversation whose unread message is not its newest, reading a unified
 view, or reconnecting after the live stream dropped.
 
-New mail is inserted straight into the mirror, the same way
-test_mail_selection_scale_ui.py delivers one more message: the insert
-fires PostIMAP's own postimap_events NOTIFY, so the NOTIFY -> SSE ->
-client path exercised here is the one a real sync takes.
+New mail is written straight into the mirror: the insert fires PostIMAP's
+own notification, so the path from there to the browser is the one a real
+sync takes.
 """
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
-import itertools
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -23,34 +19,26 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from playwright.sync_api import Locator, Page, expect
-from sqlalchemy import text
 
-from mail_verdict.config.loader import DatabaseConfig
-from mail_verdict.database.connection import DatabaseConnection
-from tests.setup.large_mailbox import build_large_mailbox
+from tests.setup.stack import Stack
 from tests.ui.helpers import (
+    SeededMailbox,
     add_folder_to_unified_view,
+    arrive,
     folder,
     folder_button,
     mail_row,
+    many_mails,
+    seed_mailbox,
     select_account,
     select_unified_view,
+    unique_email,
 )
 
 # Six pages of fifty -- comfortably past any page-count threshold a list
 # refresh could be gated on, so a deep reader genuinely has many pages
 # loaded when mail arrives.
 _MAILBOX_SIZE = 300
-
-# Each insert takes a fresh UID above the seeded range, so repeated inserts
-# across the module never collide on UNIQUE(folder_id, imap_uid).
-_next_uid = itertools.count(_MAILBOX_SIZE + 1_000)
-
-_INSERT_MESSAGE = text(
-    "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-    "subject, from_addr, received_at, is_seen) VALUES (:id, :account_id, :folder_id, "
-    ":imap_uid, :thread_id, :message_id, :subject, :from_addr, :received_at, :is_seen)"
-)
 
 # The scroll container a row sits in, found by walking up from the row
 # itself rather than by class name, plus where the row sits inside it.
@@ -87,65 +75,10 @@ window.EventSource = class extends RealEventSource {
 
 
 @pytest.fixture(scope="module")
-def live_mailbox(postgres_url: str) -> tuple[str, str, list[str]]:
-    """One account, one INBOX holding `_MAILBOX_SIZE` messages, one in five
+def live_mailbox(stack: Stack) -> SeededMailbox:
+    """One account, one inbox holding `_MAILBOX_SIZE` messages, one in five
     unread."""
-
-    async def _seed() -> tuple[str, str, list[str]]:
-        connection = DatabaseConnection(
-            DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-        )
-        await connection.init()
-        try:
-            async with connection.session() as session:
-                account_id, folder_id, message_ids = await build_large_mailbox(
-                    session,
-                    _MAILBOX_SIZE,
-                )
-                await session.commit()
-        finally:
-            await connection.close()
-        return str(account_id), str(folder_id), [str(m) for m in message_ids]
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _seed()).result()
-
-
-def _insert_messages(
-    postgres_url: str,
-    account_id: str,
-    folder_id: str,
-    rows: list[dict[str, object]],
-) -> None:
-    """Insert rows into the mirror in one transaction. Each row names its
-    own id, thread_id, subject, received_at and is_seen; everything else
-    is filled in here."""
-
-    async def _insert() -> None:
-        connection = DatabaseConnection(
-            DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-        )
-        await connection.init()
-        try:
-            async with connection.session() as session:
-                for row in rows:
-                    await session.execute(
-                        _INSERT_MESSAGE,
-                        {
-                            "account_id": uuid.UUID(account_id),
-                            "folder_id": uuid.UUID(folder_id),
-                            "imap_uid": next(_next_uid),
-                            "message_id": f"<{row['id']}@live-list.example.com>",
-                            "from_addr": "live@example.com",
-                            **row,
-                        },
-                    )
-                await session.commit()
-        finally:
-            await connection.close()
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(asyncio.run, _insert()).result()
+    return seed_mailbox(stack, unique_email("live-list"), many_mails(_MAILBOX_SIZE))
 
 
 def _new_message(
@@ -156,6 +89,7 @@ def _new_message(
         "id": message_id,
         "thread_id": thread_id or uuid.uuid4(),
         "subject": f"Live arrival {message_id.hex[:8]}",
+        "from_addr": "live@example.com",
         "received_at": datetime.now(UTC) - timedelta(seconds=age_s),
         "is_seen": is_seen,
     }
@@ -210,10 +144,10 @@ def _settled_unified_badge(item: Locator, api_client: httpx.Client, unified_name
     return expected
 
 
-def _open_inbox(page: Page, app_server: str, account_id: str, folder_id: str) -> None:
+def _open_inbox(page: Page, app_server: str, mailbox: SeededMailbox) -> None:
     page.goto(app_server)
-    select_account(page, {"name": f"large-mailbox-{account_id}"})
-    folder_button(page, folder_id).click()
+    select_account(page, {"name": mailbox.name})
+    folder_button(page, mailbox.inbox_id).click()
     expect(page.locator('[data-testid="mail-row"]').first).to_be_visible(timeout=15_000)
 
 
@@ -263,11 +197,12 @@ class TestMailListLiveUi:
         page: Page,
         app_server: str,
         api_client: httpx.Client,
-        postgres_url: str,
-        live_mailbox: tuple[str, str, list[str]],
+        stack: Stack,
+        live_mailbox: SeededMailbox,
     ) -> None:
-        account_id, folder_id, message_ids = live_mailbox
-        _open_inbox(page, app_server, account_id, folder_id)
+        account_id, folder_id = live_mailbox.account_id, live_mailbox.inbox_id
+        message_ids = live_mailbox.message_ids
+        _open_inbox(page, app_server, live_mailbox)
         inbox = folder(page, folder_id)
         unread_before = _settled_folder_badge(inbox, api_client, account_id, folder_id)
 
@@ -283,7 +218,7 @@ class TestMailListLiveUi:
         page.wait_for_timeout(1000)
 
         arrival = _new_message()
-        _insert_messages(postgres_url, account_id, folder_id, [arrival])
+        arrive(stack, live_mailbox, arrival)
 
         # The count reaching the sidebar proves the live event arrived and
         # was acted on; the list must have been refreshed by that same act.
@@ -300,22 +235,22 @@ class TestMailListLiveUi:
         page: Page,
         app_server: str,
         api_client: httpx.Client,
-        postgres_url: str,
-        live_mailbox: tuple[str, str, list[str]],
+        stack: Stack,
+        live_mailbox: SeededMailbox,
     ) -> None:
         """Grouped by conversation, a row stands for its newest message --
         but the folder's unread count counts every message. An older unread
         reply behind a read newest one must show the row as unread, and
         opening the conversation must clear both the row and the count."""
-        account_id, folder_id, _message_ids = live_mailbox
-        _open_inbox(page, app_server, account_id, folder_id)
+        account_id, folder_id = live_mailbox.account_id, live_mailbox.inbox_id
+        _open_inbox(page, app_server, live_mailbox)
         inbox = folder(page, folder_id)
         unread_before = _settled_folder_badge(inbox, api_client, account_id, folder_id)
 
         thread_id = uuid.uuid4()
         older_unread = _new_message(is_seen=False, age_s=60, thread_id=thread_id)
         newer_read = _new_message(is_seen=True, age_s=30, thread_id=thread_id)
-        _insert_messages(postgres_url, account_id, folder_id, [older_unread, newer_read])
+        arrive(stack, live_mailbox, older_unread, newer_read)
         _wait_for_badge(inbox, unread_before + 1)
 
         conversation = mail_row(page, str(newer_read["id"]))
@@ -330,18 +265,17 @@ class TestMailListLiveUi:
         self,
         page: Page,
         app_server: str,
-        postgres_url: str,
-        live_mailbox: tuple[str, str, list[str]],
+        stack: Stack,
+        live_mailbox: SeededMailbox,
     ) -> None:
-        account_id, folder_id, _message_ids = live_mailbox
-        _open_inbox(page, app_server, account_id, folder_id)
+        _open_inbox(page, app_server, live_mailbox)
         top_before = page.locator('[data-testid="mail-row"]').first.get_attribute("data-mail-id")
         assert top_before is not None
         before = page.evaluate(_ROW_GEOMETRY_SCRIPT, top_before)
         assert before is not None and before["scrollTop"] == 0, before
 
         arrival = _new_message()
-        _insert_messages(postgres_url, account_id, folder_id, [arrival])
+        arrive(stack, live_mailbox, arrival)
         arrived_row = mail_row(page, str(arrival["id"]))
         expect(arrived_row).to_have_count(1, timeout=15_000)
         page.wait_for_timeout(1000)
@@ -361,12 +295,12 @@ class TestMailListLiveUi:
         self,
         page: Page,
         app_server: str,
-        postgres_url: str,
-        live_mailbox: tuple[str, str, list[str]],
+        stack: Stack,
+        live_mailbox: SeededMailbox,
     ) -> None:
-        account_id, folder_id, message_ids = live_mailbox
+        message_ids = live_mailbox.message_ids
         page.add_init_script(_CAPTURE_EVENT_SOURCES_SCRIPT)
-        _open_inbox(page, app_server, account_id, folder_id)
+        _open_inbox(page, app_server, live_mailbox)
 
         anchor_row = mail_row(page, message_ids[-40])
         page.locator('[data-testid="mail-row"]').first.hover()
@@ -385,7 +319,7 @@ class TestMailListLiveUi:
         assert before_box is not None
 
         arrival = _new_message()
-        _insert_messages(postgres_url, account_id, folder_id, [arrival])
+        arrive(stack, live_mailbox, arrival)
         page.wait_for_function(
             "(id) => window.__mailNewIds.includes(id)",
             arg=str(arrival["id"]),
@@ -405,10 +339,10 @@ class TestMailListLiveUi:
         page: Page,
         app_server: str,
         api_client: httpx.Client,
-        postgres_url: str,
-        live_mailbox: tuple[str, str, list[str]],
+        stack: Stack,
+        live_mailbox: SeededMailbox,
     ) -> None:
-        account_id, folder_id, _message_ids = live_mailbox
+        folder_id = live_mailbox.inbox_id
         unified_name = f"Live unified {uuid.uuid4().hex[:8]}"
         add_folder_to_unified_view(api_client, folder_id, unified_name)
 
@@ -420,7 +354,7 @@ class TestMailListLiveUi:
         unread_before = _settled_unified_badge(unified_item, api_client, unified_name)
 
         arrival = _new_message()
-        _insert_messages(postgres_url, account_id, folder_id, [arrival])
+        arrive(stack, live_mailbox, arrival)
         _wait_for_badge(unified_item, unread_before + 1)
 
         arrived_row = mail_row(page, str(arrival["id"]))
@@ -436,12 +370,11 @@ class TestMailListLiveUi:
         self,
         page: Page,
         app_server: str,
-        postgres_url: str,
-        live_mailbox: tuple[str, str, list[str]],
+        stack: Stack,
+        live_mailbox: SeededMailbox,
     ) -> None:
-        account_id, folder_id, _message_ids = live_mailbox
         page.add_init_script(_CAPTURE_EVENT_SOURCES_SCRIPT)
-        _open_inbox(page, app_server, account_id, folder_id)
+        _open_inbox(page, app_server, live_mailbox)
         page.wait_for_function("() => window.__eventSources.some((s) => s.readyState === 1)")
 
         # Refuse every reconnect attempt, then drop the live connection --
@@ -451,7 +384,7 @@ class TestMailListLiveUi:
         page.wait_for_timeout(500)
 
         arrival = _new_message()
-        _insert_messages(postgres_url, account_id, folder_id, [arrival])
+        arrive(stack, live_mailbox, arrival)
         page.wait_for_timeout(2000)
         arrived_row = mail_row(page, str(arrival["id"]))
         assert arrived_row.count() == 0, "the message reached the list with the stream down"

@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
@@ -297,6 +299,26 @@ async def test_custody_holds_a_person_until_they_have_two_proven_ways_in(
     await _until_reads(browser)
 
 
+@asynccontextmanager
+async def _told_that_devices_changed(device: Device) -> AsyncIterator[None]:
+    """Hold the device's event stream open and see `devices.changed` come."""
+    async with (
+        httpx.AsyncClient(base_url=device.url, timeout=30) as client,
+        client.stream("GET", "/api/events", headers={
+            "Authorization": f"Bearer {device.token}", **device.headers,
+        }) as stream,
+    ):
+        assert stream.status_code == 200
+        lines = stream.aiter_lines()
+        await anext(lines)
+        yield
+        async with asyncio.timeout(15):
+            async for line in lines:
+                if line == "event: devices.changed":
+                    return
+    raise AssertionError("the stream ended without devices.changed")
+
+
 async def test_starting_over_parks_the_mailbox_and_an_old_way_in_brings_it_back(
     server: ServerProcess, somebody: str,
 ) -> None:
@@ -309,8 +331,9 @@ async def test_starting_over_parks_the_mailbox_and_an_old_way_in_brings_it_back(
     numbers = await new.call("GET", "/api/unlock/start-over")
     assert numbers.status_code == 200 and numbers.json()["accounts"] == 0
     assert (await new.call("POST", "/api/unlock/start-over", {})).status_code == 422
-    over = await new.call("POST", "/api/unlock/start-over", {"confirm": True})
-    assert over.status_code == 200, over.text
+    async with _told_that_devices_changed(old):
+        over = await new.call("POST", "/api/unlock/start-over", {"confirm": True})
+        assert over.status_code == 200, over.text
     state = await _state(new)
     assert state["person"] == "new" and [p["id"] for p in state["parked"]] == [first_id]
     assert (await new.set_up()).status_code == 200
@@ -323,8 +346,9 @@ async def test_starting_over_parks_the_mailbox_and_an_old_way_in_brings_it_back(
     wrong = await new.call("POST", parked, {"mail_key": "ABCDE-FGHJK-MNPQR-STVWX-YZ234"})
     assert (wrong.status_code, wrong.json()) == (403, {"detail": "refused"})
     with_secret = await old.sealed()
-    opened = await old.call("POST", parked, with_secret)
-    assert opened.status_code == 204, opened.text
+    async with _told_that_devices_changed(new):
+        opened = await old.call("POST", parked, with_secret)
+        assert opened.status_code == 204, opened.text
     assert (await old.unlock()).status_code == 200
     assert await _reads(old) == 200
     assert (await old.call("GET", "/api/me")).json()["user_id"] == first_id

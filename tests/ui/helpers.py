@@ -11,25 +11,29 @@ directly rather than duplicated here.
 
 from __future__ import annotations
 
-import asyncio
 import re
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
-from contextvars import copy_context
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 from playwright.sync_api import Locator, Page, expect
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from mail_verdict.database.models import Base
-from mail_verdict.seal.keys import sealing_for
+from mail_verdict.database.models import Base, Folder
+from mail_verdict.seal.keeper import KeyService
+from mail_verdict.seal.keys import KeyRing, Unlocked, unsealed
 from tests.e2e.helpers import (  # noqa: F401 -- re-exported for tests/ui/ callers
     unique_email,
     wait_for,
     wait_for_mailpit_message,
 )
+from tests.helpers.enrolment import mailbox
+from tests.helpers.mail_rows import insert_mails, insert_row
+from tests.helpers.sealed_pg import TEST_KEYS
 from tests.setup.stack import Stack
 
 from tests.setup.containers import (  # isort: skip
@@ -308,17 +312,120 @@ def create_account(client: httpx.Client, name_prefix: str) -> dict[str, Any]:
     return account
 
 
+def in_database[T](
+    stack: Stack, work: Callable[[AsyncSession], Awaitable[T]],
+    account_id: str | uuid.UUID | None = None,
+) -> T:
+    """Run `work` in a transaction of the test's own with the owner's keys in
+    reach, for the ORM and for `insert_row` alike. `account_id` names the account
+    whose keys seal rows that PostIMAP mirrors and that do not name one."""
+    async def run(_: KeyService, held: Unlocked) -> T:
+        owner = stack.owner.user_id
+        vault = held.vault_of(owner)
+        assert vault is not None, "the owner is locked"
+        TEST_KEYS.adopt(owner, vault)
+        ring = KeyRing(vault, frozenset(vault.accounts))
+        with unsealed(ring, uuid.UUID(str(account_id)) if account_id else None):
+            async with stack.database() as db, db.session() as session:
+                return await work(session)
+
+    return stack.with_keys(run)
+
+
 def seed(stack: Stack, *rows: Base, account: dict[str, Any] | None = None) -> None:
     """Write rows of the owner's straight into the database, sealed as the
     server writes them. Rows PostIMAP mirrors are sealed with the keys of the
     `account` they belong to, which create_account() made."""
-    async def write() -> None:
-        async with stack.database() as db, db.session() as session:
-            session.add_all(rows)
+    async def write(session: AsyncSession) -> None:
+        session.add_all(rows)
 
-    named = sealing_for(uuid.UUID(account["id"])) if account else nullcontext()
-    with stack.owner.unsealed(), named, ThreadPoolExecutor(1) as pool:
-        pool.submit(copy_context().run, asyncio.run, write()).result()
+    in_database(stack, write, account["id"] if account else None)
+
+
+def seed_mailbox(
+    stack: Stack, name: str, mails: Sequence[Mapping[str, Any]] = (), *,
+    folders: Sequence[str] = (),
+) -> SeededMailbox:
+    """An account of the owner's that no mail server stands behind, with `mails`
+    in its inbox -- for a screen that needs many mails, or mails of a certain age,
+    rather than a real delivery. A mail names its parts as for `insert_row`; all of
+    them name the same. `folders` are further, empty folders."""
+    async def account(service: KeyService, held: Unlocked) -> tuple[uuid.UUID, uuid.UUID]:
+        async with stack.database() as db:
+            return await mailbox(db, service, held, stack.owner.user_id, name)
+
+    account_id, inbox_id = stack.with_keys(account)
+    ids = {folder_name: uuid.uuid4() for folder_name in folders}
+
+    async def fill(session: AsyncSession) -> list[str]:
+        for folder_name, folder_id in ids.items():
+            await insert_row(
+                session, Folder, id=folder_id, account_id=account_id, imap_name=folder_name,
+                initial_sync_done=True,
+            )
+        return await _insert_mails(session, account_id, inbox_id, mails, first_uid=1)
+
+    message_ids = in_database(stack, fill)
+    return SeededMailbox(
+        name, str(account_id), str(inbox_id), message_ids,
+        {folder_name: str(folder_id) for folder_name, folder_id in ids.items()},
+    )
+
+
+def arrive(stack: Stack, box: SeededMailbox, *mails: Mapping[str, Any]) -> list[str]:
+    """New mails in the inbox of a seeded mailbox, all in one transaction."""
+    async def write(session: AsyncSession) -> list[str]:
+        return await _insert_mails(
+            session, uuid.UUID(box.account_id), uuid.UUID(box.inbox_id), mails,
+            first_uid=len(box.message_ids) + 1,
+        )
+
+    ids = in_database(stack, write)
+    box.message_ids += ids
+    return ids
+
+
+@dataclass
+class SeededMailbox:
+    """What `seed_mailbox` made. `message_ids` are in the order the mails were
+    given, those of `arrive` after them; `folders` are the further ones by name."""
+
+    name: str
+    account_id: str
+    inbox_id: str
+    message_ids: list[str]
+    folders: dict[str, str]
+
+
+async def _insert_mails(
+    session: AsyncSession, account_id: uuid.UUID, folder_id: uuid.UUID,
+    mails: Sequence[Mapping[str, Any]], *, first_uid: int,
+) -> list[str]:
+    rows = []
+    for uid, mail in enumerate(mails, start=first_uid):
+        message_id = mail.get("id") or uuid.uuid4()
+        rows.append({
+            "id": message_id, "account_id": account_id, "folder_id": folder_id, "imap_uid": uid,
+            "thread_id": uuid.uuid4(), "message_id": f"<{message_id}@seeded.example.com>", **mail,
+        })
+    if rows:
+        await insert_mails(session, rows)
+    return [str(row["id"]) for row in rows]
+
+
+def many_mails(
+    count: int, subject: str = "Test message", *, unseen_every: int = 5,
+) -> list[dict[str, Any]]:
+    """`count` mails for `seed_mailbox`, the oldest first, a minute apart up to
+    now, from fifty senders in turn; one in `unseen_every` is unread."""
+    now = datetime.now(UTC)
+    return [
+        {
+            "subject": f"{subject} {i + 1}", "from_addr": f"sender{i % 50}@example.com",
+            "received_at": now - timedelta(minutes=count - i), "is_seen": i % unseen_every != 0,
+        }
+        for i in range(count)
+    ]
 
 
 def add_folder_to_unified_view(client: httpx.Client, folder_id: str, view_name: str) -> str:

@@ -7,43 +7,35 @@ reset endpoint rather than making a person wait out its own probe interval.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 from playwright.sync_api import Page, expect
 
-from mail_verdict.config.loader import DatabaseConfig
-from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.queue.circuit import CircuitBreaker
+from tests.setup.stack import Stack
 
 
-async def _suspend_pipeline_circuit(postgres_url: str) -> None:
+def _suspend_pipeline_circuit(stack: Stack) -> None:
     """Suspends the breaker `PipelineRunner._circuit_name()` actually
     resolves to for a fresh install (`ai.provider` defaults to "openai",
-    category "ai") -- a standalone connection, never the app's own pool,
-    so this needs no loop shared with anything app_server owns."""
-    connection = DatabaseConnection(
-        DatabaseConfig(url=postgres_url, pool_size=1, max_overflow=0, reserved_for_requests=0)
-    )
-    await connection.init()
-    try:
-        await CircuitBreaker(connection, "openai:ai").record_unavailable(
-            reason="openai rejected the API key", probe_interval=timedelta(minutes=5),
-        )
-    finally:
-        await connection.close()
+    category "ai")."""
+    async def suspend() -> None:
+        async with stack.database() as db:
+            await CircuitBreaker(db, "openai:ai").record_unavailable(
+                reason="openai rejected the API key", probe_interval=timedelta(minutes=5),
+            )
+
+    # pytest-playwright's sync API keeps a loop running on this thread.
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(asyncio.run, suspend()).result()
 
 
 class TestQueueCardCircuitControl:
     def test_retry_now_closes_a_suspended_circuit(
-        self, page: Page, app_server: str, postgres_url: str,
+        self, page: Page, app_server: str, stack: Stack,
     ) -> None:
-        # pytest-playwright's sync API keeps a loop appearing "running" on
-        # this thread for the duration of the page fixture -- asyncio.run()
-        # refuses to nest inside it, the same reason app_server's own
-        # migrations run in a worker thread (tests/ui/conftest.py).
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(asyncio.run, _suspend_pipeline_circuit(postgres_url)).result()
+        _suspend_pipeline_circuit(stack)
 
         page.goto(f"{app_server}/pipeline")
         pipeline_card = page.get_by_test_id("queue-tile").filter(has_text="pipeline")

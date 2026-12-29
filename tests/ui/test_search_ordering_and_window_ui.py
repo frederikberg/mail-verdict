@@ -9,76 +9,36 @@ needs the unified view deliberately selected first -- out of scope here.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
-import uuid
 from datetime import UTC, datetime
 
 import pytest
 from playwright.sync_api import Page, expect
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from mail_verdict.database.models import Account, Folder, Message
-from tests.helpers.mail_rows import insert_row
-from tests.ui.helpers import unique_email
+from tests.setup.stack import Stack
+from tests.ui.helpers import seed_mailbox, unique_email
 
 _MARKER = "sortordertestmarker"
 
 
-def _seed_ordering_and_window_fixture(postgres_url: str) -> tuple[str, str]:
-    """One account, one folder: an older message whose subject carries the
-    marker (tier 0, ranks first under relevance) and a newer one that
-    only carries it in the body (tier 3), the newer one also carrying a
-    recipient so the row's own To-line has something to show."""
-
-    async def _run() -> tuple[str, str]:
-        engine = create_async_engine(postgres_url)
-        account_id = uuid.uuid4()
-        folder_id = uuid.uuid4()
-        async with engine.begin() as conn:
-            email = unique_email("sortdate")
-            await insert_row(
-                conn, Account, id=account_id, name=email, imap_host="imap.example.com",
-                imap_port=993, imap_user=email, imap_password="pw",
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO account_owners (account_id, user_id) "
-                    "VALUES (:id, '00000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING"
-                ),
-                {"id": account_id},
-            )
-            await insert_row(
-                conn, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
-            )
-
-            older_id = uuid.uuid4()
-            newer_id = uuid.uuid4()
-            await insert_row(
-                conn, Message, id=older_id, account_id=account_id, folder_id=folder_id,
-                imap_uid=1, thread_id=uuid.uuid4(), message_id=f"<{older_id}@example.com>",
-                subject=f"{_MARKER} report", from_addr="sender@example.com", to_addrs=None,
-                body_text="nothing relevant", received_at=datetime(2026, 1, 1, tzinfo=UTC),
-            )
-            await insert_row(
-                conn, Message, id=newer_id, account_id=account_id, folder_id=folder_id,
-                imap_uid=2, thread_id=uuid.uuid4(), message_id=f"<{newer_id}@example.com>",
-                subject="unrelated subject", from_addr="sender@example.com",
-                to_addrs='["Alice Recipient <alice@example.com>"]',
-                body_text=f"the {_MARKER} appears here",
-                received_at=datetime(2026, 6, 1, tzinfo=UTC),
-            )
-        await engine.dispose()
-        return str(older_id), str(newer_id)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _run()).result()
-
-
 @pytest.fixture(scope="module")
-def sort_and_date_fixture(postgres_url: str) -> tuple[str, str]:
-    return _seed_ordering_and_window_fixture(postgres_url)
+def sort_and_date_fixture(stack: Stack) -> tuple[str, str]:
+    """(older id, newer id) of one folder: an older message whose subject
+    carries the marker (tier 0, ranks first under relevance) and a newer one
+    that only carries it in the body (tier 3), the newer one also carrying a
+    recipient so the row's own To-line has something to show."""
+    older, newer = seed_mailbox(stack, unique_email("sortdate"), [
+        {
+            "subject": f"{_MARKER} report", "from_addr": "sender@example.com", "to_addrs": [],
+            "body_text": "nothing relevant", "received_at": datetime(2026, 1, 1, tzinfo=UTC),
+        },
+        {
+            "subject": "unrelated subject", "from_addr": "sender@example.com",
+            "to_addrs": ["Alice Recipient <alice@example.com>"],
+            "body_text": f"the {_MARKER} appears here",
+            "received_at": datetime(2026, 6, 1, tzinfo=UTC),
+        },
+    ]).message_ids
+    return older, newer
 
 
 class TestOrdering:
@@ -161,7 +121,7 @@ class TestTimeWindow:
 
         def _track(request: object) -> None:
             url = request.url  # type: ignore[attr-defined]
-            if "/api/search?" in url or "/api/embeddings/search?" in url:
+            if url.endswith(("/api/search", "/api/embeddings/search")):
                 search_requests.append(url)
 
         page.on("request", _track)

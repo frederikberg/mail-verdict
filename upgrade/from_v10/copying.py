@@ -150,6 +150,14 @@ class Copy:
             ):
                 found.append(f"{count} rows of {kind} belong to nobody: give each an owner "
                              "in the old version, or remove it there")
+        if count := await self.source.value(
+            "SELECT count(*) FROM glacier_messages g WHERE g.visible_at IS NOT NULL AND NOT "
+            "EXISTS (SELECT 1 FROM account_owners o WHERE o.account_id = g.account_id)"
+        ):
+            found.append(
+                f"{count} archived mails belong to an account that no longer exists, so they "
+                "would stay behind, and nothing else holds them: decide first what becomes of them"
+            )
         if self.people.others_at_start:
             found.append(
                 f"{self.people.others_at_start} other sessions are open on the new database: "
