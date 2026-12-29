@@ -50,7 +50,6 @@ from mail_verdict.assistant.tools.common import (
     refusing,
 )
 from mail_verdict.assistant.tools.setup import account_icon, one_line_name
-from mail_verdict.auth.ownership import account_display_name, owned_account_name
 from mail_verdict.core.folder_names import folder_display_name
 from mail_verdict.core.folder_roles import (
     NO_ROLE,
@@ -105,7 +104,7 @@ async def _account(ctx: ToolContext, account_id: uuid.UUID) -> _AccountState:
         raise ToolRefusal(NOT_FOUND)
     prefs = row.AccountPrefs
     return _AccountState(
-        account_id, account_display_name(row.name), row.imap_user,
+        account_id, row.name, row.imap_user,
         prefs.emoji if prefs else None, bool(prefs and prefs.spam_enabled),
         bool(prefs and prefs.orders_enabled),
     )
@@ -158,7 +157,7 @@ async def _name_taken(ctx: ToolContext, account_id: uuid.UUID, name: str) -> boo
                 .join(AccountOwner, AccountOwner.account_id == Account.id)
                 .where(
                     AccountOwner.user_id == owner, Account.id != account_id,
-                    Account.name == owned_account_name(owner, name),
+                    Account.name == name,
                 )
             )
         )

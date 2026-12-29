@@ -2116,7 +2116,7 @@ class WebhookDelivery(Base, _Queue):
 # --- sending -----------------------------------------------------------------------
 
 
-class PendingSend(Base):
+class PendingSend(HasDraft, Base):
     """A send held for its undo window before it becomes an outbox row.
     `draft` is sealed as `outbox.draft` is, so the move is a copy in SQL."""
 
@@ -2140,7 +2140,7 @@ class PendingSend(Base):
     )
 
 
-class PendingSendAttachment(Base):
+class PendingSendAttachment(HasFileMeta, Base):
     """A file of a PendingSend, sealed as `outbox_attachments` is."""
 
     __tablename__ = "pending_send_attachments"

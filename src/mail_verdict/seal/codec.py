@@ -43,7 +43,8 @@ _PREFIX = MAGIC + bytes([VERSION])
 # Where a sealed value names its key: after the bytes that mark it as sealed.
 KEY_ID_OFFSET = len(_PREFIX)
 _HEADER_LEN = KEY_ID_OFFSET + KEY_ID_LEN
-_MIN_LEN = _HEADER_LEN + _NONCE_LEN + 1 + _TAG_LEN
+# What sealing adds to content that is not compressed.
+SEALED_OVERHEAD = _HEADER_LEN + _NONCE_LEN + 1 + _TAG_LEN
 
 _RAW, _ZSTD = b"\x00", b"\x01"
 # Below this the zstd frame costs about what it saves.
@@ -118,7 +119,7 @@ class SealKey:
 def is_sealed(stored: bytes) -> bool:
     """Whether stored bytes have the form of a sealed value. A hash or digest
     never does: it is shorter than the shortest one."""
-    return len(stored) >= _MIN_LEN and stored.startswith(_PREFIX)
+    return len(stored) >= SEALED_OVERHEAD and stored.startswith(_PREFIX)
 
 
 def key_id_of(sealed: bytes, domain: str) -> bytes:

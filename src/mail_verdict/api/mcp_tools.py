@@ -119,7 +119,6 @@ from mail_verdict.api.schemas import (
     RespondRequest,
 )
 from mail_verdict.auth.mcp_gate import ScopedKeyMiddleware
-from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.auth.scope import ScopeDenied
 from mail_verdict.config import get_config
 from mail_verdict.core.image_sanitizer import restore_remote_images
@@ -546,7 +545,7 @@ async def list_accounts() -> list[dict[str, Any]]:
     return [
         {
             "id": str(a.id),
-            "name": account_display_name(a.name),
+            "name": a.name,
             "imap_host": a.imap_host,
             "is_active": a.is_active,
             "state": a.state,

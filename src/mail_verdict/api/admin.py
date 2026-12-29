@@ -12,10 +12,7 @@ DELETE /api/admin/users/{user_id}              -- remove a user and everything t
 POST  /api/admin/users/{user_id}/subjects      -- let another token subject sign in as a user,
                                                   fully or scoped (api/access_keys.py)
 DELETE /api/admin/users/{user_id}/subjects/{subject} -- stop a subject signing in as a user
-GET   /api/admin/accounts                      -- every mail account and its owner
-PUT   /api/admin/accounts/{account_id}/owner   -- give a mail account to another user
-GET   /api/admin/dav-accounts                  -- every CalDAV/CardDAV account and its owner
-PUT   /api/admin/dav-accounts/{dav_account_id}/owner
+GET   /api/admin/accounts                      -- per person, how their accounts are doing
 """
 
 from __future__ import annotations
@@ -31,7 +28,6 @@ from sqlalchemy import Table, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
-from mail_verdict.alerts.audience import reassign_account_alerts
 from mail_verdict.api.access_keys import (
     announce_access_key_changed,
     check_grant,
@@ -42,18 +38,11 @@ from mail_verdict.api.access_keys import (
 from mail_verdict.api.accounts import remove_mail_account, require_account_delete_support
 from mail_verdict.api.dav_accounts import require_dav_support
 from mail_verdict.api.deps import require_admin, require_principal
-from mail_verdict.api.events import get_event_ring
-from mail_verdict.api.unified import drop_account_memberships
 from mail_verdict.auth.access_events import record_access_key_event
 from mail_verdict.auth.grants import AccessMode, ScopeName
 from mail_verdict.auth.ownership import (
-    account_display_name,
     forget_account_owner,
     forget_dav_account_owner,
-    owned_account_name,
-    owner_of_account,
-    set_account_owner,
-    set_dav_account_owner,
     user_changed_on_commit,
 )
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal, get_principal_resolver
@@ -72,11 +61,9 @@ from mail_verdict.database.models import (
     User,
     UserIdentity,
 )
-from mail_verdict.orders.announce import announce_changes
-from mail_verdict.orders.ownership import reassign_account
-from mail_verdict.postimap.actions import delete_dav_account, update_account, update_dav_account
+from mail_verdict.postimap.actions import delete_dav_account
 from mail_verdict.seal.keeper import get_key_service
-from mail_verdict.seal.keys import ring_for, unsealed
+from mail_verdict.seal.keys import ring_for, unlocked, unsealed
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -135,20 +122,27 @@ class AdminSubjectRequest(BaseModel):
     addressbook_write_ids: list[uuid.UUID] | None = None
 
 
-class AdminAccountResponse(BaseModel):
-    """A mail or DAV account as an admin sees it: its name and owner."""
+class AdminAccountState(BaseModel):
+    """How one mail or calendar account is doing, as an admin sees it."""
 
     id: uuid.UUID
-    name: str
-    owner_user_id: uuid.UUID | None
+    kind: Literal["mail", "dav"]
     is_active: bool
     state: str
+    error_class: str | None = Field(
+        description="The kind of failure (sign-in refused, host unreachable, ...), for "
+        "state `error`.",
+    )
 
 
-class AdminOwnerRequest(BaseModel):
-    """The user an account is given to."""
+class AdminPersonAccounts(BaseModel):
+    """The accounts of one person, by state."""
 
-    user_id: uuid.UUID
+    user_id: uuid.UUID | None
+    locked: bool = Field(
+        description="Their mail waits for one of their devices to unlock it.",
+    )
+    accounts: list[AdminAccountState]
 
 
 async def _user_responses(user_id: uuid.UUID | None = None) -> list[AdminUserResponse]:
@@ -431,107 +425,49 @@ async def remove_subject(
     return (await _user_responses(user_id))[0]
 
 
-@router.get("/accounts", response_model=list[AdminAccountResponse])
-async def list_accounts() -> list[AdminAccountResponse]:
-    """Every mail account, by display name, with its owner."""
+@router.get("/accounts", response_model=list[AdminPersonAccounts])
+async def list_accounts() -> list[AdminPersonAccounts]:
+    """Per person, how their mail and calendar accounts are doing: how many,
+    in which state, and the kind of failure. What an account is called, which
+    server it is on and what that server said are sealed and stay with the
+    person. Accounts nobody owns come last, with no user."""
+    people: dict[uuid.UUID | None, list[AdminAccountState]] = {}
     async with get_db_connection().session() as session:
-        rows = (
+        mail = (
             await session.execute(
-                select(Account.id, Account.name, Account.is_active, Account.state,
-                       AccountOwner.user_id)
+                select(
+                    Account.id, Account.is_active, Account.state, Account.state_error_class,
+                    AccountOwner.user_id,
+                )
                 .outerjoin(AccountOwner, AccountOwner.account_id == Account.id)
-                .order_by(Account.name)
+                .order_by(Account.created_at, Account.id)
             )
         ).all()
-    return [
-        AdminAccountResponse(
-            id=row.id, name=account_display_name(row.name), owner_user_id=row.user_id,
-            is_active=row.is_active, state=row.state,
-        )
-        for row in rows
-    ]
-
-
-@router.get("/dav-accounts", response_model=list[AdminAccountResponse])
-async def list_dav_accounts() -> list[AdminAccountResponse]:
-    """Every CalDAV/CardDAV account, by display name, with its owner."""
-    async with get_db_connection().session() as session:
-        rows = (
+        dav = (
             await session.execute(
-                select(DavAccount.id, DavAccount.name, DavAccount.is_active, DavAccount.state,
-                       DavAccountOwner.user_id)
+                select(
+                    DavAccount.id, DavAccount.is_active, DavAccount.state,
+                    DavAccount.state_error_class, DavAccountOwner.user_id,
+                )
                 .outerjoin(DavAccountOwner, DavAccountOwner.dav_account_id == DavAccount.id)
-                .order_by(DavAccount.name)
+                .order_by(DavAccount.created_at, DavAccount.id)
             )
         ).all()
+    kinds: tuple[tuple[Literal["mail", "dav"], Sequence[Row[Any]]], ...] = (
+        ("mail", mail), ("dav", dav),
+    )
+    for kind, rows in kinds:
+        for row in rows:
+            people.setdefault(row.user_id, []).append(
+                AdminAccountState(
+                    id=row.id, kind=kind, is_active=row.is_active, state=row.state,
+                    error_class=row.state_error_class,
+                )
+            )
     return [
-        AdminAccountResponse(
-            id=row.id, name=account_display_name(row.name), owner_user_id=row.user_id,
-            is_active=row.is_active, state=row.state,
+        AdminPersonAccounts(
+            user_id=user_id, accounts=accounts,
+            locked=user_id is not None and unlocked().vault_of(user_id) is None,
         )
-        for row in rows
+        for user_id, accounts in sorted(people.items(), key=lambda item: str(item[0] or "~"))
     ]
-
-
-@router.put("/accounts/{account_id}/owner", response_model=AdminAccountResponse)
-async def set_owner(
-    account_id: uuid.UUID, request: AdminOwnerRequest,
-) -> AdminAccountResponse:
-    """Give a mail account to another user. Its stored name moves into the
-    new owner's namespace in the same transaction; 409 if they already have
-    an account by that name. Its orders (orders/ownership.py) and its alerts
-    (alerts/audience.py) follow, and its folders leave the previous owner's unified
-    views."""
-    new_owner = request.user_id
-    try:
-        async with get_db_connection().session() as session:
-            if await session.get(User, new_owner) is None:
-                raise HTTPException(status_code=404, detail="User not found")
-            account = await session.get(Account, account_id)
-            if account is None:
-                raise HTTPException(status_code=404, detail="Account not found")
-            name = owned_account_name(new_owner, account_display_name(account.name))
-            await update_account(session, account_id, name=name)
-            previous_owner = await owner_of_account(session, account_id)
-            await set_account_owner(session, account_id, new_owner)
-            order_changes = await reassign_account(session, account_id, new_owner)
-            await reassign_account_alerts(session, account_id, new_owner)
-            if previous_owner != new_owner:
-                await drop_account_memberships(session, account_id)
-            response = AdminAccountResponse(
-                id=account_id, name=account_display_name(name), owner_user_id=new_owner,
-                is_active=account.is_active, state=account.state,
-            )
-    except IntegrityError as exc:
-        raise HTTPException(
-            status_code=409, detail="that user already has an account by this name",
-        ) from exc
-    await announce_changes(get_event_ring(), order_changes)
-    return response
-
-
-@router.put("/dav-accounts/{dav_account_id}/owner", response_model=AdminAccountResponse)
-async def set_dav_owner(
-    dav_account_id: uuid.UUID, request: AdminOwnerRequest,
-) -> AdminAccountResponse:
-    """Give a CalDAV/CardDAV account to another user, as set_owner does for mail."""
-    new_owner = request.user_id
-    try:
-        async with get_db_connection().session() as session:
-            if await session.get(User, new_owner) is None:
-                raise HTTPException(status_code=404, detail="User not found")
-            account = await session.get(DavAccount, dav_account_id)
-            if account is None:
-                raise HTTPException(status_code=404, detail="DAV account not found")
-            name = owned_account_name(new_owner, account_display_name(account.name))
-            await update_dav_account(session, dav_account_id, name=name)
-            await set_dav_account_owner(session, dav_account_id, new_owner)
-            response = AdminAccountResponse(
-                id=dav_account_id, name=account_display_name(name), owner_user_id=new_owner,
-                is_active=account.is_active, state=account.state,
-            )
-    except IntegrityError as exc:
-        raise HTTPException(
-            status_code=409, detail="that user already has a DAV account by this name",
-        ) from exc
-    return response

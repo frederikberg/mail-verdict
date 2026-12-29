@@ -156,7 +156,6 @@ async def account_chip(
 ) -> Chip | None:
     """A mail account, if the scope covers it. Its label is the account's
     name as the person sees it."""
-    from mail_verdict.auth.ownership import account_display_name
 
     if not scope.owns_account(account_id):
         return None
@@ -166,7 +165,7 @@ async def account_chip(
     if row is None:
         return None
     return Chip(
-        kind="account", id=str(row.id), label=account_display_name(row.name),
+        kind="account", id=str(row.id), label=row.name,
         account_id=row.id, address=row.imap_user,
     )
 

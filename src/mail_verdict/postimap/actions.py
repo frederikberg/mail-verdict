@@ -20,6 +20,7 @@ from sqlalchemy import (
     any_,
     delete,
     insert,
+    literal,
     or_,
     select,
     text,
@@ -39,6 +40,8 @@ from mail_verdict.database.models import (
     Message,
     Outbox,
     OutboxAttachment,
+    PendingSend,
+    PendingSendAttachment,
     SyncNotification,
 )
 from mail_verdict.seal.keys import sealing_for
@@ -749,6 +752,68 @@ async def acknowledge_all_notifications(session: AsyncSession, account_id: uuid.
     )
 
 
+def draft_content(
+    *, from_addr: str | None, to_addrs: list[str] | None, cc_addrs: list[str] | None,
+    bcc_addrs: list[str] | None, subject: str | None, body_text: str | None,
+    body_html: str | None, in_reply_to: str | None, references: list[str] | None,
+) -> dict[str, Any]:
+    """The value of a `draft` column (consumer contract, `outbox`)."""
+    return {
+        "from": from_addr,
+        "to": to_addrs or [],
+        "cc": cc_addrs or [],
+        "bcc": bcc_addrs or [],
+        "subject": subject,
+        "body_text": body_text,
+        "body_html": body_html,
+        "in_reply_to": in_reply_to,
+        "references": references or [],
+    }
+
+
+async def release_pending_send(session: AsyncSession, pending_send_id: uuid.UUID) -> None:
+    """
+    Turn a staged send into an outbox row under the same id, attachments
+    included. Both tables seal the same content the same way, so this is a
+    copy in the database, and nobody's keys are needed for it.
+
+    A draft it would have replaced that is gone by now is not named: there is
+    nothing left to replace, and that is no reason to keep the mail.
+
+    Args:
+        session: Active AsyncSession (caller commits, and holds the staged
+            row's lock)
+        pending_send_id: The staged send
+    """
+    replaced = (
+        select(Message.id)
+        .where(Message.id == PendingSend.replaces_message_id)
+        .correlate(PendingSend)
+        .scalar_subquery()
+    )
+    await session.execute(
+        insert(Outbox).from_select(
+            ["id", "account_id", "kind", "draft", "replaces_message_id"],
+            select(
+                PendingSend.id, PendingSend.account_id, literal("send"), PendingSend.draft,
+                replaced,
+            ).where(PendingSend.id == pending_send_id),
+            include_defaults=False,
+        )
+    )
+    await session.execute(
+        insert(OutboxAttachment).from_select(
+            ["id", "outbox_id", "meta", "data"],
+            select(
+                PendingSendAttachment.id, PendingSendAttachment.pending_send_id,
+                PendingSendAttachment.meta, PendingSendAttachment.data,
+            ).where(PendingSendAttachment.pending_send_id == pending_send_id),
+            include_defaults=False,
+        )
+    )
+    await session.execute(delete(PendingSend).where(PendingSend.id == pending_send_id))
+
+
 async def insert_outbox(
     session: AsyncSession,
     *,
@@ -818,17 +883,11 @@ async def insert_outbox(
         id=id if id is not None else uuid.uuid4(),
         account_id=account_id,
         kind=kind,
-        draft={
-            "from": from_addr,
-            "to": to_addrs or [],
-            "cc": cc_addrs or [],
-            "bcc": bcc_addrs or [],
-            "subject": subject,
-            "body_text": body_text,
-            "body_html": body_html,
-            "in_reply_to": in_reply_to,
-            "references": references or [],
-        },
+        draft=draft_content(
+            from_addr=from_addr, to_addrs=to_addrs, cc_addrs=cc_addrs, bcc_addrs=bcc_addrs,
+            subject=subject, body_text=body_text, body_html=body_html,
+            in_reply_to=in_reply_to, references=references,
+        ),
         replaces_message_id=replaces_message_id,
     )
     with sealing_for(account_id):

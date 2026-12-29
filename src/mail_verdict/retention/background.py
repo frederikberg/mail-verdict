@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from mail_verdict.background.registry import Background
-from mail_verdict.retention.sweep import build_retention_timer
+from mail_verdict.retention.sweep import (
+    SWEEP_INTERVAL_SECONDS,
+    SWEEP_LOCK_KEY,
+    sweep_retention_once,
+)
 
 
 def register(background: Background) -> None:
     """Plug it in."""
-    services = background.services
-    background.service(build_retention_timer(services.db))
+    db = background.services.db
+    background.person_timer(
+        "retention", SWEEP_LOCK_KEY, lambda scope: sweep_retention_once(db, scope),
+        every_seconds=SWEEP_INTERVAL_SECONDS,
+    )

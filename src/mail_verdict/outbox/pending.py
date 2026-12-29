@@ -6,14 +6,16 @@ Inserting into PostIMAP's outbox table is itself the instruction to send
 -- there is no consumer-writable column expressing a delay or a hold (see
 outbox_attachments' own docstring in database/models.py). A send with a
 nonzero undo window is therefore composed and written here first; the
-periodic worker below claims a due, uncancelled row and performs the real
-insert_outbox() write in the same transaction that removes it from this
-table, so a row is never simultaneously live in outbox and still
-cancellable. The worker passes this row's own id into insert_outbox() as
-the outbox row's id, so a caller who accepted the send at staging time can
-keep resolving it under that same id once it lands in outbox -- see
-api/outbox.py's list_outbox(), which lists a still-staged row alongside
+periodic worker below moves a due, uncancelled row into outbox in the
+transaction that removes it from this table, so a row is never
+simultaneously live in outbox and still cancellable. It keeps its id there,
+so a caller who accepted the send at staging time can keep resolving it --
+see api/outbox.py's list_outbox(), which lists a still-staged row alongside
 real outbox rows for exactly this reason.
+
+The content is sealed the same way in both tables, so the worker needs
+nobody's keys: a mail whose person was locked during the window still moves,
+and PostIMAP sends it as soon as it can open it.
 """
 
 from __future__ import annotations
@@ -28,8 +30,10 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import PendingSend, PendingSendAttachment
-from mail_verdict.postimap.actions import insert_outbox
+from mail_verdict.database.owner import owner_of
+from mail_verdict.postimap.actions import draft_content, release_pending_send
 from mail_verdict.queue.notify import ReconciliationTimer
+from mail_verdict.seal.keys import sealing_for
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -45,7 +49,7 @@ _PENDING_SEND_LOCK_KEY = 761_034_500
 # settings.outbox.undo_send_seconds itself.
 _POLL_INTERVAL_SECONDS = 1.0
 
-_CLAIM_BATCH_SIZE = 20
+_BATCH_SIZE = 20
 
 PendingAttachment = tuple[str, str | None, bytes, str | None]
 
@@ -92,33 +96,30 @@ async def stage_send(
     """
     row = PendingSend(
         account_id=account_id,
-        from_addr=from_addr,
-        to_addrs=to_addrs,
-        cc_addrs=cc_addrs,
-        bcc_addrs=bcc_addrs,
-        subject=subject,
-        body_text=body_text,
-        body_html=body_html,
-        in_reply_to=in_reply_to,
-        msg_references=references,
+        user_id=owner_of(account_id),
+        draft=draft_content(
+            from_addr=from_addr, to_addrs=to_addrs, cc_addrs=cc_addrs, bcc_addrs=bcc_addrs,
+            subject=subject, body_text=body_text, body_html=body_html,
+            in_reply_to=in_reply_to, references=references,
+        ),
         replaces_message_id=replaces_message_id,
         send_after=datetime.now(timezone.utc) + timedelta(seconds=undo_seconds),
     )
-    session.add(row)
-    await session.flush()
-
-    for filename, content_type, data, content_id in attachments:
-        session.add(
-            PendingSendAttachment(
-                pending_send_id=row.id,
-                filename=filename,
-                content_type=content_type,
-                data=data,
-                content_id=content_id,
+    with sealing_for(account_id):
+        session.add(row)
+        await session.flush()
+        for filename, content_type, data, content_id in attachments:
+            session.add(
+                PendingSendAttachment(
+                    pending_send_id=row.id,
+                    meta={
+                        "filename": filename, "content_type": content_type,
+                        "content_id": content_id,
+                    },
+                    data=data,
+                )
             )
-        )
-
-    await session.flush()
+        await session.flush()
     await session.refresh(row)
     return row
 
@@ -166,65 +167,34 @@ async def list_pending_sends(
 
 
 async def _process_due_sends(db: DatabaseConnection) -> None:
-    """One tick: claim every due, uncancelled row and move it into outbox."""
+    """One tick: move every due, uncancelled row into outbox, each in a
+    transaction of its own, so that one that cannot move holds up none of the
+    others. It stays where it is, and the stalled pass (stalled.py) tells its
+    person."""
     async with db.session() as session:
-        result = await session.execute(
-            select(PendingSend)
-            .where(
-                PendingSend.cancelled_at.is_(None),
-                PendingSend.send_after <= func.now(),
+        due = (
+            await session.scalars(
+                select(PendingSend.id)
+                .where(PendingSend.cancelled_at.is_(None), PendingSend.send_after <= func.now())
+                .order_by(PendingSend.send_after)
+                .limit(_BATCH_SIZE)
             )
-            .order_by(PendingSend.send_after)
-            .limit(_CLAIM_BATCH_SIZE)
-            .with_for_update(skip_locked=True)
-        )
-        due = list(result.scalars().all())
-        if not due:
-            return
-
-        for row in due:
-            att_result = await session.execute(
-                select(PendingSendAttachment).where(
-                    PendingSendAttachment.pending_send_id == row.id,
+        ).all()
+    for pending_send_id in due:
+        try:
+            async with db.session() as session:
+                claimed = await session.scalar(
+                    select(PendingSend.id)
+                    .where(PendingSend.id == pending_send_id, PendingSend.cancelled_at.is_(None))
+                    .with_for_update(skip_locked=True)
                 )
+                if claimed is not None:
+                    await release_pending_send(session, claimed)
+        except Exception:
+            logger.exception(
+                "Failed to move a due pending send into outbox",
+                extra={"pending_send_id": str(pending_send_id)},
             )
-            attachments: list[PendingAttachment] = [
-                (a.filename or "attachment", a.content_type, a.data, a.content_id)
-                for a in att_result.scalars().all()
-            ]
-            try:
-                await insert_outbox(
-                    session,
-                    id=row.id,
-                    account_id=row.account_id,
-                    kind="send",
-                    from_addr=row.from_addr,
-                    to_addrs=row.to_addrs,
-                    cc_addrs=row.cc_addrs,
-                    bcc_addrs=row.bcc_addrs,
-                    subject=row.subject,
-                    body_text=row.body_text,
-                    body_html=row.body_html,
-                    in_reply_to=row.in_reply_to,
-                    references=row.msg_references,
-                    replaces_message_id=row.replaces_message_id,
-                    attachments=attachments,
-                )
-            except Exception:
-                # Most plausibly a replaces_message_id whose draft was
-                # deleted independently during the grace window (a real FK
-                # violation at insert time -- see insert_outbox's own
-                # docstring). Left in place rather than deleted: the row
-                # is no longer due (send_after is in the past but the next
-                # tick reattempts it identically and fails identically),
-                # so it sits here for manual inspection rather than being
-                # silently dropped or retried forever.
-                logger.exception(
-                    "Failed to move a due pending send into outbox",
-                    extra={"pending_send_id": str(row.id)},
-                )
-                continue
-            await session.delete(row)
 
 
 def build_pending_send_timer(db: DatabaseConnection) -> ReconciliationTimer:

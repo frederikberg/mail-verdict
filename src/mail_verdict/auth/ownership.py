@@ -1,16 +1,9 @@
 """
-Which user owns which account, and how an account's name carries it.
+Which user owns which account.
 
 account_owners and dav_account_owners are the authority on ownership. A new
 account's owner row is written in the same transaction as the account itself,
 so PostIMAP's notification for it never reaches an account without one.
-
-PostIMAP keeps an account's `name` unique across the whole instance, so two
-users could not both call an account "Work". The stored name is therefore
-`<owner user id>/<name the user chose>`: unique across users by
-construction, and unique within one user's accounts by their own choice.
-account_display_name() is what every response shows. A name stored without
-that prefix (an account that predates users) is shown as it is.
 
 Every change of ownership written here bumps ownership_generation() once its
 transaction commits, and calls each on_ownership_change() listener: an open
@@ -69,23 +62,6 @@ def user_changed_on_commit(session: AsyncSession) -> None:
     """Bump the generation once this session's change to a user's role or
     sign-in commits, so every open stream reads its user again."""
     _changed_on_commit(session)
-
-
-def owned_account_name(user_id: uuid.UUID, display_name: str) -> str:
-    """The name to store for an account `user_id` calls `display_name`."""
-    return f"{user_id}/{display_name}"
-
-
-def account_display_name(stored_name: str) -> str:
-    """The name a user gave an account, from the name PostIMAP stores."""
-    prefix, separator, rest = stored_name.partition("/")
-    if not separator:
-        return stored_name
-    try:
-        uuid.UUID(prefix)
-    except ValueError:
-        return stored_name
-    return rest
 
 
 async def owner_of_account(session: AsyncSession, account_id: uuid.UUID) -> uuid.UUID | None:

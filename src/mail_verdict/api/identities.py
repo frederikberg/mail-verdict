@@ -13,13 +13,10 @@ api/outbox.py and api/mcp_tools.py consult before writing it. Deleting an
 identity has no effect on mail already sent -- from_addr is copied onto
 the outbox row at insert time, never referenced by id.
 
-The wire field is `address`; the database column it is stored in
-(database/models.py's Identity.email) predates the UI's Identity type
-and keeps its own name -- only the API's request/response shape follows
-`address`, so no migration is needed to make the two agree.
+The wire field is `address`; the column it is stored in is Identity.email.
 
-At most one identity per account is the default, enforced by a partial
-unique index at the database level (see database/models.py's Identity).
+At most one identity per account is the default, and an address is on an
+account once, whatever its case: both are kept by _locked_identities below.
 An account's first identity is always made the default regardless of
 what the request asks for; deleting the default promotes the
 next-oldest survivor; an account with none at all resolves to no
@@ -35,8 +32,7 @@ import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.deps import current_scope
@@ -45,6 +41,7 @@ from mail_verdict.api.schemas import IdentityCreate, IdentityResponse, IdentityU
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import Account, Identity
+from mail_verdict.database.owner import owner_of
 
 logger = logging.getLogger(__name__)
 
@@ -62,15 +59,41 @@ def _to_response(identity: Identity) -> IdentityResponse:
     )
 
 
+async def _locked_identities(session: AsyncSession, account_id: uuid.UUID) -> list[Identity]:
+    """
+    The account's identities, oldest first, with everybody else's changes to
+    them held off until this transaction ends.
+
+    Addresses are sealed, so the database cannot keep them unique: whoever
+    writes one compares it with these, and the lock keeps two requests from
+    both finding it free. It keeps the default single in the same way.
+    """
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('identities'), hashtext(:account))"),
+        {"account": str(account_id)},
+    )
+    return list(
+        (
+            await session.scalars(
+                select(Identity)
+                .where(Identity.account_id == account_id)
+                .order_by(Identity.created_at, Identity.id)
+            )
+        ).all()
+    )
+
+
+def _named(identities: list[Identity], email: str) -> Identity | None:
+    """The one with this address, whatever its case."""
+    return next((i for i in identities if i.email.lower() == email.lower()), None)
+
+
 async def _clear_default(
     session: AsyncSession, account_id: uuid.UUID, keep: uuid.UUID | None,
 ) -> None:
     """Unset is_default on every identity of the account except `keep`.
 
-    Always run before setting a new default, never after: the partial
-    unique index allows at most one true row at the end of any one
-    statement, and unsetting first keeps that true throughout rather than
-    relying on both writes landing in the same statement.
+    The caller holds `_locked_identities`' lock.
     """
     stmt = select(Identity).where(
         Identity.account_id == account_id, Identity.is_default.is_(True),
@@ -135,12 +158,7 @@ async def create_identity(
         if account.scalar_one_or_none() is None:
             raise HTTPException(status_code=404, detail="Account not found")
 
-        existing = await session.scalar(
-            select(Identity).where(
-                Identity.account_id == request.account_id,
-                func.lower(Identity.email) == email.lower(),
-            )
-        )
+        existing = _named(await _locked_identities(session, request.account_id), email)
         if existing is not None:
             if request.display_name is not None:
                 existing.display_name = request.display_name
@@ -169,19 +187,13 @@ async def _insert_identity(
 
     identity = Identity(
         account_id=request.account_id,
+        user_id=owner_of(request.account_id),
         email=email,
         display_name=request.display_name,
         is_default=make_default,
     )
     session.add(identity)
-    try:
-        await session.flush()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail=f"{email!r} is already an identity on this account",
-        ) from exc
+    await session.flush()
     await session.refresh(identity)
     return _to_response(identity)
 
@@ -203,6 +215,12 @@ async def update_identity(
             raise HTTPException(status_code=404, detail="Identity not found")
         scope.require_account(identity.account_id)
 
+        others = [
+            i for i in await _locked_identities(session, identity.account_id)
+            if i.id != identity.id
+        ]
+        await session.refresh(identity)
+
         if values.get("is_default") is False and identity.is_default:
             raise HTTPException(
                 status_code=400,
@@ -214,6 +232,11 @@ async def update_identity(
             email = (values["address"] or "").strip()
             if not email:
                 raise HTTPException(status_code=400, detail="address must not be empty")
+            if _named(others, email) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{email!r} is already an identity on this account",
+                )
             identity.email = email
         if "display_name" in values:
             identity.display_name = values["display_name"]
@@ -221,19 +244,7 @@ async def update_identity(
             await _clear_default(session, identity.account_id, keep=identity.id)
             identity.is_default = True
 
-        # Captured before flush: a rollback expires every attribute on
-        # `identity`, and reading one back afterwards would issue a lazy
-        # SELECT outside the greenlet context flush() ran in, raising
-        # MissingGreenlet instead of the 409 this is building.
-        attempted_email = identity.email
-        try:
-            await session.flush()
-        except IntegrityError as exc:
-            await session.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail=f"{attempted_email!r} is already an identity on this account",
-            ) from exc
+        await session.flush()
         await session.refresh(identity)
         response = _to_response(identity)
         changed_account_id = identity.account_id
@@ -260,6 +271,8 @@ async def delete_identity(
             raise HTTPException(status_code=404, detail="Identity not found")
         scope.require_account(identity.account_id)
 
+        await _locked_identities(session, identity.account_id)
+        await session.refresh(identity)
         was_default = identity.is_default
         account_id = identity.account_id
         await session.execute(delete(Identity).where(Identity.id == identity_id))

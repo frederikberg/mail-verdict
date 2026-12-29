@@ -284,7 +284,8 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                         is_answered = EXCLUDED.is_answered, is_draft = false,
                         is_deleted = false, keywords = EXCLUDED.keywords,
                         keywords_hashes = EXCLUDED.keywords_hashes, expunged_at = NULL,
-                        updated_at = now(), attachment_count = 0, origin_message_id = EXCLUDED.origin_message_id,
+                        updated_at = now(), attachment_count = 0,
+                        origin_message_id = EXCLUDED.origin_message_id,
                         origin_folder_id = EXCLUDED.origin_folder_id,
                         origin_imap_name = EXCLUDED.origin_imap_name,
                         origin_imap_uid = EXCLUDED.origin_imap_uid, state = 'copied',
@@ -554,7 +555,8 @@ async def expunge_message(
                     SET state = 'removing', expunge_requested_at = now(), visible_at = now()
                     WHERE id = :gid AND state = 'verified' AND origin_message_id IS NOT NULL
                     RETURNING origin_message_id, account_id, message_id_hash,
-                              raw_source_digest, size_bytes, received_at, folder_id, origin_folder_id
+                              raw_source_digest, size_bytes, received_at, folder_id,
+                              origin_folder_id
                     """
                 ),
                 {"gid": glacier_id},

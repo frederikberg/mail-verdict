@@ -37,7 +37,6 @@ from mail_verdict.assistant.tools.base import (
     ToolResult,
     ToolSpec,
 )
-from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.core.folder_names import folder_display_name, name_columns
 from mail_verdict.database.models import AssistantChat, Folder, FolderPrefs
 from mail_verdict.database.repository import AccountRepository
@@ -132,7 +131,7 @@ async def _load_scene(ctx: ToolContext) -> RuleScene:
         PipelineRevisionRepository(ctx.db), ctx.scope.require_user(),
     )
     accounts = {
-        str(a.id): account_display_name(a.name)
+        str(a.id): a.name
         for a in await AccountRepository(ctx.db).get_all() if ctx.scope.owns_account(a.id)
     }
     async with ctx.db.session() as session:

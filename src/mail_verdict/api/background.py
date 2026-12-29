@@ -132,7 +132,8 @@ async def _outbox_event_payload(db: DatabaseConnection, event: PostimapEvent) ->
 
     Returns:
         SSE payload with id and changed, plus status and kind when the row
-        still exists, plus itip="reply" when it is an RSVP reply's own send
+        still exists (error_class too for a dead one), plus itip="reply" when
+        it is an RSVP reply's own send
     """
     data: dict[str, Any] = {"id": event.id, "changed": list(event.changed)}
     try:
@@ -142,7 +143,7 @@ async def _outbox_event_payload(db: DatabaseConnection, event: PostimapEvent) ->
 
     async with db.session() as session:
         result = await session.execute(
-            select(Outbox.status, Outbox.kind).where(Outbox.id == outbox_id)
+            select(Outbox.status, Outbox.kind, Outbox.error_class).where(Outbox.id == outbox_id)
         )
         row = result.one_or_none()
         is_itip_reply = await session.scalar(
@@ -151,6 +152,8 @@ async def _outbox_event_payload(db: DatabaseConnection, event: PostimapEvent) ->
     if row is not None:
         data["status"] = row.status
         data["kind"] = row.kind
+        if row.status == "dead":
+            data["error_class"] = row.error_class
     if is_itip_reply is not None:
         data["itip"] = "reply"
     return data

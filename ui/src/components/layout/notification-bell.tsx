@@ -137,7 +137,8 @@ function SystemRow({
     >
       <div className="flex items-start justify-between gap-2">
         <span className="text-sm font-medium">
-          {ACTION_LABELS[notification.action] ?? notification.action} failed
+          {notification.headline ??
+            `${ACTION_LABELS[notification.action] ?? notification.action} failed`}
         </span>
         <span className="shrink-0 text-xs text-muted-foreground">
           {formatRelativeDate(notification.created_at)}
@@ -151,7 +152,7 @@ function SystemRow({
       {notification.error && (
         <span className="text-xs text-destructive">{notification.error}</span>
       )}
-      {stillApplied && (
+      {stillApplied && notification.headline === null && (
         <span className="text-xs text-muted-foreground">
           Our value is still shown as applied -- the server never got it.
         </span>

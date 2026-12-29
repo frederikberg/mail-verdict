@@ -18,7 +18,6 @@ from mail_verdict.api.schemas import (
     StatsResponse,
     WeeklyTrendPoint,
 )
-from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import Account, Folder, Message
@@ -113,7 +112,7 @@ async def get_stats(
         account_sync.append(
             AccountSyncStatus(
                 account_id=acc.id,
-                account_name=account_display_name(acc.name),
+                account_name=acc.name,
                 last_synced_at=last_sync,
                 folder_count=len(folders),
                 message_count=acc_msg_count,

@@ -26,6 +26,8 @@ from mail_verdict.api.schemas import NotificationCountResponse, NotificationResp
 from mail_verdict.auth.ownership import owner_of_account
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
+from mail_verdict.database.models import SyncNotification
+from mail_verdict.outbox.outcome import went_out_headline
 from mail_verdict.postimap.actions import acknowledge_all_notifications, acknowledge_notification
 from mail_verdict.postimap.contract import read_postimap_info, supports_sync_notifications
 from mail_verdict.push.relay import get_relay_client_if_ready
@@ -54,8 +56,10 @@ async def _require_support() -> None:
         )
 
 
-def _to_response(row: object) -> NotificationResponse:
-    return NotificationResponse.model_validate(row, from_attributes=True)
+def _to_response(row: SyncNotification) -> NotificationResponse:
+    response = NotificationResponse.model_validate(row, from_attributes=True)
+    response.headline = went_out_headline(row.action, row.error_class, row.detail)
+    return response
 
 
 @router.get("", response_model=list[NotificationResponse])

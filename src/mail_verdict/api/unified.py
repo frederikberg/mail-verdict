@@ -33,7 +33,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, delete, insert, or_, select, text
+from sqlalchemy import case, delete, insert, select, text
 from sqlalchemy import func as sa_func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,7 +53,7 @@ from mail_verdict.api.schemas import (
     UnifiedViewResponse,
     UnifiedViewUpdate,
 )
-from mail_verdict.auth.ownership import account_display_name, owner_of_account
+from mail_verdict.auth.ownership import owner_of_account
 from mail_verdict.auth.scope import Scope
 from mail_verdict.core.folder_roles import effective_role_of
 from mail_verdict.database.connection import get_db_connection
@@ -148,6 +148,17 @@ def member_folder_ids(view_id: uuid.UUID, account_ids: Collection[uuid.UUID]) ->
     return real.union(glacier)
 
 
+def _sidebar_order(view: Any) -> tuple[int, str]:
+    """Where a view (or a row naming its position and name) stands."""
+    return view.position, view.name
+
+
+async def _views_of(session: AsyncSession, user_id: uuid.UUID) -> list[UnifiedView]:
+    """A user's views in sidebar order."""
+    views = await session.scalars(select(UnifiedView).where(UnifiedView.user_id == user_id))
+    return sorted(views.all(), key=_sidebar_order)
+
+
 async def view_ids_by_folder(
     session: AsyncSession, folder_ids: Sequence[uuid.UUID],
 ) -> dict[uuid.UUID, list[uuid.UUID]]:
@@ -166,7 +177,10 @@ async def view_ids_by_folder(
         .subquery()
     )
     result = await session.execute(
-        select(UnifiedViewFolder.folder_id, UnifiedViewFolder.view_id)
+        select(
+            UnifiedViewFolder.folder_id, UnifiedViewFolder.view_id, UnifiedView.position,
+            UnifiedView.name,
+        )
         .join(UnifiedView, UnifiedView.id == UnifiedViewFolder.view_id)
         .join(folder_account, folder_account.c.folder_id == UnifiedViewFolder.folder_id)
         .join(AccountOwner, AccountOwner.account_id == folder_account.c.account_id)
@@ -174,11 +188,10 @@ async def view_ids_by_folder(
             UnifiedViewFolder.folder_id.in_(folder_ids),
             UnifiedView.user_id == AccountOwner.user_id,
         )
-        .order_by(UnifiedView.position, UnifiedView.name)
     )
     by_folder: dict[uuid.UUID, list[uuid.UUID]] = {}
-    for folder_id, view_id in result.all():
-        by_folder.setdefault(folder_id, []).append(view_id)
+    for row in sorted(result.all(), key=_sidebar_order):
+        by_folder.setdefault(row.folder_id, []).append(row.view_id)
     return by_folder
 
 
@@ -240,21 +253,6 @@ async def set_folder_views(
         )
 
 
-async def drop_account_memberships(session: AsyncSession, account_id: uuid.UUID) -> None:
-    """Take every folder of an account out of every view -- for an account
-    that has just changed owner, whose folders belong in none of the previous
-    owner's views. The caller commits."""
-    folders = select(Folder.id).where(Folder.account_id == account_id)
-    glacier = select(AccountPrefs.glacier_folder_id).where(
-        AccountPrefs.account_id == account_id, AccountPrefs.glacier_folder_id.is_not(None),
-    )
-    await session.execute(
-        delete(UnifiedViewFolder).where(
-            or_(UnifiedViewFolder.folder_id.in_(folders), UnifiedViewFolder.folder_id.in_(glacier))
-        )
-    )
-
-
 async def announce_views_changed(user_id: uuid.UUID) -> None:
     """Views belong to a user and no single account, so the event goes on
     the user's own ring key and reaches only that user's open clients.
@@ -291,20 +289,22 @@ async def list_unified_folders(
     user_id = scope.require_user()
     db = get_db_connection()
     async with db.session() as session:
-        views = list(
-            (await session.execute(
-                select(UnifiedView)
-                .where(UnifiedView.user_id == user_id)
-                .order_by(UnifiedView.position, UnifiedView.name)
-            )).scalars().all()
-        )
+        views = await _views_of(session, user_id)
+        named = {
+            row.id: (row.name, row.emoji)
+            for row in (
+                await session.execute(
+                    select(Account.id, Account.name, AccountPrefs.emoji)
+                    .outerjoin(AccountPrefs, Account.id == AccountPrefs.account_id)
+                    .where(scope.account_filter(Account.id))
+                )
+            ).all()
+        }
         stmt = (
             select(
                 UnifiedViewFolder.view_id,
                 Folder,
                 FolderPrefs.special_use_override,
-                Account.name.label("account_name"),
-                AccountPrefs.emoji.label("account_emoji"),
                 sa_func.count(Message.id).label("total_count"),
                 sa_func.count(
                     case((Message.is_seen.is_(False), Message.id))
@@ -315,7 +315,6 @@ async def list_unified_folders(
             .join(Folder, Folder.id == UnifiedViewFolder.folder_id)
             .join(Account, Folder.account_id == Account.id)
             .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
-            .outerjoin(AccountPrefs, Account.id == AccountPrefs.account_id)
             .outerjoin(
                 Message,
                 (Message.folder_id == Folder.id) & Message.expunged_at.is_(None),
@@ -326,11 +325,12 @@ async def list_unified_folders(
             )
             .group_by(
                 UnifiedViewFolder.view_id, Folder.id, FolderPrefs.special_use_override,
-                Account.name, AccountPrefs.emoji,
             )
-            .order_by(Account.name, Folder.imap_name)
         )
-        rows = list((await session.execute(stmt)).all())
+        rows = sorted(
+            (await session.execute(stmt)).all(),
+            key=lambda row: (named[row.Folder.account_id][0], row.Folder.imap_name),
+        )
 
         # A glacier membership row never joins the query above (its
         # folder_id is synthetic, not a Folder row -- D2) and would
@@ -341,8 +341,6 @@ async def list_unified_folders(
                 UnifiedViewFolder.view_id,
                 AccountPrefs.account_id,
                 AccountPrefs.glacier_folder_id,
-                Account.name.label("account_name"),
-                AccountPrefs.emoji.label("account_emoji"),
                 sa_func.count(GlacierMessage.id).label("total_count"),
                 sa_func.count(
                     case((GlacierMessage.is_seen.is_(False), GlacierMessage.id))
@@ -363,17 +361,18 @@ async def list_unified_folders(
             )
             .group_by(
                 UnifiedViewFolder.view_id, AccountPrefs.account_id,
-                AccountPrefs.glacier_folder_id, Account.name, AccountPrefs.emoji,
+                AccountPrefs.glacier_folder_id,
             )
         )
         glacier_rows = list((await session.execute(glacier_stmt)).all())
 
     members: dict[uuid.UUID, list[tuple[UnifiedFolderSource, int, int]]] = {}
-    for view_id, folder, override, account_name, account_emoji, total, unread in rows:
+    for view_id, folder, override, total, unread in rows:
+        account_name, account_emoji = named[folder.account_id]
         members.setdefault(view_id, []).append((
             UnifiedFolderSource(
                 account_id=folder.account_id,
-                account_name=account_display_name(account_name),
+                account_name=account_name,
                 account_emoji=account_emoji,
                 folder_id=folder.id,
                 imap_name=folder.imap_name,
@@ -382,14 +381,13 @@ async def list_unified_folders(
             total,
             unread,
         ))
-    for view_id, account_id, glacier_folder_id, account_name, account_emoji, total, unread in (
-        glacier_rows
-    ):
+    for view_id, account_id, glacier_folder_id, total, unread in glacier_rows:
+        account_name, account_emoji = named[account_id]
         assert glacier_folder_id is not None  # joined on equality
         members.setdefault(view_id, []).append((
             UnifiedFolderSource(
                 account_id=account_id,
-                account_name=account_display_name(account_name),
+                account_name=account_name,
                 account_emoji=account_emoji,
                 folder_id=glacier_folder_id,
                 imap_name="Glacier",
@@ -565,13 +563,8 @@ async def list_unified_messages(
 # --- View order ---
 
 
-async def _names_in_order(session: AsyncSession, user_id: uuid.UUID | None) -> list[str]:
-    result = await session.execute(
-        select(UnifiedView.name)
-        .where(UnifiedView.user_id == user_id)
-        .order_by(UnifiedView.position, UnifiedView.name)
-    )
-    return list(result.scalars().all())
+async def _names_in_order(session: AsyncSession, user_id: uuid.UUID) -> list[str]:
+    return [view.name for view in await _views_of(session, user_id)]
 
 
 @unified_router.get("/folder-order", response_model=UnifiedFolderOrderResponse)
@@ -595,14 +588,7 @@ async def set_unified_folder_order(
     user_id = scope.require_user()
     db = get_db_connection()
     async with db.session() as session:
-        views = {
-            v.name: v
-            for v in (await session.execute(
-                select(UnifiedView)
-                .where(UnifiedView.user_id == user_id)
-                .order_by(UnifiedView.position, UnifiedView.name)
-            )).scalars().all()
-        }
+        views = {v.name: v for v in await _views_of(session, user_id)}
         named = [n for n in dict.fromkeys(request.order) if n in views]
         rest = [n for n in views if n not in set(named)]
         ordered: list[Any] = [*named, *rest]
