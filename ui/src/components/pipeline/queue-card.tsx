@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { formatFullDate } from "@/lib/format";
 import { usePatchQueue } from "@/hooks/use-queues";
-import { providerTroubleText } from "@/lib/pipeline-words";
+import { providerTroubleText, statusText } from "@/lib/pipeline-words";
 import type { QueueResponse } from "@/types/api";
 
 const STATUS_ORDER = ["waiting", "pending", "claimed", "failed", "done", "skipped", "cancelled"];
@@ -124,7 +124,7 @@ export function QueueCard({ queue }: { queue: QueueResponse }) {
               </a>
             ) : (
               <Badge key={status} variant="outline">
-                {count} {status}
+                {count} {statusText(status)}
               </Badge>
             ),
           )}

@@ -45,7 +45,7 @@ import {
 } from "@/hooks/use-notifications";
 import { useAccounts } from "@/hooks/use-accounts";
 import { useOpenMessage } from "@/hooks/use-open-message";
-import { MAIL_ALERT_KIND, isMailAlertKind } from "@/lib/bell-badge";
+import { MAIL_ALERT_KINDS, isMailAlertKind } from "@/lib/bell-badge";
 import { formatRelativeDate } from "@/lib/format";
 import type { AlertResponse, NotificationResponse } from "@/types/api";
 
@@ -252,7 +252,7 @@ export function NotificationBell() {
                 size="sm"
                 className="h-6 gap-1 px-2 text-xs"
                 disabled={dismissAllAlerts.isPending}
-                onClick={() => dismissAllAlerts.mutate([MAIL_ALERT_KIND])}
+                onClick={() => dismissAllAlerts.mutate(MAIL_ALERT_KINDS)}
               >
                 <CheckCheck className="h-3 w-3" />
                 Dismiss all

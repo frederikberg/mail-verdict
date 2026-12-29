@@ -4,6 +4,9 @@ import { createStore } from "jotai";
 import {
   QUERY_CACHE_KEY,
   bindUser,
+  forgetPerson,
+  keepForThisVisitOnly,
+  userLocalStorage,
   lazyAtom,
   scopedKey,
   scopedStorage,
@@ -115,4 +118,37 @@ test("an atom created before the user is known reads nothing at creation", () =>
   const store = createStore();
   assert.equal(store.get(atom), "");
   assert.equal(store.get(seeded), "mailverdict:q@u1");
+});
+
+test("on a visit everything of the person is kept in the tab, and goes when they are shut out", () => {
+  const local = new FakeStorage();
+  const tab = new FakeStorage();
+  g.window = { localStorage: local, sessionStorage: Object.assign(tab, { clear: () => tab.keys().forEach((k) => tab.removeItem(k)) }) };
+  keepForThisVisitOnly(true);
+  try {
+    const atom = userAtomWithStorage<string>("mailverdict:q", "", { getOnInit: true });
+    bindUser("guest");
+    createStore().set(atom, "private");
+    userLocalStorage().setItem("mailverdict:compose-recovery:new", "text");
+    assert.deepEqual(local.keys(), []);
+    assert.equal(tab.keys().length, 2);
+
+    forgetPerson();
+    assert.deepEqual(tab.keys(), []);
+  } finally {
+    keepForThisVisitOnly(false);
+  }
+});
+
+test("a browser that is shut out drops the copies of mail and keeps what was typed", () => {
+  const local = new FakeStorage() as FakeStorage & Record<string, unknown>;
+  const keys = [`${QUERY_CACHE_KEY}@u1`, "mailverdict:compose-recovery:new@u1", "theme"];
+  for (const key of keys) {
+    local.setItem(key, "x");
+    // What Object.keys(localStorage) lists in a browser.
+    local[key] = "x";
+  }
+  g.window = { localStorage: local };
+  forgetPerson();
+  assert.deepEqual(local.keys(), ["mailverdict:compose-recovery:new@u1", "theme"]);
 });
