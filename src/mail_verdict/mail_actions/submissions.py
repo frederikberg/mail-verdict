@@ -250,7 +250,7 @@ async def _release(db: DatabaseConnection, idempotency_key: uuid.UUID, token: uu
                 MessageActionSubmission.idempotency_key == idempotency_key,
                 MessageActionSubmission.claim_token == token,
                 MessageActionSubmission.response.is_(None),
-            )
+            ).execution_options(synchronize_session=False)
         )
 
 

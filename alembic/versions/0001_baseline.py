@@ -173,6 +173,15 @@ def upgrade() -> None:
         sa.Column("glacier_folder_id", sa.Uuid(), nullable=True),
         sa.Column("glacier_auto_days", sa.Integer(), nullable=True),
         sa.Column("glacier_sweep_last_refusal", sa.LargeBinary(), nullable=True),
+        sa.CheckConstraint(
+            "glacier_auto_days >= 1", name="ck_account_prefs_glacier_auto_days_min",
+        ),
+        sa.CheckConstraint(
+            "junk_retention_days >= 1", name="ck_account_prefs_junk_retention_days_min",
+        ),
+        sa.CheckConstraint(
+            "trash_retention_days >= 1", name="ck_account_prefs_trash_retention_days_min",
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("account_id"),
         sa.UniqueConstraint("glacier_folder_id"),

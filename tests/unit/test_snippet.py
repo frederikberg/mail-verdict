@@ -4,7 +4,7 @@ never crowds out the one line a reader would actually want to see."""
 
 from __future__ import annotations
 
-from mail_verdict.core.snippet import build_snippet
+from mail_verdict.core.snippet import build_snippet, clean_snippet
 
 
 class TestSeparatorLines:
@@ -81,3 +81,26 @@ class TestOrdinaryText:
     def test_multiple_kept_lines_are_joined_with_spaces(self) -> None:
         body = "First line\nSecond line"
         assert build_snippet(body) == "First line Second line"
+
+
+class TestCleanSnippet:
+    """The preview made by the sync service, one line without breaks."""
+
+    def test_a_forwarded_header_block_gives_way_to_the_text_after_it(self) -> None:
+        snippet = (
+            "________________________________ Von: Ada <ada@example.com> Gesendet: Montag "
+            "An: Bo <bo@example.com> Betreff: Treffen am Freitag Hallo Bo, passt das?"
+        )
+        assert clean_snippet(snippet, "WG: Treffen am Freitag") == "Hallo Bo, passt das?"
+
+    def test_a_header_block_whose_end_is_unknown_stays(self) -> None:
+        snippet = "From: Ada Subject: Something else entirely"
+        assert clean_snippet(snippet, "Fwd: Meeting") == snippet
+
+    def test_the_browser_line_and_its_link_are_dropped(self) -> None:
+        snippet = "View this email in your browser (https://t.example/x) The news of today"
+        assert clean_snippet(snippet, "News") == "The news of today"
+
+    def test_ordinary_text_and_nothing_are_left_alone(self) -> None:
+        assert clean_snippet("See https://example.com", None) == "See https://example.com"
+        assert clean_snippet("", None) is None

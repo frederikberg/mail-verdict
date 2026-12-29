@@ -30,16 +30,17 @@ from mail_verdict.alerts.dispatch import (
 from mail_verdict.alerts.resolve import resolve_for_message_event
 from mail_verdict.auth.ownership import set_account_owner
 from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Alert, Message
 from mail_verdict.database.repository import AlertRepository
 from mail_verdict.filing import read_state
-from mail_verdict.filing.read_state import mark_read_on_landing, reconcile_read_state_once
+from mail_verdict.filing.read_state import Cursors, mark_read_on_landing, reconcile_read_state_once
 from mail_verdict.postimap.actions import move_message, set_flags
 from mail_verdict.postimap.listener import CHANNEL, PostimapEvent, parse_dsn_from_sqlalchemy_url
 from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.service import SettingsService
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_mails, insert_row
 from tests.helpers.sealed_pg import TEST_KEYS
 from tests.pg.test_alerts_pg import _seed_watermark
 from tests.pg.test_mark_read_on_file_pg import _seed_account_with_archive
@@ -48,6 +49,15 @@ from tests.pg.test_mark_read_on_file_pg import _seed_account_with_archive
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _EVENT_TIMEOUT_S = 10.0
+
+
+async def _reconcile(
+    db: DatabaseConnection, settings: SettingsService, cursors: Cursors | None = None,
+) -> None:
+    """One pass over the owner's accounts."""
+    await reconcile_read_state_once(
+        db, await Scope.for_user(db, OWNER_USER_ID), None, settings, cursors,
+    )
 
 
 async def _settings(db: DatabaseConnection, *, archive_marks_read: bool = True) -> SettingsService:
@@ -339,7 +349,7 @@ class TestAlertResolvesWhenItsMailIsRead:
         read_alert = await _delivered_alert(migrated_db, account_id, read_id)
         unread_alert = await _delivered_alert(migrated_db, account_id, unread_id)
 
-        await reconcile_read_state_once(migrated_db, None, settings)
+        await _reconcile(migrated_db, settings)
 
         assert (await _alert(migrated_db, read_alert)).dismissed_at is not None
         assert (await _alert(migrated_db, unread_alert)).dismissed_at is None
@@ -371,7 +381,7 @@ class TestAlertResolvesWhenItsMailIsRead:
         gone_alert = await _delivered_alert(migrated_db, account_id, gone_id)
         moved_alert = await _delivered_alert(migrated_db, account_id, moved_id)
 
-        await reconcile_read_state_once(migrated_db, None, settings)
+        await _reconcile(migrated_db, settings)
 
         assert (await _alert(migrated_db, gone_alert)).dismissed_at is not None
         # Another live, unread copy of the same mail still counts.
@@ -398,12 +408,12 @@ class TestAlertResolvesWhenItsMailIsRead:
                 {"id": original_id},
             )
 
-        await reconcile_read_state_once(migrated_db, None, settings)
+        await _reconcile(migrated_db, settings)
         assert (await _alert(migrated_db, alert_id)).dismissed_at is None
 
         async with migrated_db.session() as session:
             await _insert_message(session, account_id, inbox_id, imap_uid=2, header=header)
-        await reconcile_read_state_once(migrated_db, None, settings)
+        await _reconcile(migrated_db, settings)
         assert (await _alert(migrated_db, alert_id)).dismissed_at is None
 
     @pytest.mark.asyncio
@@ -422,7 +432,7 @@ class TestAlertResolvesWhenItsMailIsRead:
         async with migrated_db.session() as session:
             await session.execute(text("DELETE FROM messages WHERE id = :id"), {"id": purged_id})
 
-        await reconcile_read_state_once(migrated_db, None, settings)
+        await _reconcile(migrated_db, settings)
 
         assert (await _alert(migrated_db, alert_id)).dismissed_at is not None
 
@@ -446,10 +456,11 @@ class TestEachOwnersSettingDecides:
                 )
         settings = await _settings(migrated_db)
         for user, archive_marks_read in ((keeps_unread, False), (marks_read, True)):
-            await settings.update_for_user(
-                "mail", user, {"mark_read_on_file_to_archive_or_junk": archive_marks_read},
-                is_admin=False,
-            )
+            with unsealed(TEST_KEYS.ring_of_everything(user)):
+                await settings.update_for_user(
+                    "mail", user, {"mark_read_on_file_to_archive_or_junk": archive_marks_read},
+                    is_admin=False,
+                )
         archived: dict[uuid.UUID, uuid.UUID] = {}
         for user in (keeps_unread, marks_read):
             account_id, _inbox, _junk, archive_id, _trash = await _seed_account_with_archive(
@@ -461,7 +472,11 @@ class TestEachOwnersSettingDecides:
                     session, account_id, archive_id, imap_uid=1, header=f"<{uuid.uuid4()}@x>",
                 )
 
-        await reconcile_read_state_once(migrated_db, None, settings)
+        for user in (keeps_unread, marks_read):
+            with unsealed(TEST_KEYS.ring_of_everything(user)):
+                await reconcile_read_state_once(
+                    migrated_db, await Scope.for_user(migrated_db, user), None, settings,
+                )
 
         assert not await _is_seen(migrated_db, archived[keeps_unread])
         assert await _is_seen(migrated_db, archived[marks_read])
@@ -529,7 +544,7 @@ class TestArchiveAndTrashAreRead:
                 session, account_id, trash_id, imap_uid=1, header=f"<{uuid.uuid4()}@x>",
             )
 
-        await reconcile_read_state_once(migrated_db, None, settings)
+        await _reconcile(migrated_db, settings)
 
         assert not await _is_seen(migrated_db, archived)
         assert await _is_seen(migrated_db, trashed)
@@ -565,7 +580,7 @@ class TestArchiveAndTrashAreRead:
                 text("UPDATE messages SET expunged_at = now() WHERE id = :id"), {"id": expunged},
             )
 
-        await reconcile_read_state_once(migrated_db, None, settings)
+        await _reconcile(migrated_db, settings)
 
         for message_id in [*stragglers, pending]:
             assert await _is_seen(migrated_db, message_id)
@@ -585,16 +600,14 @@ class TestArchiveAndTrashAreRead:
             migrated_db,
         )
         async with migrated_db.session() as session:
-            await session.execute(
-                text(
-                    "INSERT INTO messages (account_id, folder_id, imap_uid, thread_id, "
-                    "message_id, received_at, is_seen) "
-                    "SELECT :account_id, :folder_id, g, gen_random_uuid(), "
-                    "'<deep-' || g || '-' || :tag || '@x>', now(), g <> 1 "
-                    "FROM generate_series(1, 55) g"
-                ),
-                {"account_id": account_id, "folder_id": archive_id, "tag": uuid.uuid4().hex},
-            )
+            await insert_mails(session, [
+                {
+                    "account_id": account_id, "folder_id": archive_id, "imap_uid": uid,
+                    "thread_id": uuid.uuid4(), "message_id": f"<deep-{uid}@x>",
+                    "received_at": datetime.now(timezone.utc), "is_seen": uid != 1,
+                }
+                for uid in range(1, 56)
+            ])
             deep_id = (
                 await session.execute(
                     text("SELECT id FROM messages WHERE folder_id = :f AND imap_uid = 1"),
@@ -607,7 +620,7 @@ class TestArchiveAndTrashAreRead:
         while not await _is_seen(migrated_db, deep_id):
             ticks += 1
             assert ticks <= 5, "the cursor never reached the bottom of the folder"
-            await reconcile_read_state_once(migrated_db, None, settings, cursors)
+            await _reconcile(migrated_db, settings, cursors)
 
         # 55 rows, 10 per window: the top window plus one deeper window per
         # tick reaches uid 1 on the fifth tick, not the first.
@@ -706,14 +719,18 @@ class TestReconcileCostOnALargeArchive:
                 await session.execute(
                     text(
                         "INSERT INTO messages (account_id, folder_id, imap_uid, thread_id, "
-                        "message_id, received_at, is_seen) "
+                        "msg_key, envelope, received_at, is_seen) "
                         "SELECT :account_id, :folder_id, g, gen_random_uuid(), "
-                        "'<large-' || g || '-' || :tag || '@x>', now(), g % 50000 <> 7 "
+                        "uuid_send(gen_random_uuid()), :envelope, now(), g % 50000 <> 7 "
                         "FROM generate_series(1, :rows) g"
                     ),
                     {
                         "account_id": account_id, "folder_id": archive_id,
-                        "tag": uuid.uuid4().hex, "rows": _LARGE_ARCHIVE_ROWS,
+                        "rows": _LARGE_ARCHIVE_ROWS,
+                        # Nothing here opens it.
+                        "envelope": TEST_KEYS.account_key(account_id).seal(
+                            b"{}", "message.envelope",
+                        ),
                     },
                 )
             async with migrated_db.session() as session:
@@ -787,7 +804,7 @@ class TestReconcileCostOnALargeArchive:
             # top and leaves the cursor there, however much folder remains.
             settings = await _settings(migrated_db)
             cursors: read_state.Cursors = {}
-            await reconcile_read_state_once(migrated_db, None, settings, cursors)
+            await _reconcile(migrated_db, settings, cursors)
             assert cursors[archive_id] == _LARGE_ARCHIVE_ROWS - 2 * read_state._WINDOW + 1
         finally:
             async with migrated_db.session() as session:

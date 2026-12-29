@@ -25,14 +25,15 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import text
+from sqlalchemy import insert, select, text
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Folder
+from mail_verdict.database.models import Folder, GlacierAttachment, GlacierMessage, Message
 from mail_verdict.database.msg_key import resolve_by_msg_key
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing, glacier_message_now
 from mail_verdict.glacier.restore import confirm_restores, fail_stale_restores, start_restore
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from mail_verdict.seal.keys import bind_keys, current_ring, sealing_for
 from tests.e2e.helpers import (
     unique_email,
     wait_for,
@@ -40,17 +41,26 @@ from tests.e2e.helpers import (
     wait_for_async,
     wait_for_folder,
 )
-from tests.helpers.mail_rows import insert_row
 from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
 from tests.setup.imap_helpers import find_message_by_id, imap_session, wait_for_flags
 from tests.setup.mail_delivery import build_eml, deliver_message
+from tests.setup.stack import Stack
 
 _INTERNALDATE_RE = re.compile(rb'INTERNALDATE "([^"]*)"')
 _FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
 
 
+def _open_owners_content(stack: Stack) -> None:
+    """Open the owner's content for the rest of the test, the account made
+    just now included: its functions are called with no request around them."""
+    with stack.owner.unsealed():
+        ring = current_ring()
+    bind_keys(ring)
+
+
 @pytest.mark.asyncio
 async def test_glacier_round_trip_against_real_dovecot(
+    stack: Stack,
     app_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int],
     db: DatabaseConnection,
@@ -83,6 +93,7 @@ async def test_glacier_round_trip_against_real_dovecot(
     )
     assert resp.status_code == 201, resp.text
     account_id = resp.json()["id"]
+    _open_owners_content(stack)
     wait_for_account_active(app_client, account_id)
     inbox = wait_for_folder(app_client, account_id, "INBOX")
 
@@ -159,6 +170,8 @@ async def test_glacier_round_trip_against_real_dovecot(
     assert outcome.ok, outcome.reason
     glacier_id = outcome.glacier_id
     assert glacier_id is not None
+    async with db.session() as session:
+        archived_key = (await session.get_one(GlacierMessage, glacier_id)).msg_key
 
     def _gone_from_inbox() -> bool:
         with imap_session(host, imap_port, email, DOVECOT_PASSWORD) as conn:
@@ -176,15 +189,16 @@ async def test_glacier_round_trip_against_real_dovecot(
     async with db.session() as session:
         state = (
             await session.execute(
-                text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
-                {"id": glacier_id},
+                select(GlacierMessage.state, GlacierMessage.raw_source).where(
+                    GlacierMessage.id == glacier_id
+                ),
             )
         ).mappings().one()
         assert state["state"] == "glaciered"
         assert state["raw_source"] == server_bytes
 
         resolved_while_glaciered = await resolve_by_msg_key(
-            session, account_id=uuid.UUID(account_id), msg_key=msg_id,
+            session, account_id=uuid.UUID(account_id), msg_key=archived_key,
         )
         assert resolved_while_glaciered is not None
         assert resolved_while_glaciered.kind == "glacier"
@@ -253,12 +267,12 @@ async def test_glacier_round_trip_against_real_dovecot(
 
         live_again = (
             await session.execute(
-                text(
-                    "SELECT id, imap_uid, raw_source FROM messages "
-                    "WHERE account_id = :account_id AND message_id = :message_id_hdr "
-                    "AND expunged_at IS NULL"
+                select(
+                    Message.id, Message.imap_uid, Message.raw_source, Message.msg_key,
+                ).where(
+                    Message.account_id == uuid.UUID(account_id), Message.message_id == msg_id,
+                    Message.expunged_at.is_(None),
                 ),
-                {"account_id": uuid.UUID(account_id), "message_id_hdr": msg_id},
             )
         ).mappings().one()
         assert live_again["imap_uid"] is not None
@@ -269,7 +283,7 @@ async def test_glacier_round_trip_against_real_dovecot(
         # function other code (search, a stale reference held across the
         # round trip) resolves a durable identity with.
         resolved = await resolve_by_msg_key(
-            session, account_id=uuid.UUID(account_id), msg_key=msg_id,
+            session, account_id=uuid.UUID(account_id), msg_key=live_again["msg_key"],
         )
         assert resolved is not None
         assert resolved.kind == "live"
@@ -278,6 +292,7 @@ async def test_glacier_round_trip_against_real_dovecot(
 
 @pytest.mark.asyncio
 async def test_glacier_round_trip_preserves_an_attachment(
+    stack: Stack,
     app_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int],
     db: DatabaseConnection,
@@ -329,6 +344,7 @@ async def test_glacier_round_trip_preserves_an_attachment(
     )
     assert resp.status_code == 201, resp.text
     account_id = resp.json()["id"]
+    _open_owners_content(stack)
     wait_for_account_active(app_client, account_id)
     inbox = wait_for_folder(app_client, account_id, "INBOX")
 
@@ -373,11 +389,9 @@ async def test_glacier_round_trip_preserves_an_attachment(
     async with db.session() as session:
         glacier_attachment = (
             await session.execute(
-                text(
-                    "SELECT filename, data FROM glacier_attachments "
-                    "WHERE glacier_message_id = :id"
+                select(GlacierAttachment.filename, GlacierAttachment.data).where(
+                    GlacierAttachment.glacier_message_id == glacier_id
                 ),
-                {"id": glacier_id},
             )
         ).mappings().one()
     assert glacier_attachment["filename"] == "report.pdf"
@@ -414,11 +428,10 @@ async def test_glacier_round_trip_preserves_an_attachment(
     async with db.session() as session:
         live_again = (
             await session.execute(
-                text(
-                    "SELECT id FROM messages WHERE account_id = :account_id "
-                    "AND message_id = :message_id_hdr AND expunged_at IS NULL"
+                select(Message.id).where(
+                    Message.account_id == uuid.UUID(account_id), Message.message_id == msg_id,
+                    Message.expunged_at.is_(None),
                 ),
-                {"account_id": uuid.UUID(account_id), "message_id_hdr": msg_id},
             )
         ).mappings().one()
         restored_message_id = str(live_again["id"])
@@ -446,6 +459,7 @@ async def test_glacier_round_trip_preserves_an_attachment(
 
 @pytest.mark.asyncio
 async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
+    stack: Stack,
     app_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int],
     db: DatabaseConnection,
@@ -492,6 +506,7 @@ async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
     )
     assert resp.status_code == 201, resp.text
     account_id = resp.json()["id"]
+    _open_owners_content(stack)
     wait_for_account_active(app_client, account_id)
     inbox = wait_for_folder(app_client, account_id, "INBOX")
 
@@ -540,10 +555,14 @@ async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
     # deleted -- what PostIMAP's own outbound append check refuses on.
     vanished_folder_id = uuid.uuid4()
     async with db.session() as session:
-        await insert_row(
-            session, Folder, id=vanished_folder_id, account_id=uuid.UUID(account_id),
-            imap_name="Vanished", initial_sync_done=True, deleted_at=datetime.now(timezone.utc),
-        )
+        with sealing_for(uuid.UUID(account_id)):
+            await session.execute(
+                insert(Folder).values(
+                    id=vanished_folder_id, account_id=uuid.UUID(account_id),
+                    imap_name="Vanished", initial_sync_done=True,
+                    deleted_at=datetime.now(timezone.utc),
+                )
+            )
 
     restore_outcome = await start_restore(db, glacier_id, vanished_folder_id)
     assert restore_outcome.ok, restore_outcome.reason

@@ -33,6 +33,12 @@ DISPLAY_COLUMNS: tuple[str, ...] = (
 )
 
 
+# A row's envelope is opened on the event loop as the row is read. A client may
+# read a thousand rows at once, so they are read in portions, and other
+# requests get their turn in between.
+_OPENED_AT_ONCE = 100
+
+
 @dataclass(frozen=True)
 class MessageDisplay(HasEnvelope):
     """One message as a search result shows it."""
@@ -71,7 +77,8 @@ async def load_display(
 ) -> dict[uuid.UUID, MessageDisplay]:
     """Display rows for these message ids, keyed by id; ids that resolve to
     nothing are absent."""
-    if not ids:
-        return {}
-    rows = (await session.execute(display_statement(ids))).all()
-    return {row.id: MessageDisplay(**row._mapping) for row in rows}
+    shown: dict[uuid.UUID, MessageDisplay] = {}
+    for start in range(0, len(ids), _OPENED_AT_ONCE):
+        rows = await session.execute(display_statement(ids[start:start + _OPENED_AT_ONCE]))
+        shown.update((row.id, MessageDisplay(**row._mapping)) for row in rows)
+    return shown

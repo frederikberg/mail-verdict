@@ -30,6 +30,7 @@ from mail_verdict.database.models import (
     Folder,
     Message,
     MessageEmbedding,
+    PipelineFolderState,
 )
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.repository import EmbeddingRepository
@@ -68,12 +69,9 @@ async def _seed_synced_account_and_inbox(session: AsyncSession) -> tuple[uuid.UU
         session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
         initial_sync_done=True,
     )
-    await session.execute(
-        text(
-            "INSERT INTO pipeline_folder_state (folder_id, account_id, backfill_completed_at) "
-            "VALUES (:folder_id, :account_id, now() - interval '1 hour')"
-        ),
-        {"folder_id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, PipelineFolderState, folder_id=folder_id, account_id=account_id,
+        backfill_completed_at=datetime.now(timezone.utc) - timedelta(hours=1),
     )
     return account_id, folder_id
 

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mcp_tools import mcp
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
@@ -301,11 +302,13 @@ class TestReplyMailIdentityAndSendAttachments:
             account_id, message_id = await _seed_message(
                 session, to_addrs=["alias@example.com"],
             )
-            session.add(
-                Identity(account_id=account_id, email="default@example.com", is_default=True)
+            await insert_row(
+                session, Identity, account_id=account_id, email="default@example.com",
+                is_default=True,
             )
-            session.add(
-                Identity(account_id=account_id, email="alias@example.com", is_default=False)
+            await insert_row(
+                session, Identity, account_id=account_id, email="alias@example.com",
+                is_default=False,
             )
             await session.commit()
 
@@ -425,7 +428,9 @@ class TestReplyMailErrors:
         async with migrated_db.session() as session:
             _account_id, message_id = await _seed_message(session)
             other_account_id, _other_message_id = await _seed_message(session)
-            foreign_identity = Identity(account_id=other_account_id, email="x@example.com")
+            foreign_identity = Identity(
+                user_id=OWNER_USER_ID, account_id=other_account_id, email="x@example.com",
+            )
             session.add(foreign_identity)
             await session.commit()
             foreign_identity_id = foreign_identity.id

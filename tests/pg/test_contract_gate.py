@@ -22,6 +22,7 @@ from mail_verdict.postimap.contract import (
     assert_contract_version,
     read_postimap_info,
 )
+from tests.helpers.mail_rows import insert_row
 
 
 @pytest.mark.asyncio
@@ -99,15 +100,7 @@ async def test_verdict_row_has_no_foreign_key_onto_messages(
     were issued for.
     """
     async with migrated_db.session() as session:
-        verdict = Verdict(
-            mail_id=uuid.uuid4(),
-            account_id=uuid.uuid4(),
-            message_id_hdr="<never-existed@example.com>",
-            msg_key="<never-existed@example.com>",
-            is_spam=True,
-            source=VerdictSource.AI,
-        )
-        session.add(verdict)
-        await session.flush()
-        await session.refresh(verdict)
-        assert verdict.id is not None
+        assert await insert_row(
+            session, Verdict, mail_id=uuid.uuid4(), account_id=uuid.uuid4(),
+            msg_key="<never-existed@example.com>", is_spam=True, source=VerdictSource.AI,
+        ) is not None

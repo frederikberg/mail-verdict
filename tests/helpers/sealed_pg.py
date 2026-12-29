@@ -56,8 +56,16 @@ class SeededKeys(Unlocked):
         """Seed for this person with keys that came from a keeper, so that a
         server which fetches them there can open the rows."""
         assert vault.person is not None and vault.search_file_key is not None
-        self._persons[user_id] = (vault.person, vault.search_file_key)
+        before = self._persons.get(user_id)
+        older = () if before is None else (before[0].current, *before[0].older)
+        self._persons[user_id] = (
+            KeySet(vault.person.current, (*vault.person.older, *older)), vault.search_file_key,
+        )
         self._accounts.update(vault.accounts)
+        # Rings already handed out follow, or rows seeded from now on would
+        # carry hashes a request of the same person does not look for.
+        if (held := super().vault_of(user_id)) is not None:
+            held.take_over(self._new_vault(user_id))
 
     def seeding_ring(self, user_id: uuid.UUID) -> KeyRing:
         """What rows are seeded and read back with: PostIMAP's and the test's

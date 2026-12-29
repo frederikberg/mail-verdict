@@ -54,7 +54,7 @@ def _same_mail(row: str, origin: str) -> str:
     compares as unknown, so headerless mail only ever matches itself."""
     return (
         f"({row}.account_id = {origin}.account_id"
-        f" AND ({row}.id = {origin}.id OR {row}.message_id = {origin}.message_id))"
+        f" AND ({row}.id = {origin}.id OR {row}.msg_key = {origin}.msg_key))"
     )
 
 
@@ -104,7 +104,7 @@ async def _resolve(session: AsyncSession, scope: str, params: dict[str, Any]) ->
             UPDATE alerts a
             SET dismissed_at = now(), delivered_at = coalesce(a.delivered_at, now())
             FROM (
-                SELECT al.id AS alert_id, o.id, o.account_id, o.message_id
+                SELECT al.id AS alert_id, o.id, o.account_id, o.msg_key
                 FROM alerts al LEFT JOIN messages o ON o.id = al.message_id
             ) origin
             WHERE a.kind IN ('mail', 'invitation')
