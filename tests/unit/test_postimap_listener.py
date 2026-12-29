@@ -26,8 +26,8 @@ class TestOldFolderIdParsing:
         """A payload naming the source folder of a move parses it through."""
         event = PostimapEvent.from_payload({
             "v": 1, "type": "message", "op": "update", "id": "m1",
-            "account_id": "a1", "folder_id": "dest-folder",
-            "changed": ["folder_id", "imap_uid"], "old_folder_id": "source-folder",
+            "account_id": "a1", "container_id": "dest-folder",
+            "changed": ["folder_id", "imap_uid"], "old_container_id": "source-folder",
         })
         assert event.old_folder_id == "source-folder"
 
@@ -60,8 +60,8 @@ class TestDavEventParsing:
     def test_dav_object_move_carries_old_collection_id(self) -> None:
         event = PostimapEvent.from_payload({
             "v": 1, "type": "dav_object", "op": "update", "id": "obj1",
-            "account_id": "acc1", "collection_id": "coll-dest",
-            "old_collection_id": "coll-source", "changed": ["collection_id"],
+            "account_id": "acc1", "container_id": "coll-dest",
+            "old_container_id": "coll-source", "changed": ["collection_id"],
         })
         assert event.collection_id == "coll-dest"
         assert event.old_collection_id == "coll-source"

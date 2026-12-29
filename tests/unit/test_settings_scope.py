@@ -56,8 +56,8 @@ class _MemoryRepo:
     async def upsert_category(self, category: str, data: dict[str, Any]) -> None:
         self.instance[category] = {**self.instance.get(category, {}), **data}
 
-    async def get_all_user_settings(self) -> dict[uuid.UUID, dict[str, dict[str, Any]]]:
-        return {u: {c: dict(d) for c, d in cats.items()} for u, cats in self.users.items()}
+    async def get_user_settings(self, user_id: uuid.UUID) -> dict[str, dict[str, Any]]:
+        return {c: dict(d) for c, d in self.users.get(user_id, {}).items()}
 
     async def upsert_user_category(
         self, user_id: uuid.UUID, category: str, data: dict[str, Any],
@@ -169,7 +169,7 @@ class TestSettingsServiceViews:
         service, repo = await _service()
         alice = uuid.uuid4()
         repo.users[alice] = {"orders": {"decide_model": "sneaky", "language": "French"}}
-        await service.load()
+        await service.load_user(alice)
 
         view = service.get_for_user("orders", alice)
 

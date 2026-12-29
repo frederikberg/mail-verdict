@@ -26,7 +26,7 @@ def _make_db(scalar_result: object | None) -> MagicMock:
 
 @pytest.mark.asyncio
 async def test_returns_the_collections_kind() -> None:
-    from mail_verdict.server import _dav_collection_kind
+    from mail_verdict.api.background import _dav_collection_kind
 
     db = _make_db("addressbook")
     kind = await _dav_collection_kind(db, str(uuid.uuid4()))
@@ -37,7 +37,7 @@ async def test_returns_the_collections_kind() -> None:
 async def test_returns_none_for_a_row_that_no_longer_exists() -> None:
     """A hard-deleted collection (its dav_account cascaded away) has
     nothing left to look up -- degrades to None rather than raising."""
-    from mail_verdict.server import _dav_collection_kind
+    from mail_verdict.api.background import _dav_collection_kind
 
     db = _make_db(None)
     kind = await _dav_collection_kind(db, str(uuid.uuid4()))
@@ -46,7 +46,7 @@ async def test_returns_none_for_a_row_that_no_longer_exists() -> None:
 
 @pytest.mark.asyncio
 async def test_returns_none_for_an_unparseable_id() -> None:
-    from mail_verdict.server import _dav_collection_kind
+    from mail_verdict.api.background import _dav_collection_kind
 
     db = _make_db("calendar")
     kind = await _dav_collection_kind(db, "not-a-uuid")

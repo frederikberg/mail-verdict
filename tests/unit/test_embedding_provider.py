@@ -11,8 +11,8 @@ import openai
 import pytest
 
 from mail_verdict.core.errors import ProviderUnavailableError
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.provider import (
+    EMBEDDING_DIMENSIONS,
     EmbeddingProvider,
     FakeEmbeddingProvider,
     FallbackEmbeddingProvider,
