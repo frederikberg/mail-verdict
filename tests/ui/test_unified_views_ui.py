@@ -305,7 +305,9 @@ class TestOneFolderInSeveralViews:
             view_row = page.locator(
                 f'[data-testid="unified-view-row"][data-view-id="{view["id"]}"]'
             )
-            view_row.get_by_role("button", name=view["name"]).click(timeout=15_000)
+            view_row.get_by_role("button", name=re.compile(rf"^{view['name']}")).click(
+                timeout=15_000,
+            )
             group = view_row.locator(
                 f'[data-testid="folder-picker-account"][data-account-id="{account["id"]}"]'
             )
@@ -579,7 +581,7 @@ class TestAlertOpensTheMessageWhereItIsNow:
         _open_alert(page, alert_id)
 
         expect(page).to_have_url(
-            re.compile(rf"account=unified&folder=[^&]+&message={message['id']}"), timeout=15_000,
+            re.compile(rf"account=unified&message={message['id']}#folder=[^&]+"), timeout=15_000,
         )
         holding_button = (
             page.locator('[data-testid="folder"]').filter(has_text=holding)

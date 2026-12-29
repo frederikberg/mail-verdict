@@ -4,6 +4,7 @@
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { onceAPageLoad } from "@/lib/page-load";
 import { invitationKeys as listKeys, invitationRefresh, type InvitationRefresh } from "@/lib/invitation-list";
 import type { ImportInvitationRequest } from "@/types/api";
 
@@ -56,7 +57,7 @@ export function useInvitationCount() {
     queryKey: invitationKeys.count,
     queryFn: () => api.invitations.count(),
     staleTime: 5 * 60_000,
-    refetchOnMount: true,
+    refetchOnMount: onceAPageLoad(true),
   });
 }
 

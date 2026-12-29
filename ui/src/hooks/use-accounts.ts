@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { aiProviderKeys } from "@/hooks/use-ai-providers";
 import { api } from "@/lib/api";
+import { onceAPageLoad } from "@/lib/page-load";
 import { withFields } from "@/lib/query-result";
 import type { AccountCreateRequest, AccountResponse, AccountUpdateRequest } from "@/types/api";
 
@@ -33,7 +34,7 @@ function applyAccountOrder(
 
 /** Lists accounts in the order the user has set, wherever they appear. */
 export function useAccounts() {
-  // `refetchOnMount: false` overrides this app's global "always" default,
+  // `onceAPageLoad(false)` overrides this app's global "always" default,
   // which ignores `staleTime` entirely. Rows inside a virtualized list
   // read this hook (search results, the spam review), so mounting one per
   // row while scrolling would refetch the account list per row -- and
@@ -44,13 +45,13 @@ export function useAccounts() {
     queryKey: accountKeys.all,
     queryFn: () => api.accounts.list(),
     staleTime: 30_000,
-    refetchOnMount: false,
+    refetchOnMount: onceAPageLoad(false),
   });
   const orderQuery = useQuery({
     queryKey: ["account-order"],
     queryFn: () => api.accountOrder.get(),
     staleTime: 30_000,
-    refetchOnMount: false,
+    refetchOnMount: onceAPageLoad(false),
   });
   const order = orderQuery.data?.order;
 

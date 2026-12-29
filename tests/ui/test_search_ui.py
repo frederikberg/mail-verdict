@@ -26,7 +26,14 @@ from playwright.sync_api import Page, expect
 from tests.e2e.helpers import wait_for_dav_account_active, wait_for_dav_collection
 from tests.setup.dav_helpers import create_addressbook, discover
 from tests.setup.stack import Stack
-from tests.ui.helpers import SeededMailbox, many_mails, seed_mailbox, unique_email
+from tests.ui.helpers import (
+    SeededMailbox,
+    many_mails,
+    seed_mailbox,
+    stored,
+    unique_email,
+    wait_searchable,
+)
 
 from tests.setup.containers import RADICALE_ALIAS, RADICALE_PORT  # isort: skip
 
@@ -40,13 +47,15 @@ _MARKER = "scaletestmarker"
 
 
 @pytest.fixture(scope="module")
-def scale_fixture(stack: Stack) -> SeededMailbox:
+def scale_fixture(stack: Stack, api_client: httpx.Client) -> SeededMailbox:
     """`_MATCH_COUNT` messages that all match _MARKER, and a second, empty
     folder, so that the picker has more than one to offer."""
-    return seed_mailbox(
+    seeded = seed_mailbox(
         stack, unique_email("search-scale"), many_mails(_MATCH_COUNT, f"{_MARKER} item"),
         folders=["Archive"],
     )
+    wait_searchable(api_client, _MARKER, _MATCH_COUNT)
+    return seeded
 
 
 class TestSearchVirtualization:
@@ -318,9 +327,7 @@ class TestScrollPositionRestore:
         # only waiting for the wheel gesture's own scroll events to land.
         page.wait_for_timeout(400)
 
-        anchor = page.evaluate(
-            "JSON.parse(localStorage.getItem('mailverdict:search-scroll-anchor') || 'null')"
-        )
+        anchor = stored(page, "mailverdict:search-scroll-anchor")
         assert anchor is not None, "scrolling did not persist an anchor"
         anchor_id = anchor["messageId"]
 
@@ -372,12 +379,14 @@ _AVATAR_SENDER = "search-avatar-sender@example.com"
 
 
 @pytest.fixture(scope="module")
-def avatar_fixture(stack: Stack) -> SeededMailbox:
+def avatar_fixture(stack: Stack, api_client: httpx.Client) -> SeededMailbox:
     """One message from `_AVATAR_SENDER`."""
-    return seed_mailbox(stack, unique_email("search-avatar"), [{
+    seeded = seed_mailbox(stack, unique_email("search-avatar"), [{
         "subject": f"{_AVATAR_MARKER} hello", "from_addr": f"Avatar Sender <{_AVATAR_SENDER}>",
         "received_at": datetime(2026, 1, 1, tzinfo=UTC),
     }])
+    wait_searchable(api_client, _AVATAR_MARKER, 1)
+    return seeded
 
 
 @pytest.fixture(scope="module")

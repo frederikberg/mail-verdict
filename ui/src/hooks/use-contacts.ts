@@ -11,6 +11,7 @@ import { useAtom } from "jotai";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { onceAPageLoad } from "@/lib/page-load";
 import { selectedContactIdAtom } from "@/lib/atoms";
 import type { ContactCreateRequest, ContactSearchHit, ContactUpdateRequest } from "@/types/api";
 
@@ -124,7 +125,7 @@ export function useContactByEmail(email: string | null) {
  * hold thousands of rows across a session, and none of them should pay
  * for a background refetch just by staying mounted.
  *
- * `refetchOnMount: false` overrides this app's global "always" default
+ * `onceAPageLoad(false)` overrides this app's global "always" default
  * (providers.tsx) specifically for this query -- with that default left
  * in place, virtualization defeats the dedup above entirely: every row
  * that scrolls into view mounts a fresh `useQuery` call, and "always"
@@ -138,7 +139,7 @@ export function useContactPhotoIndex(accountId: string | null) {
     queryKey: ["contact-photo-index", accountId ?? "none"],
     queryFn: () => api.contacts.photoIndex(accountId),
     staleTime: 5 * 60_000,
-    refetchOnMount: false,
+    refetchOnMount: onceAPageLoad(false),
   });
 }
 

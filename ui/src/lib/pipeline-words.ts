@@ -16,7 +16,9 @@ const PROVIDER_TROUBLE: Record<string, string> = {
   token_allowance_spent: "The token allowance at the provider is used up.",
   rate_limited: "The provider asks for fewer requests for a while.",
   no_answer: "The provider does not answer.",
+  unavailable: "The provider cannot be used right now.",
   call_failed: "The provider answers with an error.",
+  provider_error: "The provider answers with an error.",
 };
 
 /** What a run or a queue's entry is doing. The search index comes first: a run

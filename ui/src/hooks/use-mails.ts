@@ -409,6 +409,27 @@ export function useMailDetail(mailId: string | null) {
   });
 }
 
+/** Messages whose remote images the person loaded: until the page is left, a
+ * conversation read again (mail arrived, a mark changed) keeps showing them. */
+const imagesLoadedFor = new Set<string>();
+
+/** What "Load for this message" changes of a message. */
+function bodyOf({ body_html, body_appearance, has_blocked_images }: MessageDetail) {
+  return { body_html, body_appearance, has_blocked_images };
+}
+
+async function readThread(mailId: string): Promise<ThreadResponse> {
+  const thread = await api.mails.thread(mailId);
+  const messages = await Promise.all(
+    thread.messages.map(async (m) =>
+      m.has_blocked_images && imagesLoadedFor.has(m.id)
+        ? { ...m, ...bodyOf(await api.mails.get(m.id, true)) }
+        : m,
+    ),
+  );
+  return { ...thread, messages };
+}
+
 /**
  * All messages in a mail's conversation across folders, ascending by date --
  * one definition for the reading pane, the list's open-row lookup and the
@@ -420,7 +441,7 @@ export function threadQueryOptions(mailId: string | null) {
   return queryOptions<ThreadResponse>({
     queryKey: mailKeys.thread(mailId!),
     queryFn: ({ queryKey, signal }) =>
-      timedRead(queryKey, signal, false, () => api.mails.thread(mailId!)),
+      timedRead(queryKey, signal, false, () => readThread(mailId!)),
     enabled: !!mailId,
     staleTime: 30_000,
     refetchOnMount: true,
@@ -527,13 +548,10 @@ export function useLoadMessageImages() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (messageId: string) => api.mails.get(messageId, true),
-    onSuccess: (detail) => {
-      updateMailInThreadCaches(qc, detail.id, {
-        body_html: detail.body_html,
-        body_appearance: detail.body_appearance,
-        has_blocked_images: detail.has_blocked_images,
-      });
+    onMutate: (messageId) => {
+      imagesLoadedFor.add(messageId);
     },
+    onSuccess: (detail) => updateMailInThreadCaches(qc, detail.id, bodyOf(detail)),
   });
 }
 

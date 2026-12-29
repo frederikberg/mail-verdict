@@ -96,6 +96,7 @@ from mail_verdict.assistant.tools.common import (
     quoted,
     refused_change,
     refusing,
+    zone,
 )
 from mail_verdict.assistant.tools.mail_store import (
     MailRef,
@@ -1336,7 +1337,7 @@ async def compose(ctx: ToolContext, args: DraftMailArgs) -> Composition:
     if args.mode == "forward":
         from mail_verdict.database.repository import list_attachments_for_mails
 
-        forward = derive_forward(row)
+        forward = derive_forward(row, zone(ctx.timezone))
         to = merge_addresses([], args.to)
         cc = merge_addresses([], args.cc, exclude=to)
         async with ctx.db.session() as session:
@@ -1353,7 +1354,7 @@ async def compose(ctx: ToolContext, args: DraftMailArgs) -> Composition:
             own = signed_in.imap_user if signed_in is not None else None
         reply = derive_reply(
             row, [own or "", *(i.email for i in identities)],
-            "reply_all" if args.mode == "reply_all" else "reply",
+            "reply_all" if args.mode == "reply_all" else "reply", zone(ctx.timezone),
         )
         to = merge_addresses(reply.to, args.to)
         cc = merge_addresses(reply.cc, args.cc, exclude=to)

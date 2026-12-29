@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { onceAPageLoad } from "@/lib/page-load";
 import type {
   Calendar, CalendarCreateRequest, CalendarLinksUpdate, CalendarUpdateRequest,
 } from "@/types/api";
@@ -21,7 +22,7 @@ export function useCalendars() {
     queryKey: calendarKeys.list,
     queryFn: () => api.calendars.list(),
     staleTime: 60_000,
-    refetchOnMount: true,
+    refetchOnMount: onceAPageLoad(true),
   });
 }
 
@@ -96,7 +97,7 @@ export function useCalendarLinks() {
     queryKey: calendarKeys.links,
     queryFn: () => api.calendars.links.get(),
     staleTime: 60_000,
-    refetchOnMount: true,
+    refetchOnMount: onceAPageLoad(true),
   });
 }
 

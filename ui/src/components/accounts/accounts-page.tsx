@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Collapsible } from "@base-ui/react/collapsible";
 import {
   type LucideIcon,
@@ -54,6 +55,7 @@ import { CategoryHeader } from "@/components/settings/blocks";
 import { FixWithAssistantButton } from "@/components/assistant/fix-account-button";
 
 import {
+  accountKeys,
   useAccounts,
   useCreateAccount,
   useDeleteAccount,
@@ -70,6 +72,7 @@ import {
   presetConnection,
 } from "@/lib/account-presets";
 import { formatRelativeAgo } from "@/lib/format";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
   AccountCreateRequest,
@@ -793,6 +796,22 @@ export function AccountsPage() {
     AccountResponse | undefined
   >(undefined);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const queryClient = useQueryClient();
+
+  // The form fills in what it is given once and saves all of it, so it starts
+  // from the account as it is now, not from what the list was read with.
+  const edit = async (listed: AccountResponse) => {
+    const now = await queryClient
+      .fetchQuery({
+        queryKey: accountKeys.detail(listed.id),
+        queryFn: () => api.accounts.get(listed.id),
+        staleTime: 0,
+        retry: false,
+      })
+      .catch(() => listed);
+    setEditingAccount(now);
+    setDialogOpen(true);
+  };
 
   if (isLoading) {
     return (
@@ -854,10 +873,7 @@ export function AccountsPage() {
           <AccountCard
             key={account.id}
             account={account}
-            onEdit={(a) => {
-              setEditingAccount(a);
-              setDialogOpen(true);
-            }}
+            onEdit={(a) => void edit(a)}
           />
         ))}
       </div>

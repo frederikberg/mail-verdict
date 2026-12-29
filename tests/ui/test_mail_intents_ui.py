@@ -32,6 +32,7 @@ from tests.ui.helpers import (
     mail_row,
     select_account,
     select_unified_view,
+    stored,
     wait_for,
     wait_for_folder,
 )
@@ -251,9 +252,9 @@ class TestActionsSurviveTheNetwork:
             "1 action waiting for the network", timeout=5_000,
         )
 
-        stored = json.loads(page.evaluate(f"localStorage.getItem('{_LEDGER_KEY}')"))
-        pending = [i for i in stored["intents"] if i["state"] in ("pending", "inflight")]
-        assert [i["action"] for i in pending] == ["archive"], stored["intents"]
+        ledger = stored(page, _LEDGER_KEY)
+        pending = [i for i in ledger["intents"] if i["state"] in ("pending", "inflight")]
+        assert [i["action"] for i in pending] == ["archive"], ledger["intents"]
         key = pending[0]["id"]
 
         # Back online for page loads, while every action request still fails
