@@ -29,6 +29,9 @@ from tests.helpers.mail_rows import insert_row
 from tests.helpers.sealed_pg import TEST_KEYS
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders, _seed_messages
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 @pytest.fixture()
 def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:

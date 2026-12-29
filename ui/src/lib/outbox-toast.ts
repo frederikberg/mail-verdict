@@ -27,6 +27,14 @@ const GLACIER_RESTORE_TOAST: Record<OutboxStatus, OutboxToast> = {
 /** Which toast (if any) an outbox.updated event's status/kind pair earns
  * -- a restore (kind="append") never says "sent" or "SMTP", since it
  * neither composes nor transmits anything. */
-export function outboxToastFor(status: OutboxStatus, kind: OutboxKind | undefined): OutboxToast {
+export function outboxToastFor(
+  status: OutboxStatus, kind: OutboxKind | undefined, errorClass?: string | null,
+): OutboxToast {
+  if (status === "dead" && kind === "send" && errorClass === "unconfirmed") {
+    return {
+      message: "This message may have been sent. Check with the recipient before sending it again.",
+      variant: "warning",
+    };
+  }
   return kind === "append" ? GLACIER_RESTORE_TOAST[status] : OUTBOX_TOAST[status];
 }

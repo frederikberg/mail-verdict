@@ -54,12 +54,14 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute, defer
 from starlette.datastructures import UploadFile
 
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
@@ -86,6 +88,7 @@ from mail_verdict.database.models import (
     PendingSend,
     PendingSendAttachment,
 )
+from mail_verdict.outbox.outcome import went_out_headline
 from mail_verdict.outbox.pending import cancel_pending_send, list_pending_sends, stage_send
 from mail_verdict.outbox.stalled import resolve_settled_stalled_alerts
 from mail_verdict.outbox.submissions import (
@@ -99,6 +102,7 @@ from mail_verdict.postimap.contract import (
     supports_draft_edit,
     supports_inline_attachments,
 )
+from mail_verdict.seal.types import content_size
 from mail_verdict.settings.service import get_settings_service
 
 logger = logging.getLogger(__name__)
@@ -427,10 +431,8 @@ async def create_outbox(
             await record_submission(
                 session, user_id, payload.idempotency_key, payload.kind, outbox.id,
             )
-        att_result = await session.execute(
-            select(OutboxAttachment).where(OutboxAttachment.outbox_id == outbox.id)
-        )
-        return _to_response(outbox, list(att_result.scalars().all()))
+        files = await _files_of(session, OutboxAttachment.outbox_id, [outbox.id])
+        return _to_response(outbox, files.get(outbox.id, []))
 
 
 async def _pending_send_responses(
@@ -451,17 +453,16 @@ async def _pending_send_responses(
             select(
                 PendingSendAttachment.id,
                 PendingSendAttachment.pending_send_id,
-                PendingSendAttachment.filename,
-                PendingSendAttachment.content_type,
-                PendingSendAttachment.content_id,
-                func.octet_length(PendingSendAttachment.data).label("size_bytes"),
+                PendingSendAttachment.meta,
+                content_size(PendingSendAttachment.data).label("size_bytes"),
             ).where(PendingSendAttachment.pending_send_id.in_([r.id for r in rows]))
         )
         for att in result:
             summaries.setdefault(att.pending_send_id, []).append(
                 PendingSendAttachmentSummary(
-                    id=att.id, filename=att.filename, content_type=att.content_type,
-                    size_bytes=att.size_bytes, content_id=att.content_id,
+                    id=att.id, filename=att.meta["filename"],
+                    content_type=att.meta["content_type"], size_bytes=att.size_bytes,
+                    content_id=att.meta["content_id"],
                 )
             )
     return [
@@ -522,16 +523,16 @@ async def replay_submission(
     pending = await session.scalar(select(PendingSend).where(PendingSend.id == target_id))
     if pending is not None:
         return (await _pending_send_responses(session, [pending]))[0]
-    outbox = await session.scalar(select(Outbox).where(Outbox.id == target_id))
+    outbox = await session.scalar(
+        select(Outbox).options(defer(Outbox.raw_source)).where(Outbox.id == target_id)
+    )
     if outbox is None:
         raise HTTPException(
             status_code=409,
             detail=f"This request was already accepted as {target_id}, which no longer exists.",
         )
-    att_result = await session.execute(
-        select(OutboxAttachment).where(OutboxAttachment.outbox_id == outbox.id)
-    )
-    return _to_response(outbox, list(att_result.scalars().all()))
+    files = await _files_of(session, OutboxAttachment.outbox_id, [outbox.id])
+    return _to_response(outbox, files.get(outbox.id, []))
 
 
 @router.get("", response_model=list[OutboxResponse])
@@ -555,6 +556,7 @@ async def list_outbox(
     async with db.session() as session:
         stmt = (
             select(Outbox)
+            .options(defer(Outbox.raw_source))
             .where(Outbox.account_id.in_(account_ids))
             .order_by(desc(Outbox.created_at))
         )
@@ -563,37 +565,15 @@ async def list_outbox(
         result = await session.execute(stmt)
         rows = list(result.scalars().all())
 
-        attachments_by_outbox: dict[uuid.UUID, list[OutboxAttachment]] = {}
-        if rows:
-            att_result = await session.execute(
-                select(OutboxAttachment).where(
-                    OutboxAttachment.outbox_id.in_([o.id for o in rows])
-                )
-            )
-            for att in att_result.scalars().all():
-                attachments_by_outbox.setdefault(att.outbox_id, []).append(att)
-
-        responses = [_to_response(o, attachments_by_outbox.get(o.id, [])) for o in rows]
+        files = await _files_of(session, OutboxAttachment.outbox_id, [o.id for o in rows])
+        responses = [_to_response(o, files.get(o.id, [])) for o in rows]
 
         if status is None or status == "pending":
-            pending_rows = await list_pending_sends(session, account_ids)
-            pending_attachments_by_send: dict[uuid.UUID, list[PendingSendAttachment]] = {}
-            if pending_rows:
-                pending_att_result = await session.execute(
-                    select(PendingSendAttachment).where(
-                        PendingSendAttachment.pending_send_id.in_(
-                            [p.id for p in pending_rows]
-                        )
-                    )
-                )
-                for pending_att in pending_att_result.scalars().all():
-                    pending_attachments_by_send.setdefault(
-                        pending_att.pending_send_id, []
-                    ).append(pending_att)
-            responses.extend(
-                _pending_to_response(p, pending_attachments_by_send.get(p.id, []))
-                for p in pending_rows
+            staged = await list_pending_sends(session, account_ids)
+            files = await _files_of(
+                session, PendingSendAttachment.pending_send_id, [p.id for p in staged],
             )
+            responses.extend(_pending_to_response(p, files.get(p.id, [])) for p in staged)
 
     responses.sort(key=lambda r: r.created_at, reverse=True)
     return responses
@@ -628,9 +608,7 @@ async def get_pending_attachment(
         row = (
             await session.execute(
                 select(
-                    PendingSendAttachment.filename,
-                    PendingSendAttachment.content_type,
-                    PendingSendAttachment.data,
+                    PendingSendAttachment.meta, PendingSendAttachment.data,
                 ).where(
                     PendingSendAttachment.id == attachment_id,
                     PendingSendAttachment.pending_send_id == pending_send_id,
@@ -641,8 +619,10 @@ async def get_pending_attachment(
         raise HTTPException(status_code=404, detail="No such staged attachment")
     return Response(
         content=row.data,
-        media_type=row.content_type or "application/octet-stream",
-        headers={"Content-Disposition": content_disposition(row.filename or "attachment")},
+        media_type=row.meta["content_type"] or "application/octet-stream",
+        headers={
+            "Content-Disposition": content_disposition(row.meta["filename"] or "attachment"),
+        },
     )
 
 
@@ -685,11 +665,41 @@ async def cancel_outbox_pending(
         await announce_alerts_dismissed(db, event_ring, resolved)
     from mail_verdict.assistant.runner import mark_send_cancelled
 
-    await mark_send_cancelled(db, pending_send_id)
+    try:
+        await mark_send_cancelled(db, pending_send_id)
+    except Exception:
+        # The mail is held back for good at this point. An error here would
+        # tell the person that it is not.
+        logger.exception("Could not note a cancelled send in its chat")
+
+
+async def _files_of(
+    session: AsyncSession, parent: InstrumentedAttribute[uuid.UUID], ids: Sequence[uuid.UUID],
+) -> dict[uuid.UUID, list[OutboxAttachmentSummary]]:
+    """The files of outgoing or staged messages by message, without opening
+    what is in them. `parent` is the column naming the message."""
+    if not ids:
+        return {}
+    model = parent.class_
+    result = await session.execute(
+        select(
+            model.id, parent.label("parent"), model.meta,
+            content_size(model.data).label("size_bytes"),
+        ).where(parent.in_(ids))
+    )
+    files: dict[uuid.UUID, list[OutboxAttachmentSummary]] = {}
+    for row in result:
+        files.setdefault(row.parent, []).append(
+            OutboxAttachmentSummary(
+                id=row.id, filename=row.meta["filename"], content_type=row.meta["content_type"],
+                size_bytes=row.size_bytes,
+            )
+        )
+    return files
 
 
 def _pending_to_response(
-    pending: PendingSend, attachments: list[PendingSendAttachment],
+    pending: PendingSend, attachments: list[OutboxAttachmentSummary],
 ) -> OutboxResponse:
     """Represent a still-staged send as an OutboxResponse, so list_outbox()
     has one shape to return regardless of which table a row is currently
@@ -707,19 +717,13 @@ def _pending_to_response(
         bcc=list(pending.bcc_addrs) if pending.bcc_addrs else None,
         subject=pending.subject,
         error=None,
-        attachments=[
-            OutboxAttachmentSummary(
-                id=a.id, filename=a.filename, content_type=a.content_type,
-                size_bytes=len(a.data) if a.data else None,
-            )
-            for a in attachments
-        ],
+        attachments=attachments,
         created_at=pending.created_at,
         updated_at=pending.created_at,
     )
 
 
-def _to_response(outbox: Outbox, attachments: list[OutboxAttachment]) -> OutboxResponse:
+def _to_response(outbox: Outbox, attachments: list[OutboxAttachmentSummary]) -> OutboxResponse:
     """Build an OutboxResponse, mapping DB column names to the UI's wire names."""
     return OutboxResponse(
         id=outbox.id,
@@ -732,13 +736,9 @@ def _to_response(outbox: Outbox, attachments: list[OutboxAttachment]) -> OutboxR
         bcc=list(outbox.bcc_addrs) if outbox.bcc_addrs else None,
         subject=outbox.subject,
         error=outbox.error,
-        attachments=[
-            OutboxAttachmentSummary(
-                id=a.id, filename=a.filename, content_type=a.content_type,
-                size_bytes=len(a.data) if a.data else None,
-            )
-            for a in attachments
-        ],
+        error_class=outbox.error_class,
+        headline=went_out_headline(None, outbox.error_class, None),
+        attachments=attachments,
         created_at=outbox.created_at,
         updated_at=outbox.updated_at,
     )

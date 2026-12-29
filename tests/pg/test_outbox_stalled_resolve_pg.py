@@ -20,6 +20,7 @@ from sqlalchemy import select, text
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.outbox import router as outbox_router
 from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Alert, Outbox
 from mail_verdict.outbox.stalled import (
@@ -37,6 +38,9 @@ from tests.pg.test_outbox_stalled_pg import (
     _seed_pending_send,
 )
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 async def _set_outbox_status(db: DatabaseConnection, outbox_id: uuid.UUID, status: str) -> None:
     async with db.session() as session:
@@ -47,7 +51,9 @@ async def _set_outbox_status(db: DatabaseConnection, outbox_id: uuid.UUID, statu
 
 
 async def _pass(db: DatabaseConnection) -> None:
-    await raise_stalled_outbox_alerts_once(db, None, None, threshold=_THRESHOLD)
+    await raise_stalled_outbox_alerts_once(
+        db, await Scope.for_user(db, OWNER_USER_ID), None, None, threshold=_THRESHOLD,
+    )
 
 
 async def _one_alert_dismissed(db: DatabaseConnection, account_id: uuid.UUID) -> bool:
@@ -111,7 +117,7 @@ class TestStalledAlertResolves:
             await session.execute(text("DELETE FROM pending_sends WHERE id = :id"), {"id": send_id})
             await insert_row(
                 session, Outbox, id=send_id, account_id=account_id, kind="send",
-                to_addrs="[\"them@example.com\"]", subject="Moved on", body_text="hi",
+                to_addrs=["them@example.com"], subject="Moved on", body_text="hi",
                 status="sent", created_at=datetime.now(timezone.utc),
             )
         await _pass(migrated_db)

@@ -9,30 +9,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func
-
 ROLE_LABELS = {
     "inbox": "Inbox", "drafts": "Drafts", "sent": "Sent", "archive": "Archive",
     "junk": "Junk", "trash": "Trash",
 }
 
 
-def folder_display_name(display_name: str | None, role: str | None, imap_name: str) -> str:
-    """A folder's shown name from its display name, effective role and
-    server name."""
-    if display_name:
-        return display_name
+def folder_display_name(
+    display_name: str | None, role: str | None, imap_name: str, own_name: str | None = None,
+) -> str:
+    """A folder's shown name from its display name on the server, effective
+    role and server name, and the name the person gave it here."""
+    if shown := display_name or own_name:
+        return shown
     return ROLE_LABELS.get((role or "").lower(), imap_name)
 
 
-def name_columns() -> tuple[Any, Any]:
-    """The display name and effective role of a folder as select columns,
-    labelled `shown_name` and `role`; the query joins `FolderPrefs` on the
-    folder with an outer join."""
+def name_columns() -> tuple[Any, Any, Any]:
+    """A folder's two display names and its effective role as select columns,
+    labelled `shown_name`, `own_name` and `role`, for `folder_display_name`;
+    the query joins `FolderPrefs` on the folder with an outer join."""
     from mail_verdict.core.folder_roles import effective_role
     from mail_verdict.database.models import Folder, FolderPrefs
 
     return (
-        func.coalesce(Folder.display_name, FolderPrefs.display_name).label("shown_name"),
+        Folder.display_name.label("shown_name"),
+        FolderPrefs.display_name.label("own_name"),
         effective_role().label("role"),
     )

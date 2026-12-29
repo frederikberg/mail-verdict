@@ -38,13 +38,14 @@ cheap enough to run unbounded per tick.
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 
+from mail_verdict.auth.scope import Scope
 from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.postimap.actions import expunge_bulk
-from mail_verdict.queue.notify import ReconciliationTimer
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -54,14 +55,14 @@ logger = logging.getLogger(__name__)
 # Distinct from every other ReconciliationTimer's lock key in the process
 # (pipeline/enqueue.py's 761_034_331, outbox/pending.py's 761_034_500,
 # alerts/dispatch.py's 761_034_600).
-_SWEEP_LOCK_KEY = 761_034_700
+SWEEP_LOCK_KEY = 761_034_700
 
 # A cleanup task, not a latency-sensitive one -- checking every 15 minutes
 # costs nothing an account with retention off ever notices, and keeps a
 # very large overdue backlog from being swept in one pass regardless of
 # _EXPUNGE_BATCH_SIZE, since the next tick simply continues where this one
 # left off.
-_SWEEP_INTERVAL_SECONDS = 900.0
+SWEEP_INTERVAL_SECONDS = 900.0
 
 # Bookkeeping only -- stamping a new entry or dropping a stale one never
 # destroys a message, so these can run generously wide per tick without
@@ -78,14 +79,18 @@ _RETENTION_ROLES: dict[str, str] = {
 }
 
 
-async def _sweep_retention_once(db: DatabaseConnection) -> None:
-    """One tick, once per role, each in its own transaction -- see
+async def sweep_retention_once(db: DatabaseConnection, scope: Scope) -> None:
+    """One tick over one person's accounts, once per role, each in its own transaction -- see
     _sweep_role_once for the three steps every role goes through."""
     for role, retention_column in _RETENTION_ROLES.items():
-        await _sweep_role_once(db, role=role, retention_column=retention_column)
+        await _sweep_role_once(
+            db, scope.require_user(), role=role, retention_column=retention_column,
+        )
 
 
-async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_column: str) -> None:
+async def _sweep_role_once(
+    db: DatabaseConnection, user_id: uuid.UUID, *, role: str, retention_column: str,
+) -> None:
     """
     One role's tick, three steps, one transaction: stamp any message
     newly seen in a retention-configured account's folder for this role,
@@ -102,14 +107,15 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
         newly_stamped = await session.execute(
             text(
                 f"""
-                INSERT INTO retention_entries (message_id, account_id, role, entered_at)
-                SELECT m.id, m.account_id, :role, now()
+                INSERT INTO retention_entries
+                    (message_id, user_id, account_id, role, entered_at)
+                SELECT m.id, ap.user_id, m.account_id, :role, now()
                 FROM account_prefs ap
                 JOIN messages m ON m.account_id = ap.account_id
                 JOIN folders f ON f.id = m.folder_id
                 LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
                 LEFT JOIN retention_entries re ON re.message_id = m.id
-                WHERE ap.{retention_column} IS NOT NULL
+                WHERE ap.{retention_column} IS NOT NULL AND ap.user_id = :user_id
                   AND coalesce({EFFECTIVE_ROLE_SQL}, '') = :role
                   AND m.expunged_at IS NULL
                   AND re.message_id IS NULL
@@ -118,7 +124,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                 RETURNING message_id
                 """
             ),
-            {"role": role, "batch": _BOOKKEEPING_BATCH_SIZE},
+            {"role": role, "user_id": user_id, "batch": _BOOKKEEPING_BATCH_SIZE},
         )
         stamped_count = len(newly_stamped.all())
 
@@ -151,7 +157,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                     LEFT JOIN messages m ON m.id = re2.message_id AND m.expunged_at IS NULL
                     LEFT JOIN folders f ON f.id = m.folder_id
                     LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
-                    WHERE re2.role = :role
+                    WHERE re2.role = :role AND re2.user_id = :user_id
                       AND (
                         m.id IS NULL
                         OR coalesce({EFFECTIVE_ROLE_SQL}, '') != :role
@@ -161,7 +167,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                 RETURNING re.message_id
                 """
             ),
-            {"role": role, "batch": _BOOKKEEPING_BATCH_SIZE},
+            {"role": role, "user_id": user_id, "batch": _BOOKKEEPING_BATCH_SIZE},
         )
         dropped_count = len(dropped.all())
 
@@ -185,7 +191,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                     JOIN messages m ON m.id = re.message_id AND m.expunged_at IS NULL
                     JOIN folders f ON f.id = m.folder_id
                     LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
-                    WHERE re.role = :role
+                    WHERE re.role = :role AND re.user_id = :user_id
                       AND ap.{retention_column} IS NOT NULL
                       AND coalesce({EFFECTIVE_ROLE_SQL}, '') = :role
                       AND re.entered_at
@@ -194,7 +200,7 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                     LIMIT :batch
                     """
                 ),
-                {"role": role, "batch": _EXPUNGE_BATCH_SIZE},
+                {"role": role, "user_id": user_id, "batch": _EXPUNGE_BATCH_SIZE},
             )
         ).all()
 
@@ -215,13 +221,3 @@ async def _sweep_role_once(db: DatabaseConnection, *, role: str, retention_colum
                 "removed": removed,
             },
         )
-
-
-def build_retention_timer(db: DatabaseConnection) -> ReconciliationTimer:
-    """The advisory-locked periodic pass that permanently removes overdue
-    Trash and Junk -- one per process, safe with more than one replica."""
-
-    async def _callback() -> None:
-        await _sweep_retention_once(db)
-
-    return ReconciliationTimer(db, _SWEEP_LOCK_KEY, _callback, _SWEEP_INTERVAL_SECONDS)

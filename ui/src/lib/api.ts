@@ -12,7 +12,7 @@ import type {
   AlertResponse,
   AlertUnseenCountResponse,
   AccountUpdateRequest,
-  AdminAccount,
+  AdminPersonAccounts,
   AdminRuleSet,
   AccessKey,
   AccessKeyUpdateRequest,
@@ -582,23 +582,8 @@ export const api = {
     removeUser(id: string): Promise<void> {
       return request(`/admin/users/${id}`, { method: "DELETE" });
     },
-    accounts(): Promise<AdminAccount[]> {
+    accounts(): Promise<AdminPersonAccounts[]> {
       return request("/admin/accounts");
-    },
-    davAccounts(): Promise<AdminAccount[]> {
-      return request("/admin/dav-accounts");
-    },
-    setAccountOwner(accountId: string, userId: string): Promise<AdminAccount> {
-      return request(`/admin/accounts/${accountId}/owner`, {
-        method: "PUT",
-        body: JSON.stringify({ user_id: userId }),
-      });
-    },
-    setDavAccountOwner(accountId: string, userId: string): Promise<AdminAccount> {
-      return request(`/admin/dav-accounts/${accountId}/owner`, {
-        method: "PUT",
-        body: JSON.stringify({ user_id: userId }),
-      });
     },
     ruleSets(): Promise<AdminRuleSet[]> {
       return request("/admin/pipeline/overview");

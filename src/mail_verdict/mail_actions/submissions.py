@@ -76,7 +76,8 @@ ResponseT = TypeVar("ResponseT", bound=BaseModel)
 
 def request_fingerprint(endpoint: str, target_id: uuid.UUID, request: BaseModel) -> str:
     """
-    A digest of what a request asks for, without its key.
+    What a request asks for as a digest, without its key. It is stored as a
+    keyed hash of this.
 
     Args:
         endpoint: Which action endpoint the request reached
@@ -130,13 +131,16 @@ async def run_once(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:name, 0))"),
             {"name": f"message-action:{idempotency_key}"},
         )
-        previous = await session.scalar(
-            select(MessageActionSubmission).where(
-                MessageActionSubmission.idempotency_key == idempotency_key,
+        previous = (
+            await session.execute(
+                select(
+                    MessageActionSubmission.response,
+                    (MessageActionSubmission.fingerprint == fingerprint).label("same_request"),
+                ).where(MessageActionSubmission.idempotency_key == idempotency_key)
             )
-        )
+        ).one_or_none()
         if previous is not None:
-            if previous.fingerprint != fingerprint:
+            if not previous.same_request:
                 raise HTTPException(
                     status_code=409,
                     detail="idempotency_key was already used for a different request.",
@@ -189,6 +193,7 @@ async def run_once(
                 MessageActionSubmission.claim_token == token,
             )
             .values(response=response.model_dump(mode="json"), completed_at=func.now())
+            .execution_options(synchronize_session=False)
         )
     return response
 

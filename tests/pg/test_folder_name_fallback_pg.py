@@ -18,6 +18,9 @@ from mail_verdict.database.models import Account, Folder
 from mail_verdict.database.repository import FolderRepository
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()

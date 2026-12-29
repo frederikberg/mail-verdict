@@ -22,6 +22,9 @@ from mail_verdict.database.models import Account, AccountPrefs, UnifiedView
 from tests.helpers.auth import owner_owns_everything
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 async def _seed_account_with_glacier(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()

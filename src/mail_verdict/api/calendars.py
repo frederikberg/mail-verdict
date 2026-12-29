@@ -37,7 +37,6 @@ from mail_verdict.api.schemas import (
     CalendarResponse,
     CalendarUpdateRequest,
 )
-from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar.prefs import (
     calendar_is_enabled,
@@ -125,7 +124,7 @@ def _to_response(
     return CalendarResponse(
         id=collection.id,
         dav_account_id=account.id,
-        dav_account_name=account_display_name(account.name),
+        dav_account_name=account.name,
         display_name=collection.display_name or collection.slug,
         color=collection.color or "",
         color_override=prefs.color_override if prefs else None,
@@ -311,7 +310,7 @@ async def list_addressbooks(
     pairs = await collection_repo.list_by_kind("addressbook", scope)
     return [
         AddressbookSummaryResponse(
-            id=c.id, dav_account_id=a.id, dav_account_name=account_display_name(a.name),
+            id=c.id, dav_account_id=a.id, dav_account_name=a.name,
             display_name=c.display_name or c.slug, read_only=c.read_only,
             total_count=c.total_count,
         )
@@ -340,7 +339,7 @@ async def create_addressbook(
         )
     return AddressbookSummaryResponse(
         id=collection.id, dav_account_id=account.id,
-        dav_account_name=account_display_name(account.name),
+        dav_account_name=account.name,
         display_name=collection.display_name or collection.slug,
         read_only=collection.read_only, total_count=collection.total_count,
     )

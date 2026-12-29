@@ -34,13 +34,20 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from sqlalchemy import ColumnElement, Text, cast, exists, func, select, text
+from sqlalchemy import ColumnElement, Text, cast, exists, func, or_, select, text
 
 from mail_verdict.alerts.dispatch import deliver_alert
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
-from mail_verdict.database.models import Account, Alert, Outbox, PendingSend, SyncState
+from mail_verdict.auth.scope import Scope
+from mail_verdict.database.models import (
+    Account,
+    Alert,
+    Outbox,
+    PendingSend,
+    SyncState,
+    UnlockEvent,
+)
 from mail_verdict.database.repository import AlertRepository
-from mail_verdict.queue.notify import ReconciliationTimer
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,13 +58,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Distinct from every other ReconciliationTimer's lock key in the process
+# Distinct from every other timer's lock key in the process
 # (tests/unit/test_lock_keys.py checks them all).
-_STALLED_LOCK_KEY = 761_034_900
+STALLED_LOCK_KEY = 761_034_900
 
 # The threshold is minutes; checking once a minute costs one indexed-free
 # scan of two small tables and adds at most a minute to it.
-_POLL_INTERVAL_SECONDS = 60.0
+POLL_INTERVAL_SECONDS = 60.0
 
 _BATCH_SIZE = 50
 
@@ -83,15 +90,28 @@ def _not_alerted(row_id: Any) -> ColumnElement[bool]:
 _ACCOUNT_HEALTH = (Account.is_active, Account.state, SyncState.last_full_sync)
 
 
-async def _find_stalled(db: DatabaseConnection, threshold: timedelta) -> list[_Stalled]:
+async def _find_stalled(
+    db: DatabaseConnection, scope: Scope, threshold: timedelta,
+) -> list[_Stalled]:
     """Outbox rows PostIMAP has not finished with, and staged sends past
     their window, waiting longer than `threshold` and not yet alerted --
-    each with its account's health, which is usually why it is waiting."""
+    each with its account's health, which is usually why it is waiting.
+
+    Mail waiting for its person to unlock is not stuck, and what waited that
+    long gets the same time to leave once the keys are back."""
     cutoff = func.now() - threshold
+    on_its_way = or_(Account.state.is_(None), Account.state != "locked")
     async with db.session() as session:
+        if await session.scalar(
+            select(UnlockEvent.id).where(
+                UnlockEvent.user_id == scope.require_user(), UnlockEvent.at > cutoff,
+                UnlockEvent.locked_since.is_not(None),
+            ).limit(1)
+        ):
+            return []
         queued = await session.execute(
             select(
-                Outbox.id, Outbox.account_id, Outbox.kind, Outbox.subject, Outbox.created_at,
+                Outbox.id, Outbox.account_id, Outbox.kind, Outbox.draft, Outbox.created_at,
                 *_ACCOUNT_HEALTH,
             )
             .outerjoin(Account, Account.id == Outbox.account_id)
@@ -99,13 +119,15 @@ async def _find_stalled(db: DatabaseConnection, threshold: timedelta) -> list[_S
             .where(
                 Outbox.status.in_(("pending", "processing")),
                 Outbox.created_at < cutoff,
+                scope.account_filter(Outbox.account_id),
+                on_its_way,
                 _not_alerted(Outbox.id),
             )
             .limit(_BATCH_SIZE)
         )
         staged = await session.execute(
             select(
-                PendingSend.id, PendingSend.account_id, PendingSend.subject,
+                PendingSend.id, PendingSend.account_id, PendingSend.draft,
                 PendingSend.send_after, *_ACCOUNT_HEALTH,
             )
             .outerjoin(Account, Account.id == PendingSend.account_id)
@@ -113,6 +135,8 @@ async def _find_stalled(db: DatabaseConnection, threshold: timedelta) -> list[_S
             .where(
                 PendingSend.cancelled_at.is_(None),
                 PendingSend.send_after < cutoff,
+                scope.account_filter(PendingSend.account_id),
+                on_its_way,
                 _not_alerted(PendingSend.id),
             )
             .limit(_BATCH_SIZE)
@@ -120,14 +144,14 @@ async def _find_stalled(db: DatabaseConnection, threshold: timedelta) -> list[_S
         return [
             *(
                 _Stalled(
-                    r.id, r.account_id, r.kind, r.subject, r.created_at,
+                    r.id, r.account_id, r.kind, r.draft.get("subject"), r.created_at,
                     r.is_active, r.state, r.last_full_sync,
                 )
                 for r in queued
             ),
             *(
                 _Stalled(
-                    r.id, r.account_id, "send", r.subject, r.send_after,
+                    r.id, r.account_id, "send", r.draft.get("subject"), r.send_after,
                     r.is_active, r.state, r.last_full_sync,
                 )
                 for r in staged
@@ -152,11 +176,14 @@ def _connection_note(row: _Stalled) -> str | None:
     return None
 
 
+_TITLES = {"draft": "Draft not saved yet", "append": "Message not back on the server yet"}
+
+
 def _describe(row: _Stalled) -> tuple[str, str]:
     """Title and body -- rendered once here, the same way a mail alert's
     are, rather than by every reader of the list."""
     minutes = int((datetime.now(timezone.utc) - row.waiting_since).total_seconds() // 60)
-    title = "Draft not saved yet" if row.kind == "draft" else "Message not sent yet"
+    title = _TITLES.get(row.kind, "Message not sent yet")
     body = f"{row.subject or '(no subject)'} -- still waiting after {minutes} min"
     note = _connection_note(row)
     return title, f"{body}: {note}" if note else body
@@ -223,12 +250,13 @@ async def resolve_stalled_for_outbox_event(
 
 async def raise_stalled_outbox_alerts_once(
     db: DatabaseConnection,
+    scope: Scope,
     event_ring: EventRing | None,
     vapid_repo: VapidKeyRepository | None,
     *,
     threshold: timedelta,
 ) -> None:
-    """One pass: resolve the alerts whose message has since gone out or
+    """One pass over one person's mail: resolve the alerts whose message has since gone out or
     been cancelled, then alert, once each, for every message waiting
     longer than `threshold` on its way out."""
     async with db.session() as session:
@@ -237,7 +265,7 @@ async def raise_stalled_outbox_alerts_once(
         await announce_alerts_dismissed(db, event_ring, resolved)
 
     repo = AlertRepository(db)
-    for row in await _find_stalled(db, threshold):
+    for row in await _find_stalled(db, scope, threshold):
         title, body = _describe(row)
         alert = await repo.create_outbox_stalled_alert(
             account_id=row.account_id, dedupe_key=f"{DEDUPE_PREFIX}{row.id}",
@@ -249,18 +277,3 @@ async def raise_stalled_outbox_alerts_once(
             "Outbox row stalled", extra={"outbox_id": str(row.id), "kind": row.kind},
         )
         await deliver_alert(db, event_ring, vapid_repo, alert)
-
-
-def build_stalled_outbox_timer(
-    db: DatabaseConnection,
-    event_ring: EventRing | None,
-    vapid_repo: VapidKeyRepository | None,
-    threshold: timedelta,
-) -> ReconciliationTimer:
-    """The advisory-locked periodic pass that raises stalled-outbox
-    alerts -- one per process, safe with more than one replica."""
-
-    async def _callback() -> None:
-        await raise_stalled_outbox_alerts_once(db, event_ring, vapid_repo, threshold=threshold)
-
-    return ReconciliationTimer(db, _STALLED_LOCK_KEY, _callback, _POLL_INTERVAL_SECONDS)

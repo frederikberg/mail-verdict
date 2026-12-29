@@ -44,7 +44,6 @@ from mail_verdict.assistant.tools.base import (
     ToolResult,
     ToolSpec,
 )
-from mail_verdict.auth.ownership import account_display_name, owned_account_name
 from mail_verdict.auth.scope import ScopeDenied
 from mail_verdict.database.models import (
     Account,
@@ -369,7 +368,7 @@ async def _mail_clash(ctx: ToolContext, owner: uuid.UUID, args: MailAccountArgs)
                 .where(
                     AccountOwner.user_id == owner,
                     or_(
-                        Account.name == owned_account_name(owner, args.display_name),
+                        Account.name == args.display_name,
                         (Account.imap_host == args.imap_host) & (Account.imap_user == imap_user),
                     ),
                 )
@@ -377,7 +376,7 @@ async def _mail_clash(ctx: ToolContext, owner: uuid.UUID, args: MailAccountArgs)
         ).first()
     if clash is None:
         return None
-    existing = account_display_name(clash.name)
+    existing = clash.name
     if clash.imap_host == args.imap_host and clash.imap_user == imap_user:
         return f"This mailbox is already set up as the account “{existing}”."
     return f"An account called “{existing}” already exists; pick another display_name."
@@ -559,7 +558,7 @@ async def _test_dav_account(
             .join(DavAccountOwner, DavAccountOwner.dav_account_id == DavAccount.id)
             .where(
                 DavAccountOwner.user_id == owner,
-                DavAccount.name == owned_account_name(owner, args.display_name),
+                DavAccount.name == args.display_name,
             )
         )
     if taken is not None:

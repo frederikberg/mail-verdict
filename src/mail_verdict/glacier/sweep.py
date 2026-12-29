@@ -50,6 +50,7 @@ from mail_verdict.glacier.restore import (
     fail_stale_restores,
     require_message_append_support,
 )
+from mail_verdict.postimap.actions import WENT_OUT_ACTIONS
 from mail_verdict.seal.keys import sealing_for
 
 if TYPE_CHECKING:
@@ -107,11 +108,12 @@ async def _write_hazard_reason(db: DatabaseConnection, account_id: uuid.UUID) ->
                            EXISTS (
                              SELECT 1 FROM sync_notifications sn
                              WHERE sn.account_id = a.id AND sn.acknowledged_at IS NULL
+                               AND sn.action <> ALL(:went_out)
                            ) AS has_unacknowledged
                     FROM accounts a WHERE a.id = :account_id
                     """
                 ),
-                {"account_id": account_id},
+                {"account_id": account_id, "went_out": list(WENT_OUT_ACTIONS)},
             )
         ).mappings().one_or_none()
         if row is None:
@@ -309,6 +311,15 @@ async def _raise_glacier_conflict_alert(
     await deliver_alert(db, event_ring, vapid_repo, alert)
 
 
+async def _note_refusal(db: DatabaseConnection, account_id: uuid.UUID, reason: str | None) -> None:
+    """Keep why the automatic sweep takes nothing from this account, for its
+    settings page; written only when it changed."""
+    async with db.session() as session:
+        prefs = await session.get(AccountPrefs, account_id)
+        if prefs is not None and prefs.glacier_sweep_last_refusal != reason:
+            prefs.glacier_sweep_last_refusal = reason
+
+
 async def _sweep_account_once(
     db: DatabaseConnection, account_id: uuid.UUID, *, event_ring: EventRing | None,
     cfg: GlacierConfig, vapid_repo: VapidKeyRepository | None = None,
@@ -333,25 +344,9 @@ async def _sweep_account_once(
             "Glacier sweep skipping account",
             extra={"account_id": str(account_id), "reason": reason},
         )
-        async with db.session() as session:
-            await session.execute(
-                text(
-                    "UPDATE account_prefs SET glacier_sweep_last_refusal = :reason "
-                    "WHERE account_id = :account_id AND glacier_sweep_last_refusal "
-                    "IS DISTINCT FROM :reason"
-                ),
-                {"reason": reason, "account_id": account_id},
-            )
+        await _note_refusal(db, account_id, reason)
         return
-
-    async with db.session() as session:
-        await session.execute(
-            text(
-                "UPDATE account_prefs SET glacier_sweep_last_refusal = NULL "
-                "WHERE account_id = :account_id AND glacier_sweep_last_refusal IS NOT NULL"
-            ),
-            {"account_id": account_id},
-        )
+    await _note_refusal(db, account_id, None)
 
     async with db.session() as session:
         auto_days = (

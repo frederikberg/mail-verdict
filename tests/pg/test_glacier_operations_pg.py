@@ -10,12 +10,11 @@ substituted.
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
@@ -39,6 +38,7 @@ from mail_verdict.glacier.operations import (
     verify_message,
 )
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from mail_verdict.seal.keys import sealing_for
 from tests.helpers.mail_rows import insert_row, read_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
@@ -441,10 +441,10 @@ async def test_a_corrupted_stored_copy_is_never_used_to_authorise_a_duplicate_re
     migrated_db: DatabaseConnection,
 ) -> None:
     """resolve_duplicate must not trust the existing row's recorded
-    content_sha256 alone -- verify_message's own docstring states why: a
-    hash recorded at copy time agrees with itself no matter what happens
+    digest alone -- verify_message's own docstring states why: a
+    digest taken over at copy time agrees with itself no matter what happens
     to the bytes afterward. A stored copy corrupted after verify still
-    carries that original hash, so a later duplicate's live hash matches
+    carries that original digest, so a later duplicate's digest matches
     it; the bytes actually on disk no longer do, and removing the only
     other copy on that basis alone would be a real, silent loss."""
     shared_received_at = datetime.now(timezone.utc) - timedelta(days=400)
@@ -456,9 +456,8 @@ async def test_a_corrupted_stored_copy_is_never_used_to_authorise_a_duplicate_re
     assert await expunge_message(migrated_db, first.glacier_id) == "expunged"
 
     async with migrated_db.session() as session:
-        # Corrupt the stored bytes after verify passed -- content_sha256
-        # still records the pre-corruption hash, so a naive comparison
-        # against it alone would still agree.
+        # Corrupt the stored bytes after verify passed: the digest beside
+        # them still names what was there before.
         await session.execute(
             text("UPDATE glacier_messages SET raw_source = :corrupted WHERE id = :gid"),
             {"corrupted": b"corrupted bytes, not what was verified", "gid": first.glacier_id},
@@ -488,10 +487,10 @@ async def test_an_unverified_existing_row_is_never_used_to_authorise_a_duplicate
     migrated_db: DatabaseConnection,
 ) -> None:
     """A row still `copied` has never passed verify_message -- its
-    recorded content_sha256 has never once been checked against the live
-    original it was copied from. Treating it as a confirmed duplicate and
+    stored bytes have never once been checked against the live
+    original they were copied from. Treating it as a confirmed duplicate and
     expunging a second live copy on that basis would remove content on
-    the strength of a hash nothing has actually verified."""
+    the strength of a digest nothing has actually verified."""
     shared_received_at = datetime.now(timezone.utc) - timedelta(days=400)
     account_id, folder_id, message_id = await _seed_ready_message(
         migrated_db, message_id_hdr="<unverified@example.com>", received_at=shared_received_at,
@@ -593,16 +592,15 @@ async def test_attachments_and_content_hash_survive_the_copy(
         glacier_row = (
             await session.execute(
                 text(
-                    "SELECT attachment_count, content_sha256 FROM glacier_messages WHERE id = :id"
+                    "SELECT attachment_count FROM glacier_messages WHERE id = :id"
                 ),
                 {"id": glacier_id},
             )
         ).mappings().one()
         assert glacier_row["attachment_count"] == 1
-        stored_bytes = await session.scalar(
-            text("SELECT raw_source FROM glacier_messages WHERE id = :id"), {"id": glacier_id},
-        )
-        assert glacier_row["content_sha256"] == hashlib.sha256(stored_bytes).digest()
+        assert (await read_row(
+            session, GlacierMessage, glacier_id, "raw_source",
+        )).raw_source == _RAW_SOURCE
         att = (
             await session.execute(
                 select(
@@ -807,3 +805,43 @@ async def test_glacier_message_now_names_a_duplicate_it_resolved(
             )
         ).mappings().one()
         assert live["expunged_at"] is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("column", ["envelope", "body_html", "raw_source"])
+async def test_a_verified_copy_that_no_longer_opens_never_removes_the_original(
+    migrated_db: DatabaseConnection, column: str,
+) -> None:
+    """A copy can wait between its verification and the removal. Whatever part
+    of it cannot be opened by then -- not only the source a restore would use
+    -- the mail stays on the server, and the row is verified again later."""
+    account_id, _, message_id = await _seed_ready_message(migrated_db)
+    async with migrated_db.session() as session:
+        with sealing_for(account_id):
+            await session.execute(
+                update(Message).where(Message.id == message_id)
+                .values(body_html="<p>Body</p>").execution_options(synchronize_session=False)
+            )
+    outcome = await copy_message(migrated_db, message_id)
+    assert outcome.glacier_id is not None
+    assert await verify_message(migrated_db, outcome.glacier_id) is True
+
+    async with migrated_db.session() as session:
+        await session.execute(
+            text(
+                f"UPDATE glacier_messages SET {column} = "
+                f"set_byte({column}, 40, (get_byte({column}, 40) + 1) % 256) WHERE id = :id"
+            ),
+            {"id": outcome.glacier_id},
+        )
+    assert await expunge_message(migrated_db, outcome.glacier_id) == "not_ready"
+
+    async with migrated_db.session() as session:
+        assert await session.scalar(
+            text("SELECT expunged_at FROM messages WHERE id = :id"), {"id": message_id},
+        ) is None
+        assert await session.scalar(
+            text("SELECT state FROM glacier_messages WHERE id = :id"),
+            {"id": outcome.glacier_id},
+        ) == "copied"
+    assert await verify_message(migrated_db, outcome.glacier_id) is False

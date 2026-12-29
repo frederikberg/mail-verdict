@@ -15,7 +15,6 @@ from sqlalchemy import select
 
 from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing
-from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.calendar.contact_repository import live_contacts
 from mail_verdict.core.folder_names import folder_display_name, name_columns
 from mail_verdict.database.models import (
@@ -108,7 +107,9 @@ async def folder_names(ctx: ToolContext, folder_ids: set[uuid.UUID]) -> dict[uui
             .where(Folder.id.in_(folder_ids))
         )
         for row in rows:
-            names[row.id] = folder_display_name(row.shown_name, row.role, row.imap_name)
+            names[row.id] = folder_display_name(
+                row.shown_name, row.role, row.imap_name, row.own_name,
+            )
         glaciers = await session.execute(
             select(AccountPrefs.glacier_folder_id).where(
                 AccountPrefs.glacier_folder_id.in_(folder_ids),
@@ -149,7 +150,7 @@ async def target_folder(
             )
         ).one_or_none()
         if live is not None:
-            name = folder_display_name(live.shown_name, live.role, live.imap_name)
+            name = folder_display_name(live.shown_name, live.role, live.imap_name, live.own_name)
             if placing_mail and (live.role or "").lower() in OWN_WRITING_ROLES:
                 raise ToolRefusal(
                     f"Mail is not moved into {name}: what lies there counts as written by the "
@@ -175,7 +176,7 @@ async def account_labels(
         rows = await session.execute(
             select(Account.id, Account.name).where(Account.id.in_(account_ids))
         )
-        return {account_id: account_display_name(name) for account_id, name in rows}
+        return {account_id: name for account_id, name in rows}
 
 
 def where_suffix(ctx: ToolContext, account_id: uuid.UUID, labels: dict[uuid.UUID, str]) -> str:

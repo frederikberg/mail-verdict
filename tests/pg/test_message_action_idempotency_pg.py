@@ -31,6 +31,9 @@ from mail_verdict.mail_actions.submissions import prune_submissions_once, scoped
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _MAILS_TARGET = "mail_verdict.api.mails.get_db_connection"
 
 
@@ -490,9 +493,9 @@ async def _add_message(
     the database's clock now."""
     message_id = uuid.uuid4()
     received, created = {
-        "plain": ("now()", "now()"),
-        "older-mirrored-later": ("now() - interval '1 day'", "clock_timestamp()"),
-        "after-read": ("clock_timestamp()", "clock_timestamp()"),
+        "plain": (func.now(), func.now()),
+        "older-mirrored-later": (func.now() - timedelta(days=1), func.clock_timestamp()),
+        "after-read": (func.clock_timestamp(), func.clock_timestamp()),
     }[shape]
     async with migrated_db.session() as session:
         thread_id = (
@@ -503,16 +506,10 @@ async def _add_message(
             text("SELECT coalesce(max(imap_uid), 0) + 1 FROM messages WHERE folder_id = :f"),
             {"f": folder_id},
         ))
-        await session.execute(
-            text(
-                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-                f"subject, received_at, created_at) VALUES (:id, :account_id, :folder_id, :uid, "
-                f":thread_id, :msg_id, 'Another', {received}, {created})"
-            ),
-            {
-                "id": message_id, "account_id": ids["account"], "folder_id": folder_id,
-                "uid": uid, "thread_id": thread_id, "msg_id": f"<{message_id}@example.com>",
-            },
+        await insert_row(
+            session, Message, id=message_id, account_id=ids["account"], folder_id=folder_id,
+            imap_uid=uid, thread_id=thread_id, message_id=f"<{message_id}@example.com>",
+            subject="Another", received_at=received, created_at=created,
         )
     return message_id
 

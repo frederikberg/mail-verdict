@@ -25,7 +25,6 @@ from sqlalchemy import select, update
 
 from mail_verdict.alerts.dispatch import deliver_alert
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
-from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.database.models import (
     Account,
     AccountOwner,
@@ -74,9 +73,9 @@ async def _ownerless(db: DatabaseConnection) -> dict[str, tuple[str, bool]]:
                 .where(DavAccountOwner.dav_account_id.is_(None))
             )
         ).all()
-    found = {f"{DEDUPE_PREFIX}{row.id}": (account_display_name(row.name), False) for row in mail}
+    found = {f"{DEDUPE_PREFIX}{row.id}": (row.name, False) for row in mail}
     found.update(
-        {f"{DEDUPE_PREFIX}{row.id}": (account_display_name(row.name), True) for row in dav}
+        {f"{DEDUPE_PREFIX}{row.id}": (row.name, True) for row in dav}
     )
     return found
 

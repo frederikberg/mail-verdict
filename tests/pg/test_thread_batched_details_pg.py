@@ -33,6 +33,9 @@ from mail_verdict.database.models import (
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 @pytest.fixture()
 def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:

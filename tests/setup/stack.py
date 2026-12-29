@@ -87,9 +87,11 @@ class Person:
     phone: Phone
     _stack: Stack = field(repr=False)
 
-    def unlock(self) -> None:
+    def unlock(self, *, may_be_removed: bool = False) -> None:
         """What a device does after everything was locked."""
         reply = _run(self.phone.unlock())
+        if may_be_removed and reply.status_code == 403 and reply.json() == {"detail": "refused"}:
+            return
         assert reply.status_code == 200, f"{reply.status_code} {reply.text}"
         self._stack.devices[self.subject] = self.phone.headers
         if self._stack._served == self.subject:
@@ -293,9 +295,9 @@ class Stack:
         self.server.start()
 
     def unlock_everybody(self) -> None:
-        """Every person's device unlocks."""
+        """Every person's device unlocks; one that a test removed stays outside."""
         for person in self._people.values():
-            person.unlock()
+            person.unlock(may_be_removed=True)
 
     def wait_for[T](
         self, check: Callable[[], T | None], *, description: str, timeout_s: float = 30,

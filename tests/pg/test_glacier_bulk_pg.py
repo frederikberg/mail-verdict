@@ -480,6 +480,7 @@ async def test_bulk_move_reports_a_duplicate_separately_from_a_genuine_move(
         await session.execute(
             text(
                 "UPDATE messages SET message_id_hash = orig.message_id_hash, "
+                "msg_key = orig.msg_key, "
                 "message_id = orig.message_id, received_at = orig.received_at, "
                 "raw_source = orig.raw_source, raw_source_digest = orig.raw_source_digest, "
                 "size_bytes = orig.size_bytes FROM messages orig "
@@ -601,7 +602,7 @@ async def test_a_partial_bulk_move_names_which_id_failed_and_why(
             session, Message,
             id=forged_id, account_id=account_id, folder_id=folder_id, imap_uid=50,
             thread_id=forged_id, message_id=shared_hdr, subject="Forged",
-            from_addr="attacker@example.com",
+            from_addr="sender@example.com",
             raw_source=b"forged content, not the same message at all",
             size_bytes=len(b"forged content, not the same message at all"),
             received_at=datetime.now(timezone.utc) - timedelta(days=400),

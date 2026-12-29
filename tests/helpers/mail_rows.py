@@ -9,8 +9,8 @@ bound; the keys are the ones `sealed_pg.TEST_KEYS` holds.
 
 How content is stored lives here and nowhere else in the tests. A mail is
 seeded by naming its parts -- `subject=`, `from_addr=`, `to_addrs=` -- and the
-sealed envelope and `msg_key` are made from them; an account by `name=` with
-the optional `imap_host=`, `imap_user=` and so on. An account belongs to its
+sealed envelope and `msg_key` are made from them, and so is a message to send;
+an account by `name=` with the optional `imap_host=`, `imap_user=` and so on. An account belongs to its
 `key_holder_id`, the owner unless a test names another person.
 """
 
@@ -27,15 +27,20 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.models import (
     Account,
     AccountOwner,
+    AccountPrefs,
     Attachment,
     Base,
     DavAccount,
     DavAccountOwner,
     DavObject,
+    Folder,
     GlacierAttachment,
     GlacierMessage,
     KeyHolder,
     Message,
+    Outbox,
+    PendingSend,
+    SyncNotification,
 )
 from mail_verdict.seal.codec import msg_key_content
 from mail_verdict.seal.keys import unsealed
@@ -46,13 +51,18 @@ _ENVELOPE = {
     "subject": "subject", "from_addr": "from", "to_addrs": "to", "cc_addrs": "cc",
     "bcc_addrs": "bcc", "reply_to": "reply_to", "snippet": "snippet",
 }
+_DRAFT = {
+    "from_addr": "from", "to_addrs": "to", "cc_addrs": "cc", "bcc_addrs": "bcc",
+    "subject": "subject", "body_text": "body_text", "body_html": "body_html",
+    "in_reply_to": "in_reply_to", "msg_references": "references",
+}
 _DAV_ENVELOPE = ("uid", "summary", "tz", "organizer", "attendees", "emails")
 _SNIPPET_LENGTH = 200
 
 
 async def insert_row(session: AsyncSession, model: type[Base], **values: Any) -> Any:
     """Insert one row of `model` on `session`; keyword names are column names,
-    or the parts of a sealed envelope or connection.
+    or the parts of a sealed envelope or connection. Returns its primary key.
 
     Values go in as Python values: lists and dicts for JSON columns, datetimes
     with a time zone, bytes for bytea. A column not named is left to the
@@ -75,6 +85,10 @@ async def insert_row(session: AsyncSession, model: type[Base], **values: Any) ->
             _fold_mail(values, TEST_KEYS.account_key(account_id) if account_id else None)
         elif model is DavObject:
             _fold_dav_object(values)
+        elif model in (Outbox, PendingSend):
+            _fold_draft(values)
+        elif model is SyncNotification and values.get("error") is not None:
+            values.setdefault("error_class", "server_refused")
         elif isinstance(named := values.get("msg_key"), str):
             assert account_id is not None
             values["msg_key"] = msg_key_named(account_id, named)
@@ -163,7 +177,28 @@ async def _account_of(
         )
     else:
         found = values.get("account_id") or values.get("dav_account_id")
+        if found is None and "account_id" in model.__mapper__.columns:
+            found = await _account_named_by(session, values)
+            if found is not None:
+                values["account_id"] = found
     return found
+
+
+async def _account_named_by(
+    session: AsyncSession, values: dict[str, Any],
+) -> uuid.UUID | None:
+    """The account of the folder or message a row of the server's is about."""
+    if (folder_id := values.get("folder_id")) is not None:
+        found = await session.scalar(select(Folder.account_id).where(Folder.id == folder_id))
+        return found or await session.scalar(
+            select(AccountPrefs.account_id).where(AccountPrefs.glacier_folder_id == folder_id)
+        )
+    if (mail_id := values.get("mail_id") or values.get("message_id")) is not None:
+        for model in (Message, GlacierMessage):
+            found = await session.scalar(select(model.account_id).where(model.id == mail_id))
+            if found is not None:
+                return found
+    return None
 
 
 def _seal_connection(model: type[Base], values: dict[str, Any]) -> None:
@@ -215,6 +250,17 @@ def _fold_mail(values: dict[str, Any], key: Any) -> None:
             values.get("size_bytes"),
         )
         values["msg_key"] = key.blind_hash(content, _MSG_KEY)
+
+
+def _fold_draft(values: dict[str, Any]) -> None:
+    """Make a message to send from the parts a test named."""
+    if "draft" in values:
+        return
+    parts = {field: values.pop(name, None) for name, field in _DRAFT.items()}
+    if any(part is not None for part in parts.values()):
+        values["draft"] = {
+            **parts, **{name: parts[name] or [] for name in ("to", "cc", "bcc", "references")},
+        }
 
 
 def _fold_dav_object(values: dict[str, Any]) -> None:

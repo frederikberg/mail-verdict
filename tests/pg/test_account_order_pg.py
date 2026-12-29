@@ -22,6 +22,9 @@ from mail_verdict.settings.service import init_settings_service, reset_settings_
 from tests.helpers.auth import act_as, owner_scope, user_scope
 from tests.helpers.sealed_pg import TEST_KEYS
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 @pytest.fixture()
 def app() -> FastAPI:

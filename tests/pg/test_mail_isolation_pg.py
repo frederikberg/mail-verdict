@@ -25,6 +25,9 @@ from mail_verdict.database.models import Message, MessageActionSubmission
 from tests.helpers.auth import act_as, user_scope
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders, _seed_messages
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _MAILS_TARGET = "mail_verdict.api.mails.get_db_connection"
 
 

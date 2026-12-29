@@ -510,7 +510,6 @@ def upgrade() -> None:
         sa.Column("is_deleted", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("modseq", sa.BigInteger(), nullable=True),
         sa.Column("expunged_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("content_sha256", sa.LargeBinary(), nullable=True),
         sa.Column("attachment_count", sa.Integer(), server_default="0", nullable=False),
         sa.Column("origin_message_id", sa.Uuid(), nullable=True),
         sa.Column("origin_folder_id", sa.Uuid(), nullable=True),

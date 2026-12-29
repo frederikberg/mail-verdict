@@ -30,7 +30,7 @@ from sqlalchemy.sql.elements import (
     Label,
     TypeCoerce,
 )
-from sqlalchemy.sql.functions import count
+from sqlalchemy.sql.functions import Function, count
 from sqlalchemy.sql.selectable import CompoundSelect, ScalarSelect, Select
 
 from mail_verdict.seal.types import Sealed
@@ -78,6 +78,9 @@ def _walk(statement: Any) -> Iterator[str]:
             if keyword in _DEDUPLICATING:
                 yield from (f"{keyword} {name}" for name in _sealed_among(node.selected_columns))
         elif isinstance(node, (Insert, Update)):
+            continue
+        elif isinstance(node, Function) and node.name == "octet_length":
+            # Says how long the stored bytes are, which is what it is used for.
             continue
         elif isinstance(node, ColumnElement) and not isinstance(node, _TRANSPARENT):
             if isinstance(node, BinaryExpression) and node.operator in (
