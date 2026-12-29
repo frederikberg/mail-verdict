@@ -199,11 +199,13 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   a rule the form cannot show exactly (a webhook, an unusual condition) opens as JSON instead of
   being simplified. A rule that deletes permanently asks for a confirmation when saved.
 - **Webhooks:** the message's raw source is posted to a URL, with a header that can take its value
-  from a named secret of the person's own, stored encrypted (set under Admin → Secrets, never shown again),
+  from a named secret of the person's own, stored encrypted (set under *Settings → Security → Passwords for rules*, never shown again),
   or a short-lived access token that MailVerdict fetches with a stored OAuth2 client's credentials. A
   delivery is queued, retried when the receiver is unavailable, never repeated once it succeeded,
   and raises an alert when it gives up. Mail that predates a rule can be sent once, oldest first,
-  through the API. A webhook goes to an address on the public internet; an administrator's may also go to one inside the server's own network. Its sentence names the
+  through the API. A webhook goes to an address on the public internet; an administrator's may also
+  go to one inside the server's own network. The passwords it uses are under *Settings → Security →
+  Passwords for rules*, each person's own. Its sentence names the
   webhook and the host it posts to ("send to **archive** at **hooks.example.net**").
 - **Rules from a sentence:** "Add rule" on an open mail and "Describe a rule" on the Rules page
   open an assistant chat (below). The assistant looks at similar mail and proposes the change as a
@@ -524,11 +526,15 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   A newly arrived message's subject, sender and a truncated body go to the configured model
   provider twice: once for spam classification and once for the embedding behind semantic search.
   A third time for orders and tickets, on an account with that feature on and a mail that passes
-  its first filter. This is a deliberate design choice, not something a setting turns off. The
+  its first filter. None of it leaves before that person agreed to
+  the provider: one question above the mail, or one switch at set-up, for each address mail would go
+  to. Until then, and after a no, the mail works without the AI features, and what came in meanwhile
+  is made up for after a yes. Another model at the same address asks nothing; another address asks
+  again. *Settings → Security → AI providers* has the switches. Whoever runs the server sees how many
+  people have not answered, before saving another address and afterwards, and no names. The
   assistant sends what the person writes, and everything it reads to answer -- mail text and
   headers, events, contacts, order facts and codes, the rules -- to the model provider, on
-  request and only then; a web lookup sends its query out as well and is shown as such. The
-  first time someone opens the assistant they are told so. Which
+  request and only then; a web lookup sends its query out as well and is shown as such. Which
   provider each task uses is a setting ([Configuration](../README.md#configuration)).
 
 ## MCP server
@@ -575,7 +581,7 @@ mail client: a `mailto:` link opens the composer filled in from the link.
 ## Settings
 
 - Each setting is either the instance's or the user's own. Admins set the machinery: models and
-  providers, queues and their retry mechanics, secrets, webhooks, and the pipeline's and orders'
+  providers, queues and their retry mechanics, and the pipeline's and orders'
   worker settings. Everyone sets their own mail behaviour (marking mail read as it is filed,
   the bell badge, how long a new-mail alert waits for the rules), calendar defaults, undo-send,
   the language, first filter and automatic closing of orders, and the order their accounts are
@@ -610,7 +616,7 @@ mail client: a `mailto:` link opens the composer filled in from the link.
   list cannot show, only a write permission it already has is kept), Models (one row per
   AI task with provider, model, reasoning effort and token budget), Providers & keys, Processing
   (queues as compact tiles with their controls in a menu, failed runs, and for each user when their
-  rules last changed), Secrets and System (usage export, semantic index coverage, queue tuning). Anyone else who opens
+  rules last changed) and System (usage export, semantic index coverage, queue tuning). Anyone else who opens
   an Admin address is told it is for administrators.
 
 ## Keyboard shortcuts

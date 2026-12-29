@@ -2353,6 +2353,10 @@
           "form": "readable",
           "reason": "How often an AI model was asked."
         },
+        "awaits_agreement": {
+          "form": "readable",
+          "reason": "Whether the spam check was left out because the person has not agreed to the AI provider. It is made up for once they do."
+        },
         "started_at": {
           "form": "readable",
           "reason": "When it started."
@@ -2410,7 +2414,7 @@
       }
     },
     "provider_agreements": {
-      "holds": "An address of an AI provider that a person agreed their mail may be sent to. A feature pointed at another address waits until they agree.",
+      "holds": "What a person said when they were asked whether their mail may be sent to an AI provider's address (settings/agreements.py). The row alone says that they answered; the answer is sealed and names its address, so that nobody can write or copy one for them in the database.",
       "columns": {
         "user_id": {
           "form": "readable",
@@ -2420,9 +2424,15 @@
           "form": "readable",
           "reason": "The provider's address, as whoever runs the server configured it."
         },
-        "agreed_at": {
+        "answer": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "provider_agreement.answer",
+          "holds": "json"
+        },
+        "answered_at": {
           "form": "readable",
-          "reason": "When the row was written."
+          "reason": "When the person answered."
         }
       }
     },

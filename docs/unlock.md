@@ -129,7 +129,7 @@ session are not enough for them.
 - An agent key or a Mail Key is never a proof.
 - A proof that does not open is 403 `{"detail": "proof_refused"}`.
 
-For a sensitive step that lives elsewhere (agreeing to a provider address, a full export):
+For a sensitive step that lives elsewhere (a full export):
 `POST /api/unlock/proof` with `{"purpose": "<name>"}` (and `proof` on a phone) answers
 `{"ticket": "<token>", "expires_in": 60}`. The other route takes it as `X-Proof: <ticket>`; a
 ticket works once, for its purpose, for its person, for 60 seconds.
@@ -191,7 +191,8 @@ These work with a sign-in and no device session.
   "locked_since": null,
   "device": null,
   "ways_in": null,
-  "parked": []
+  "parked": [],
+  "ai_providers": null
 }
 ```
 
@@ -204,6 +205,7 @@ These work with a sign-in and no device session.
 | `locked_since` | the last moment the server worked on this person's mail, for "Catching up since …". It survives a restart and is then exact to the minute. `null` while unlocked, and for a person who was never unlocked |
 | `device` | the way in of the device session this request carried, if one counted: `{"opener_id", "kind", "label", "visit", "expires_at", "proof_due"}`. `null` without one, and while locked |
 | `ways_in` | with a device session only: `{"devices": 2, "mail_key": "none" \| "unproven" \| "proven", "agent_keys": 1, "proven": 3, "custody": false}`. `proven` counts the person's own ways in that have shown they open. Fewer than two: show the one card that says so |
+| `ai_providers` | the AI providers in use, for the set-up screen of somebody `new` or in `custody`: `[{"address", "name", "purposes", "agreed": null}]` ([api.md](api.md#ai-providers)); `null` for everybody else. Show them there with one switch that is on, and send the answer with `PUT /api/me/ai-providers` once the person goes on. A client that does not is no harm: the person is asked later |
 | `parked` | earlier mailboxes of this person that were set aside: `[{"id", "parked_at"}]` |
 
 #### `POST /api/unlock/setup`
@@ -409,6 +411,7 @@ On the event stream, to the person's own devices:
 | `keys.wanted` | `{}` | unlock quietly (`POST /api/unlock`, `session: false`) |
 | `devices.approval` | `{"id"}` | a device waits to be let in: offer "Approve" |
 | `devices.changed` | `{}` | read the lists of the Security page again |
+| `ai_providers.changed` | `{}` | the person answered whether mail may go to an AI provider: read `GET /api/me/ai-providers` again |
 
 ## Wake pushes
 

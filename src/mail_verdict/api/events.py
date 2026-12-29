@@ -72,6 +72,9 @@ SSE_EVENT_TYPES: frozenset[str] = frozenset({
     # The person's devices, Mail Key or agent keys changed: {}. A client reads
     # the lists of its Security page again.
     "devices.changed",
+    # The person answered whether their mail may go to an AI provider: {}. A
+    # client reads GET /api/me/ai-providers again, as after settings.changed.
+    "ai_providers.changed",
     "alert.dismissed",
     "alert.new",
     "assistant.chat",

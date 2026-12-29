@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
@@ -419,7 +420,10 @@ async def test_worker_embeds_a_truncated_message_as_envelope_only(
             ),
             {"id": item_id},
         )
-    claimed = [{"id": item_id, "account_id": account_id, "message_id": mail_id, "model": model}]
+    claimed = [{
+        "id": item_id, "user_id": OWNER_USER_ID, "account_id": account_id, "message_id": mail_id,
+        "model": model,
+    }]
 
     class _FakeSettings:
         def get(self, category: str) -> dict[str, object]:

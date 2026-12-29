@@ -33,7 +33,7 @@ async def search_by_meaning(
     """
     held = await ask_about_mail(db, scope, "model", MailFilter())
     model, query_vector = await embed_search_query(
-        text, held.answer["model"] if held.answer else None,
+        scope.require_user(), text, held.answer["model"] if held.answer else None,
     )
     page = await semantic_search(db, scope, narrowed, query_vector=query_vector, model=model)
     return model, page

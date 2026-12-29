@@ -27,12 +27,14 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from mail_verdict.core.errors import ProviderUnavailableError
+from mail_verdict.core.errors import ProviderNotAgreed, ProviderUnavailableError
 from mail_verdict.core.openai_provider import get_openai_client
+from mail_verdict.core.provider_address import provider_address
 from mail_verdict.core.structured_llm import resolve_client
 from mail_verdict.usage.tokens import from_embeddings
 
 if TYPE_CHECKING:
+    from mail_verdict.settings.agreements import Agreed
     from mail_verdict.settings.credentials import ProviderCredentialRepository
     from mail_verdict.usage.recorder import UsageRecorder
 
@@ -330,7 +332,8 @@ def resolve_embedding_provider(
 
 def resolve_embedding_provider_for_model(
     settings: Mapping[str, Any], cred_repo: ProviderCredentialRepository, *,
-    provider_name: str, base_url: str | None, model: str, usage: UsageRecorder | None = None,
+    provider_name: str, base_url: str | None, model: str, agreed: Agreed,
+    usage: UsageRecorder | None = None,
 ) -> EmbeddingProvider:
     """
     The provider to embed with `model` through `provider_name`/`base_url`,
@@ -340,7 +343,9 @@ def resolve_embedding_provider_for_model(
     The fallback is attached only when `semantic.fallback_base_url` and
     `fallback_model` are set and the call is for the configured live
     identity: mid-migration a query for the previous model, or a row of
-    another model, is a different vector space the fallback does not serve.
+    another model, is a different vector space the fallback does not serve. It
+    is left out, too, for a person who has not agreed to its address: their mail
+    then waits for the first endpoint when that fails.
 
     Args:
         settings: The "semantic" settings category
@@ -348,11 +353,16 @@ def resolve_embedding_provider_for_model(
         provider_name: "openai", "custom" or "fake"
         base_url: The custom endpoint, when provider_name is "custom"
         model: The model the vectors are for
+        agreed: What the person whose text it is agreed to
         usage: Records each response's tokens; None records nothing
 
     Raises:
+        ProviderNotAgreed: The person has not agreed to the address
         ValueError: provider_name is not recognized
     """
+    address = provider_address(provider_name, base_url)
+    if address not in agreed:
+        raise ProviderNotAgreed(f"the person has not agreed to {address}")
     primary = resolve_embedding_provider(
         provider_name, cred_repo, base_url=base_url, usage=usage,
     )
@@ -363,6 +373,8 @@ def resolve_embedding_provider_for_model(
         and provider_name == str(settings.get("provider") or "openai")
         and (base_url or None) == (settings.get("base_url") or None)
     )
+    if fallback_url and provider_address("custom", str(fallback_url)) not in agreed:
+        return primary
     if not (fallback_url and fallback_model and serves_live_identity) or provider_name == "fake":
         return primary
     fallback = OpenAIEmbeddingProvider(

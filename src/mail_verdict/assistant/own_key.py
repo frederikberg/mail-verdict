@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 import anthropic
 from sqlalchemy import select, update
 
+from mail_verdict.core.provider_address import ANTHROPIC_BASE_URL
 from mail_verdict.database.models import User
 
 if TYPE_CHECKING:
@@ -117,7 +118,7 @@ async def check_key(key: str, model: str) -> None:
     from mail_verdict.assistant.model import provider_said
 
     client = anthropic.AsyncAnthropic(
-        api_key=key, timeout=_CHECK_TIMEOUT_SECONDS, max_retries=0,
+        api_key=key, base_url=ANTHROPIC_BASE_URL, timeout=_CHECK_TIMEOUT_SECONDS, max_retries=0,
     )
     try:
         await client.models.retrieve(model)

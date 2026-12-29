@@ -8,6 +8,9 @@ rotated key takes effect on the next call rather than the next restart;
 this module exists only to avoid rebuilding the underlying HTTP client on
 every single message when the key hasn't changed.
 
+A client goes to the address the person agreed to and nowhere else: the address is
+given explicitly, and no redirect is followed.
+
 A person's own key for their assistant chats (assistant/own_key.py) is held by
 the client made for one use of it and by nothing here: it is sealed for them,
 and is not to stay behind once they are locked.
@@ -15,7 +18,9 @@ and is not to stay behind once they are locked.
 
 from __future__ import annotations
 
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
+
+from mail_verdict.core.provider_address import ANTHROPIC_BASE_URL
 
 # Only the classify stage uses this client, against pipeline_runs' lease
 # (120s by default -- see pipeline/runner.py and settings/defaults.py's
@@ -50,7 +55,9 @@ def get_anthropic_client(api_key: str | None) -> AsyncAnthropic | None:
         return None
     if _client is None or api_key != _client_key:
         _client = AsyncAnthropic(
-            api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0,
+            api_key=api_key, base_url=ANTHROPIC_BASE_URL,
+            timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0,
+            http_client=DefaultAsyncHttpxClient(follow_redirects=False),
         )
         _client_key = api_key
     return _client
@@ -63,7 +70,9 @@ def get_personal_anthropic_client(api_key: str) -> AsyncAnthropic:
     global _keyless
     if _keyless is None:
         _keyless = AsyncAnthropic(
-            api_key="none", timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0,
+            api_key="none", base_url=ANTHROPIC_BASE_URL,
+            timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0,
+            http_client=DefaultAsyncHttpxClient(follow_redirects=False),
         )
     return _keyless.copy(api_key=api_key)
 

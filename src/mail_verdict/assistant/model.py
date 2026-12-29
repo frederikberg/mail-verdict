@@ -40,6 +40,7 @@ from typing import Any, Protocol
 
 import anthropic
 
+from mail_verdict.core.provider_address import provider_address
 from mail_verdict.settings.credentials import get_provider_credential_repo
 from mail_verdict.usage.tokens import TokenUsage, from_anthropic
 
@@ -105,7 +106,7 @@ class ModelUnavailable(Exception):
 
 class AssistantUnavailable(Exception):
     """No model can answer: `reason` is an UnavailableReason of the API
-    (`provider_unsupported`, `no_provider_key`)."""
+    (`provider_unsupported`, `no_provider_key`), or `not_agreed`."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -386,8 +387,9 @@ async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel
 
     Raises:
         AssistantUnavailable: The provider is one the chat does not speak
-            (or `custom` without a server address), or no key is
-            configured for it
+            (or `custom` without a server address), no key is configured
+            for it, or the person has not agreed to its address. Their own key
+            needs no agreement: they chose where it goes
     """
     from mail_verdict.assistant import own_key
     from mail_verdict.core.anthropic_provider import (
@@ -400,7 +402,9 @@ async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel
     if provider == "fake":
         return FakeChatModel()
     if provider in OPENAI_COMPATIBLE:
-        return await _compatible_model(provider, settings)
+        model = await _compatible_model(provider, settings)
+        await _require_agreement(provider, settings, user_id)
+        return model
     if provider != "anthropic":
         raise AssistantUnavailable("provider_unsupported")
     personal = await own_key.stored_key(get_db_connection(), user_id)
@@ -410,6 +414,8 @@ async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel
         client = get_anthropic_client(await get_provider_credential_repo().resolve_key("anthropic"))
     if client is None:
         raise AssistantUnavailable("no_provider_key")
+    if personal is None:
+        await _require_agreement(provider, settings, user_id)
     return AnthropicChatModel(
         client,
         model=str(settings["model"]),
@@ -419,6 +425,17 @@ async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel
         web_lookup=searches_web(settings),
         own_key=personal is not None,
     )
+
+
+async def _require_agreement(
+    provider: str, settings: dict[str, Any], user_id: uuid.UUID,
+) -> None:
+    from mail_verdict.database.connection import get_db_connection
+    from mail_verdict.settings.agreements import agreed_by
+
+    address = provider_address(provider, settings.get("base_url"))
+    if address not in await agreed_by(get_db_connection(), user_id):
+        raise AssistantUnavailable("not_agreed")
 
 
 async def _compatible_model(provider: str, settings: dict[str, Any]) -> ChatModel:

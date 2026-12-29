@@ -22,6 +22,7 @@ from mail_verdict.embeddings.provider import (
     resolve_embedding_provider,
     resolve_embedding_provider_for_model,
 )
+from mail_verdict.settings.agreements import Agreed
 
 
 @pytest.mark.asyncio
@@ -240,7 +241,7 @@ class TestFallbackResolution:
             **overrides,
         }
         return resolve_embedding_provider_for_model(
-            settings, None, **args,  # type: ignore[arg-type]
+            settings, None, agreed=Agreed(everything=True), **args,  # type: ignore[arg-type]
         )
 
     def test_a_fallback_is_attached_when_configured(self) -> None:

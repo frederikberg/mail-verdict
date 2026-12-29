@@ -28,7 +28,7 @@ export function usePutSecret() {
 export function useDeleteSecret() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (name: string) => api.secrets.delete(name),
+    mutationFn: (id: string) => api.secrets.delete(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: secretKeys.list }),
   });
 }

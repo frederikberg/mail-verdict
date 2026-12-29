@@ -509,10 +509,12 @@ class RunWorker:
         try:
             try:
                 self.model = await self.model_factory(self.settings, self.user_id)
-            except AssistantUnavailable:
+            except AssistantUnavailable as exc:
                 await self.finish("failed", notice=(
                     "error", "unavailable",
-                    "The assistant cannot answer right now. Your message is kept.",
+                    "The assistant answers once you agree to the AI provider it uses. Your "
+                    "message is kept." if exc.reason == "not_agreed"
+                    else "The assistant cannot answer right now. Your message is kept.",
                 ))
                 return
             if run.kind == "compact":

@@ -7,6 +7,7 @@
  * with a notice, so no edit can quietly lose part of a rule.
  */
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Loader2, Plus, X } from "lucide-react";
 
@@ -804,31 +805,33 @@ function EditorBody({ onOpenChange, pipeline, stage, template }: RuleEditorProps
         <>
           <JsonBox label="Conditions (JSON)" value={whenText} onChange={setWhenText} />
           <JsonBox label="Actions (JSON)" value={effectsText} onChange={setEffectsText} />
-          {isAdmin && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  try {
-                    const current = JSON.parse(effectsText);
-                    setEffectsText(
-                      JSON.stringify([...(Array.isArray(current) ? current : []), WEBHOOK_TEMPLATE], null, 2),
-                    );
-                  } catch {
-                    setNotice("Fix the actions JSON before adding a webhook.");
-                  }
-                }}
-              >
-                Add webhook action
-              </Button>
-              <span className="text-xs text-muted-foreground">
-                Sends the matching mail&apos;s raw source to a URL; a header can use a stored secret as{" "}
-                {"{{secret:NAME}}"}.
-              </span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                try {
+                  const current = JSON.parse(effectsText);
+                  setEffectsText(
+                    JSON.stringify([...(Array.isArray(current) ? current : []), WEBHOOK_TEMPLATE], null, 2),
+                  );
+                } catch {
+                  setNotice("Fix the actions JSON before adding a webhook.");
+                }
+              }}
+            >
+              Add webhook action
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              Sends the matching mail&apos;s raw source to an address on the internet
+              {isAdmin && " or inside the server's network"}; a header can use a{" "}
+              <Link href="/settings/security/secrets" className="underline underline-offset-2">
+                stored password
+              </Link>{" "}
+              as {"{{secret:NAME}}"}.
+            </span>
+          </div>
         </>
       )}
 

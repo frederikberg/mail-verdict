@@ -95,6 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The MCP tools for contacts and events say what an address, a phone number or a reminder consists of, and refuse another shape with the reason
 - An event another program saved in an unreadable form answers 422 instead of failing
 - `python -m upgrade.from_v10`: carries a version 10.9 database into this version's. Mail keeps its ids, so nothing is fetched or handled again; the owner gets a Mail Key and an agent key, everybody else is placed in custody; a separate check compares both databases item by item. `docs/upgrading.md` has the steps
+- Mail goes to an AI provider only once its person agreed to the provider's address: `GET` and `PUT /api/me/ai-providers`, one question above the mail, one switch at set-up, and *Settings → Security → AI providers*. Until then the mail works without the AI features, and what came in meanwhile is made up for. `GET /api/admin/ai-providers` and its `/preview` tell how many people have not answered. The setting `assistant.provider_notice_acknowledged` is gone
+- Webhooks and named secrets are each person's own and need no admin role. A person without it reaches public addresses only, checked against the address that is connected to (`internal_address` for a rule that visibly names another); an administrator's webhook may also go to internal ones. Their names travel in bodies: `PUT /api/secrets` and `POST /api/webhooks/deliveries`, `/retry-failed` and `/backfill` take `name`, a secret is removed by its id
 
 ### Fixed
 

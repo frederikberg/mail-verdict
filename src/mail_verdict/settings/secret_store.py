@@ -38,6 +38,7 @@ class SecretUnavailableError(Exception):
 class SecretInfo:
     """What the API may say about a secret: never its value."""
 
+    id: uuid.UUID
     name: str
     created_at: datetime
     updated_at: datetime
@@ -82,26 +83,27 @@ class SecretRepository:
         logger.info("Secret stored", extra={"user_id": user_id})
         return bool(created)
 
-    async def delete(self, user_id: uuid.UUID, name: str) -> bool:
+    async def delete(self, user_id: uuid.UUID, secret_id: uuid.UUID) -> bool:
         """Remove a secret. Returns whether one existed."""
         async with self._db.session() as session:
             result = await session.execute(
-                delete(Secret).where(Secret.user_id == user_id, Secret.name == name)
+                delete(Secret).where(Secret.user_id == user_id, Secret.id == secret_id)
                 .execution_options(synchronize_session=False)
             )
         return bool(result.rowcount)  # type: ignore[attr-defined]
 
     async def list_all(self, user_id: uuid.UUID) -> list[SecretInfo]:
-        """Every secret of a person's, name and timestamps, by name."""
+        """Every secret of a person's, id, name and timestamps, by name."""
         async with self._db.session() as session:
             rows = (
                 await session.execute(
-                    select(Secret.name, Secret.created_at, Secret.updated_at)
+                    select(Secret.id, Secret.name, Secret.created_at, Secret.updated_at)
                     .where(Secret.user_id == user_id)
                 )
             ).all()
         return sorted(
-            (SecretInfo(r.name, r.created_at, r.updated_at) for r in rows), key=lambda s: s.name,
+            (SecretInfo(r.id, r.name, r.created_at, r.updated_at) for r in rows),
+            key=lambda s: s.name,
         )
 
     async def resolve_many(self, user_id: uuid.UUID, names: Iterable[str]) -> dict[str, str]:

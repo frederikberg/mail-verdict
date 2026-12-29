@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
+import { aiProviderKeys } from "@/hooks/use-ai-providers";
 import { assistantKeys } from "@/lib/assistant/cache";
 import {
   applyCatchUp,
@@ -174,10 +175,14 @@ export function useUpdateAdminAssistantUser() {
 }
 
 /** Store or remove the person's own Anthropic key; the assistant's state
- * (allowance, key status) is read again after either. */
+ * (allowance, key status) is read again after either, and so is whether the
+ * provider still has to be asked about, which an own key makes needless. */
 export function useOwnAssistantKey() {
   const qc = useQueryClient();
-  const refresh = () => qc.invalidateQueries({ queryKey: assistantKeys.state });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: aiProviderKeys.all });
+    return qc.invalidateQueries({ queryKey: assistantKeys.state });
+  };
   const save = useMutation({ mutationFn: (key: string) => api.assistant.saveOwnKey(key), onSuccess: refresh });
   const clear = useMutation({ mutationFn: () => api.assistant.clearOwnKey(), onSuccess: refresh });
   return { save, clear };

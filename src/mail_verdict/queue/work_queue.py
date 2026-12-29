@@ -34,7 +34,7 @@ what a row means, only where it is in the claim/lease lifecycle.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -120,7 +120,7 @@ class WorkQueue:
 
     async def claim_batch(
         self, *, worker_id: str, batch_size: int, lease_seconds: float,
-        max_attempts: int | None = None,
+        max_attempts: int | None = None, people: Collection[UUID] | None = None,
     ) -> list[Mapping[str, Any]]:
         """
         Claim up to `batch_size` pending, due rows, skipping locked ones.
@@ -147,13 +147,17 @@ class WorkQueue:
                 alone) and claimed again with nothing to stop it. This is
                 the one place attempts are checked against a cap for a
                 row that never gets the chance to fail itself.
+            people: Whose rows may be claimed, for a table of people's work;
+                everybody who is unlocked and ready when not given
 
         Returns:
             One mapping per claimed row, with every column of the table
         """
         theirs, whose = "", {}
         if self.is_personal:
-            theirs, whose = "AND user_id = ANY(:people)", {"people": unlocked().ready_people()}
+            theirs, whose = "AND user_id = ANY(:people)", {
+                "people": unlocked().ready_people() if people is None else list(people),
+            }
         async with self._db.session() as session:
             result = await session.execute(
                 text(

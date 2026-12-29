@@ -71,9 +71,9 @@ def test_a_backfill_uses_the_callers_document_and_accounts(
 
     with patch("mail_verdict.api.webhooks.get_db_connection", return_value=migrated_db):
         act_as(client.app, owner_scope([mine]))  # type: ignore[arg-type]
-        own = client.post(f"/webhooks/{name}/backfill", json=body)
+        own = client.post("/webhooks/backfill", json={"name": name, **body})
         act_as(client.app, user_scope(stranger))  # type: ignore[arg-type]
-        foreign = client.post(f"/webhooks/{name}/backfill", json=body)
+        foreign = client.post("/webhooks/backfill", json={"name": name, **body})
 
     assert own.status_code == 200, own.text
     assert (own.json()["scanned"], own.json()["matched"]) == (
@@ -164,9 +164,9 @@ def test_another_admins_deliveries_are_neither_listed_nor_resent_to_the_callers_
     try:
         with patch("mail_verdict.api.webhooks.get_db_connection", return_value=migrated_db):
             act_as(client.app, user_scope(other_admin, [other_account], is_admin=True))  # type: ignore[arg-type]
-            listed = client.get("/webhooks/deliveries", params={"name": name})
+            listed = client.post("/webhooks/deliveries", json={"name": name})
             one = client.post(f"/webhooks/deliveries/{owners_delivery}/retry")
-            every = client.post(f"/webhooks/{name}/retry-failed")
+            every = client.post("/webhooks/retry-failed", json={"name": name})
         states = [client.portal.call(_delivery, migrated_db, owners_delivery)]
         with keys_of(other_admin):
             states.append(client.portal.call(_delivery, migrated_db, others_delivery))
@@ -191,12 +191,19 @@ def test_two_people_each_have_secrets_of_their_own_under_one_name(
     with patch("mail_verdict.api.secrets.get_secret_repo", return_value=repo):
         for person, value in ((anna, "of-anna"), (ben, "of-ben")):
             act_as(client.app, user_scope(person))  # type: ignore[arg-type]
-            assert client.put("/secrets/TOKEN", json={"value": value}).status_code == 200
-        assert client.delete("/secrets/TOKEN").status_code == 204
-        assert client.get("/secrets").json() == []
+            assert client.put(
+                "/secrets", json={"name": "TOKEN", "value": value},
+            ).status_code == 200
+        of_ben = client.get("/secrets").json()
+        assert [s["name"] for s in of_ben] == ["TOKEN"]
 
         act_as(client.app, user_scope(anna))  # type: ignore[arg-type]
-        assert [s["name"] for s in client.get("/secrets").json()] == ["TOKEN"]
+        assert client.delete(f"/secrets/{of_ben[0]['id']}").status_code == 404
+        assert client.get("/secrets").json()[0]["id"] != of_ben[0]["id"]
+
+        act_as(client.app, user_scope(ben))  # type: ignore[arg-type]
+        assert client.delete(f"/secrets/{of_ben[0]['id']}").status_code == 204
+        assert client.get("/secrets").json() == []
     with keys_of(anna):
         kept = client.portal.call(repo.resolve_many, anna, ["TOKEN"])
     assert kept == {"TOKEN": "of-anna"}

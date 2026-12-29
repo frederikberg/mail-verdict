@@ -136,13 +136,10 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # Show the calls, the model and the token counts behind each item.
         "show_technical_details": False,
         # The name of the model provider (AssistantState.provider) whose
-        # notice the person has read: that their words and the mail the
-        # assistant reads go there. The notice shows again when the
-        # instance's provider is another one. Empty: none yet.
+        # notice the person confirmed in an app. Writing it agrees to that
+        # provider (api/settings_api.py); what counts is the agreement
+        # (settings/agreements.py), not this value.
         "provider_notice_acknowledged_provider": "",
-        # What apps from before the provider was recorded wrote: true counts
-        # as having read the notice for Anthropic, the only provider then.
-        "provider_notice_acknowledged": False,
     },
     SettingCategory.RETRY: {
         "max_retries": 5,
@@ -485,7 +482,7 @@ _ORDERS_USER_KEYS = frozenset({
 })
 
 _ASSISTANT_USER_KEYS = frozenset({
-    "ask_before_changes", "show_technical_details", "provider_notice_acknowledged",
+    "ask_before_changes", "show_technical_details",
     "provider_notice_acknowledged_provider",
 })
 

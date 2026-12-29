@@ -6,6 +6,7 @@ the gateway under its own breaker category.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +14,8 @@ import pytest
 
 from mail_verdict.orders import model_calls
 from mail_verdict.settings.defaults import SETTING_DEFAULTS, SettingCategory
+
+_ANNA = uuid.uuid4()
 
 
 class _Settings:
@@ -73,7 +76,8 @@ async def test_a_call_reaches_the_gateway_with_its_own_task_settings(
     with patch("mail_verdict.orders.model_calls.ModelGateway.structured_call", gateway_call):
         data, model_name, latency = await model_calls.structured_call(
             None, None, _SPLIT, task,  # type: ignore[arg-type]
-            schema_name="s", system_prompt="sys", user_prompt="usr", schema={}, validate=None,
+            user_id=_ANNA, schema_name="s", system_prompt="sys", user_prompt="usr", schema={},
+            validate=None,
         )
 
     assert (data, model_name, latency) == ({"ok": True}, model, 12.5)
@@ -97,7 +101,7 @@ async def test_an_image_is_read_on_the_read_tasks_own_model() -> None:
     with patch("mail_verdict.orders.model_calls.ModelGateway.structured_call", gateway_call):
         text = await model_calls.read_image(
             None, None, _READ, b"jpeg", filename="IMG_1.jpg",  # type: ignore[arg-type]
-            ocr_confidence=45.0,
+            ocr_confidence=45.0, user_id=_ANNA,
         )
 
     assert text == "EXAMPLE BAND"
@@ -115,7 +119,7 @@ async def test_no_read_model_means_no_call() -> None:
     with patch("mail_verdict.orders.model_calls.ModelGateway.structured_call", gateway_call):
         assert await model_calls.read_image(
             None, None, _Settings(), b"jpeg", filename="x.jpg",  # type: ignore[arg-type]
-            ocr_confidence=45.0,
+            ocr_confidence=45.0, user_id=_ANNA,
         ) is None
     gateway_call.assert_not_awaited()
 
@@ -128,7 +132,7 @@ async def test_a_failed_read_keeps_the_ocr_text_instead_of_failing_the_job() -> 
     with patch("mail_verdict.orders.model_calls.ModelGateway.structured_call", gateway_call):
         assert await model_calls.read_image(
             None, None, _READ, b"jpeg", filename="x.jpg",  # type: ignore[arg-type]
-            ocr_confidence=45.0,
+            ocr_confidence=45.0, user_id=_ANNA,
         ) is None
 
 
@@ -139,6 +143,6 @@ async def test_an_image_ocr_read_well_is_not_read_again() -> None:
     with patch("mail_verdict.orders.model_calls.ModelGateway.structured_call", gateway_call):
         assert await model_calls.read_image(
             None, None, settings, b"jpeg", filename="scan.png",  # type: ignore[arg-type]
-            ocr_confidence=91.0,
+            ocr_confidence=91.0, user_id=_ANNA,
         ) is None
     gateway_call.assert_not_awaited()

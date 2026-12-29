@@ -126,6 +126,7 @@ def register_orders(
             work_queue, worker_id=worker_id, stop_event=stop_event, batch_size=1,
             lease_seconds=lease_seconds, handle_item=handle_item, poll_interval=poll_interval,
             max_attempts=max_attempts,
+            whose=lambda: model_calls.people_who_agreed(db, settings_service),
         )
 
     queue_manager.register(
@@ -321,8 +322,8 @@ async def _retry_or_fail(
 
 async def _decide(
     db: DatabaseConnection, cred_repo: ProviderCredentialRepository,
-    settings_service: SettingsService, *, candidates: list[Candidate], user_prompt: str,
-    subject: str, allow_none: bool,
+    settings_service: SettingsService, *, user_id: uuid.UUID, candidates: list[Candidate],
+    user_prompt: str, subject: str, allow_none: bool,
 ) -> tuple[dict[str, Any], str, float]:
     """The decide call (or the fake provider's answer), for a mail or a file."""
     if model_calls.is_fake(settings_service, "decide"):
@@ -330,7 +331,7 @@ async def _decide(
         return answer, "fake", 0.0
     handles = [f"C{i + 1}" for i in range(len(candidates))]
     return await model_calls.structured_call(
-        db, cred_repo, settings_service, "decide",
+        db, cred_repo, settings_service, "decide", user_id=user_id,
         schema_name="order_decision", system_prompt=prompts.load_decide_system_prompt(),
         user_prompt=user_prompt, schema=prompts.build_decide_schema(handles, allow_none=allow_none),
         validate=lambda data: prompts.validate_decide_response(
@@ -413,7 +414,7 @@ async def _handle_mail_job(
 
         await model_calls.ensure_available(db, settings_service, "decide")
         reads = await documents.read_mail_documents(
-            session, content.attachments, _image_reader(db, cred_repo, settings_service),
+            session, content.attachments, _image_reader(db, cred_repo, settings_service, user_id),
         )
         attachment_text = documents.attachment_haystack(reads)
         candidates = await find_candidates(
@@ -429,8 +430,8 @@ async def _handle_mail_job(
             documents=documents.decide_documents(reads),
         )
         decision, model_name, latency_ms = await _decide(
-            db, cred_repo, settings_service, candidates=candidates, user_prompt=user_prompt,
-            subject=content.subject, allow_none=True,
+            db, cred_repo, settings_service, user_id=user_id, candidates=candidates,
+            user_prompt=user_prompt, subject=content.subject, allow_none=True,
         )
 
         target = decision["target"]
@@ -529,7 +530,7 @@ async def _handle_file_job(
         read = await documents.read_file_document(
             session, file_id=file_id, filename=file_row.filename,
             content_type=file_row.content_type,
-            read_image=_image_reader(db, cred_repo, settings_service),
+            read_image=_image_reader(db, cred_repo, settings_service, user_id),
         )
         if read is None:
             await _set_outcome(session, row["id"], outcome="skipped", last_error="file gone")
@@ -554,8 +555,8 @@ async def _handle_file_job(
                 documents=documents.decide_documents([read]), candidates=candidates,
             )
             decision, model_name, latency_ms = await _decide(
-                db, cred_repo, settings_service, candidates=candidates, user_prompt=user_prompt,
-                subject=file_row.filename, allow_none=False,
+                db, cred_repo, settings_service, user_id=user_id, candidates=candidates,
+                user_prompt=user_prompt, subject=file_row.filename, allow_none=False,
             )
             was_new = decision["target"] == "new"
             if was_new:
@@ -611,11 +612,12 @@ def _image_reader(
     db: DatabaseConnection,
     cred_repo: ProviderCredentialRepository,
     settings_service: SettingsService,
+    user_id: uuid.UUID,
 ) -> documents.ReadImage:
     async def read(image: bytes, filename: str, confidence: float) -> str | None:
         return await model_calls.read_image(
             db, cred_repo, settings_service, image, filename=filename,
-            ocr_confidence=confidence,
+            ocr_confidence=confidence, user_id=user_id,
         )
 
     return read
@@ -685,7 +687,7 @@ async def _handle_write_job(
             .order_by(OrderMail.received_at)
         )
         mail_rows = mails_result.all()
-        read_image = _image_reader(db, cred_repo, settings_service)
+        read_image = _image_reader(db, cred_repo, settings_service, order_row.user_id)
         included = (
             list(mail_rows[:3]) + list(mail_rows[-9:])
             if len(mail_rows) > _WRITE_ALL_MAILS_CEILING else list(mail_rows)
@@ -743,7 +745,7 @@ async def _handle_write_job(
                 current_text=current_text, mails=write_input.mails, files=write_input.files,
             )
             answer, model_name, latency_ms = await model_calls.structured_call(
-                db, cred_repo, settings_service, "write",
+                db, cred_repo, settings_service, "write", user_id=order_row.user_id,
                 schema_name="order_text",
                 system_prompt=prompts.build_write_system_prompt(language=language),
                 user_prompt=user_prompt, schema=prompts.WRITE_SCHEMA,

@@ -40,6 +40,8 @@ open is refused with 403 `scope_required`.
 | `POST /api/addressbooks` | full access only |
 | `GET /api/admin/access-keys` | full access only |
 | `GET /api/admin/accounts` | full access only |
+| `GET /api/admin/ai-providers` | full access only |
+| `POST /api/admin/ai-providers/preview` | full access only |
 | `GET /api/admin/assistant/users` | full access only |
 | `PATCH /api/admin/assistant/users/{user_id}` | full access only |
 | `GET /api/admin/pipeline/overview` | full access only |
@@ -146,6 +148,8 @@ open is refused with 403 `scope_required`.
 | `GET /api/mails/{mail_id}/verdict` | full access only |
 | `GET /api/me` | every scope |
 | `GET /api/me/access-keys` | full access only |
+| `GET /api/me/ai-providers` | full access only |
+| `PUT /api/me/ai-providers` | full access only |
 | `DELETE /api/me/assistant-key` | full access only |
 | `PUT /api/me/assistant-key` | full access only |
 | `GET /api/me/sign-ins` | full access only |
@@ -199,8 +203,8 @@ open is refused with 403 `scope_required`.
 | `POST /api/runs/{run_id}/retry` | full access only |
 | `POST /api/search` | full access only |
 | `GET /api/secrets` | full access only |
-| `DELETE /api/secrets/{name}` | full access only |
-| `PUT /api/secrets/{name}` | full access only |
+| `PUT /api/secrets` | full access only |
+| `DELETE /api/secrets/{secret_id}` | full access only |
 | `GET /api/settings` | full access only |
 | `POST /api/settings/import` | full access only |
 | `GET /api/settings/providers` | full access only |
@@ -244,10 +248,10 @@ open is refused with 403 `scope_required`.
 | `GET /api/unlock/transport` | full access only |
 | `GET /api/verdicts` | full access only |
 | `GET /api/verdicts/spam-review` | full access only |
-| `GET /api/webhooks/deliveries` | full access only |
+| `POST /api/webhooks/backfill` | full access only |
+| `POST /api/webhooks/deliveries` | full access only |
 | `POST /api/webhooks/deliveries/{delivery_id}/retry` | full access only |
-| `POST /api/webhooks/{name}/backfill` | full access only |
-| `POST /api/webhooks/{name}/retry-failed` | full access only |
+| `POST /api/webhooks/retry-failed` | full access only |
 | `DELETE /mcp/` | every scope |
 | `GET /mcp/` | every scope |
 | `POST /mcp/` | every scope |

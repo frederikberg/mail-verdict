@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
@@ -17,6 +18,7 @@ import { SearchResultRow } from "@/components/search/search-result-row";
 
 import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { useAgreedFor } from "@/hooks/use-ai-providers";
 import { useSearchResults, useSemanticResults } from "@/hooks/use-search";
 import { useSearchFolders } from "@/hooks/use-search-folders";
 import { useAccounts } from "@/hooks/use-accounts";
@@ -74,6 +76,7 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
   const [fields, setFields] = useAtom(searchFieldsAtom);
   const [folderIds, setFolderIds] = useAtom(searchFolderIdsAtom);
   const [semantic, setSemantic] = useAtom(searchSemanticModeAtom);
+  const agreedForSearch = useAgreedFor("search");
   const [timeWindow, setTimeWindow] = useAtom(searchWindowAtom);
   const [scrollAnchor, setScrollAnchor] = useAtom(searchScrollAnchorAtom);
   const [scrollCache, setScrollCache] = useAtom(searchScrollCacheAtom);
@@ -472,7 +475,17 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
             data-testid="search-semantic-unavailable"
           >
-            Semantic search is unavailable right now
+            {agreedForSearch === false || agreedForSearch === null ? (
+              <>
+                Search by meaning is off, since your mail may not go to its AI provider yet. These
+                results go by the words.{" "}
+                <Link href="/settings/security" className="underline underline-offset-2">
+                  Change that
+                </Link>
+              </>
+            ) : (
+              "Semantic search is unavailable right now"
+            )}
           </div>
         )}
         {catchingUp && !isLoading && (

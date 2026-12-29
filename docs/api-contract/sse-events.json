@@ -1,6 +1,7 @@
 [
   "access_key.changed",
   "account.changed",
+  "ai_providers.changed",
   "alert.dismissed",
   "alert.new",
   "assistant.chat",

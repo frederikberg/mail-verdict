@@ -11,6 +11,7 @@ import { MailDndProvider } from "@/components/mail/dnd-provider";
 import { ErrorBoundary } from "@/components/error/error-boundary";
 import { OutboxDeadBanner } from "@/components/mail/outbox-dead-banner";
 import { ApprovalSheet } from "@/components/unlock/approval-sheet";
+import { AiProviderQuestion } from "@/components/common/ai-provider-question";
 import { WaysInCard } from "@/components/unlock/ways-in-card";
 import { UndoSendBanner } from "@/components/mail/undo-send-banner";
 import { ToastContainer } from "@/components/common/toast-container";
@@ -93,6 +94,7 @@ export default function RootLayout({
                 </ErrorBoundary>
                 <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
                   <AppHeader />
+                  <AiProviderQuestion />
                   <WaysInCard />
                   <OutboxDeadBanner />
                   <UndoSendBanner />

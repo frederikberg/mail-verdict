@@ -20,17 +20,20 @@ decide call, so it reads what decide reads.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
+from mail_verdict.core.provider_address import provider_address
 from mail_verdict.core.retry import RetryConfig
 from mail_verdict.core.structured_llm import PromptImage
 from mail_verdict.orders import prompts
 from mail_verdict.pipeline.context import ModelGateway
 from mail_verdict.pipeline.contracts import StageError, StageThrottled, StageUnavailable
 from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
+from mail_verdict.settings import agreements
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -91,6 +94,18 @@ def write_circuit_name(settings_service: SettingsService) -> str:
     return TaskModel.from_settings(settings_service, "write").circuit_name
 
 
+async def people_who_agreed(
+    db: DatabaseConnection, settings_service: SettingsService,
+) -> list[uuid.UUID]:
+    """Whose jobs may be worked: a mail's job is a decide call and then a write
+    call, so the person has to have agreed to both addresses. The read call is
+    optional and asks for itself (`read_image`)."""
+    models = [TaskModel.from_settings(settings_service, task) for task in ("decide", "write")]
+    return await agreements.ready_and_agreed(
+        db, [provider_address(model.provider, model.base_url) for model in models],
+    )
+
+
 async def ensure_available(
     db: DatabaseConnection, settings_service: SettingsService, task: Task,
 ) -> None:
@@ -126,10 +141,10 @@ async def structured_call(
     cred_repo: ProviderCredentialRepository,
     settings_service: SettingsService,
     task: Task,
-    *, schema_name: str, system_prompt: str, user_prompt: str, schema: dict[str, Any],
-    validate: Any, images: Sequence[PromptImage] = (),
+    *, user_id: uuid.UUID, schema_name: str, system_prompt: str, user_prompt: str,
+    schema: dict[str, Any], validate: Any, images: Sequence[PromptImage] = (),
 ) -> tuple[dict[str, Any], str, float]:
-    """One call of `task` through the shared gateway.
+    """One call of `task` through the shared gateway, with mail of `user_id`.
 
     Returns:
         (parsed response, model name, latency in milliseconds)
@@ -137,6 +152,7 @@ async def structured_call(
     model = TaskModel.from_settings(settings_service, task)
     gateway = ModelGateway(
         db, cred_repo, RetryConfig.from_settings(settings_service.get("retry")),
+        user_id=user_id,
     )
     data, latency_ms = await gateway.structured_call(
         provider=model.provider, category=model.category, model=model.model,
@@ -152,7 +168,7 @@ async def read_image(
     db: DatabaseConnection,
     cred_repo: ProviderCredentialRepository,
     settings_service: SettingsService,
-    image: bytes, *, filename: str, ocr_confidence: float,
+    image: bytes, *, filename: str, ocr_confidence: float, user_id: uuid.UUID,
 ) -> str | None:
     """
     Transcribe one OCR'd image (a JPEG) with the `read` task, when its OCR
@@ -177,7 +193,8 @@ async def read_image(
         return None
     try:
         data, _, latency_ms = await structured_call(
-            db, cred_repo, settings_service, "read", schema_name="document_text",
+            db, cred_repo, settings_service, "read", user_id=user_id,
+            schema_name="document_text",
             system_prompt=prompts.load_read_system_prompt(),
             user_prompt=prompts.build_read_user_prompt(filename), schema=prompts.READ_SCHEMA,
             validate=prompts.validate_read_response,

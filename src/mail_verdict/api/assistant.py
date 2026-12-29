@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, NoReturn
 from urllib.parse import urlsplit
@@ -164,26 +165,13 @@ KEPT_AS_SECRET = "(a password, kept in the key field as “{name}”)"
 _PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI"}
 
 
-def _provider_name(settings: dict[str, Any]) -> str | None:
-    """Who the person's words and mail are sent to, for the notice before
-    the first chat; None for the keyless stand-in."""
+def provider_shown(settings: Mapping[str, Any]) -> str | None:
+    """Who the person's words and mail are sent to, as the notice before
+    the first chat says it; None for the keyless stand-in."""
     provider = str(settings["provider"]).lower()
     if provider == "custom":
         return urlsplit(str(settings.get("base_url") or "")).hostname or None
     return _PROVIDER_NAMES.get(provider)
-
-
-def _provider_notice_pending(settings: dict[str, Any], provider: str | None) -> bool:
-    """Whether the person has yet to read where their words and mail go:
-    there is a provider, and the one they acknowledged is another. An
-    acknowledgement from before the provider was recorded (a bare true)
-    stands for Anthropic."""
-    if provider is None:
-        return False
-    acknowledged = str(settings["provider_notice_acknowledged_provider"])
-    if not acknowledged and settings["provider_notice_acknowledged"]:
-        acknowledged = _PROVIDER_NAMES["anthropic"]
-    return acknowledged != provider
 
 
 async def owned_chat(chat_id: uuid.UUID, scope: Scope = Depends(current_scope)) -> uuid.UUID:
@@ -232,12 +220,15 @@ async def _may_take_message(
     user_id: uuid.UUID, starter_kind: str, chat_id: uuid.UUID | None = None,
 ) -> None:
     """Refuse work the assistant would not do: switched off for the user
-    (403), no model (503), the month's allowance used up (429; not for a
-    setup chat still setting up, loop.setup_exempt). `chat_id` is the chat
-    the work is for; None for a chat not created yet."""
+    (403), no model (503), a provider they have not agreed to (409), the
+    month's allowance used up (429; not for a setup chat still setting up,
+    loop.setup_exempt). `chat_id` is the chat the work is for; None for a chat
+    not created yet."""
     reason = await _unavailable_reason(user_id)
     if reason == "disabled_for_user":
         raise HTTPException(status_code=403, detail="assistant_disabled")
+    if reason == "not_agreed":
+        raise HTTPException(status_code=409, detail="provider_not_agreed")
     if reason is not None:
         raise HTTPException(status_code=503, detail="assistant_unavailable")
     async with get_db_connection().session() as session:
@@ -353,12 +344,12 @@ async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
             )
         ) or 0)
     config = get_config().assistant
-    provider = _provider_name(settings)
+    provider = provider_shown(settings)
     return AssistantState(
-        available=reason is None,
-        unavailable_reason=reason,  # type: ignore[arg-type]
+        available=reason in (None, "not_agreed"),
+        unavailable_reason=None if reason == "not_agreed" else reason,  # type: ignore[arg-type]
         provider=provider,
-        provider_notice_pending=_provider_notice_pending(settings, provider),
+        provider_notice_pending=reason == "not_agreed",
         web_lookup=searches_web(settings),
         allowance=AssistantAllowance(
             limited=allowance.limited, used_fraction=allowance.used_fraction,
