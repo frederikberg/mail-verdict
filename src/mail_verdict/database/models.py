@@ -1431,8 +1431,10 @@ class DeviceApproval(Base):
 
 
 class ProviderAgreement(Base):
-    """An address of an AI provider that a person agreed their mail may be
-    sent to. A feature pointed at another address waits until they agree."""
+    """What a person said when they were asked whether their mail may be sent
+    to an AI provider's address (settings/agreements.py). The row alone says
+    that they answered; the answer is sealed and names its address, so that
+    nobody can write or copy one for them in the database."""
 
     __tablename__ = "provider_agreements"
 
@@ -1442,7 +1444,13 @@ class ProviderAgreement(Base):
         "The provider's address, as whoever runs the server configured it.",
         primary_key=True,
     )
-    agreed_at: Mapped[datetime] = _created()
+    answer: Mapped[dict[str, Any]] = mapped_column(
+        _mine("provider_agreement.answer", "json"), nullable=False
+    )
+    answered_at: Mapped[datetime] = _col(
+        DateTime(timezone=True), "When the person answered.", nullable=False,
+        server_default=text("now()"),
+    )
 
 
 class UnlockEvent(Base):
@@ -2098,6 +2106,11 @@ class PipelineRun(Base, _Queue):
     trace: Mapped[list[Any] | None] = mapped_column(_mine("run.trace", "json"), nullable=True)
     model_calls: Mapped[int] = _col(
         Integer, "How often an AI model was asked.", nullable=False, default=0
+    )
+    awaits_agreement: Mapped[bool] = _flag(
+        "Whether the spam check was left out because the person has not agreed to the AI "
+        "provider. It is made up for once they do.",
+        False,
     )
     started_at: Mapped[datetime | None] = _when("When it started.")
     finished_at: Mapped[datetime | None] = _when("When it finished.")

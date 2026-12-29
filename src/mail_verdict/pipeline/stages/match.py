@@ -50,6 +50,8 @@ class MatchStage:
         matched = matches_message(self._config.when, msg, ctx.verdict)
         if not matched:
             return StageOutcome(matched=False, detail="conditions did not match")
+        if ctx.catching_up and matches_message(self._config.when, msg, None):
+            return StageOutcome(matched=True, detail="applied when the mail arrived")
         return StageOutcome(
             matched=True, effects=self._effects,
             detail=f"matched, {len(self._effects)} effect(s)",

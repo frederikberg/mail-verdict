@@ -521,6 +521,7 @@ export interface ImageExceptionResponse {
 
 /** A stored secret as the server shows it: the name, never the value. */
 export interface SecretResponse {
+  id: string;
   name: string;
   created_at: string;
   updated_at: string;

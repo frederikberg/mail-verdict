@@ -21,18 +21,21 @@ from sqlalchemy import select
 
 from mail_verdict.core.errors import ModelRefused, ProviderUnavailableError
 from mail_verdict.core.folder_roles import role_folder
+from mail_verdict.core.provider_address import provider_address
 from mail_verdict.database.models import Folder, Verdict, VerdictSource
 from mail_verdict.database.repository import VerdictRepository
 from mail_verdict.orders.lookup import OrderLookup
 from mail_verdict.pipeline.contracts import (
     NO_ANSWER,
     JsonValue,
+    StageNotAgreed,
     StageOutcome,
     StageThrottled,
     StageUnavailable,
 )
 from mail_verdict.pipeline.neighbors import NeighborService
 from mail_verdict.queue.circuit import CircuitBreaker
+from mail_verdict.settings import agreements
 from mail_verdict.usage.recorder import UsageRecorder, gateway_purpose
 
 if TYPE_CHECKING:
@@ -168,9 +171,9 @@ class ModelGateway:
     Schema-validated model calls with retries, resolved per call rather
     than captured at construction.
 
-    Every stage-level model call goes through here so retry, provider
-    resolution, the circuit breaker and usage recording are implemented
-    once. A stage never imports structured_llm directly.
+    Every stage-level model call goes through here so the person's agreement
+    to the provider, retry, provider resolution, the circuit breaker and usage
+    recording are implemented once. A stage never imports structured_llm directly.
     """
 
     def __init__(
@@ -178,7 +181,18 @@ class ModelGateway:
         db: DatabaseConnection | None,
         cred_repo: ProviderCredentialRepository,
         retry_config: Any,
+        *,
+        user_id: uuid.UUID | None,
     ) -> None:
+        """
+        Args:
+            db: Database connection; None only for a call without any person's
+                mail in it
+            cred_repo: Provider API key repository
+            retry_config: How often a call is tried again
+            user_id: Whose mail the calls carry; required with a database
+        """
+        self._user_id = user_id
         self._db = db
         self._cred_repo = cred_repo
         self._retry_config = retry_config
@@ -240,6 +254,7 @@ class ModelGateway:
             (parsed response, latency in milliseconds)
 
         Raises:
+            StageNotAgreed: the person has not agreed to the provider
             StageUnavailable: no key configured, the provider rejected the
                 credential outright, or it is out of credit or allowance
             StageThrottled: rate limited
@@ -250,6 +265,12 @@ class ModelGateway:
 
         if provider not in ("anthropic", "openai", "custom"):
             raise StageMisconfigured(f"Unknown ai.provider {provider!r}")
+
+        if self._db is not None:
+            assert self._user_id is not None
+            address = provider_address(provider, base_url)
+            if address not in await agreements.agreed_by(self._db, self._user_id):
+                raise StageNotAgreed(f"the person has not agreed to {address}")
 
         # db is None only in a test building a ModelGateway with no database
         # (see tests/unit/test_llm_live.py) -- circuit tracking is a
@@ -397,6 +418,10 @@ class RunContext:
     # pipeline/stages/orders.py.
     account_orders_enabled: bool = False
     orders: OrderLookup | None = None
+    # The run was worked before without its spam check, for want of the
+    # person's agreement to the provider, and only makes up for that: a rule
+    # that applied then is not applied again.
+    catching_up: bool = False
 
     def with_trace_entry(self, outcome: StageOutcome) -> RunContext:
         """A copy with `outcome` appended to the trace and its facts merged

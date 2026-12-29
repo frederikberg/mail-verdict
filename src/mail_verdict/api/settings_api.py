@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -49,9 +50,12 @@ from pydantic import BaseModel
 from sqlalchemy import or_, select
 
 from mail_verdict.api.account_order import narrow_account_order
+from mail_verdict.api.ai_providers import from_a_person, store_answers
+from mail_verdict.api.assistant import provider_shown
 from mail_verdict.api.deps import current_scope, require_admin
 from mail_verdict.api.events import broadcast_event, get_event_ring
 from mail_verdict.auth.scope import Scope, ScopeDenied
+from mail_verdict.core.provider_address import provider_address
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import CircuitBreakerState
 from mail_verdict.embeddings.provider import (
@@ -419,6 +423,18 @@ async def get_settings(
     return data
 
 
+async def _agree_by_notice(scope: Scope, data: Mapping[str, Any]) -> None:
+    """Confirming the assistant's notice in an app agrees to the provider it
+    named, as long as that is still the one in use."""
+    confirmed = data.get("provider_notice_acknowledged_provider")
+    assistant = get_settings_service().get("assistant")
+    if not confirmed or not from_a_person() or confirmed != provider_shown(assistant):
+        return
+    address = provider_address(str(assistant["provider"]), assistant["base_url"])
+    if address is not None:
+        await store_answers(scope, {address: True})
+
+
 @router.put("/{category}")
 async def update_settings(
     category: str, request: SettingsUpdateRequest, scope: Scope = Depends(current_scope),
@@ -483,6 +499,8 @@ async def update_settings(
         raise ScopeDenied("admin_only") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if category == "assistant":
+        await _agree_by_notice(scope, data)
     await _announce_settings_changed(category)
     if not scope.is_admin:
         result = {key: result[key] for key in own_keys}

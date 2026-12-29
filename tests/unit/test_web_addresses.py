@@ -42,15 +42,6 @@ _HOLDS = {
     "PATCH /queues/{name} name": "a queue of the server's",
 }
 
-# The name a person gave a webhook or its secret, by which these routes find it.
-_NAMES_IN_ADDRESSES = {
-    "DELETE /secrets/{name} name",
-    "PUT /secrets/{name} name",
-    "GET /webhooks/deliveries name",
-    "POST /webhooks/{name}/backfill name",
-    "POST /webhooks/{name}/retry-failed name",
-}
-
 
 def _takes_free_text(schema: dict[str, Any]) -> bool:
     branches = schema.get("anyOf") or schema.get("oneOf")
@@ -75,9 +66,8 @@ def test_no_parameter_of_an_address_takes_content() -> None:
         if parameter["in"] in ("path", "query") and _takes_free_text(parameter["schema"])
     }
     assert "GET /calendar/events tz" in free, "the walk finds no parameter at all"
-    assert free >= _NAMES_IN_ADDRESSES, "one of these is gone: take it off the list"
     unknown = {
-        where for where in free - _NAMES_IN_ADDRESSES
+        where for where in free
         if where not in _HOLDS and where.rsplit(" ", 1)[1] not in _HOLDS
     }
     assert not unknown, (

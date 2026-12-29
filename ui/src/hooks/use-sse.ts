@@ -58,6 +58,7 @@ import {
   streamIsStale,
 } from "@/lib/stream-watchdog";
 import { folderAlertsEnabled } from "@/lib/alert-prefs";
+import { aiProviderKeys } from "@/hooks/use-ai-providers";
 import { assistantKeys } from "@/lib/assistant/cache";
 import { invitationRefresh } from "@/lib/invitation-list";
 import {
@@ -653,6 +654,8 @@ export function useSSE(accountId?: string) {
       listen("settings.changed", (e: MessageEvent) => {
         lastEventIdRef.current = e.lastEventId;
         queryClient.invalidateQueries({ queryKey: ["settings"] });
+        // Another provider or address is another question to the person.
+        queryClient.invalidateQueries({ queryKey: aiProviderKeys.all });
         // The assistant's provider notice follows a person's own setting.
         queryClient.invalidateQueries({ queryKey: assistantKeys.state });
         // bell_badge_counts_new_mail decides what the server badge counts.
@@ -729,6 +732,11 @@ export function useSSE(accountId?: string) {
       listen("devices.approval", (e: MessageEvent) => {
         lastEventIdRef.current = e.lastEventId;
         queryClient.invalidateQueries({ queryKey: unlockKeys.waiting });
+      });
+      listen("ai_providers.changed", (e: MessageEvent) => {
+        lastEventIdRef.current = e.lastEventId;
+        queryClient.invalidateQueries({ queryKey: aiProviderKeys.all });
+        queryClient.invalidateQueries({ queryKey: assistantKeys.state });
       });
       listen("devices.changed", (e: MessageEvent) => {
         lastEventIdRef.current = e.lastEventId;

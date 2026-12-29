@@ -19,6 +19,11 @@ class ProviderUnavailableError(Exception):
         self.code = code
 
 
+class ProviderNotAgreed(Exception):
+    """The person whose text it is has not agreed to the provider's address
+    (settings/agreements.py), so nothing was sent."""
+
+
 class ModelRefused(Exception):
     """The model declined to answer (Anthropic `stop_reason: "refusal"`, an
     OpenAI-compatible `message.refusal`). Retrying the same request asks the

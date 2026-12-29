@@ -78,7 +78,7 @@ NOT_CONTENT = frozenset({
     "GET /api/embeddings/status model",
     "GET /api/outbox status",
     "GET /api/runs status",
-    "GET /api/webhooks/deliveries status",
+    "POST /api/webhooks/deliveries status",
     "PATCH /api/admin/users/{user_id} display_name",
     "PATCH /api/admin/users/{user_id}/subjects/{subject} subject",
     "DELETE /api/admin/users/{user_id}/subjects/{subject} subject",

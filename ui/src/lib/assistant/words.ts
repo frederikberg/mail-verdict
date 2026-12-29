@@ -77,6 +77,9 @@ export function sendRefusalWords(
   if (status === 409 && detail.includes("run_active")) {
     return `The assistant is still working on this chat. Stop it first, or wait until it is done. ${kept}`;
   }
+  if (status === 409 && detail.includes("provider_not_agreed")) {
+    return `The assistant answers once your mail may go to its AI provider. ${kept}`;
+  }
   if (status === 429) {
     const when = allowance ? ` It starts again on ${resetDay(allowance.resets_at)}.` : "";
     return `This month's allowance is used up.${when} ${kept}`;

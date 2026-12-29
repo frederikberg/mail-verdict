@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import select
 
-from mail_verdict.core.errors import ProviderUnavailableError
+from mail_verdict.core.errors import ProviderNotAgreed, ProviderUnavailableError
+from mail_verdict.core.provider_address import provider_address
 from mail_verdict.core.structured_llm import retry_after_from_exception
 from mail_verdict.database.models import AccountOwner, MessageEmbedding
 from mail_verdict.database.repository import MessageRepository
@@ -38,6 +39,7 @@ from mail_verdict.queue.backoff import compute_backoff
 from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.queue.worker_loop import run_claimed
+from mail_verdict.settings import agreements
 from mail_verdict.usage.recorder import EMBEDDING_PURPOSE, UsageRecorder
 
 if TYPE_CHECKING:
@@ -244,6 +246,9 @@ async def _run_worker(
     ai.provider or settings.orders' effective provider name the same
     underlying provider.
 
+    Rows of a person who has not agreed to the provider are not claimed: they
+    wait at no cost, and in nobody's way.
+
     Claims exactly one row per iteration, the same way pipeline/runner.py
     does -- never a batch under one shared lease. `heartbeat_while` only
     ever extends the lease of the row it currently wraps, so a batch claim
@@ -282,6 +287,9 @@ async def _run_worker(
         claimed = await work_queue.claim_batch(
             worker_id=worker_id, batch_size=1, lease_seconds=LEASE_SECONDS,
             max_attempts=max_attempts,
+            people=await agreements.ready_and_agreed(
+                db, [provider_address(provider_name, semantic_settings.get("base_url"))],
+            ),
         )
         if not claimed:
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
@@ -381,12 +389,18 @@ async def _handle_one(
         is_truncated=is_truncated, content_chars=content_chars,
     )
 
+    agreed = await agreements.agreed_by(db, row["user_id"])
     try:
         provider = resolve_embedding_provider_for_model(
             settings, cred_repo, provider_name=provider_name, base_url=base_url, model=model,
+            agreed=agreed,
             usage=UsageRecorder(db, EMBEDDING_PURPOSE),
         )
         vectors = await provider.embed_batch([embedding_input.text], model=model)
+    except ProviderNotAgreed:
+        # They took it back, or the address changed, since the row was claimed.
+        await work_queue.release_untouched(item_id, worker_id=worker_id)
+        return
     except ProviderUnavailableError:
         await circuit.record_unavailable(reason="unavailable", probe_interval=PROBE_INTERVAL)
         await work_queue.release_untouched(item_id, worker_id=worker_id)

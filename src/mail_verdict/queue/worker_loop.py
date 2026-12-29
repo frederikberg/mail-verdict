@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 from typing import Any
 from uuid import UUID
 
@@ -141,6 +141,7 @@ async def default_worker_loop(
     wake_event: asyncio.Event | None = None,
     poll_interval: float = 1.0,
     max_attempts: int | None = None,
+    whose: Callable[[], Awaitable[Collection[UUID]]] | None = None,
 ) -> None:
     """
     Claim a batch, hand each row to `handle_item`, repeat until stopped.
@@ -187,12 +188,14 @@ async def default_worker_loop(
             it, a row that crashes the worker process itself before
             `handle_item` ever gets to apply its own retry-vs-fail cap is
             reclaimed and re-claimed forever
+        whose: Asked before each claim for the people whose rows may be
+            claimed; everybody who is ready when not given
     """
     arrivals = unlocked().arrivals()
     while not stop_event.is_set():
         claimed = await work_queue.claim_batch(
             worker_id=worker_id, batch_size=batch_size, lease_seconds=lease_seconds,
-            max_attempts=max_attempts,
+            max_attempts=max_attempts, people=None if whose is None else await whose(),
         )
         if not claimed:
             await _wait(wake_event, arrivals, poll_interval)

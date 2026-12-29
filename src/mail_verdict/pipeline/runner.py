@@ -47,6 +47,7 @@ from mail_verdict.pipeline.context import (
 from mail_verdict.pipeline.contracts import (
     RecordVerdict,
     StageMisconfigured,
+    StageNotAgreed,
     StageOutcome,
     StageThrottled,
     StageTransient,
@@ -71,7 +72,7 @@ if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
     from mail_verdict.database.connection import DatabaseConnection
     from mail_verdict.database.repository import AccountPrefsRepository
-    from mail_verdict.pipeline.contracts import StageDefinition
+    from mail_verdict.pipeline.contracts import Stage, StageDefinition
     from mail_verdict.queue.notify import WorkQueueNotifier
     from mail_verdict.settings.credentials import ProviderCredentialRepository
     from mail_verdict.settings.service import SettingsService
@@ -93,6 +94,8 @@ class _RunResult:
     model_calls: int
     pipeline_rev: int | None = None
     halted_at_stage: str | None = None
+    # The spam check was left out: the person has not agreed to the provider.
+    awaits_agreement: bool = False
 
 
 class PipelineRunner:
@@ -212,7 +215,7 @@ class PipelineRunner:
             ),
             folders=FolderResolver(self._db, account_id),
             neighbors=NeighborService(self._db, account_id),
-            models=ModelGateway(self._db, self._cred_repo, retry_config),
+            models=ModelGateway(self._db, self._cred_repo, retry_config, user_id=owner),
             log=BoundLog(logger, run_id="dry-run-stage"),
             account_spam_enabled=bool(account_prefs and account_prefs.spam_enabled),
             account_orders_enabled=bool(account_prefs and account_prefs.orders_enabled),
@@ -229,7 +232,7 @@ class PipelineRunner:
                 stage_def, StageOutcome(matched=False, detail="skipped: out of account scope"),
             )
 
-        outcome = await stage.execute(view, ctx)
+        outcome = await _execute(stage, view, ctx)
         _, applied = await apply_effects(
             self._db, view, outcome.effects, apply=False,
             folders=ctx.folders, event_ring=None, stage_id=stage_def.stage_id,
@@ -342,12 +345,15 @@ class PipelineRunner:
             ),
             folders=FolderResolver(self._db, account_id),
             neighbors=NeighborService(self._db, account_id),
-            models=ModelGateway(self._db, self._cred_repo, retry_config),
+            models=ModelGateway(self._db, self._cred_repo, retry_config, user_id=owner),
             log=BoundLog(logger, run_id=str(run_id)),
             account_spam_enabled=bool(account_prefs and account_prefs.spam_enabled),
             account_orders_enabled=bool(account_prefs and account_prefs.orders_enabled),
             orders=OrderLookup(self._db, owner),
+            catching_up=bool(row.get("awaits_agreement")),
         )
+        earlier = {entry["stage_id"]: entry for entry in row.get("trace") or []}
+        awaits_agreement = False
 
         trace: list[dict[str, Any]] = []
         model_calls = 0
@@ -368,7 +374,8 @@ class PipelineRunner:
                 )))
                 continue
 
-            outcome = await stage.execute(view, ctx)
+            outcome = await _execute(stage, view, ctx)
+            awaits_agreement |= outcome.awaits_agreement
             if outcome.usage is not None:
                 model_calls += 1
 
@@ -393,7 +400,13 @@ class PipelineRunner:
             # derives halt from the `stop` action, and an action only runs
             # when its rule matched).
             outcome = replace(outcome, halt=(stage_def.halt and outcome.matched) or outcome.halt)
-            trace.append(_trace_entry(stage_def, outcome, applied=applied))
+            # What a rule did when the mail arrived stays on record.
+            trace.append(
+                earlier[stage_def.stage_id]
+                if ctx.catching_up and not applied and stage_def.type != "classify"
+                and stage_def.stage_id in earlier
+                else _trace_entry(stage_def, outcome, applied=applied)
+            )
             ctx = ctx.with_trace_entry(outcome)
             ctx = await self._with_new_verdict(ctx, view, outcome, applied)
 
@@ -404,6 +417,7 @@ class PipelineRunner:
         return _RunResult(
             status="done", skip_reason=None, trace=tuple(trace),
             model_calls=model_calls, pipeline_rev=definition.revision, halted_at_stage=halted_at,
+            awaits_agreement=awaits_agreement,
         )
 
     async def _with_new_verdict(
@@ -506,7 +520,7 @@ class PipelineRunner:
                     "UPDATE pipeline_runs SET trace = :trace, "
                     "skip_reason = :skip_reason, "
                     "pipeline_rev = :pipeline_rev, halted_at_stage = :halted_at_stage, "
-                    "model_calls = model_calls + :model_calls, "
+                    "model_calls = model_calls + :model_calls, awaits_agreement = :awaits, "
                     "started_at = COALESCE(started_at, now()), finished_at = now() "
                     "WHERE id = :id"
                 ).bindparams(
@@ -516,6 +530,7 @@ class PipelineRunner:
                     "id": row["id"], "trace": list(outcome.trace) or None,
                     "skip_reason": outcome.skip_reason, "pipeline_rev": outcome.pipeline_rev,
                     "halted_at_stage": outcome.halted_at_stage, "model_calls": outcome.model_calls,
+                    "awaits": outcome.awaits_agreement,
                 },
             )
         await self._work_queue.complete(
@@ -529,6 +544,19 @@ class PipelineRunner:
                     "halted_at": outcome.halted_at_stage,
                 },
             )
+
+
+async def _execute(stage: Stage, view: MessageView, ctx: RunContext) -> StageOutcome:
+    """Run one stage. One whose AI provider the person has not agreed to is
+    left out rather than holding up the rules after it: their mail works
+    without it, and the run is made up for once they agree."""
+    try:
+        return await stage.execute(view, ctx)
+    except StageNotAgreed:
+        return StageOutcome(
+            matched=False, detail="left out: you have not agreed to the AI provider",
+            awaits_agreement=True,
+        )
 
 
 def _trace_entry(

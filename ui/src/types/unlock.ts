@@ -1,6 +1,8 @@
 /** The /api/unlock routes: setting up, unlocking, devices, the Mail Key.
  * docs/unlock.md is the contract. */
 
+import type { AiProvider } from "@/types/ai-providers";
+
 export type PersonState = "new" | "custody" | "set_up";
 
 /** `GET /api/unlock/state`: where the signed-in person and this browser stand. */
@@ -31,6 +33,8 @@ export interface UnlockState {
     custody: boolean;
   } | null;
   parked: ParkedMailbox[];
+  /** The AI providers in use, for the set-up screen; null for a person who is set up. */
+  ai_providers: AiProvider[] | null;
 }
 
 /** An earlier mailbox of the person that was set aside. */

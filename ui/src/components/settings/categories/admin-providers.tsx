@@ -1,11 +1,13 @@
 "use client";
 
 import { providerTroubleText } from "@/lib/pipeline-words";
-import { AlertTriangle, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Send, ShieldCheck } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { CategoryHeader, SectionCard } from "@/components/settings/blocks";
 import { ProviderKeyRow, type KeyDot } from "@/components/settings/provider-key-row";
+import { useAiProviderUsage } from "@/hooks/use-ai-providers";
+import { providerLabel, purposesText } from "@/lib/ai-provider-words";
 import { useProvidersStatus } from "@/hooks/use-settings";
 import { format as formatDate } from "date-fns";
 
@@ -33,6 +35,7 @@ const PROVIDERS = [
 
 export function ProvidersSettings() {
   const { data: status, isLoading } = useProvidersStatus();
+  const { data: usage } = useAiProviderUsage();
   const unhealthy = (status?.breakers ?? []).filter((b) => b.state !== "closed");
   // A circuit is named `<provider>:<task>`.
   const failingProviders = new Set(unhealthy.map((b) => b.name.split(":")[0]));
@@ -67,6 +70,32 @@ export function ProvidersSettings() {
           </div>
         )}
       </SectionCard>
+      {usage && usage.length > 0 && (
+        <SectionCard
+          icon={Send}
+          title="Where mail goes"
+          description="Everybody is asked once per address. Until somebody agrees, their mail works without it."
+        >
+          <ul className="divide-y text-sm">
+            {usage.map((u) => (
+              <li key={u.address} className="flex flex-wrap items-baseline gap-x-3 py-2">
+                <span className="min-w-0 flex-1 basis-60">
+                  <span className="font-medium">{providerLabel(u)}</span>
+                  {u.name && <span className="text-muted-foreground"> ({u.address})</span>}
+                  <span className="block text-xs text-muted-foreground">
+                    For {purposesText(u.purposes)}
+                  </span>
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {u.unanswered === 0
+                    ? "Everybody has answered"
+                    : `${u.unanswered} ${u.unanswered === 1 ? "person has" : "people have"} not answered`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </SectionCard>
+      )}
       {unhealthy.length > 0 && (
         <SectionCard icon={AlertTriangle} title="Task health" description="Tasks whose provider is refusing or backing off.">
           <ul className="flex flex-col gap-2 text-sm" data-testid="task-health">

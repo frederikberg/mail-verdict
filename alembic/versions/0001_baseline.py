@@ -1154,6 +1154,9 @@ def upgrade() -> None:
         sa.Column("failed_stage", sa.LargeBinary(), nullable=True),
         sa.Column("trace", sa.LargeBinary(), nullable=True),
         sa.Column("model_calls", sa.Integer(), server_default="0", nullable=False),
+        sa.Column(
+            "awaits_agreement", sa.Boolean(), server_default=sa.text("false"), nullable=False
+        ),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("status", sa.Text(), server_default="pending", nullable=False),
@@ -1744,8 +1747,9 @@ def upgrade() -> None:
         "provider_agreements",
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("address", sa.Text(), nullable=False),
+        sa.Column("answer", sa.LargeBinary(), nullable=False),
         sa.Column(
-            "agreed_at",
+            "answered_at",
             sa.DateTime(timezone=True),
             server_default=sa.text("now()"),
             nullable=False,

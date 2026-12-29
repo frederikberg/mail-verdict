@@ -157,6 +157,8 @@ class StageOutcome:
     detail: str | None = None
     facts: Mapping[str, JsonValue] = field(default_factory=dict)
     usage: Usage | None = None
+    # Set by the runner on a stage it left out (StageNotAgreed).
+    awaits_agreement: bool = False
 
 
 # --- Failure -------------------------------------------------------------
@@ -199,6 +201,14 @@ class StageUnavailable(StageError):
     the attempt is refunded, since the item itself did nothing wrong."""
 
     code = "unavailable"
+
+
+class StageNotAgreed(StageUnavailable):
+    """The person whose mail it is has not agreed to the provider's address
+    (settings/agreements.py). Nothing was sent, and no breaker heard of it:
+    everybody else's work goes on."""
+
+    code = "not_agreed"
 
 
 class StageMisconfigured(StageError):

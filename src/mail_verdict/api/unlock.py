@@ -32,6 +32,7 @@ from mail_verdict_keeper.client import LockedError, RejectedError, UnreachableEr
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select, update
 
+from mail_verdict.api.ai_providers import providers_out
 from mail_verdict.api.deps import current_scope, require_admin, require_principal
 from mail_verdict.api.events import get_event_ring
 from mail_verdict.auth import parking
@@ -75,6 +76,9 @@ from mail_verdict.database.models import (
 from mail_verdict.seal.keeper import get_key_service
 from mail_verdict.seal.keys import unlocked
 from mail_verdict.seal.operator_view import operator_view
+from mail_verdict.settings.agreements import providers_for_a_newcomer
+from mail_verdict.settings.credentials import get_provider_credential_repo
+from mail_verdict.settings.service import get_settings_service
 
 public_router = APIRouter(prefix="/unlock", tags=["unlock"])
 router = APIRouter(prefix="/unlock", tags=["unlock"])
@@ -439,6 +443,12 @@ async def state(principal: Principal = Depends(require_principal)) -> dict[str, 
         "wanted": rows is not None and ways_in.wanted(user_id),
         "locked_since": ways_in.locked_since(user_id) if locked else None,
         "device": own, "ways_in": counts,
+        # For the screen on which somebody sets themselves up.
+        "ai_providers": None if person == "set_up" else providers_out(
+            await providers_for_a_newcomer(
+                get_settings_service().get, get_provider_credential_repo(),
+            )
+        ),
         "parked": [
             {"id": parked_id, "parked_at": at}
             for parked_id, at in await parking.parked_of(get_db_connection(), user_id)

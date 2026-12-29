@@ -12,8 +12,6 @@ from mail_verdict.settings.defaults import SettingCategory, user_keys
 from tests.e2e.isolation import RouteCase, World
 from tests.setup.auth import bearer
 
-_SECRET = "isolation-secret"
-
 
 def _order(world: World) -> dict[str, Any]:
     return {"order": [world.b_account_id, world.a_account_id]}
@@ -31,10 +29,6 @@ def _queue(world: World) -> dict[str, str]:
     return {"name": "embeddings"}
 
 
-def _secret(world: World) -> dict[str, str]:
-    return {"name": _SECRET}
-
-
 def _webhook(world: World) -> dict[str, str]:
     return {"name": "isolation-hook"}
 
@@ -50,25 +44,30 @@ ROUTE_CASES: list[RouteCase] = [
     RouteCase("GET /api/settings/providers", "admin"),
     RouteCase("GET /api/secrets", "own"),
     RouteCase(
-        "PUT /api/secrets/{name}", "own", params=_secret,
-        body=lambda world: {"value": "unused"},
+        "PUT /api/secrets", "own",
+        body=lambda world: {"name": "isolation_secret", "value": "unused"},
     ),
-    RouteCase("DELETE /api/secrets/{name}", "own", params=_secret, also=(404,)),
+    RouteCase(
+        "DELETE /api/secrets/{secret_id}", "resource_id",
+        params=lambda world: {"secret_id": str(uuid.uuid4())},
+    ),
     RouteCase("GET /api/queues", "admin"),
     RouteCase("GET /api/queues/{name}", "admin", params=_queue, owner_also=(404,)),
     RouteCase(
         "PATCH /api/queues/{name}", "admin", params=_queue, body=lambda world: {},
         owner_also=(404,),
     ),
-    RouteCase("GET /api/webhooks/deliveries", "own"),
+    RouteCase("POST /api/webhooks/deliveries", "own", body=lambda world: {}),
     RouteCase(
         "POST /api/webhooks/deliveries/{delivery_id}/retry", "own",
         params=lambda world: {"delivery_id": str(uuid.uuid4())}, also=(409,),
     ),
-    RouteCase("POST /api/webhooks/{name}/retry-failed", "own", params=_webhook),
+    RouteCase("POST /api/webhooks/retry-failed", "own", body=_webhook),
     RouteCase(
-        "POST /api/webhooks/{name}/backfill", "own", params=_webhook,
-        body=lambda world: {"since": "2020-01-01T00:00:00Z", "dry_run": True},
+        "POST /api/webhooks/backfill", "own",
+        body=lambda world: {
+            **_webhook(world), "since": "2020-01-01T00:00:00Z", "dry_run": True,
+        },
         also=(404, 409),
     ),
     RouteCase("GET /api/embeddings/status", "admin"),

@@ -21,6 +21,7 @@ import openai.types.chat
 import pytest
 from sqlalchemy import delete, insert, select
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.config.loader import UsageExportConfig
 from mail_verdict.core.retry import RetryConfig
 from mail_verdict.database.connection import DatabaseConnection
@@ -251,6 +252,7 @@ async def test_the_gateway_records_every_billed_attempt_under_its_task(
     gateway = ModelGateway(
         migrated_db, MagicMock(),
         RetryConfig(max_retries=1, base_delay=0.0, max_delay=0.0, exp_base=2.0),
+        user_id=OWNER_USER_ID,
     )
 
     with patch(

@@ -17,8 +17,10 @@ The run is made `waiting` and becomes claimable once the message's embedding is
 finished, in the transaction that finishes it (`release_waiting_run`, called by
 embeddings/repository.py), so the classify stage finds the message's neighbours.
 A permanently failed embedding releases it as well: the message is then judged
-without them. `reconcile_once` releases what that transaction could not, such
-as a run whose message has no embedding to wait for.
+without them. So is the mail of a person who has not agreed to the embeddings
+provider: their embeddings wait, their mail does not. `reconcile_once` releases
+what that transaction could not, such as a run whose message has no embedding to
+wait for.
 
 Only an insert makes a run, never an update: a stage reacting to a move would
 see the move it just made itself, and `origin` cannot tell the two apart.
@@ -34,8 +36,10 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import Boolean, literal_column, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from mail_verdict.auth.ownership import owner_of_account
 from mail_verdict.auth.scope import Scope
 from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
+from mail_verdict.core.provider_address import provider_address
 from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import Message, PipelineRun
 from mail_verdict.database.owner import owner_of
@@ -44,6 +48,7 @@ from mail_verdict.pipeline.scope import FOLDER_IN_PIPELINE_SCOPE_SQL
 from mail_verdict.postimap.journal import arrivals_since
 from mail_verdict.queue.notify import WorkQueueNotifier
 from mail_verdict.seal.types import opened
+from mail_verdict.settings import agreements
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -213,11 +218,14 @@ async def enqueue_live_arrival(
         model=str(settings_service.get("semantic")["model"]), priority=0,
     )
     async with db.session() as session:
-        if queued:
+        owner = await owner_of_account(session, account_id)
+    on_hold = owner is not None and await _embedding_on_hold(db, settings_service, owner)
+    async with db.session() as session:
+        if queued and not on_hold:
             await WorkQueueNotifier.notify(session, "embeddings")
         # Embedded before this line was read, or not to be embedded at all.
         elif await _release_unless_embedding(
-            session, settings_service, [account_id], message_id=message_id,
+            session, settings_service, [account_id], message_id=message_id, on_hold=on_hold,
         ):
             await WorkQueueNotifier.notify(session, "pipeline")
 
@@ -273,13 +281,23 @@ async def release_waiting_run(
     return bool(result.rowcount)  # type: ignore[attr-defined]
 
 
+async def _embedding_on_hold(
+    db: DatabaseConnection, settings_service: SettingsService, user_id: uuid.UUID,
+) -> bool:
+    """Whether nothing of this person is embedded, since they have not agreed
+    to the provider."""
+    semantic = settings_service.get("semantic")
+    address = provider_address(str(semantic["provider"]), semantic["base_url"])
+    return address not in await agreements.agreed_by(db, user_id)
+
+
 async def _release_unless_embedding(
     session: AsyncSession, settings_service: SettingsService, account_ids: list[uuid.UUID], *,
-    message_id: uuid.UUID | None = None,
+    message_id: uuid.UUID | None = None, on_hold: bool,
 ) -> int:
     """Let the waiting runs of these accounts, or of one message of theirs, be
-    worked unless the message is still to be embedded with the configured model.
-    Returns how many."""
+    worked unless the message is still to be embedded with the configured model;
+    all of them while the person's embeddings are on hold. Returns how many."""
     result = await session.execute(
         text(
             """
@@ -288,16 +306,16 @@ async def _release_unless_embedding(
               AND (CAST(:message_id AS uuid) IS NULL OR r.msg_key = (
                   SELECT m.msg_key FROM messages m WHERE m.id = CAST(:message_id AS uuid)
               ))
-              AND NOT EXISTS (
+              AND (:on_hold OR NOT EXISTS (
                   SELECT 1 FROM message_embeddings me
                   WHERE me.account_id = r.account_id AND me.msg_key = r.msg_key
                     AND me.status IN ('pending', 'claimed') AND me.model = :model
-              )
+              ))
             """
         ),
         {
             "accounts": account_ids, "waiting": WAITING, "message_id": message_id,
-            "model": str(settings_service.get("semantic")["model"]),
+            "model": str(settings_service.get("semantic")["model"]), "on_hold": on_hold,
         },
     )
     released: int = result.rowcount  # type: ignore[attr-defined]
@@ -349,8 +367,11 @@ async def reconcile_once(
       provider can answer comes to an end.
     """
     accounts = list(scope.account_ids)
+    on_hold = await _embedding_on_hold(db, settings_service, scope.require_user())
     async with db.session() as session:
-        released = await _release_unless_embedding(session, settings_service, accounts)
+        released = await _release_unless_embedding(
+            session, settings_service, accounts, on_hold=on_hold,
+        )
         revived = await session.execute(
             text(
                 """

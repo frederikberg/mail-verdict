@@ -13,6 +13,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import text
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.core.retry import RetryConfig
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.pipeline.context import ModelGateway
@@ -49,6 +50,7 @@ async def test_one_caller_per_interval_probes_a_suspended_breaker(
     gateway = ModelGateway(
         migrated_db, ProviderCredentialRepository(migrated_db, ""),
         RetryConfig(max_retries=0, base_delay=0.0, max_delay=0.0, exp_base=2.0),
+        user_id=OWNER_USER_ID,
     )
 
     with pytest.raises(StageUnavailable) as probing:

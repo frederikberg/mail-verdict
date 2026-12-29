@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { aiProviderKeys } from "@/hooks/use-ai-providers";
 import { api } from "@/lib/api";
 import { withFields } from "@/lib/query-result";
 import type { AccountCreateRequest, AccountResponse, AccountUpdateRequest } from "@/types/api";
@@ -93,6 +94,8 @@ export function useUpdateAccount() {
     mutationFn: ({ id, data }: { id: string; data: AccountUpdateRequest }) =>
       api.accounts.update(id, data),
     onSuccess: (_data, { id }) => {
+      // Switching the spam check or orders on may need another AI provider.
+      qc.invalidateQueries({ queryKey: aiProviderKeys.all });
       qc.invalidateQueries({ queryKey: accountKeys.all });
       qc.invalidateQueries({ queryKey: accountKeys.detail(id) });
     },

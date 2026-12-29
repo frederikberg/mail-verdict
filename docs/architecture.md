@@ -89,6 +89,29 @@ column of this server with its form and, for a readable one, the reason.
   stay in memory, and `tests/pg/test_leak_gate_pg.py` searches the database, its files, the logs and
   every written file for content after using every route.
 
+### Agreeing to an AI provider
+
+Encryption at rest says nothing about where the server sends mail itself, so an operator could
+point an AI feature at an address of their own. `settings/agreements.py` is asked before each of the
+four places a call leaves from (`ModelGateway`, the embedding of a message, the embedding of a query,
+the assistant's model): has this person agreed to this address?
+
+- **The address** is the host the client connects to (`core/provider_address.py`), read from what
+  the client is built with. The clients are given their address explicitly, since the SDKs would take
+  another one from the environment, and follow no redirect.
+- **The answer** is sealed with the person's key and names its address; the row beside it says in
+  plain only that there is one. So a row written or copied in the database agrees to nothing, and
+  whoever runs the server can be told how many have not answered without learning what anybody said.
+- **Waiting costs nothing.** No breaker hears of it: that is everybody's. Queued embeddings and order
+  jobs of the person are not claimed. A pipeline run leaves the spam check out and goes on with the
+  rules, marked `awaits_agreement`; after a yes it is worked once more for the check alone, and a rule
+  that applied on arrival is not applied again. An embeddings fallback the person has not agreed to
+  is left out of their chain.
+- **What is asked** is computed per request from the settings, the stored keys and what the person
+  uses, so a changed setting needs no bookkeeping. Somebody who is locked is asked when they are back.
+- **Exempt** are a chat on the person's own provider key, and a person in custody until they set up a
+  device: the server can open their mail anyway.
+
 ## Contract version handshake
 
 PostIMAP publishes a contract version in a single-row table. MailVerdict asserts it at startup
@@ -1526,7 +1549,7 @@ concurrent delivery by default) makes the request.
   not followed), ends the delivery at once. Every delivery that ends failed raises a
   `webhook_failed` alert and stays in the table, still blocking a re-enqueue until it is
   re-queued explicitly (`POST /api/webhooks/deliveries/{id}/retry`, or `POST
-  /api/webhooks/{name}/retry-failed` for all of one webhook), which re-reads the rule's current URL,
+  /api/webhooks/retry-failed` for all of one webhook), which re-reads the rule's current URL,
   method and headers. The delivery routes cover the caller's own accounts: a
   delivery carries its message, so somebody else's are neither listed nor re-aimed at the caller's
   URL by a retry. `webhooks.request_timeout_seconds` bounds the whole request. A timeout, or a
@@ -1743,8 +1766,7 @@ and is what anything acting for a user reads (the owner of the account in hand, 
 work). The settings routes follow the same line: an admin sees and writes every key, with user
 keys going to their own values; anyone else sees only user keys, is refused (403) a category that
 has none, and is refused any write naming an admin key. `GET /api/settings/schema` lists every key
-with its scope and type so a client shows a person only what they may change. Secrets, webhooks,
-queues, provider status, the embedding coverage and backfill routes and settings import are
+with its scope and type so a client shows a person only what they may change. Queues, provider status, the embedding coverage and backfill routes and settings import are
 admin-only.
 
 Provider API keys are write-only: settable, reportable as present with a last-four-character hint,

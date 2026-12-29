@@ -52,6 +52,9 @@ class OrdersStage:
         if ctx.verdict is not None and ctx.verdict.is_spam:
             return StageOutcome(matched=False, detail="spam")
 
+        if ctx.catching_up:
+            return StageOutcome(matched=False, detail="looked at when the mail arrived")
+
         orders_settings = ctx.settings.get("orders", {})
         prepared = prepare_body(body_text=msg.body_text_raw, body_html=msg.body_html_raw)
 
