@@ -108,7 +108,9 @@ async def folder_names(ctx: ToolContext, folder_ids: set[uuid.UUID]) -> dict[uui
             .where(Folder.id.in_(folder_ids))
         )
         for row in rows:
-            names[row.id] = folder_display_name(row.shown_name, row.role, row.imap_name)
+            names[row.id] = folder_display_name(
+                row.shown_name, row.role, row.imap_name, row.own_name,
+            )
         glaciers = await session.execute(
             select(AccountPrefs.glacier_folder_id).where(
                 AccountPrefs.glacier_folder_id.in_(folder_ids),
@@ -149,7 +151,7 @@ async def target_folder(
             )
         ).one_or_none()
         if live is not None:
-            name = folder_display_name(live.shown_name, live.role, live.imap_name)
+            name = folder_display_name(live.shown_name, live.role, live.imap_name, live.own_name)
             if placing_mail and (live.role or "").lower() in OWN_WRITING_ROLES:
                 raise ToolRefusal(
                     f"Mail is not moved into {name}: what lies there counts as written by the "

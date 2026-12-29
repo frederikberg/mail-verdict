@@ -23,13 +23,26 @@ import hashlib
 import html
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import ColumnElement, all_, any_, case, desc, func, or_, select, text, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    all_,
+    any_,
+    case,
+    delete,
+    desc,
+    func,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, defer
+from sqlalchemy.orm import defer
 
 from mail_verdict.api.access import ensure_message_access, owned_account
 from mail_verdict.api.deps import current_scope
@@ -89,6 +102,7 @@ from mail_verdict.database.models import (
     Verdict,
 )
 from mail_verdict.database.msg_key import resolve_by_msg_key
+from mail_verdict.database.projection import MessageDisplay, load_display
 from mail_verdict.database.repository import (
     FolderRepository,
     RowMarks,
@@ -98,11 +112,9 @@ from mail_verdict.database.repository import (
     list_tags_for_mails,
 )
 from mail_verdict.glacier.operations import glacier_message_now
-from mail_verdict.glacier.restore import start_restore
+from mail_verdict.glacier.restore import EMPTIED, start_restore
 from mail_verdict.glacier.rows import (
-    glacier_as_message_select,
     glacier_folder_ids,
-    glacier_ids_among,
     resolve_glacier_id,
     was_permanently_expunged,
 )
@@ -115,8 +127,9 @@ from mail_verdict.postimap.actions import (
     move_messages_from,
     set_flags,
     set_flags_bulk,
-    set_keywords,
+    set_keywords_delta_guarded,
 )
+from mail_verdict.seal.keys import sealing_for
 from mail_verdict.settings.service import get_settings_service
 
 # The one shared refusal wording for an action a glaciered message
@@ -144,19 +157,6 @@ account_router = APIRouter(
     dependencies=[Depends(owned_account)],
 )
 
-# A list row (MessageSummary) never renders these -- deferring them keeps a
-# page of the list from pulling the full raw message and its HTML body
-# across the wire for every row just to read a sender and a subject.
-# body_text stays eager: the list snippet (build_snippet) reads it, and a
-# deferred attribute accessed outside the session's own greenlet raises
-# MissingGreenlet rather than lazy-loading, the way it would sync.
-_LIST_DEFERRED_COLUMNS = (
-    defer(Message.raw_source),
-    defer(Message.raw_headers),
-    defer(Message.body_html),
-    defer(Message.body_text),
-)
-
 # MessageDetail renders body_text/body_html but never raw_source (the
 # entire RFC822 bytea, its own GET .../raw endpoint). raw_headers is read for
 # its Return-Path (envelope_sender). Without
@@ -168,21 +168,35 @@ _DETAIL_DEFERRED_COLUMNS = (
 )
 
 
-def _flat_summary(
-    m: Message, marks: dict[uuid.UUID, RowMarks], glacier_ids: frozenset[uuid.UUID] = frozenset(),
-) -> MessageSummary:
-    """`glacier_ids` is which of this page's own ids are actually a
-    glacier row -- needed because a union page's rows are all plain
-    `Message` instances regardless of which table they came from
-    (aliased(Message, union_subquery) returns Message objects for both
-    arms), so imap_uid alone cannot tell a glacier row (always NULL,
-    §2.2) from a live one with a move pending (also NULL). The
-    glacier-only entity path could infer this from isinstance instead,
-    but resolving it from ids here covers both paths with one rule."""
-    is_glacier = m.id in glacier_ids
+class _ListedRow(NamedTuple):
+    """One row of a page before its content is read: the message, where it
+    sorts, and in a threaded list what its conversation holds."""
+
+    id: uuid.UUID
+    received_at: datetime | None
+    thread_count: int | None = None
+    unread_in_thread: int | None = None
+
+
+async def _summaries(session: AsyncSession, rows: Sequence[_ListedRow]) -> list[MessageSummary]:
+    """The list rows of a page: one envelope opened per row, and never a body
+    (database/projection.py). A row removed since the page was picked is left
+    out."""
+    ids = [row.id for row in rows]
+    shown = await load_display(session, ids)
+    marks = await list_row_marks(session, ids)
+    return [
+        _summary(shown[row.id], row, marks[row.id]) for row in rows if row.id in shown
+    ]
+
+
+def _summary(m: MessageDisplay, row: _ListedRow, marks: RowMarks) -> MessageSummary:
+    counts = {} if row.thread_count is None else {
+        "thread_count": row.thread_count, "unread_in_thread": row.unread_in_thread,
+    }
     return MessageSummary(
-        has_attachments=marks[m.id].has_attachments,
-        verdict_is_spam=marks[m.id].verdict_is_spam,
+        has_attachments=marks.has_attachments,
+        verdict_is_spam=marks.verdict_is_spam,
         id=m.id,
         account_id=m.account_id,
         folder_id=m.folder_id,
@@ -196,56 +210,14 @@ def _flat_summary(
         is_answered=m.is_answered,
         is_draft=m.is_draft,
         is_truncated=m.is_truncated,
-        pending_sync=False if is_glacier else m.imap_uid is None,
+        # An archived message has no number on the server either, which there
+        # means that it is not on the server, not that a move is pending.
+        pending_sync=False if m.is_glacier else m.imap_uid is None,
         snippet=m.snippet,
         mirrored_at=m.created_at,
-        is_glacier=is_glacier,
+        is_glacier=m.is_glacier,
+        **counts,
     )
-
-
-def _threaded_summary(
-    m: Message, thread_count: int, unread_in_thread: int, marks: dict[uuid.UUID, RowMarks],
-    glacier_ids: frozenset[uuid.UUID] = frozenset(),
-) -> MessageSummary:
-    is_glacier = m.id in glacier_ids
-    return MessageSummary(
-        has_attachments=marks[m.id].has_attachments,
-        verdict_is_spam=marks[m.id].verdict_is_spam,
-        id=m.id,
-        account_id=m.account_id,
-        folder_id=m.folder_id,
-        thread_id=m.thread_id,
-        subject=m.subject,
-        from_addr=m.from_addr,
-        to_addrs=m.to_addrs,
-        received_at=m.received_at,
-        is_seen=m.is_seen,
-        is_flagged=m.is_flagged,
-        is_answered=m.is_answered,
-        is_draft=m.is_draft,
-        is_truncated=m.is_truncated,
-        pending_sync=False if is_glacier else m.imap_uid is None,
-        snippet=m.snippet,
-        thread_count=thread_count,
-        unread_in_thread=unread_in_thread,
-        mirrored_at=m.created_at,
-        is_glacier=is_glacier,
-    )
-
-
-async def _resolve_glacier_ids(
-    session: AsyncSession, entity: Any, ids: list[uuid.UUID],
-) -> frozenset[uuid.UUID]:
-    """Which of these ids are glacier rows, for _flat_summary/
-    _threaded_summary's own is_glacier/pending_sync computation. Zero
-    query cost on the untouched path (entity is Message): a real-folder
-    list can never have one. The glacier-only path (entity is
-    GlacierMessage) needs no query either -- every id already is one."""
-    if entity is Message:
-        return frozenset()
-    if entity is GlacierMessage:
-        return frozenset(ids)
-    return await glacier_ids_among(session, ids)
 
 
 @account_router.get("", response_model=MessageListResponse)
@@ -403,26 +375,17 @@ async def _read_message_page(
             cursor_received_at, cursor_id, limit, direction=direction,
             folder_scope=folder_scope, entity=entity,
         )
-        overflow = len(rows) > limit
-        page = rows[:limit]
-        if direction == "newer":
-            page = list(reversed(page))
-        marks = await list_row_marks(session, [m.id for m, _tc, _uc in page])
-        glacier_ids = await _resolve_glacier_ids(session, entity, [m.id for m, _tc, _uc in page])
-        messages = [_threaded_summary(m, tc, uc, marks, glacier_ids) for m, tc, uc in page]
     else:
-        all_msgs = await _list_messages_flat_page(
+        rows = await _list_messages_flat_page(
             session, account_id, folder_id, is_seen, since,
             cursor_received_at, cursor_id, limit, direction=direction,
             folder_scope=folder_scope, entity=entity,
         )
-        overflow = len(all_msgs) > limit
-        page_msgs = all_msgs[:limit]
-        if direction == "newer":
-            page_msgs = list(reversed(page_msgs))
-        marks = await list_row_marks(session, [m.id for m in page_msgs])
-        glacier_ids = await _resolve_glacier_ids(session, entity, [m.id for m in page_msgs])
-        messages = [_flat_summary(m, marks, glacier_ids) for m in page_msgs]
+    overflow = len(rows) > limit
+    page = rows[:limit]
+    if direction == "newer":
+        page.reverse()
+    messages = await _summaries(session, page)
 
     # Only the direction actually explored by this fetch is a genuinely
     # open question; the other stays at its safe default (nothing more)
@@ -439,6 +402,12 @@ async def _read_message_page(
     )
 
 
+# The columns a list is filtered, grouped and sorted by.
+_PICKED_BY = (
+    "id", "account_id", "folder_id", "thread_id", "received_at", "is_seen", "expunged_at",
+)
+
+
 async def _resolve_list_entity(
     session: AsyncSession,
     *,
@@ -446,44 +415,16 @@ async def _resolve_list_entity(
     folder_id: uuid.UUID | None,
     folder_scope: Any | None,
 ) -> Any:
-    """What every list helper below actually queries: `Message` itself,
-    untouched, for a request that cannot reach a glacier at all (design
-    section 4.2's "an installation with the feature off pays nothing" --
-    this is the one query that decides it, once per page rather than
-    once per helper).
+    """What every list helper below picks its rows from: `Message` itself for
+    a request that cannot reach an archive, so an installation without one
+    pays a single query for the answer; `GlacierMessage` for a folder that is
+    one (`_list_filters` then adds the `visible_at IS NOT NULL` guard); and
+    for anything wider -- a unified view, a whole account -- both tables as
+    one, by UNION ALL, since no id is ever in both.
 
-    `folder_id` naming a glacier folder queries `GlacierMessage` directly
-    -- no union, the cheaper and more common case (opening the Glacier
-    folder itself), and no aliasing either: `GlacierMessage` is a proper
-    mapped class in its own right, so `entity.<field>` and `select(entity)`
-    already work on it exactly as they do on `Message`, without needing
-    to fake up an ORM correspondence the way the union path below does.
-    `_list_filters` adds the `visible_at IS NOT NULL` guard (D8) whenever
-    `entity is GlacierMessage`, since nothing else on this path goes
-    through glacier_as_message_select() to pick it up automatically.
-
-    Anything wider that can still reach a glacier -- a unified view's
-    folder_scope (member_folder_ids already unions a glacier membership
-    in, so any folder_scope might carry one), or an account-wide/
-    instance-wide list with no folder_id at all -- gets a UNION ALL of
-    both tables (never plain UNION: a live id and a glacier id can never
-    collide, so there is nothing to deduplicate) wrapped in a subquery
-    and aliased back onto Message (database/repository.py's
-    _build_candidate_query already uses the same trick for its own
-    to_addrs branch). Unlike the glacier-only case, this DOES need
-    `aliased(Message, ...)`: `entity.<field>` has to work as one thing
-    spanning both tables, which only a real entity backed by the
-    combined subquery can give it -- SQLAlchemy can only correlate that
-    aliasing when the subquery's own first branch is itself an ORM
-    `select(Message)`, which the union's live arm always is; a bare
-    `select(*columns)` over `GlacierMessage` alone (as glacier_as_message
-    _select() builds) carries no such anchor and aliased() cannot
-    correlate to it standalone (as this function's glacier-only branch
-    demonstrates by not even trying).
-
-    A message's own thread_id survives glaciering unchanged (design
-    section 3.9's "reads stay a plain thread_id equality union"), which
-    is what makes grouping by thread_id after this union still correct.
+    The union carries only the columns a page is picked by (_PICKED_BY). A
+    message's thread_id survives archiving unchanged, which is what makes
+    grouping by it after the union correct.
     """
     known = await glacier_folder_ids(session)
     if not known:
@@ -497,15 +438,19 @@ async def _resolve_list_entity(
     if folder_scope is None and account_id is not None and account_id not in known.values():
         return Message
 
-    live = select(Message).where(Message.expunged_at.is_(None))
-    glacier = glacier_as_message_select()
+    live = select(*[Message.__table__.c[name] for name in _PICKED_BY]).where(
+        Message.expunged_at.is_(None)
+    )
+    glacier = select(*[GlacierMessage.__table__.c[name] for name in _PICKED_BY]).where(
+        GlacierMessage.visible_at.is_not(None)
+    )
     if account_id is not None:
         live = live.where(Message.account_id == account_id)
         glacier = glacier.where(GlacierMessage.account_id == account_id)
     if folder_scope is not None:
         live = live.where(Message.folder_id.in_(folder_scope))
         glacier = glacier.where(GlacierMessage.folder_id.in_(folder_scope))
-    return aliased(Message, live.union_all(glacier).subquery())
+    return live.union_all(glacier).subquery().c
 
 
 def _list_filters(
@@ -527,10 +472,7 @@ def _list_filters(
     folder; None for an ordinary account/folder list."""
     filters: list[ColumnElement[bool]] = [entity.expunged_at.is_(None)]
     if entity is GlacierMessage:
-        # D8: NULL means invisible to every listing -- the glacier-only
-        # path's own guard, since it never goes through
-        # glacier_as_message_select() (which bakes this in for the union
-        # path below) to pick this up automatically.
+        # NULL means invisible to every listing.
         filters.append(entity.visible_at.is_not(None))
     if account_id is not None:
         filters.append(entity.account_id == account_id)
@@ -567,17 +509,16 @@ async def _list_messages_around(
             folder_scope=folder_scope, entity=entity,
         )
     else:
-        flat_target = await _resolve_around_flat(
+        resolved = await _resolve_around_flat(
             session, account_id, folder_id, is_seen, since, around,
             folder_scope=folder_scope, entity=entity,
         )
-        resolved = (flat_target, 0, 0) if flat_target is not None else None
 
     if resolved is None:
         raise HTTPException(
             status_code=404, detail=f"Message {around} is not a member of this list",
         )
-    target, target_thread_count, target_unread_in_thread = resolved
+    target = resolved
 
     # What's left after the target's own row is split roughly evenly; an
     # odd remainder goes to the newer half, since catching up to a live
@@ -586,46 +527,22 @@ async def _list_messages_around(
     half_older = remaining // 2
     half_newer = remaining - half_older
 
-    if threaded:
-        older_rows = await _list_messages_threaded(
-            session, account_id, folder_id, is_seen, since,
-            target.received_at, target.id, half_older, direction="older",
-            folder_scope=folder_scope, entity=entity,
-        )
-        newer_rows = await _list_messages_threaded(
-            session, account_id, folder_id, is_seen, since,
-            target.received_at, target.id, half_newer, direction="newer",
-            folder_scope=folder_scope, entity=entity,
-        )
-        has_more = len(older_rows) > half_older
-        has_more_newer = len(newer_rows) > half_newer
-        combined = [
-            *reversed(newer_rows[:half_newer]),
-            (target, target_thread_count, target_unread_in_thread),
-            *older_rows[:half_older],
-        ]
-        marks = await list_row_marks(session, [m.id for m, _tc, _uc in combined])
-        glacier_ids = await _resolve_glacier_ids(
-            session, entity, [m.id for m, _tc, _uc in combined],
-        )
-        messages = [_threaded_summary(m, tc, uc, marks, glacier_ids) for m, tc, uc in combined]
-    else:
-        older_msgs = await _list_messages_flat_page(
-            session, account_id, folder_id, is_seen, since,
-            target.received_at, target.id, half_older, direction="older",
-            folder_scope=folder_scope, entity=entity,
-        )
-        newer_msgs = await _list_messages_flat_page(
-            session, account_id, folder_id, is_seen, since,
-            target.received_at, target.id, half_newer, direction="newer",
-            folder_scope=folder_scope, entity=entity,
-        )
-        has_more = len(older_msgs) > half_older
-        has_more_newer = len(newer_msgs) > half_newer
-        combined_msgs = [*reversed(newer_msgs[:half_newer]), target, *older_msgs[:half_older]]
-        marks = await list_row_marks(session, [m.id for m in combined_msgs])
-        glacier_ids = await _resolve_glacier_ids(session, entity, [m.id for m in combined_msgs])
-        messages = [_flat_summary(m, marks, glacier_ids) for m in combined_msgs]
+    list_page = _list_messages_threaded if threaded else _list_messages_flat_page
+    older = await list_page(
+        session, account_id, folder_id, is_seen, since,
+        target.received_at, target.id, half_older, direction="older",
+        folder_scope=folder_scope, entity=entity,
+    )
+    newer = await list_page(
+        session, account_id, folder_id, is_seen, since,
+        target.received_at, target.id, half_newer, direction="newer",
+        folder_scope=folder_scope, entity=entity,
+    )
+    has_more = len(older) > half_older
+    has_more_newer = len(newer) > half_newer
+    messages = await _summaries(
+        session, [*reversed(newer[:half_newer]), target, *older[:half_older]],
+    )
 
     next_cursor = str(messages[-1].id) if has_more and messages else None
     prev_cursor = str(messages[0].id) if has_more_newer and messages else None
@@ -645,18 +562,19 @@ async def _resolve_around_flat(
     *,
     folder_scope: Any | None = None,
     entity: Any = Message,
-) -> Message | None:
+) -> _ListedRow | None:
     """The `around` target itself, if it matches this list's own filters --
     None otherwise (it doesn't exist, isn't in this account, or is filtered
     out), which the caller reports as "not a member of this list"."""
-    stmt = select(entity).where(
-        entity.id == around,
-        *_list_filters(entity, account_id, folder_id, is_seen, since, folder_scope),
-    )
-    if entity is Message:
-        stmt = stmt.options(*_LIST_DEFERRED_COLUMNS)
-    result = await session.execute(stmt)
-    return result.scalar_one_or_none()
+    row = (
+        await session.execute(
+            select(entity.id, entity.received_at).where(
+                entity.id == around,
+                *_list_filters(entity, account_id, folder_id, is_seen, since, folder_scope),
+            )
+        )
+    ).one_or_none()
+    return None if row is None else _ListedRow(row.id, row.received_at)
 
 
 async def _resolve_around_threaded(
@@ -669,7 +587,7 @@ async def _resolve_around_threaded(
     *,
     folder_scope: Any | None = None,
     entity: Any = Message,
-) -> tuple[Message, int, int] | None:
+) -> _ListedRow | None:
     """Resolve `around` to the row that actually represents it in threaded
     mode: the latest message in its own thread among those matching this
     list's filters -- never `around` itself, which the list may not even
@@ -693,16 +611,14 @@ async def _resolve_around_threaded(
         entity.thread_id == thread_id,
     ]
 
-    representative_stmt = (
-        select(entity)
-        .where(*filters)
-        .order_by(desc(entity.received_at), desc(entity.id))
-        .limit(1)
-    )
-    if entity is Message:
-        representative_stmt = representative_stmt.options(*_LIST_DEFERRED_COLUMNS)
-    representative_result = await session.execute(representative_stmt)
-    representative = representative_result.scalar_one_or_none()
+    representative = (
+        await session.execute(
+            select(entity.id, entity.received_at)
+            .where(*filters)
+            .order_by(desc(entity.received_at), desc(entity.id))
+            .limit(1)
+        )
+    ).one_or_none()
     if representative is None:
         return None
 
@@ -713,7 +629,9 @@ async def _resolve_around_threaded(
         ).where(*filters)
     )
     thread_count, unread_in_thread = stats_result.one()
-    return representative, thread_count, unread_in_thread
+    return _ListedRow(
+        representative.id, representative.received_at, thread_count, unread_in_thread,
+    )
 
 
 async def _list_messages_flat_page(
@@ -729,7 +647,7 @@ async def _list_messages_flat_page(
     direction: Literal["older", "newer"] = "older",
     folder_scope: Any | None = None,
     entity: Any = Message,
-) -> list[Message]:
+) -> list[_ListedRow]:
     """
     One page of ordinary (non-threaded) messages.
 
@@ -741,19 +659,10 @@ async def _list_messages_flat_page(
     forward from its cursor; the caller reverses it before rendering, since
     the list itself is always newest-first regardless of which direction a
     given page happened to be fetched in.
-
-    `entity` is _resolve_list_entity's own choice for this page -- plain
-    `Message` deferring raw_source/raw_headers as always, or an aliased
-    glacier-only/union entity, which is queried whole (no defer options:
-    they name Message's own columns, meaningless against a derived
-    entity, and a glacier-involved page is the less common case this
-    costs a little extra I/O on rather than the ordinary one).
     """
-    stmt = select(entity).where(
+    stmt = select(entity.id, entity.received_at).where(
         *_list_filters(entity, account_id, folder_id, is_seen, since, folder_scope)
     )
-    if entity is Message:
-        stmt = stmt.options(*_LIST_DEFERRED_COLUMNS)
 
     if direction == "older":
         stmt = stmt.order_by(desc(entity.received_at), desc(entity.id))
@@ -767,9 +676,8 @@ async def _list_messages_flat_page(
             stmt = stmt.where(
                 before_cursor(entity.received_at, entity.id, cursor_received_at, cursor_id)
             )
-    stmt = stmt.limit(limit + 1)
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
+    result = await session.execute(stmt.limit(limit + 1))
+    return [_ListedRow(row.id, row.received_at) for row in result]
 
 
 async def _list_messages_threaded(
@@ -785,7 +693,7 @@ async def _list_messages_threaded(
     direction: Literal["older", "newer"] = "older",
     folder_scope: Any | None = None,
     entity: Any = Message,
-) -> list[tuple[Message, int, int]]:
+) -> list[_ListedRow]:
     """
     One row per thread_id: the latest message plus its thread's counts.
 
@@ -811,16 +719,8 @@ async def _list_messages_threaded(
     the caller.
 
     Both subqueries below scan every message the filter matches, not only
-    the page eventually returned -- unlike the flat page's own query,
-    which a LIMIT-friendly index lets Postgres satisfy without visiting
-    rows outside the page at all. So this selects only the columns the
-    pick and the join actually need (id, thread_id, received_at) rather
-    than the full row, and fetches the handful of actual Message rows the
-    page resolves to -- deferred the same way the flat page already is --
-    in a second, id-scoped query once the page is known. A version of this
-    selecting the full row up front carried body_html/raw_source/
-    raw_headers through the sort for every candidate message in the
-    folder, not just the ones returned.
+    the page eventually returned, so they name only the columns the pick and
+    the join need; what a row shows is read once the page is known.
     """
     filters = _list_filters(entity, account_id, folder_id, is_seen, since, folder_scope)
 
@@ -846,6 +746,7 @@ async def _list_messages_threaded(
     stmt = (
         select(
             latest_per_thread.c.id,
+            latest_per_thread.c.received_at,
             thread_stats.c.thread_count,
             thread_stats.c.unread_in_thread,
         )
@@ -860,17 +761,11 @@ async def _list_messages_threaded(
         stmt = stmt.order_by(received_at_col.asc(), id_col.asc())
         if cursor_id is not None:
             stmt = stmt.where(before_cursor(received_at_col, id_col, cursor_received_at, cursor_id))
-    stmt = stmt.limit(limit + 1)
-
-    page = (await session.execute(stmt)).all()
-    if not page:
-        return []
-
-    ids_stmt = select(entity).where(entity.id.in_([row.id for row in page]))
-    if entity is Message:
-        ids_stmt = ids_stmt.options(*_LIST_DEFERRED_COLUMNS)
-    messages_by_id = {m.id: m for m in (await session.execute(ids_stmt)).scalars()}
-    return [(messages_by_id[row.id], row.thread_count, row.unread_in_thread) for row in page]
+    result = await session.execute(stmt.limit(limit + 1))
+    return [
+        _ListedRow(row.id, row.received_at, row.thread_count, row.unread_in_thread)
+        for row in result
+    ]
 
 
 @router.get("/{message_id}/location", response_model=MessageLocation)
@@ -881,9 +776,9 @@ async def locate_message(message_id: uuid.UUID) -> MessageLocation:
     A message moved through this API keeps its id, so that is simply its
     own row. One moved in another mail client is a different row: PostIMAP
     mirrors that as an expunge in the source folder plus an insert in the
-    destination, the pair sharing only the Message-ID header (see the
-    consumer contract). So an expunged row resolves to the live row
-    carrying the same header on the same account, when there is one. 404
+    destination, the pair sharing only `msg_key` (see the consumer
+    contract). So an expunged row resolves to the live row with the same
+    key on the same account, when there is one. 404
     when there is not -- the message is gone, not merely elsewhere.
     """
     db = get_db_connection()
@@ -891,7 +786,7 @@ async def locate_message(message_id: uuid.UUID) -> MessageLocation:
         row = (await session.execute(
             select(
                 Message.id, Message.account_id, Message.folder_id, Message.thread_id,
-                Message.expunged_at, Message.message_id,
+                Message.expunged_at, Message.msg_key,
             ).where(Message.id == message_id)
         )).one_or_none()
         if row is None:
@@ -943,14 +838,11 @@ async def locate_message(message_id: uuid.UUID) -> MessageLocation:
                 id=row.id, account_id=row.account_id,
                 folder_id=row.folder_id, thread_id=row.thread_id,
             )
-        if row.message_id is None:
-            raise HTTPException(status_code=404, detail="Message no longer exists")
-
         twin = (await session.execute(
             select(Message.id, Message.account_id, Message.folder_id, Message.thread_id)
             .where(
                 Message.account_id == row.account_id,
-                Message.message_id == row.message_id,
+                Message.msg_key == row.msg_key,
                 Message.expunged_at.is_(None),
             )
             .order_by(Message.imap_uid.is_(None), desc(Message.created_at))
@@ -1168,19 +1060,7 @@ async def get_message(
                     raise HTTPException(status_code=404, detail="Message not found")
 
         tags = (await list_tags_for_mails(session, [resolved_id]))[resolved_id]
-        attachments: list[Any]
-        if is_glacier:
-            attachments = list(
-                (
-                    await session.execute(
-                        select(GlacierAttachment).where(
-                            GlacierAttachment.glacier_message_id == resolved_id,
-                        )
-                    )
-                ).scalars().all()
-            )
-        else:
-            attachments = (await list_attachments_for_mails(session, [resolved_id]))[resolved_id]
+        attachments = (await list_attachments_for_mails(session, [resolved_id]))[resolved_id]
         verdict = (await list_latest_verdicts_for_mails(session, [resolved_id])).get(resolved_id)
 
         body_html = msg.body_html
@@ -1679,8 +1559,13 @@ async def _apply_message_action(
     """
     db = get_db_connection()
     async with db.session() as session:
-        result = await session.execute(select(Message).where(Message.id == message_id))
-        msg = result.scalar_one_or_none()
+        msg = (
+            await session.execute(
+                select(Message.account_id, Message.folder_id, Message.expunged_at).where(
+                    Message.id == message_id
+                )
+            )
+        ).one_or_none()
     if msg is None or msg.expunged_at is not None:
         glacier_response = await _apply_glacier_message_action(message_id, request)
         if glacier_response is not None:
@@ -1734,12 +1619,12 @@ async def _apply_message_action(
     if action == "keyword_add" or action == "keyword_remove":
         if not request.keyword:
             raise HTTPException(status_code=400, detail=f"keyword required for {action}")
-        current = set(msg.keywords or [])
-        current = current | {request.keyword} if action == "keyword_add" else current - {
-            request.keyword,
-        }
         async with db.session() as session:
-            await set_keywords(session, message_id, sorted(current))
+            await set_keywords_delta_guarded(
+                session, message_id,
+                add=[request.keyword] if action == "keyword_add" else [],
+                remove=[request.keyword] if action == "keyword_remove" else [],
+            )
         return MessageActionResponse(success=True, action=action, message_id=message_id)
 
     if action == "expunge":
@@ -1820,9 +1705,11 @@ async def _apply_glacier_message_action(
         if resolved_id is not None:
             row = (
                 await session.execute(
-                    select(GlacierMessage).where(GlacierMessage.id == resolved_id)
+                    select(
+                        GlacierMessage.id, GlacierMessage.account_id, GlacierMessage.folder_id,
+                    ).where(GlacierMessage.id == resolved_id)
                 )
-            ).scalar_one_or_none()
+            ).one_or_none()
         if row is None:
             # Not live under this id or its origin -- a tombstone (already
             # restored) gets a reason a client can act on, since silently
@@ -1862,8 +1749,9 @@ async def _apply_glacier_message_action(
         }[action]
         async with db.session() as session:
             await session.execute(
-                text(f"UPDATE glacier_messages SET {column} = :value WHERE id = :id"),  # noqa: S608
-                {"value": value, "id": glacier_id},
+                update(GlacierMessage)
+                .where(GlacierMessage.id == glacier_id)
+                .values(**{column: value})
             )
         await _announce_glacier_change(row.account_id, glacier_id, row.folder_id)
         return MessageActionResponse(
@@ -1873,16 +1761,26 @@ async def _apply_glacier_message_action(
     if action in ("keyword_add", "keyword_remove"):
         if not request.keyword:
             raise HTTPException(status_code=400, detail=f"keyword required for {action}")
-        current = set(row.keywords or [])
-        current = (
-            current | {request.keyword} if action == "keyword_add"
-            else current - {request.keyword}
-        )
         async with db.session() as session:
-            await session.execute(
-                text("UPDATE glacier_messages SET keywords = :kw WHERE id = :id"),
-                {"kw": sorted(current), "id": glacier_id},
+            current = set(
+                await session.scalar(
+                    select(GlacierMessage.keywords)
+                    .where(GlacierMessage.id == glacier_id)
+                    .with_for_update()
+                ) or []
             )
+            wanted = (
+                current | {request.keyword} if action == "keyword_add"
+                else current - {request.keyword}
+            )
+            if wanted != current:
+                with sealing_for(row.account_id):
+                    await session.execute(
+                        update(GlacierMessage)
+                        .where(GlacierMessage.id == glacier_id)
+                        .values(keywords=sorted(wanted), keywords_hashes=sorted(wanted))
+                        .execution_options(synchronize_session=False)
+                    )
         await _announce_glacier_change(row.account_id, glacier_id, row.folder_id)
         return MessageActionResponse(
             success=True, action=action, message_id=glacier_id, folder_id=glacier_folder_id,
@@ -1898,8 +1796,7 @@ async def _apply_glacier_message_action(
             )
         async with db.session() as session:
             await session.execute(
-                text("DELETE FROM glacier_attachments WHERE glacier_message_id = :id"),
-                {"id": glacier_id},
+                delete(GlacierAttachment).where(GlacierAttachment.glacier_message_id == glacier_id)
             )
             # A tombstone, not a physical delete -- the same shape a
             # completed restore leaves (visible_at cleared, bytes
@@ -1909,14 +1806,13 @@ async def _apply_glacier_message_action(
             # the stale `messages` row (kept deliberately readable for
             # an ordinary client-side move) as if this message had
             # merely moved elsewhere rather than been destroyed.
-            await session.execute(
-                text(
-                    "UPDATE glacier_messages SET state = 'expunged', visible_at = NULL, "
-                    "raw_source = NULL, body_text = NULL, body_html = NULL, "
-                    "raw_headers = NULL WHERE id = :id"
-                ),
-                {"id": glacier_id},
-            )
+            with sealing_for(row.account_id):
+                await session.execute(
+                    update(GlacierMessage)
+                    .where(GlacierMessage.id == glacier_id)
+                    .values(state="expunged", **EMPTIED)
+                    .execution_options(synchronize_session=False)
+                )
         return MessageActionResponse(
             success=True, action=action, message_id=glacier_id, message="Permanently deleted",
         )

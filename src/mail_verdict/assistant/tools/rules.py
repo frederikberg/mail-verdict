@@ -155,7 +155,10 @@ async def _load_scene(ctx: ToolContext) -> RuleScene:
         author=replace(ctx.scope, is_admin=ctx.owner_is_admin),
         stages=copy.deepcopy(definition_to_document(definition)["stages"]),  # type: ignore[arg-type]
         enabled=definition.enabled, revision=definition.revision, accounts=accounts,
-        folders={str(r.id): folder_display_name(r.shown_name, r.role, r.imap_name) for r in rows},
+        folders={
+            str(r.id): folder_display_name(r.shown_name, r.role, r.imap_name, r.own_name)
+            for r in rows
+        },
         folder_names=folder_names, origin=origin, origin_verdict=verdict,
     )
 

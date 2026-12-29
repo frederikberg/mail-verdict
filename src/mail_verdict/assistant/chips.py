@@ -146,7 +146,7 @@ async def folder_chip(session: AsyncSession, scope: Scope, folder_id: uuid.UUID)
         return None
     return Chip(
         kind="folder", id=str(row.id),
-        label=folder_display_name(row.shown_name, row.role, row.imap_name),
+        label=folder_display_name(row.shown_name, row.role, row.imap_name, row.own_name),
         missing=row.deleted_at is not None, account_id=row.account_id,
     )
 

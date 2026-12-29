@@ -48,9 +48,9 @@ from mail_verdict.database.models import (
     SyncNotification,
 )
 from mail_verdict.pipeline.scope import folder_in_pipeline_scope
+from mail_verdict.postimap.actions import WENT_OUT_ACTIONS, set_folder_idle
 from mail_verdict.postimap.actions import create_folder as postimap_create_folder
 from mail_verdict.postimap.actions import delete_folder as postimap_delete_folder
-from mail_verdict.postimap.actions import set_folder_idle
 from mail_verdict.postimap.contract import read_postimap_info, supports_folder_crud
 
 logger = logging.getLogger(__name__)
@@ -427,6 +427,7 @@ async def _require_no_writes_in_flight(session: AsyncSession, account_id: uuid.U
         select(sa_func.count(SyncNotification.id)).where(
             SyncNotification.account_id == account_id,
             SyncNotification.acknowledged_at.is_(None),
+            SyncNotification.action.not_in(WENT_OUT_ACTIONS),
         )
     )
     if unacknowledged:

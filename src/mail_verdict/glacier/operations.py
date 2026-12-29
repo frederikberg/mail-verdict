@@ -26,14 +26,14 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import GlacierAttachment, GlacierMessage, Message
 from mail_verdict.glacier.restore import require_message_append_support
 from mail_verdict.postimap.actions import expunge_if_matches
 from mail_verdict.seal.errors import ForeignValue, NotSealed, SealBroken
-from mail_verdict.seal.types import digest_of_stored, opened, stored
+from mail_verdict.seal.types import digest_of_stored, opened, sealed_columns, stored
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
@@ -75,10 +75,10 @@ _ELIGIBILITY_SQL = """
 _GLACIER_ATTACHMENT_COPY_SQL = """
     INSERT INTO glacier_attachments (
         id, glacier_message_id, source_attachment_id, filename,
-        content_type, content_id, size_bytes, data, data_digest
+        content_type, content_id, is_inline, size_bytes, data, data_digest
     )
     SELECT gen_random_uuid(), :gid, a.id, a.filename, a.content_type,
-           a.content_id, a.size_bytes, a.data, a.data_digest
+           a.content_id, a.is_inline, a.size_bytes, a.data, a.data_digest
     FROM attachments a WHERE a.message_id = :origin_id
 """
 
@@ -249,7 +249,7 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                         is_truncated, received_at, size_bytes, modseq, is_seen, is_flagged,
                         is_answered, is_draft, is_deleted, keywords, keywords_hashes,
                         expunged_at, created_at,
-                        updated_at, msg_key, content_sha256, attachment_count,
+                        updated_at, msg_key, attachment_count,
                         origin_message_id, origin_folder_id, origin_imap_name,
                         origin_imap_uid, state, visible_at
                     )
@@ -261,7 +261,7 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                         m.size_bytes, m.modseq, m.is_seen, m.is_flagged, m.is_answered,
                         false, false, m.keywords, m.keywords_hashes, NULL, m.created_at, now(),
                         m.msg_key,
-                        sha256(m.raw_source), 0, m.id, m.folder_id, f.imap_name, m.imap_uid,
+                        0, m.id, m.folder_id, f.imap_name, m.imap_uid,
                         'copied', NULL
                     FROM messages m
                     JOIN account_owners o ON o.account_id = m.account_id
@@ -284,8 +284,7 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                         is_answered = EXCLUDED.is_answered, is_draft = false,
                         is_deleted = false, keywords = EXCLUDED.keywords,
                         keywords_hashes = EXCLUDED.keywords_hashes, expunged_at = NULL,
-                        updated_at = now(), content_sha256 = EXCLUDED.content_sha256,
-                        attachment_count = 0, origin_message_id = EXCLUDED.origin_message_id,
+                        updated_at = now(), attachment_count = 0, origin_message_id = EXCLUDED.origin_message_id,
                         origin_folder_id = EXCLUDED.origin_folder_id,
                         origin_imap_name = EXCLUDED.origin_imap_name,
                         origin_imap_uid = EXCLUDED.origin_imap_uid, state = 'copied',
@@ -348,16 +347,14 @@ async def resolve_duplicate(
     message's, so the same expunge_if_matches guard that protects the
     ordinary path protects this one too.
 
-    🚨 The existing row must actually have passed verify_message, and its
-    stored bytes are re-hashed here rather than trusting the recorded
-    content_sha256 -- the same reasoning verify_message's own docstring
-    states: a hash recorded at copy time agrees with itself regardless of
-    any corruption since, so comparing against it alone would let a
-    stored copy corrupted after the INSERT authorise removing the live
-    message's only other copy. Restricting to 'verified'/'removing'/
-    'glaciered' also refuses a row still 'restoring' -- a restore that
-    has landed but not yet been confirmed, which must never be treated
-    as a confirmed duplicate and expunged again.
+    🚨 The existing row must actually have passed verify_message, and what
+    is stored is opened again here: a recorded digest agrees with itself
+    whatever happened to the bytes beside it since, so trusting it alone
+    would let a damaged copy authorise removing the message's only other
+    one. Restricting to 'verified'/'removing'/'glaciered' also refuses a row
+    still 'restoring' -- a restore that has landed but not yet been
+    confirmed, which must never be treated as a confirmed duplicate and
+    expunged again.
 
     Args:
         db: Database connection
@@ -372,10 +369,9 @@ async def resolve_duplicate(
         existing = (
             await session.execute(
                 text(
-                    "SELECT account_id, message_id_hash, size_bytes, received_at "
-                    "FROM glacier_messages "
-                    "WHERE id = :gid AND state IN ('verified', 'removing', 'glaciered') "
-                    "  AND sha256(raw_source) = content_sha256"
+                    "SELECT account_id, message_id_hash, raw_source_digest, size_bytes, "
+                    "received_at FROM glacier_messages "
+                    "WHERE id = :gid AND state IN ('verified', 'removing', 'glaciered')"
                 ),
                 {"gid": existing_glacier_id},
             )
@@ -384,7 +380,8 @@ async def resolve_duplicate(
             return False
         rowcount = await expunge_if_matches(
             session, message_id, account_id=existing["account_id"],
-            message_id_hash=existing["message_id_hash"], size_bytes=existing["size_bytes"],
+            message_id_hash=existing["message_id_hash"],
+            raw_source_digest=existing["raw_source_digest"], size_bytes=existing["size_bytes"],
             received_at=existing["received_at"],
         )
         return rowcount == 1
@@ -392,46 +389,67 @@ async def resolve_duplicate(
 
 async def _copy_opens(session: AsyncSession, glacier_id: uuid.UUID) -> bool:
     """
-    Whether everything stored for a glacier row opens with the owner's keys
-    and is the content its digests name. Opened on a worker thread, one value
-    at a time: a message can be tens of megabytes.
+    Whether everything stored for a glacier row opens with the owner's keys,
+    and its source and attachments are the content their digests name.
+    Opened on a worker thread, one row at a time: a message can be tens of
+    megabytes.
     """
-    source = (
-        await session.execute(
-            select(stored(GlacierMessage.raw_source), stored(GlacierMessage.raw_source_digest))
-            .where(GlacierMessage.id == glacier_id, GlacierMessage.raw_source.is_not(None))
-        )
-    ).one_or_none()
-    if source is None or not await _opens_to(GlacierMessage.raw_source, *source):
+    if not await _row_opens(
+        session, GlacierMessage, GlacierMessage.id == glacier_id, "raw_source",
+    ):
         return False
     attachment_ids = (
         await session.execute(
-            select(GlacierAttachment.id).where(
-                GlacierAttachment.glacier_message_id == glacier_id,
-                GlacierAttachment.data.is_not(None),
-            )
+            select(GlacierAttachment.id).where(GlacierAttachment.glacier_message_id == glacier_id)
         )
     ).scalars().all()
     for attachment_id in attachment_ids:
-        row = (
-            await session.execute(
-                select(stored(GlacierAttachment.data), stored(GlacierAttachment.data_digest))
-                .where(GlacierAttachment.id == attachment_id)
-            )
-        ).one()
-        if not await _opens_to(GlacierAttachment.data, *row):
+        if not await _row_opens(
+            session, GlacierAttachment, GlacierAttachment.id == attachment_id, "data",
+        ):
             return False
     return True
 
 
-async def _opens_to(column: Any, sealed: bytes, digest: bytes | None) -> bool:
-    """Whether stored bytes of `column` open to the content `digest` names."""
+async def _row_opens(
+    session: AsyncSession, model: type[GlacierMessage] | type[GlacierAttachment], which: Any,
+    content: str,
+) -> bool:
+    """Whether every sealed column of one row opens, and `content` to what the
+    digest beside it names. A message without its source never passes; an
+    attachment whose file was never fetched has none here either."""
+    columns = sealed_columns(model.__table__)
+    row = (
+        await session.execute(
+            select(
+                *(stored(column).label(column.name) for column in columns),
+                stored(model.__table__.c[f"{content}_digest"]).label("digest"),
+            ).where(which)
+        )
+    ).one_or_none()
+    if row is None:
+        return False
+    if row._mapping[content] is None:
+        if model is GlacierMessage:
+            return False
+    elif row.digest is None:
+        return False
+
+    def opens() -> bool:
+        for column in columns:
+            value = row._mapping[column.name]
+            if value is None:
+                continue
+            found = digest_of_stored(column, value)
+            if column.name == content and not hmac.compare_digest(found, row.digest):
+                return False
+        return True
+
     try:
-        found = await asyncio.to_thread(digest_of_stored, column, sealed)
+        return await asyncio.to_thread(opens)
     except (NotSealed, SealBroken, ForeignValue) as exc:
         logger.error("A glacier copy does not open", extra={"error": exc})
         return False
-    return digest is not None and hmac.compare_digest(found, digest)
 
 
 async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
@@ -439,21 +457,12 @@ async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
     The verify (design section 3.3), its own transaction, deliberately
     separate from the copy that preceded it and the expunge that follows.
 
-    🚨 Both sides of the hash comparison are re-read fresh: the stored
-    copy against the live original (proves the bytes actually landed
-    correctly), and the stored copy against its own recorded
-    content_sha256 (proves it has not been corrupted since). Comparing
-    only the recorded hash against the live original would let a stored
-    copy corrupted after the INSERT pass silently -- the recorded hash
-    was computed from the same bytes that got corrupted, so it agrees
-    with itself no matter what.
-
-    Two sealed copies of one message share no bytes, so the comparison is
-    between keyed digests of the content. A digest is copied along like any
-    column and proves nothing about the bytes beside it, so the stored copy
-    is opened first and its digest computed from what comes out
-    (_copy_opens): what is about to become the only copy is known to be
-    readable, with a key that exists.
+    🚨 Two sealed copies of one message share no bytes, so the comparison
+    with the live original is between keyed digests of the content. A digest
+    is copied along like any column and proves nothing about the bytes
+    beside it, so the stored copy is opened first and its digest computed
+    from what comes out (_copy_opens): what is about to become the only copy
+    is known to be readable, with a key that exists.
 
     Args:
         db: Database connection
@@ -476,7 +485,6 @@ async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
                     SELECT 1 FROM messages m WHERE m.id = g.origin_message_id
                       AND m.expunged_at IS NULL
                       AND g.raw_source_digest = m.raw_source_digest
-                      AND sha256(g.raw_source) = g.content_sha256
                   )
                   AND g.attachment_count = (
                         SELECT count(*) FROM attachments a
@@ -511,6 +519,11 @@ async def expunge_message(
     by neither this nor by section 3.4's own guard, and reresolve_origins
     handles it in its own pass instead.
 
+    The copy is opened once more right before: a verified row can have
+    waited for days, and in that time its bytes or the person's keys can have
+    changed. One that does not open goes back to "copied", and the mail
+    stays where it is.
+
     Args:
         db: Database connection
         glacier_id: The glacier row to expunge, must be "verified"
@@ -524,6 +537,15 @@ async def expunge_message(
         handle), "not_ready" if the row was not claimable at all
     """
     async with db.session() as session:
+        opens = await _copy_opens(session, glacier_id)
+        if not opens:
+            await session.execute(
+                update(GlacierMessage)
+                .where(GlacierMessage.id == glacier_id, GlacierMessage.state == "verified")
+                .values(state="copied")
+            )
+            return "not_ready"
+    async with db.session() as session:
         claimed = (
             await session.execute(
                 text(
@@ -531,8 +553,8 @@ async def expunge_message(
                     UPDATE glacier_messages
                     SET state = 'removing', expunge_requested_at = now(), visible_at = now()
                     WHERE id = :gid AND state = 'verified' AND origin_message_id IS NOT NULL
-                    RETURNING origin_message_id, account_id, message_id_hash, size_bytes,
-                              received_at, folder_id, origin_folder_id
+                    RETURNING origin_message_id, account_id, message_id_hash,
+                              raw_source_digest, size_bytes, received_at, folder_id, origin_folder_id
                     """
                 ),
                 {"gid": glacier_id},
@@ -543,7 +565,8 @@ async def expunge_message(
 
         expunged = await expunge_if_matches(
             session, claimed["origin_message_id"], account_id=claimed["account_id"],
-            message_id_hash=claimed["message_id_hash"], size_bytes=claimed["size_bytes"],
+            message_id_hash=claimed["message_id_hash"],
+            raw_source_digest=claimed["raw_source_digest"], size_bytes=claimed["size_bytes"],
             received_at=claimed["received_at"],
         )
         if expunged == 0:
@@ -747,9 +770,8 @@ async def reresolve_origins(
     """
     Section 3.8: a "verified" row whose origin_message_id no longer
     resolves to a live row -- a UIDVALIDITY resync deletes and recreates
-    a folder's rows with new ids. Re-derived by the same identity a
-    verified copy carries (account, Message-ID header, envelope size and
-    date) among currently-live rows.
+    a folder's rows with new ids. Re-derived among the currently live rows
+    by the digest of the whole message, which only the same bytes have.
 
     Found: origin_message_id is rewritten, so the next expunge_message
     call targets the right row. Not found: nothing on the server holds
@@ -771,8 +793,7 @@ async def reresolve_origins(
             await session.execute(
                 text(
                     """
-                    SELECT g.id, g.origin_message_id AS old_origin_id, g.message_id_hash,
-                           g.size_bytes, g.received_at
+                    SELECT g.id, g.origin_message_id AS old_origin_id, g.raw_source_digest
                     FROM glacier_messages g
                     LEFT JOIN messages m
                            ON m.id = g.origin_message_id AND m.expunged_at IS NULL
@@ -790,16 +811,11 @@ async def reresolve_origins(
                         """
                         SELECT id FROM messages
                         WHERE account_id = :account_id AND expunged_at IS NULL
-                          AND message_id_hash IS NOT DISTINCT FROM :message_id_hash
-                          AND size_bytes IS NOT DISTINCT FROM :size_bytes
-                          AND received_at IS NOT DISTINCT FROM :received_at
+                          AND raw_source_digest = :digest
                         LIMIT 1
                         """
                     ),
-                    {
-                        "account_id": account_id, "message_id_hash": row["message_id_hash"],
-                        "size_bytes": row["size_bytes"], "received_at": row["received_at"],
-                    },
+                    {"account_id": account_id, "digest": row["raw_source_digest"]},
                 )
             ).mappings().one_or_none()
             if match is not None:

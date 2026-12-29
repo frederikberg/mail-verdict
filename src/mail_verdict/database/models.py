@@ -1742,12 +1742,6 @@ class GlacierMessage(HasEnvelope, Base):
         BigInteger, "The mail server's change counter for the message.", nullable=True
     )
     expunged_at: Mapped[datetime | None] = _when("When the message was removed.")
-    content_sha256: Mapped[bytes | None] = _col(
-        LargeBinary,
-        "A checksum of the encrypted bytes as stored, to notice a damaged copy. It "
-        "says nothing about the message.",
-        nullable=True,
-    )
     attachment_count: Mapped[int] = _col(
         Integer, "How many attachments it has.", nullable=False, default=0
     )

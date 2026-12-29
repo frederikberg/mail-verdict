@@ -14,7 +14,18 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import LargeBinary, any_, delete, insert, or_, select, text, type_coerce, update
+from sqlalchemy import (
+    LargeBinary,
+    ScalarSelect,
+    any_,
+    delete,
+    insert,
+    or_,
+    select,
+    text,
+    type_coerce,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
@@ -34,6 +45,11 @@ from mail_verdict.seal.keys import sealing_for
 
 if TYPE_CHECKING:
     from mail_verdict.seal.keeper import NewAccount
+
+# Notifications about a message that did go out: some of its recipients were
+# refused, or its copy did not reach the Sent folder. They say nothing about
+# whether the mirror matches the server.
+WENT_OUT_ACTIONS = ("recipients", "sent_copy")
 
 _CREDENTIAL_FORMAT_PLAINTEXT = b"\x00"
 
@@ -324,28 +340,6 @@ async def set_flags(
         return 0
     result = await session.execute(
         update(Message).where(Message.id == message_id).values(**flags)
-    )
-    return result.rowcount or 0  # type: ignore[attr-defined]
-
-
-async def set_keywords(
-    session: AsyncSession,
-    message_id: uuid.UUID,
-    keywords: list[str],
-) -> int:
-    """
-    Replace a message's custom IMAP keywords/labels.
-
-    Args:
-        session: Active AsyncSession (caller commits)
-        message_id: Message to update
-        keywords: Full replacement keyword list
-
-    Returns:
-        The number of rows actually updated (0 or 1)
-    """
-    result = await session.execute(
-        update(Message).where(Message.id == message_id).values(keywords=keywords)
     )
     return result.rowcount or 0  # type: ignore[attr-defined]
 
@@ -657,9 +651,10 @@ async def create_folder(
     Returns:
         The database-generated id of the new folder row
     """
-    result = await session.execute(
-        insert(Folder).values(account_id=account_id, imap_name=imap_name).returning(Folder.id)
-    )
+    with sealing_for(account_id):
+        result = await session.execute(
+            insert(Folder).values(account_id=account_id, imap_name=imap_name).returning(Folder.id)
+        )
     return cast(uuid.UUID, result.scalar_one())
 
 
@@ -1245,10 +1240,9 @@ async def set_keywords_delta_guarded(
     session: AsyncSession, message_id: uuid.UUID, *, add: list[str], remove: list[str],
 ) -> int:
     """
-    Add and/or remove keywords as a delta against whatever the array
-    currently holds, rather than a read-modify-write of the whole list --
-    a delta cannot lose a keyword PostIMAP wrote concurrently the way
-    replacing the full array can.
+    Add and/or remove keywords. The row is locked while the list is read,
+    changed and written, so a keyword PostIMAP writes meanwhile is not lost,
+    and a list that would stay the same is not written.
 
     Args:
         session: Active AsyncSession (caller commits)
@@ -1257,27 +1251,30 @@ async def set_keywords_delta_guarded(
         remove: Keywords to remove
 
     Returns:
-        1 if applied, 0 if the message is gone
+        1 if the message now has the keywords asked for, 0 if it is gone
     """
     if not add and not remove:
         return 0
-    result = await session.execute(
-        text(
-            """
-            UPDATE messages
-            SET keywords = COALESCE(
-                (
-                    SELECT array_agg(DISTINCT kw) FROM unnest(keywords || :add) AS kw
-                    WHERE NOT (kw = ANY(:remove))
-                ),
-                '{}'
+    row = (
+        await session.execute(
+            select(Message.account_id, Message.keywords)
+            .where(Message.id == message_id, Message.expunged_at.is_(None))
+            .with_for_update()
+        )
+    ).one_or_none()
+    if row is None:
+        return 0
+    current = set(row.keywords or [])
+    wanted = (current | set(add)) - set(remove)
+    if wanted != current:
+        with sealing_for(row.account_id):
+            await session.execute(
+                update(Message)
+                .where(Message.id == message_id)
+                .values(keywords=sorted(wanted) or None, keywords_hashes=sorted(wanted))
+                .execution_options(synchronize_session=False)
             )
-            WHERE id = :id AND expunged_at IS NULL
-            """
-        ),
-        {"id": message_id, "add": add, "remove": remove},
-    )
-    return result.rowcount or 0  # type: ignore[attr-defined]
+    return 1
 
 
 async def expunge_guarded(session: AsyncSession, message_id: uuid.UUID) -> int:
@@ -1305,6 +1302,7 @@ async def expunge_if_matches(
     *,
     account_id: uuid.UUID,
     message_id_hash: bytes | None,
+    raw_source_digest: bytes,
     size_bytes: int | None,
     received_at: datetime | None,
 ) -> int:
@@ -1317,17 +1315,17 @@ async def expunge_if_matches(
     are never reused, but a UIDVALIDITY resync deletes and recreates a
     folder's rows, so between the copy-and-verify step and this one the
     id could in principle have drifted onto a different message under
-    the same mirror row shape. Re-checking account, the Message-ID
-    header and the envelope this glacier row was verified against, in
+    the same mirror row shape. Re-checking the account, the Message-ID
+    header, the size, the date and the digest of the whole message, in
     the same statement as the expunge itself, makes it structurally
     impossible to destroy anything but the message that was actually
     copied and verified: a mismatch on any field touches zero rows
     rather than expunging the wrong message.
 
     The header is compared by its blind index, which the copy took over
-    from the live row. All three use IS NOT DISTINCT FROM: each can
-    legitimately be NULL and must still compare equal to another NULL
-    rather than fail to match a message against itself.
+    from the live row. It, the size and the date use IS NOT DISTINCT FROM:
+    each can legitimately be NULL and must still compare equal to another
+    NULL rather than fail to match a message against itself.
 
     Args:
         session: Active AsyncSession (caller commits)
@@ -1335,6 +1333,7 @@ async def expunge_if_matches(
             verified glacier copy
         account_id: The account the copy was made under
         message_id_hash: The Message-ID's blind index recorded at copy time
+        raw_source_digest: The digest the copy was opened and checked against
         size_bytes: The size recorded at copy time
         received_at: The received_at recorded at copy time
 
@@ -1352,6 +1351,7 @@ async def expunge_if_matches(
             type_coerce(Message.message_id_hash, LargeBinary).is_not_distinct_from(
                 message_id_hash,
             ),
+            type_coerce(Message.raw_source_digest, LargeBinary) == raw_source_digest,
             Message.size_bytes.is_not_distinct_from(size_bytes),
             Message.received_at.is_not_distinct_from(received_at),
         )
@@ -1364,11 +1364,11 @@ async def insert_outbox_append(
     session: AsyncSession,
     *,
     account_id: uuid.UUID,
-    raw_source: bytes,
+    raw_source: ScalarSelect[Any],
     target_folder_id: uuid.UUID,
     flags: list[str],
     internal_date: datetime,
-) -> Outbox:
+) -> uuid.UUID:
     """
     Insert an outbox row that appends exact bytes to a chosen folder --
     the glacier's restore mechanism (glacier/restore.py), and the only
@@ -1382,17 +1382,12 @@ async def insert_outbox_append(
     special-use, since a restore targets whichever folder the message
     came from (or was rerouted to), not the account's Sent or Drafts.
 
-    Requires PostIMAP service_version >= the version gated by
-    postimap.contract.supports_message_append() -- an older PostIMAP has
-    none of these four columns at all, so an insert against one fails
-    with a raw "column does not exist" error rather than a permission
-    error. Gate the call site the same way every other capability here is
-    gated, before this is ever called.
-
     Args:
         session: Active AsyncSession (caller commits)
         account_id: Account to append into
-        raw_source: The exact RFC822 bytes to APPEND
+        raw_source: Where the exact RFC822 bytes to APPEND are stored: they
+            are sealed in the outbox as they are there, so they are copied in
+            the database
         target_folder_id: Destination folder
         flags: IMAP flags and keywords to set on the appended message
         internal_date: The APPEND date-time argument
@@ -1400,33 +1395,14 @@ async def insert_outbox_append(
     Returns:
         The inserted Outbox row (flushed, not yet committed)
     """
-    # A Core INSERT naming exactly these columns, not an ORM Outbox(...)
-    # construction: SQLAlchemy's insert-returning optimization appends
-    # every FetchedValue/server-default column of a mapped class to an
-    # ORM insert's own RETURNING clause regardless of what the column
-    # list names, which would make this fail against a PostIMAP that
-    # does not have raw_source/target_folder_id/flags/internal_date at
-    # all -- exactly the state gated on by the capability check every
-    # caller of this function must already have made. The four columns
-    # are deliberately not mapped on the Outbox class at all (see its
-    # docstring); the ordinary send/draft path never touches them.
     outbox_id = uuid.uuid4()
-    await session.execute(
-        text(
-            """
-            INSERT INTO outbox (id, account_id, kind, raw_source, target_folder_id, flags,
-                                 internal_date)
-            VALUES (:id, :account_id, 'append', :raw_source, :target_folder_id, :flags,
-                    :internal_date)
-            """
-        ),
-        {
-            "id": outbox_id, "account_id": account_id, "raw_source": raw_source,
-            "target_folder_id": target_folder_id, "flags": flags,
-            "internal_date": internal_date,
-        },
-    )
-    await session.flush()
-    outbox = await session.get(Outbox, outbox_id)
-    assert outbox is not None
-    return outbox
+    with sealing_for(account_id):
+        await session.execute(
+            insert(Outbox).values(
+                id=outbox_id, account_id=account_id, kind="append",
+                raw_source=type_coerce(raw_source, Outbox.raw_source.type),
+                target_folder_id=target_folder_id, draft={"flags": flags},
+                internal_date=internal_date,
+            )
+        )
+    return outbox_id

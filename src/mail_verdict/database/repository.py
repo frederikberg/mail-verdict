@@ -48,7 +48,13 @@ from mail_verdict.database.models import (
     Verdict,
     VerdictSource,
 )
-from mail_verdict.database.owner import owner_of, owner_of_folder
+from mail_verdict.database.owner import (
+    account_of_folder,
+    account_of_message,
+    owner_of,
+    owner_of_folder,
+    owner_of_message,
+)
 from mail_verdict.push.channels import channel_for_kind
 
 if TYPE_CHECKING:
@@ -216,7 +222,10 @@ class FolderPrefsRepository:
             if prefs is not None:
                 return prefs
 
-            prefs = FolderPrefs(folder_id=folder_id, user_id=owner_of_folder(folder_id))
+            prefs = FolderPrefs(
+                folder_id=folder_id, user_id=owner_of_folder(folder_id),
+                account_id=account_of_folder(folder_id),
+            )
             session.add(prefs)
             await session.flush()
             await session.refresh(prefs)
@@ -243,7 +252,10 @@ class FolderPrefsRepository:
         async with self._db.session() as session:
             stmt = (
                 pg_insert(FolderPrefs)
-                .values(folder_id=folder_id, user_id=owner_of_folder(folder_id), **kwargs)
+                .values(
+                    folder_id=folder_id, user_id=owner_of_folder(folder_id),
+                    account_id=account_of_folder(folder_id), **kwargs,
+                )
                 .on_conflict_do_update(
                     index_elements=["folder_id"],
                     set_=kwargs,
@@ -995,6 +1007,8 @@ class TagRepository:
             "mail_id": mail_id,
             "tag_name": tag_name,
             "source": source,
+            "account_id": account_of_message(mail_id),
+            "user_id": owner_of_message(mail_id),
         }
         async with self._db.session() as session:
             stmt = (
