@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import sys
 import tempfile
@@ -35,6 +37,7 @@ from typing import IO
 
 import asyncpg  # type: ignore[import-untyped]
 import httpx
+from mail_verdict_keeper.client import RejectedError
 from sqlalchemy import select
 
 from mail_verdict.auth.ways_in import AlreadySetUp, Refused, WaysIn, parse_agent_key
@@ -48,6 +51,7 @@ from mail_verdict.seal.keys import KeyRing, KeySet, Unlocked, Vault, set_unlocke
 from upgrade.from_v10.settings import New
 
 _READY_SECONDS = 30.0
+_PR_SET_PDEATHSIG = 1
 
 
 class KeysDoNotOpen(Exception):
@@ -119,7 +123,7 @@ async def _own_key_service() -> AsyncIterator[KeeperConfig]:
                 # This process is its parent and stays beside it.
                 "KEEPER_TRIPWIRE": "off",
             },
-            stdout=sys.stderr, stderr=sys.stderr,
+            stdout=sys.stderr, stderr=sys.stderr, preexec_fn=_ends_with_its_parent,
         )
         try:
             await _wait_ready(port, process)
@@ -133,6 +137,12 @@ async def _own_key_service() -> AsyncIterator[KeeperConfig]:
             await process.wait()
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def _ends_with_its_parent() -> None:
+    """Have the kernel end the key service when this run ends, however it
+    ends: it holds everybody's keys in memory."""
+    ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
 
 
 async def _wait_ready(port: int, process: asyncio.subprocess.Process) -> None:
@@ -274,7 +284,16 @@ class People:
         entry = file.read().get(str(owner_id))
         if entry is None:
             raise KeysDoNotOpen("the keys file holds no keys of the owner: run `keys` first")
-        await self._show(owner_id, entry)
+        try:
+            way_id, secret = await self.ways.by_mail_key(owner_id, entry["mail_key"])
+            # Asked of the key service alone: an unlock that leaves no trace,
+            # so that a run which finds nothing to do writes nothing.
+            await self.keys.unlock(owner_id, way_id, secret)
+        except (Refused, RejectedError):
+            raise KeysDoNotOpen(
+                "the Mail Key in the keys file does not open the owner's mailbox in the new "
+                "database"
+            ) from None
         await self.ways.keep_custody_open()
         await self.keys.refresh()
         locked = [p for p in await self.with_keys() if self._held.vault_of(p) is None]

@@ -317,26 +317,27 @@ def test_copy_survives_being_killed_and_a_second_run_writes_nothing(world: World
                              AGENT_SUBJECT)
     assert status == 0, said
     chooser = random.Random()
-    killed_with = []
-    for _ in range(5):
-        # After a random line of progress, in the middle of whatever follows.
-        stop_after = chooser.randint(1, 55)
+    reached = []
+    for attempt in range(8):
+        # At a random moment after the copy began; each run goes on from the last.
         process = world.tool("copy", "--keys-file", str(world.keys_file))
         assert process.stdout is not None
-        for number, _line in enumerate(process.stdout, start=1):
-            if number >= stop_after:
-                time.sleep(chooser.random() / 5)
+        for line in process.stdout:
+            if line.startswith("reading every message"):
+                time.sleep(attempt * 0.15 * chooser.random())
                 os.killpg(process.pid, signal.SIGKILL)
                 break
         process.wait()
-        killed_with.append(world.one("SELECT count(*) FROM messages"))
+        reached.append(sum(world.rows_everywhere().values()))
     status, said = world.run("copy", "--keys-file", str(world.keys_file))
     assert status == 0, said
+    complete = sum(world.rows_everywhere().values())
     assert world.one("SELECT count(*) FROM messages") == world.old.one(
         "SELECT count(*) FROM messages"
     )
-    # The kills did land in the middle: some left the mail half way or not begun.
-    assert min(killed_with) < world.one("SELECT count(*) FROM messages"), killed_with
+    # The kills landed in the middle, and not all at the same place.
+    assert reached == sorted(reached), reached
+    assert len({total for total in reached if total < complete}) >= 2, (reached, complete)
     first = world.rows_everywhere()
     status, said = world.run("copy", "--keys-file", str(world.keys_file))
     assert status == 0, said
