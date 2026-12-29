@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from world import Copies, World
+from world import Copies, World, make_secrets
 
 from mail_verdict_keeper.client import LockedError, OutdatedError, UnreachableError
 
@@ -244,3 +244,20 @@ async def test_of_two_key_changes_at_once_the_committed_one_serves_everywhere(
         loser.rows = {"p": lost}
         with pytest.raises(OutdatedError):
             await loser.fetch("p")
+
+
+async def test_a_copy_the_others_refuse_never_calls_itself_filled(
+    copies: Copies, tmp_path: Path
+) -> None:
+    copies.start(0, 1)
+    world = copies.world()
+    await world.person("p")
+    strangers = make_secrets(tmp_path / "other-secrets")
+
+    copies.start(2, KEEPER_SECRETS=str(strangers))
+
+    await asyncio.sleep(5)
+    with pytest.raises(AssertionError, match="not filled"):
+        copies.answer(2, "filled", within=0.5)
+    await alone(copies, world, 0).fetch("p")
+    await alone(copies, world, 1).fetch("p")
