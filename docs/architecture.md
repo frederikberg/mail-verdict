@@ -280,17 +280,29 @@ refunding the attempt), or fail the run permanently with the offending stage nam
 
 ### Triggered by arrival only
 
-A live message is embedded before it ever reaches the pipeline. `message`/`insert` with
-`origin = "sync"` enqueues a `message_embeddings` row, not a `pipeline_runs` row — the pipeline
-row is only inserted once that embedding reaches a terminal state, `done` or `failed`, in the same
-transaction as the write that reaches it (`embeddings/repository.py`, calling
-`pipeline.enqueue.enqueue_pipeline_run_if_live_eligible`). The embedding and classify calls may
-run against entirely different providers, since `ai` and `semantic` are independently selectable
-settings — gating classify on the embedding's own terminal state costs nothing regardless: a
-permanently failing embedding still reaches `failed` and opens the gate exactly as `done` does,
-just with no neighbour hints available, so an unrelated semantic-provider outage only delays
-classification behind its own retries, never blocks it, and the gate still buys the invariant that
-everything in the pipeline queue has a vector, which is what neighbour hints below depend on. This
+A run is made for one reason only (`pipeline/enqueue.py`): the reader of PostIMAP's journal finds a
+line saying that a message was mirrored, `message`/`insert` with `origin = "sync"`. The journal
+keeps its lines while the server is down or the person is locked, so everything that arrived gets
+its run afterwards, however long the pause was. A folder's first sync writes no lines and mail
+mirrored again after a renumbering is marked, so an account added again, a folder switched on later
+and a UIDVALIDITY reset set no old mail off. A line is not proof of new mail, though: another client
+moving or importing a message makes one too. Such a message gets no run when a copy of it was here
+before (another row with its `msg_key` more than an hour older, one in Junk, or one in the archive)
+or when it arrived at the server before its folder's first sync ended (`pipeline_folder_state`).
+Lines the journal has lost to age are made up for from the tables.
+
+What is known of a message follows it to a new row: its runs and verdicts, a person's ruling among
+them, are repointed when the row they name is gone. A ruling is looked up by `msg_key`, ends the
+classify stage before it asks a model, and is read again after a verdict was recorded, so one given
+while the model was asked still decides whether the mail moves.
+
+The run is made `waiting`, which no worker claims, and becomes `pending` once the message's
+embedding reaches a terminal state, `done` or `failed`, in the same transaction as the write that
+reaches it (`embeddings/repository.py`, calling `release_waiting_run`). The embedding and classify
+calls may run against entirely different providers, since `ai` and `semantic` are independently
+selectable settings. A permanently failing embedding still reaches `failed` and opens the gate
+exactly as `done` does, just with no neighbour hints available, so an unrelated semantic-provider
+outage only delays classification behind its own retries, never blocks it. This
 is a scheduling gate, not the availability-tracking circuit breaker each of `pipeline`, `orders`
 and `embeddings` keeps for its own provider calls (`queue/circuit.py`) — a breaker is keyed by
 `(provider, AI task)` (`ai`, `semantic`, `assistant`, `orders.decide`, `orders.write`,
@@ -308,9 +320,11 @@ breaker to test whether it has been fixed (`ModelGateway.structured_call`); a re
 fails the job at once with `refusal` as its error. `GET /api/settings/providers` lists the keys and
 every task breaker, and a breaker that stays suspended past `providers.suspended_alert_after_seconds`
 raises one `provider_unavailable` alert (`alerts/provider_health.py`, system channel, no account)
-that resolves when the provider answers again. Reconciliation's
-gap-recovery pass (a listener reconnect) respects the classify gate, so it cannot enqueue a run
-ahead of a still-pending embedding.
+that resolves when the provider answers again. A breaker's reason and a job's `error_class` are
+short codes, since nobody's key could seal a provider's own words there; those are kept sealed in
+the job's `last_error`. A provider that is not reached or answers 5xx uses up a run's attempts within
+minutes, so a run that failed for that reason alone gets new ones every hour for three days. The
+same reconciliation pass releases waiting runs whose message has no embedding to wait for.
 
 Never on an update, either way. A stage reacting to a folder-move update could loop on its own
 writes: PostIMAP's `origin` field distinguishes its own sync writes from this application's, but
@@ -790,7 +804,7 @@ record a bell reads back — `delivered_at` distinguishes the two states, and `i
 what that pass's claim query scans. A message no `pipeline_runs` row will ever exist for --
 arriving directly into a folder the pipeline never runs against (Sent, Drafts, Trash, Junk,
 Archive, All Mail, or one switched off by `folder_prefs.pipeline_enabled`; `pipeline/scope.py`), a folder
-with no watermark yet, or mail older than `pipeline.live_max_age_days` --
+whose first sync has not ended, or mail that was here before --
 is delivered at insert: `pipeline/enqueue.py`'s `is_live_pipeline_possible` re-derives the whole
 eligibility predicate the pipeline's own live-arrival enqueue checks, not merely the folder's
 role, so waiting for a run that can never exist means waiting out the bound every time. Anything
@@ -1465,8 +1479,11 @@ concurrent delivery by default) makes the request.
   expunges in one pass has expunged the mail before the delivery runs), or from the glacier when
   the mail has moved there since. A mail in neither fails with an alert. A message PostIMAP never stored the source for (`is_truncated`) fails rather than
   sending something partial.
-- **Secrets.** `secrets` holds named values encrypted with `security.encryption_key`, the same
-  scheme as provider keys (`settings/secret_store.py`). A rule's header values reference one as
+- **Whose.** Deliveries and secrets belong to a person and are sealed with their key, the webhook's
+  name, its destination and the error text included; `error_class` says the kind of failure as a
+  code. A locked person's deliveries wait and are charged no attempt.
+- **Secrets.** `secrets` holds a person's named values (`settings/secret_store.py`); two people may
+  use one name. A rule's header values reference one as
   `{{secret:NAME}}`, or the access token of a stored OAuth2 client as `{{oauth:NAME}}` (the
   secret holds the client's credentials as one JSON object; `webhooks/oauth.py` fetches the token
   with the client-credentials grant and keeps it in memory until shortly before it expires); the

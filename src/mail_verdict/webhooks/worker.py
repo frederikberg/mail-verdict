@@ -53,6 +53,8 @@ from mail_verdict.database.repository import AlertRepository
 from mail_verdict.queue.backoff import compute_backoff
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.queue.worker_loop import default_worker_loop
+from mail_verdict.seal.keys import when_locked
+from mail_verdict.seal.types import open_stored
 from mail_verdict.seal.types import stored as as_stored
 from mail_verdict.settings.secret_store import SecretUnavailableError
 from mail_verdict.webhooks.oauth import ClientTokenCache, ClientTokenError
@@ -112,6 +114,7 @@ def register_webhooks(
         request_timeout_seconds=cfg.request_timeout_seconds,
         refresh_margin_seconds=cfg.token_refresh_margin_seconds,
     )
+    when_locked(tokens.forget)
 
     async def worker_body(worker_id: str, stop_event: asyncio.Event) -> None:
         work_queue = queue_manager.work_queue(QUEUE_NAME)
@@ -321,9 +324,7 @@ async def _load_source(db: DatabaseConnection, row: Mapping[str, Any]) -> _Sourc
     if found is None:
         return None
     # A whole message with its attachments: opened off the event loop.
-    raw = await asyncio.to_thread(
-        Message.raw_source.type.process_result_value, found.raw_source, db.engine.dialect,
-    )
+    raw = await asyncio.to_thread(open_stored, Message.raw_source, found.raw_source)
     return _Source(raw, found.received_at)
 
 
