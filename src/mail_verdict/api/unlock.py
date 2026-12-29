@@ -667,7 +667,7 @@ async def rename_device(
             update(Opener).where(
                 Opener.id == opener_id, Opener.user_id == scope.require_user(),
                 Opener.kind.in_(DEVICE_KINDS),
-            ).values(label=body.label).execution_options(synchronize_session=False)
+            ).values(label=body.label)
         )
     if not done.rowcount:  # type: ignore[attr-defined]
         raise NotFound

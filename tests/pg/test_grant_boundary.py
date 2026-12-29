@@ -405,8 +405,15 @@ async def test_every_contract_write_survives_the_restricted_grant(
             session, PendingSend, account_id=account_id, to_addrs=["them@example.com"],
             send_after=datetime.now(timezone.utc),
         )
+        archived_id = uuid.uuid4()
+        await insert_row(
+            session, GlacierMessage, id=archived_id, account_id=account_id, folder_id=folder_id,
+            thread_id=archived_id, message_id="<archived@example.com>", raw_source=b"Subject: x",
+            msg_key="archived", state="glaciered", visible_at=datetime.now(timezone.utc),
+            glaciered_at=datetime.now(timezone.utc),
+        )
         staged_source = (
-            select(GlacierMessage.raw_source).where(GlacierMessage.id == uuid.uuid4())
+            select(GlacierMessage.raw_source).where(GlacierMessage.id == archived_id)
             .scalar_subquery()
         )
         notification_id = (

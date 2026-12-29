@@ -247,7 +247,6 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
             update(AssistantSecret)
             .where(AssistantSecret.chat_id == sc.chat_id, AssistantSecret.name == "expiring")
             .values(expires_at=AssistantSecret.created_at)
-            .execution_options(synchronize_session=False)
         )
     await secrets.expire_secrets_once(sc.db)
     await requests.ask(

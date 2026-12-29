@@ -250,7 +250,6 @@ class DatabaseSignInStore:
                     values["name"] = name
                 await session.execute(
                     update(SignIn).where(SignIn.id == row.id).values(**values)
-                    .execution_options(synchronize_session=False)
                 )
         return Recorded(row.id, user_id, name, None)
 

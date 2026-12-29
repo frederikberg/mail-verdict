@@ -273,7 +273,6 @@ async def confirm_restores(
                     update(GlacierMessage)
                     .where(GlacierMessage.id == gid)
                     .values(state="restored", restored_at=func.now(), **EMPTIED)
-                    .execution_options(synchronize_session=False)
                 )
             confirmed += 1
             if event_ring is not None:
@@ -349,7 +348,6 @@ async def fail_stale_restores(
                 update(GlacierMessage)
                 .where(GlacierMessage.id == row["id"])
                 .values(state="glaciered", last_error=reason)
-                .execution_options(synchronize_session=False)
             )
             failed += 1
             logger.warning(

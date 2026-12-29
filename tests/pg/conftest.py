@@ -28,8 +28,6 @@ from sqlalchemy import (
     Uuid,
     text,
 )
-from sqlalchemy.exc import ProgrammingError
-from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 
 from mail_verdict.config.loader import DatabaseConfig, get_config, reset_config
@@ -150,7 +148,9 @@ async def restricted_db(
     global init_database() singleton migrated_db already occupies.
     """
     restricted = DatabaseConnection(
-        DatabaseConfig(url=as_the_app(tables_url), pool_size=2, max_overflow=0, reserved_for_requests=0)
+        DatabaseConfig(
+            url=as_the_app(tables_url), pool_size=2, max_overflow=0, reserved_for_requests=0,
+        )
     )
     await restricted.init()
     try:

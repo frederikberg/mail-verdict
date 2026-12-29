@@ -820,7 +820,7 @@ async def test_a_verified_copy_that_no_longer_opens_never_removes_the_original(
         with sealing_for(account_id):
             await session.execute(
                 update(Message).where(Message.id == message_id)
-                .values(body_html="<p>Body</p>").execution_options(synchronize_session=False)
+                .values(body_html="<p>Body</p>")
             )
     outcome = await copy_message(migrated_db, message_id)
     assert outcome.glacier_id is not None

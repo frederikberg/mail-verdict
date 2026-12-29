@@ -133,7 +133,7 @@ async def _hand_over(session: Any, from_id: uuid.UUID, to_id: uuid.UUID) -> None
     does not come along."""
     await session.execute(
         update(UserIdentity).where(UserIdentity.user_id == from_id)
-        .values(user_id=to_id, label=None).execution_options(synchronize_session=False)
+        .values(user_id=to_id, label=None)
     )
     await session.execute(
         update(User).where(User.parked_for == from_id, User.id != to_id)

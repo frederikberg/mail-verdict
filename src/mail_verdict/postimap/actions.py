@@ -1103,7 +1103,6 @@ async def replace_object_data(session: AsyncSession, object_id: uuid.UUID, data:
         result = await session.execute(
             update(DavObject).where(DavObject.id == object_id)
             .values(data=data, data_digest=data)
-            .execution_options(synchronize_session=False)
         )
     return result.rowcount or 0  # type: ignore[attr-defined]
 
@@ -1288,7 +1287,6 @@ async def set_keywords_delta_guarded(
                 update(Message)
                 .where(Message.id == message_id)
                 .values(keywords=sorted(wanted) or None, keywords_hashes=sorted(wanted))
-                .execution_options(synchronize_session=False)
             )
     return 1
 
