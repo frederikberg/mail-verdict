@@ -6,6 +6,10 @@ The project has one version source, ``pyproject.toml``. The Helm chart repeats i
 git tag names it a fourth time. Those four can drift, and when they do the symptom is a
 published artifact that claims to be a version it is not.
 
+The keeper has a version of its own (``keeper/pyproject.toml``). The chart and the compose file name
+the one they run, and that has to be the one this checkout holds, or an install would pull a keeper
+nobody tested with it.
+
 Run without arguments to check the repository is self-consistent. Pass a tag to also
 check the tag agrees::
 
@@ -26,18 +30,34 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 CHART = REPO_ROOT / "charts" / "mail-verdict" / "Chart.yaml"
+KEEPER_PYPROJECT = REPO_ROOT / "keeper" / "pyproject.toml"
+CHART_VALUES = REPO_ROOT / "charts" / "mail-verdict" / "values.yaml"
+COMPOSE = REPO_ROOT / "compose.yaml"
+
+_KEEPER_IMAGE = "mail-verdict-keeper"
 
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 
 
-def read_pyproject_version() -> str:
-    """Return the version declared in pyproject.toml."""
-    with PYPROJECT.open("rb") as handle:
+def read_pyproject_version(path: Path = PYPROJECT) -> str:
+    """Return the version declared in a pyproject.toml."""
+    with path.open("rb") as handle:
         data = tomllib.load(handle)
     try:
         return str(data["project"]["version"])
     except KeyError as exc:  # pragma: no cover - malformed pyproject is a hard error
-        raise SystemExit(f"{PYPROJECT}: no [project] version field") from exc
+        raise SystemExit(f"{path}: no [project] version field") from exc
+
+
+def read_keeper_versions() -> dict[str, set[str]]:
+    """Return the keeper versions the chart's values and the compose file name.
+
+    Matched line by line, for the reason `read_chart_versions` gives.
+    """
+    values = CHART_VALUES.read_text(encoding="utf-8")
+    in_chart = re.findall(rf'/{_KEEPER_IMAGE}\n(?:\s*#.*\n)*\s*tag: "([^"]+)"', values)
+    in_compose = re.findall(rf"/{_KEEPER_IMAGE}:(\S+)", COMPOSE.read_text(encoding="utf-8"))
+    return {CHART_VALUES.name: set(in_chart), COMPOSE.name: set(in_compose)}
 
 
 def read_chart_versions(path: Path) -> tuple[str | None, str | None]:
@@ -89,6 +109,14 @@ def main() -> int:
             )
     else:
         problems.append(f"{CHART} is missing — the chart must ship with the release")
+
+    keeper = read_pyproject_version(KEEPER_PYPROJECT)
+    print(f"keeper               {keeper}")
+    for name, named in read_keeper_versions().items():
+        if named != {keeper}:
+            problems.append(
+                f"{name} names the keeper {sorted(named) or 'nowhere'}, keeper/ is {keeper!r}"
+            )
 
     if args.tag:
         tag_version = normalise_tag(args.tag)

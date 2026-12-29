@@ -4,11 +4,13 @@ MailVerdict is a web mail client with an AI layer on top. It does not speak IMAP
 mail transport is handled by [PostIMAP](https://github.com/frederikberg/postimap), a separate
 service that mirrors IMAP mailboxes into PostgreSQL in both directions.
 
-The two services share a database and never talk to each other directly.
+The two services share a database and never talk to each other directly. What a person would
+recognise as theirs is encrypted before either writes it, with keys of that person that a third, small
+service holds in memory: the keeper ([Encrypted content](#encrypted-content)).
 
 ```
       browser
-         │  HTTP + SSE
+         │  HTTPS + SSE, through a proxy
          ▼
    MailVerdict  ──────────┐
    (FastAPI + React)      │  SQL + LISTEN/NOTIFY
@@ -55,6 +57,37 @@ That document is authoritative; this one only explains how MailVerdict uses it.
 - **`pipeline/`** — the one machinery every message passes through: stages, effects, the runner,
   and enqueueing an arrival. See "The message pipeline" below.
 - **`spam/`, `settings/`** — feedback recording and application settings on top of the mail data.
+
+## Encrypted content
+
+The database holds the shape of everybody's mail (ids, folder membership, marks, dates, sizes, queue
+states) and none of its content. [operating.md](operating.md#what-it-protects-and-what-it-does-not)
+says what that achieves and where it ends; [classification.json](classification.json) lists every
+column of this server with its form and, for a readable one, the reason.
+
+- **Keys.** Each person has a *person key*. It wraps the key their own rows are sealed with, and one
+  key per mail and calendar account, which PostIMAP uses as well. The database stores the person key
+  only sealed to each of their *ways in*: a set-up phone or browser, the Mail Key, an agent key
+  ([unlock.md](unlock.md)).
+- **Sealing happens at the column type** (`seal/types.py`). A model's sealed attribute encrypts when
+  it is written and decrypts when it is read, with the keys the current `Scope` bound. Without a
+  scope it is an error, never plain text; SQL that would compute on a sealed column raises.
+- **What only has to be compared** is a keyed hash beside the sealed value (`BlindIndex`): a
+  Message-ID, an order number, a tag.
+- **Search** runs on one encrypted file per person (`search/`), written by one process and read by
+  two. It is made from the database and made again when it is missing.
+- **The keeper** (`keeper/`) opens a way in, holds the person key and hands the server's four
+  processes and PostIMAP the keys they need, each sealed to that one process. It has no database and
+  no disk. Several copies fill each other, so a restart of the server, a release or a lost node locks
+  nobody. It is released by itself; its pod names nothing of the app's.
+- **Locked** is a state, not a failure: no keys, because everything was down at once. Routes answer
+  423 before they run, queues and timers leave the person out and charge no attempt, PostIMAP waits,
+  and all of them go on when a device has unlocked. Readiness and liveness do not ask about it.
+- **The server's port speaks TLS** (`core/tls.py`), also behind a proxy. The way to the keeper does
+  not need it: every key and secret on it is sealed.
+- **Nothing leaves by the side.** The log writes text only where it is written in the code, uploads
+  stay in memory, and `tests/pg/test_leak_gate_pg.py` searches the database, its files, the logs and
+  every written file for content after using every route.
 
 ## Contract version handshake
 

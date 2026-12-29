@@ -26,6 +26,10 @@ _arena = Arena(8)
 class Device:
     """Anything that signs in and calls the server."""
 
+    # Off for a server that made its own certificate, which a real device never
+    # meets: it talks to the proxy in front.
+    verify = True
+
     def __init__(self, url: str, token: str) -> None:
         """
         Args:
@@ -47,7 +51,7 @@ class Device:
         headers = self._headers(path)
         if signed_in:
             headers["Authorization"] = f"Bearer {self.token}"
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=60, verify=self.verify) as client:
             reply = await client.request(method, f"{self.url}{path}", json=body, headers=headers)
         self._took(reply)
         return reply

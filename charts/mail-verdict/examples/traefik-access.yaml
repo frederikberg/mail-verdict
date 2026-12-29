@@ -1,0 +1,33 @@
+# What Traefik needs beside values-production.yaml, in the namespace `mail`: how to reach the app,
+# and the sign-in proxy in front of the browser. The proxy itself (oauth2-proxy here) is installed
+# with its own chart.
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: mail-verdict
+  namespace: mail
+spec:
+  # The app makes itself a certificate at every start. To have it checked instead, give the app one
+  # from cert-manager (`tls.secretName`), name its CA here under `rootCAs`, set `serverName` to the
+  # name in the certificate, and drop this line.
+  insecureSkipVerify: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: sign-in
+  namespace: mail
+spec:
+  forwardAuth:
+    address: http://oauth2-proxy.mail.svc.cluster.local/
+    trustForwardHeader: true
+    # Only what the proxy needs. Without this list it is sent every header, the device session of a
+    # phone and the key of an agent among them.
+    authRequestHeaders:
+      - Accept
+      - Authorization
+      - Cookie
+    # The ID token the app validates.
+    authResponseHeaders:
+      - Authorization
+      - Set-Cookie

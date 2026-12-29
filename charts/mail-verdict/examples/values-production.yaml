@@ -1,94 +1,49 @@
-# Example values for a production install against the shared CloudNativePG
-# cluster (see cnpg-cluster.yaml in this directory), using a pre-existing
-# Secret rather than chart-managed credentials, a private GHCR pull secret,
-# an Ingress behind Traefik ForwardAuth, and a second Ingress for
-# programmatic clients.
+# Example values for an install on the CloudNativePG cluster of cnpg-cluster.yaml, behind Traefik
+# with a sign-in proxy (traefik-access.yaml).
 #
 #   helm install mail-verdict oci://ghcr.io/frederikberg/charts/mail-verdict \
-#     --namespace mail --create-namespace \
-#     -f values-production.yaml
-
-image:
-  pullPolicy: IfNotPresent
-
-imagePullSecrets:
-  - name: ghcr-pull-secret
+#     --namespace mail -f values-production.yaml
 
 config:
   server:
     log_level: WARNING
-    cors_origins: []
-  database:
-    pool_size: 10
-    max_overflow: 5
+  auth:
+    issuer: https://login.example.com
+    jwks_url: https://login.example.com/oauth/v2/keys
+    audiences: ["<client id of the sign-in proxy>"]
+    owner_subjects: ["<your own sub claim>"]
 
-# The `mailverdict-db-credentials` Secret (see cnpg-cluster.yaml) holds only
-# `username`/`password` -- assemble the full connection URL, plus the
-# provider keys and the encryption key, into a Secret of your own with
-# `existingSecretKeys.databaseUrl` pointing at it (sealed-secrets,
-# external-secrets, or `kubectl create secret generic` -- anything that
-# keeps it out of this file and out of Helm release history).
 existingSecret: mail-verdict-secrets
-existingSecretKeys:
-  databaseUrl: DATABASE_URL
-  anthropicApiKey: ANTHROPIC_API_KEY
-  openaiApiKey: OPENAI_API_KEY
-  encryptionKey: ENCRYPTION_KEY
 
-resources:
-  requests:
-    cpu: 200m
-    memory: 384Mi
-  limits:
-    memory: 1Gi
+databaseTls:
+  caSecret:
+    name: mail-postgres-ca
 
-podDisruptionBudget:
-  enabled: true
-  maxUnavailable: 1
+# The app runs once and moves to another node when its own fails: name a storage class whose
+# volumes can follow it there.
+persistence:
+  size: 5Gi
+  # storageClass: replicated
 
 networkPolicy:
-  enabled: true
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              cnpg.io/cluster: mail-postgres
-      ports:
-        - protocol: TCP
-          port: 5432
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-      ports:
-        - protocol: TCP
-          port: 443
+  # Only the ingress controller reaches the app.
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: traefik
 
-# Browser-facing route, behind Traefik ForwardAuth. The middleware signs
-# the browser in with your OIDC provider and forwards its ID token as a
-# bearer token, which MailVerdict validates itself (config.auth); it has no
-# login page of its own. See the chart README for the full Middleware
-# example this annotation set assumes.
+# Traefik connects with TLS because the Service's port is named "https"; the transport tells it to
+# accept the certificate the app made itself.
+service:
+  annotations:
+    traefik.ingress.kubernetes.io/service.serverstransport: mail-mail-verdict@kubernetescrd
+
 ingress:
   enabled: true
   className: traefik
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: mail-mailverdict-forwardauth@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: mail-sign-in@kubernetescrd
   host: mail.example.com
-  path: /
-  tls:
-    enabled: true
-    secretName: mail-verdict-tls
-
-# Programmatic route (MCP clients, scripts) that can't do the browser's
-# login flow -- same host, a path Traefik routes around the ForwardAuth
-# middleware above. Put a machine-appropriate mechanism (mTLS, a static
-# bearer token, an IP allowlist) in front of this path yourself.
-apiIngress:
-  enabled: true
-  className: traefik
-  annotations: {}
-  host: mail.example.com
-  path: /mcp
   tls:
     enabled: true
     secretName: mail-verdict-tls

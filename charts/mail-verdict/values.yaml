@@ -29,11 +29,9 @@ nameOverride: ""
 fullnameOverride: ""
 
 serviceAccount:
-  # -- Create a ServiceAccount for the pod.
+  # -- Create a ServiceAccount for the pod. The keeper knows the app by it, so it must belong to
+  # this pod alone. No token for the Kubernetes API is ever mounted.
   create: true
-  # -- Automount the ServiceAccount token. MailVerdict never talks to the
-  # Kubernetes API, so this can safely stay false if you set your own name.
-  automount: false
   annotations: {}
   # -- Name of the ServiceAccount to use. Generated from the fullname template if not set.
   name: ""
@@ -58,6 +56,9 @@ securityContext:
 
 service:
   type: ClusterIP
+  # -- For an ingress controller that is told on the Service how to reach it, such as Traefik's
+  # `traefik.ingress.kubernetes.io/service.serverstransport`.
+  annotations: {}
   # -- Port the Service exposes and the port the app listens on
   # (`config.server.port` in the image defaults). Change both together if
   # you override `config.server.port`.
@@ -71,12 +72,88 @@ service:
 # `config.server.liveness_port`.
 livenessPort: 8081
 
+# -- Where each of the app's four processes shows the keeper the public key that people's keys are
+# sealed to for it: web, the two search processes, writer.
+recipientPorts: [8101, 8102, 8103, 8104]
+
+# -- TLS of the app's own port, which is what the ingress controller connects to. Always on.
+tls:
+  # -- A `kubernetes.io/tls` Secret for the Service's name, such as cert-manager makes one; a
+  # renewed certificate is taken over without a restart. Empty: the app makes itself a certificate
+  # at every start, and the ingress controller has to be told not to check it. Traffic is encrypted
+  # either way; only the first way notices somebody who took the app's place.
+  secretName: ""
+
+# -- TLS to PostgreSQL.
+databaseTls:
+  # -- Refuse a connection without TLS. Turn it off only for a server that cannot do it: content
+  # is encrypted before it is sent, dates, sizes and ids are not.
+  enabled: true
+  # -- Secret with the CA that signed the server's certificate (CloudNativePG: `<cluster>-ca`).
+  # Without it the connection is encrypted and the server is not checked.
+  caSecret:
+    name: ""
+    key: ca.crt
+
+# -- The keeper: a small separate service that holds people's unlocked keys, in memory only. While
+# one copy runs, releases and crashes of the app lock nobody.
+keeper:
+  # -- Copies hand their keys to each other. Three survive the loss of a node and of a second copy
+  # beside it; on a single node they still let a keeper release pass without locking anybody. With
+  # 1, every restart of it locks everybody until one of their devices unlocks. When all copies are
+  # gone at once, that is what happens too: nothing is lost.
+  replicas: 3
+  image:
+    repository: ghcr.io/frederikberg/mail-verdict-keeper
+    # -- The keeper's own version. It does not follow the app's: a release of the app must not
+    # restart the keeper.
+    tag: "1.0.0"
+    pullPolicy: IfNotPresent
+  port: 8090
+  # -- Audience of the tokens the app, the sync service and the copies show.
+  audience: mail-verdict-keeper
+  # -- ConfigMap in which the PostIMAP chart says what its pod looks like: `<its fullname>-shape`.
+  # PostIMAP has to run in this namespace.
+  syncShape: postimap-shape
+  # -- Labels of PostIMAP's pod, for the NetworkPolicy.
+  syncPodLabels:
+    app.kubernetes.io/name: postimap
+  # -- A user id of its own: the kernel counts locked memory, where keys lie, per user id across
+  # all containers of a node, so another pod's use would leave the keeper without.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Request equal to limit, so that a node short of memory looks elsewhere first.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 128Mi
+    limits:
+      memory: 128Mi
+  priorityClassName: ""
+  nodeSelector: {}
+  tolerations: []
+
+# -- Volume for people's search files. Everything in them is made from the database, encrypted with
+# their keys, and made again when it is missing: it needs no backup. Size it for about the text of
+# all mail.
+persistence:
+  # -- Off: the files are made again after every restart of the app, during which a search can miss
+  # older mail and the app is busy.
+  enabled: true
+  size: 5Gi
+  storageClass: ""
+  existingClaim: ""
+
 resources:
   requests:
     cpu: 100m
-    memory: 256Mi
+    memory: 512Mi
   limits:
-    memory: 1Gi
+    memory: 2Gi
     # No default CPU limit -- avoids throttling the FastAPI event loop,
     # the PG LISTEN/NOTIFY consumers and the spam pipeline under load.
     # cpu: 1000m
@@ -152,27 +229,23 @@ podDisruptionBudget:
   # minAvailable: 1
   maxUnavailable: 1
 
-# -- Restricts egress traffic from the pod. Only useful with a CNI that
-# enforces NetworkPolicy (e.g. Cilium, Calico). MailVerdict only ever makes
-# outbound connections (to PostgreSQL, the Anthropic API and the destinations of rule webhooks) and serves
-# inbound HTTP on `service.port` only, so this is a reasonable workload to
-# lock down.
 networkPolicy:
-  # -- When enabled with no egress rules configured below, the pod loses ALL
-  # outbound connectivity except DNS (empty `egress: []` under
-  # `policyTypes: [Egress]` means deny-all, not allow-all) -- it will not be
-  # able to reach PostgreSQL or the Anthropic API. Always set
-  # `networkPolicy.egress` to your PostgreSQL destination and to the public
-  # internet (for the Anthropic API) in the same values file where you flip
-  # this on.
-  enabled: false
-  # -- Allow DNS resolution (kube-dns/CoreDNS) -- almost always required
-  # alongside custom egress rules below.
+  # -- Lets only the app, PostIMAP and the copies reach the keeper, and only the keeper the ports
+  # the app shows its keys at. Needs a CNI that enforces NetworkPolicy (Cilium, Calico).
+  enabled: true
+  # -- Who may reach the app's own port, `NetworkPolicyPeer` syntax: name your ingress controller.
+  # Empty admits everybody in the cluster; a sign-in and a device are asked for all the same.
+  ingressFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: traefik
+  # -- Restrict the app's outgoing traffic as well: to the keeper, DNS and what `egress` lists. An
+  # empty list then cuts it off from PostgreSQL.
+  restrictEgress: false
   allowDNS: true
-  # -- Egress rules, `NetworkPolicySpec.egress` syntax. Narrow this to your
-  # PostgreSQL destination and the Anthropic API -- and, for notifications
-  # on the iPhone app, to every push relay in `config.push.relay_urls`
-  # (HTTPS, port 443), and to the destination of every webhook a rule sends to.
+  # -- Egress rules, `NetworkPolicySpec.egress` syntax: your PostgreSQL, the sign-in service (the
+  # app fetches its keys), the model providers, every push relay in `config.push.relay_urls` and
+  # push service of a browser, and the destination of every webhook.
   egress: []
   # - to:
   #     - podSelector:
@@ -242,10 +315,10 @@ secret:
   anthropicApiKey: ""
   # -- OpenAI API key, same purpose as anthropicApiKey.
   openaiApiKey: ""
-  # -- Encrypts provider API keys stored via the Settings API. Also usable
-  # as PostIMAP's own credential-at-rest encryption key -- one key across
-  # the deployment. Optional; without it, provider keys can only come from
-  # the env vars above. AES-256-GCM, 64 hex characters / 32 bytes.
+  # -- The instance key, 64 hex characters: `openssl rand -hex 32`. Required. It encrypts what
+  # belongs to nobody in particular (provider keys, the key push messages are signed with, devices'
+  # push addresses) and the server's own way in to somebody the operator set up who has not come
+  # yet. It opens nobody else's mail. Keep a copy outside the cluster: see docs/operating.md.
   encryptionKey: ""
 
 # -- Name of a pre-existing Secret to use instead of `secret.create`. Must
@@ -271,6 +344,18 @@ ingress:
   host: ""
   path: /
   pathType: Prefix
+  # -- Paths served without the annotations above, each exactly, in an Ingress of their own. The
+  # two unlock paths are how people's devices unlock the server in the background after everything
+  # was down: with a sign-in proxy in front of them nobody is unlocked until they open the app.
+  publicPaths:
+    - /api/unlock
+    - /api/unlock/transport
+    - /api/auth/config
+    - /icon.svg
+    - /icon-192.png
+    - /icon-512.png
+    - /apple-touch-icon.png
+  publicAnnotations: {}
   tls:
     # -- Enable to request a Secret named `tlsSecretName` (or the
     # ingress-controller default naming) covering `host`.

@@ -4,9 +4,9 @@ MailVerdict has been deployed as {{ include "mail-verdict.fullname" . }} in name
 {{- if not .Values.secret.create }}
 
 WARNING: secret.create is false and existingSecret is unset. The pod will
-fail to start until you either set secret.create=true with a databaseUrl,
-or point existingSecret at a Secret containing the keys named in
-existingSecretKeys.
+fail to start until you either set secret.create=true with a databaseUrl and
+an encryptionKey, or point existingSecret at a Secret containing the keys
+named in existingSecretKeys.
 {{- end }}
 {{- end }}
 
@@ -14,32 +14,35 @@ Check status:
 
   kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "mail-verdict.fullname" . }} 8080:{{ .Values.service.port }}
-  curl http://localhost:8080/api/health
+  curl -k https://localhost:8080/api/health
+
+The keeper ({{ .Values.keeper.replicas }} {{ if eq (int .Values.keeper.replicas) 1 }}copy{{ else }}copies{{ end }}, version {{ .Values.keeper.image.tag }}) holds people's unlocked keys in memory.
+Do not open a shell in its pods: that copy would exit and forget them.
 
 {{- if .Values.ingress.enabled }}
 
-The web UI is exposed at:
+The web UI is at:
   http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host }}{{ .Values.ingress.path }}
 
-Every /api and /mcp request needs a valid OIDC token, which MailVerdict checks
-itself against config.auth. It has no login page of its own, so a browser needs
-an authenticating proxy in front that forwards its ID token as a bearer token.
-See the chart README's access section.
+It needs an authenticating proxy in front, for every path except those of
+ingress.publicPaths. The ingress controller has to reach the app with TLS
+{{- if not .Values.tls.secretName }} and accept the certificate the app made itself{{ end }}.
 {{- else }}
 
-No Ingress is enabled (ingress.enabled=false). The Service is only
-reachable from inside the cluster; use port-forward above, or set
-ingress.enabled=true with a host once you have an ingress controller and
-have read the chart README's access section.
+No Ingress is enabled (ingress.enabled=false). A route of your own has to reach
+the app with TLS and let the paths of ingress.publicPaths past the sign-in, or
+nobody's devices can unlock the server in the background.
 {{- end }}
 
 {{- if .Values.apiIngress.enabled }}
 
-The programmatic API route (MCP clients and scripts) is exposed at:
+The route for clients that bring their own token is at:
   http{{ if .Values.apiIngress.tls.enabled }}s{{ end }}://{{ .Values.apiIngress.host }}{{ .Values.apiIngress.path }}
 {{- end }}
 
-MailVerdict syncs no mail on its own -- it reads and writes PostIMAP's
-tables. Install PostIMAP (its own chart, oci://ghcr.io/frederikberg/charts/postimap)
-against the same PostgreSQL database, then add an account through the
-MailVerdict UI or API. See the chart README for the full three-step install.
+Mail comes from PostIMAP, by its own chart, in this namespace and against the
+same database. The keeper hands it keys once its ConfigMap {{ .Values.keeper.syncShape }}
+is there.
+
+Keep a copy of the instance key outside the cluster, and read "Backing up" in
+docs/operating.md of the repository: a backup alone opens nobody's mail.

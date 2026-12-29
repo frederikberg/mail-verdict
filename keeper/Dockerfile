@@ -19,6 +19,6 @@ ENV PATH=/keeper/.venv/bin:$PATH \
     KEEPER_PULL_SECONDS=5 \
     KEEPER_TRIPWIRE=on
 
-USER 1000
+USER 10001
 EXPOSE 8090
 CMD ["python", "-m", "mail_verdict_keeper.server"]

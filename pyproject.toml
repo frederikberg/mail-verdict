@@ -91,6 +91,7 @@ markers = [
     "pg: Integration tests against Postgres + PostIMAP via testcontainers",
     "e2e: End-to-end tests against the full stack (testcontainers) with the app in-process",
     "ui: Browser tests against the full stack (testcontainers) with the app bound to a real port",
+    "install: A fresh install from the compose file and from the charts, on the built images",
     "llm: Tests that call a real model provider (excluded from CI, run manually)",
 ]
 addopts = "--screenshot only-on-failure --video retain-on-failure --output tests/ui/results"

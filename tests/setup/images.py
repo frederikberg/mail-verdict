@@ -25,3 +25,8 @@ MAILPIT_IMAGE = "axllent/mailpit:v1.28.3"
 
 # renovate: datasource=docker depName=tomsquest/docker-radicale versioning=docker
 RADICALE_IMAGE = "tomsquest/docker-radicale:3.7.6.0"
+
+# CloudNativePG, the operator the chart's example database needs: the release whose manifest the
+# Kubernetes install test applies.
+# renovate: datasource=github-releases depName=cloudnative-pg/cloudnative-pg
+CNPG_RELEASE = "v1.31.0"

@@ -21,6 +21,7 @@ _LAYER_DIRS = {
     "pg": pytest.mark.pg,
     "e2e": pytest.mark.e2e,
     "ui": pytest.mark.ui,
+    "install": pytest.mark.install,
 }
 
 

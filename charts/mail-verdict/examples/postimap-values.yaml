@@ -1,18 +1,8 @@
-# Companion values for installing PostIMAP's own chart
-# (oci://ghcr.io/frederikberg/charts/postimap) against the same database
-# cnpg-cluster.yaml in this directory creates, so MailVerdict has a mailbox
-# to read from. PostIMAP is not a subchart of mail-verdict -- install it
-# separately, before mail-verdict itself:
+# Values for PostIMAP's own chart, against the database of cnpg-cluster.yaml. Install it in the
+# same namespace, before or after this chart: each waits for the other.
 #
 #   helm install postimap oci://ghcr.io/frederikberg/charts/postimap \
-#     --version 1.1.0 \
-#     --namespace mail --create-namespace \
-#     -f postimap-values.yaml
-#
-# 1.1.0 is the minimum. It carries the previous folder on a move event, which
-# is how MailVerdict learns that a message dragged out of Junk was not spam;
-# it also lets a consumer delete an account, and encrypts stored mail
-# credentials at rest.
+#     --version 2.0.0 --namespace mail -f postimap-values.yaml
 
 config:
   database:
@@ -21,10 +11,16 @@ config:
     name: postimap
     user: postimap
 
-# CloudNativePG's initdb bootstrap creates this Secret with `username` /
-# `password` keys (see cnpg-cluster.yaml) -- point existingSecretKeys.dbPassword
-# at its `password` key instead of creating a separate one.
 existingSecret: postimap-db-owner-credentials
 existingSecretKeys:
   dbPassword: password
-  encryptionKey: ENCRYPTION_KEY
+
+# CloudNativePG signs its server certificate with a CA of its own and publishes it here.
+databaseTls:
+  caSecret:
+    name: mail-postgres-ca
+
+# The keeper this chart installs. With another release name than `mail-verdict` its Service is
+# called `<fullname>-keeper`.
+keeper:
+  host: mail-verdict-keeper
