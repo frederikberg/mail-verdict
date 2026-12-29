@@ -23,8 +23,7 @@ from mail_verdict.database.models import GlacierMessage, Message
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing, glacier_message_now
 from mail_verdict.glacier.restore import confirm_restores, fail_stale_restores, start_restore
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
-from mail_verdict.seal.types import opened
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row, read_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -94,12 +93,13 @@ async def _seed_message(
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
     async with db.session() as session:
-        await insert_sealed(
+        await insert_row(
             session, Message,
             id=message_id, account_id=account_id, folder_id=folder_id,
-            imap_uid=imap_uid if imap_uid is not None else uid, thread_id=message_id,
-            message_id=message_id_hdr, subject="Test", from_addr="sender@example.com",
-            raw_source=raw_source, size_bytes=len(raw_source),
+            imap_uid=imap_uid if imap_uid is not None else uid,
+            thread_id=message_id, message_id=message_id_hdr,
+            subject="Test", from_addr="sender@example.com", raw_source=raw_source,
+            size_bytes=len(raw_source),
             received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
     return message_id
@@ -161,17 +161,9 @@ async def test_restore_is_not_confirmed_while_the_outbox_entry_is_still_pending(
     assert confirmed == 0
 
     async with migrated_db.session() as session:
-        row = (
-            await session.execute(
-                opened(
-                    text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
-                    GlacierMessage.raw_source,
-                ),
-                {"id": glacier_id},
-            )
-        ).mappings().one()
-        assert row["state"] == "restoring"
-        assert row["raw_source"] == _RAW_SOURCE
+        row = await read_row(session, GlacierMessage, glacier_id, "state", "raw_source")
+        assert row.state == "restoring"
+        assert row.raw_source == _RAW_SOURCE
 
 
 @pytest.mark.asyncio
@@ -202,17 +194,9 @@ async def test_restore_is_not_confirmed_by_a_same_size_different_content_lookali
     assert confirmed == 0
 
     async with migrated_db.session() as session:
-        row = (
-            await session.execute(
-                opened(
-                    text("SELECT state, raw_source FROM glacier_messages WHERE id = :id"),
-                    GlacierMessage.raw_source,
-                ),
-                {"id": glacier_id},
-            )
-        ).mappings().one()
-        assert row["state"] == "restoring"
-        assert row["raw_source"] == _RAW_SOURCE
+        row = await read_row(session, GlacierMessage, glacier_id, "state", "raw_source")
+        assert row.state == "restoring"
+        assert row.raw_source == _RAW_SOURCE
 
 
 @pytest.mark.asyncio
@@ -242,18 +226,12 @@ async def test_restore_confirms_once_a_byte_identical_live_row_exists_and_the_ou
     assert confirmed == 1
 
     async with migrated_db.session() as session:
-        row = (
-            await session.execute(
-                opened(text(
-                    "SELECT restored_at, visible_at, raw_source FROM glacier_messages "
-                    "WHERE id = :id"
-                ), GlacierMessage.raw_source),
-                {"id": glacier_id},
-            )
-        ).mappings().one()
-        assert row["restored_at"] is not None
-        assert row["visible_at"] is None
-        assert row["raw_source"] is None
+        row = await read_row(
+            session, GlacierMessage, glacier_id, "restored_at", "visible_at", "raw_source",
+        )
+        assert row.restored_at is not None
+        assert row.visible_at is None
+        assert row.raw_source is None
         att_count = (
             await session.execute(
                 text(

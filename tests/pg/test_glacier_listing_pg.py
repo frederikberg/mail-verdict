@@ -7,7 +7,7 @@ Glacier rows here are inserted directly rather than walked through
 glacier/operations.py's copy/verify/expunge sequence -- that sequence
 has its own tests (test_glacier_operations_pg.py); this file is about
 what a listing query does with a *visible* glacier row already in
-place, which a raw insert produces in one statement instead of the
+place, which a direct insert produces in one statement instead of the
 full pipeline's several.
 """
 
@@ -31,7 +31,7 @@ from mail_verdict.api.unified import (
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import GlacierMessage, Message
 from tests.helpers.auth import owner_owns_everything as _owner_scope
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -125,7 +125,7 @@ async def _seed_live_message(
     is_seen: bool = False,
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
-    await insert_sealed(
+    await insert_row(
         session, Message,
         id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
         thread_id=thread_id or message_id, message_id=f"<{message_id}@example.com>",
@@ -148,14 +148,14 @@ async def _seed_glacier_message(
     """A visible ('glaciered', visible_at set) glacier row, inserted
     directly -- see this module's own docstring for why."""
     glacier_id = uuid.uuid4()
-    await insert_sealed(
+    await insert_row(
         session, GlacierMessage,
         id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
         thread_id=thread_id or glacier_id, message_id=f"<{glacier_id}@example.com>",
         subject=subject, from_addr="sender@example.com", raw_source=_RAW_SOURCE,
         size_bytes=len(_RAW_SOURCE), received_at=received_at, is_seen=is_seen,
-        msg_key=f"msg-{glacier_id}", state="glaciered", visible_at=datetime.now(timezone.utc),
-        glaciered_at=datetime.now(timezone.utc),
+        msg_key=f"msg-{glacier_id}", state="glaciered",
+        visible_at=datetime.now(timezone.utc), glaciered_at=datetime.now(timezone.utc),
     )
     return glacier_id
 

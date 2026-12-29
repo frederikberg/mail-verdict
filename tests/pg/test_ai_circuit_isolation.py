@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import OrderJob
+from mail_verdict.database.models import Message, OrderJob
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.embeddings.worker import register_embeddings
 from mail_verdict.orders import repository as orders_repository
@@ -36,6 +36,7 @@ from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -74,19 +75,12 @@ async def _seed_order_mail_job(
 ) -> dict[str, object]:
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, is_seen) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id, "
-            "'shop@example.com', 'Order NK-1 confirmed', 'Thanks for your order.', "
-            ":received_at, 512, false)"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": uuid.uuid4(), "message_id": header, "received_at": _NOW,
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=uuid.uuid4(), message_id=header, from_addr="shop@example.com",
+        subject="Order NK-1 confirmed", body_text="Thanks for your order.",
+        received_at=_NOW, size_bytes=512, is_seen=False,
     )
     await orders_repository.enqueue_mail_job(
         session, account_id=account_id, msg_key=header, message_id=mail_id,

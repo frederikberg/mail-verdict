@@ -10,7 +10,6 @@ from typing import Any
 
 import pytest
 
-import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.api.schemas import (
     ContactAddressIO,
     ContactEmailIO,

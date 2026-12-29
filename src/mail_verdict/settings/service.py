@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.seal.keys import ring_for, unlocked, unsealed
 from mail_verdict.settings.defaults import (
     SETTING_DEFAULTS,
     SettingCategory,
@@ -57,15 +58,28 @@ class SettingsService:
         self._user_cache: dict[uuid.UUID, dict[str, dict[str, Any]]] = {}
 
     async def load(self) -> None:
-        """Load all settings from DB, merge with defaults, and cache."""
+        """Load the instance's settings, merged with defaults, and the own
+        values of everybody who is unlocked."""
         db_settings = await self._repo.get_all()
         self._cache = {}
         for cat in SettingCategory:
             defaults = SETTING_DEFAULTS.get(cat, {})
             db_data = db_settings.get(cat, {})
             self._cache[cat] = {**defaults, **db_data}
-        self._user_cache = await self._repo.get_all_user_settings()
+        for user_id in unlocked().people():
+            with unsealed(ring_for(user_id, frozenset())):
+                await self.load_user(user_id)
         logger.info("Settings loaded", extra={"categories": list(self._cache.keys())})
+
+    async def load_user(self, user_id: uuid.UUID) -> None:
+        """Load one person's own values, with their keys open. Done when their
+        keys arrive, before anything of theirs runs (seal/keeper.py)."""
+        self._user_cache[user_id] = await self._repo.get_user_settings(user_id)
+
+    def forget_user(self, user_id: uuid.UUID) -> None:
+        """Drop the own values of somebody who was locked. They read as the
+        defaults until the keys are back; nothing of theirs runs meanwhile."""
+        self._user_cache.pop(user_id, None)
 
     def get(self, category: str) -> dict[str, Any]:
         """

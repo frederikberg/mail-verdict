@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -28,12 +28,13 @@ from mail_verdict.api.event_ring import EventRing
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert
+from mail_verdict.database.models import Alert, Message
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.postimap.actions import move_message
 from mail_verdict.push.vapid import VapidKeyRepository
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import owner_scope, user_scope
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 
@@ -62,20 +63,12 @@ async def _seed_message(
     is_live_pipeline_possible's age-limit check reads NULL as excluded
     rather than as "unknown, assume recent"."""
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, from_addr, "
-            "received_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, :subject, "
-            ":from_addr, now())"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": next(_imap_uid_counter),
-            "thread_id": uuid.uuid4(), "msg_id": f"<{message_id}@example.com>",
-            "subject": subject, "from_addr": from_addr,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
+        message_id=f"<{message_id}@example.com>", subject=subject,
+        from_addr=from_addr, received_at=datetime.now(timezone.utc),
     )
     return message_id
 

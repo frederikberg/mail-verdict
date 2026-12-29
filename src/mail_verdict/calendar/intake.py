@@ -61,7 +61,6 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import ical
 from mail_verdict.database.models import Attachment, Identity, Message
-from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.postimap.actions import create_object, replace_object_data
 
 if TYPE_CHECKING:
@@ -534,11 +533,7 @@ class CalendarIntakeHandler:
         unauthorized) has nothing left to promote, so it is written with
         its real status directly.
         """
-        msg_key = compute_msg_key(
-            account_id=account_id, message_id_hdr=message.message_id,
-            from_addr=message.from_addr, subject=message.subject,
-            received_at=message.received_at, size_bytes=message.size_bytes,
-        )
+        msg_key = message.msg_key
         initial_status = "pending" if decision.status in _WRITING_STATUSES else decision.status
         return await self._intake_repo.create_if_absent(
             account_id=account_id, msg_key=msg_key, ical_uid=invitation.master.uid,

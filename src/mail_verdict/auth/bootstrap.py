@@ -1,8 +1,7 @@
 """
 The instance owner, created at startup if missing and given a way in.
 
-The owner row (OWNER_USER_ID) is created by the 0050 migration; this restores
-it if it is missing. While the owner has no subject at all -- a new instance,
+While the owner has no subject at all -- a new instance,
 or one whose owner lost every subject -- the subjects in auth.owner_subjects
 are linked to it. Once the owner has any, the users table is the authority:
 an admin adds and removes the owner's subjects like anyone else's, and a
@@ -17,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.content import CURRENT_VERSION
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import User, UserIdentity
 
@@ -38,7 +38,10 @@ async def ensure_owner(db: DatabaseConnection, owner_subjects: list[str]) -> Non
     async with db.session() as session:
         await session.execute(
             pg_insert(User)
-            .values(id=OWNER_USER_ID, display_name="Owner", role="admin")
+            .values(
+                id=OWNER_USER_ID, display_name="Owner", role="admin",
+                content_version=CURRENT_VERSION,
+            )
             .on_conflict_do_nothing(index_elements=[User.id])
         )
         held = await session.scalar(

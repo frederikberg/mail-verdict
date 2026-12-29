@@ -18,14 +18,17 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.pipeline.enqueue import record_folder_watermark
 from mail_verdict.postimap.listener import PostimapEvent
+from tests.helpers.mail_rows import insert_row
 
 
 async def _seed_account_and_folder(
@@ -57,19 +60,13 @@ async def _seed_message(
     session: AsyncSession, *, account_id: uuid.UUID, folder_id: uuid.UUID, imap_uid: int,
 ) -> uuid.UUID:
     mail_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, created_at) "
-            "VALUES (:id, :account_id, :folder_id, :imap_uid, :thread_id, :message_id, "
-            "'sender@example.com', 'live mail', 'Body.', now(), 1024, now())"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "imap_uid": imap_uid, "thread_id": uuid.uuid4(),
-            "message_id": f"<{uuid.uuid4()}@example.com>",
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=imap_uid,
+        thread_id=uuid.uuid4(), message_id=f"<{uuid.uuid4()}@example.com>",
+        from_addr="sender@example.com", subject="live mail", body_text="Body.",
+        received_at=datetime.now(timezone.utc), size_bytes=1024,
+        created_at=datetime.now(timezone.utc),
     )
     return mail_id
 

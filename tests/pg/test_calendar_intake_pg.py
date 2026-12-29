@@ -21,7 +21,6 @@ against an actual Radicale server rather than seeded columns.
 from __future__ import annotations
 
 import itertools
-import json
 import uuid
 from datetime import datetime, timezone
 
@@ -40,10 +39,11 @@ from mail_verdict.calendar.repository import (
     DavObjectRepository,
 )
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity
+from mail_verdict.database.models import Attachment, Identity, Message
 from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.postimap.listener import PostimapEvent
+from tests.helpers.mail_rows import insert_row
 
 _imap_uid_counter = itertools.count(1)
 
@@ -275,28 +275,18 @@ async def _seed_message_with_ics(
     REQUEST/CANCEL fixtures -- a REPLY's own sender is the attendee it
     replies as, not the organizer, so a REPLY test passes its own."""
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, to_addrs, cc_addrs, received_at, size_bytes) "
-            "VALUES (:id, :account_id, :folder_id, :imap_uid, :thread_id, :msg_id, 'Kickoff', "
-            " :from_addr, :to_addrs, :cc_addrs, now(), 1024)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "imap_uid": next(_imap_uid_counter),
-            "thread_id": message_id, "msg_id": message_id_hdr, "from_addr": from_addr,
-            "to_addrs": json.dumps(to_addrs) if to_addrs is not None else None,
-            "cc_addrs": json.dumps(cc_addrs) if cc_addrs is not None else None,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=message_id,
+        message_id=message_id_hdr, subject="Kickoff", from_addr=from_addr,
+        to_addrs=to_addrs, cc_addrs=cc_addrs,
+        received_at=datetime.now(timezone.utc), size_bytes=1024,
     )
-    await session.execute(
-        text(
-            "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-            "VALUES (:id, :message_id, 'invite.ics', 'text/calendar', :data)"
-        ),
-        {"id": uuid.uuid4(), "message_id": message_id, "data": data.encode("utf-8")},
+    await insert_row(
+        session, Attachment,
+        id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
+        content_type="text/calendar", data=data.encode("utf-8"),
     )
     return message_id
 
@@ -1506,15 +1496,11 @@ class TestFindCalendarAttachment:
                 ),
                 {"message_id": mail_id},
             )
-            await session.execute(
-                text(
-                    "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-                    "VALUES (:id, :message_id, NULL, 'text/calendar', :data)"
-                ),
-                {
-                    "id": uuid.uuid4(), "message_id": mail_id,
-                    "data": _request_ics(uid_text).encode("utf-8"),
-                },
+            await insert_row(
+                session, Attachment,
+                id=uuid.uuid4(), message_id=mail_id, filename=None,
+                content_type="text/calendar",
+                data=_request_ics(uid_text).encode("utf-8"),
             )
 
         found = await _handler(migrated_db).find_calendar_attachment(mail_id)

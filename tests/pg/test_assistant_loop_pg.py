@@ -67,6 +67,7 @@ from mail_verdict.database.models import (
     AssistantNotes,
     AssistantRun,
     LlmUsage,
+    Message,
     User,
 )
 from mail_verdict.settings.credentials import (
@@ -81,6 +82,7 @@ from mail_verdict.settings.service import (
 from mail_verdict.usage.tokens import TokenUsage
 from tests.helpers.assistant_setup import setup_env
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 
 __all__ = ["setup_env"]
@@ -655,12 +657,12 @@ async def _seed_mail(
         await session.execute(text(
             "INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :a, 'INBOX')"
         ), {"id": folder_id, "a": account_id})
-        await session.execute(text(
-            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "subject, from_addr, received_at) VALUES (:id, :a, :f, :uid, :t, :m, :s, "
-            "'x@example.com', now())"
-        ), {"id": message_id, "a": account_id, "f": folder_id, "uid": next(_uid),
-            "t": uuid.uuid4(), "m": f"<{message_id}@example.com>", "s": subject})
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=next(_uid),
+            thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
+            subject=subject, from_addr="x@example.com", received_at=datetime.now(UTC),
+        )
     await own_account(db, account_id, owner)
     return message_id
 

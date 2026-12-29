@@ -27,7 +27,7 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Attachment
 from tests.helpers.auth import act_as_owner_of_everything
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders, _seed_messages
 
 
@@ -62,7 +62,7 @@ async def _seed(db: DatabaseConnection) -> dict[str, Any]:
     async with db.session() as session:
         account_id, inbox_id, _junk = await _seed_account_two_folders(session)
         attached, now_ham, now_spam, plain = await _seed_messages(session, account_id, inbox_id, 4)
-        await insert_sealed(
+        await insert_row(
             session, Attachment,
             id=uuid.uuid4(), message_id=attached, filename="report.pdf",
             content_type="application/pdf", data=b"%PDF",

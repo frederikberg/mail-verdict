@@ -21,8 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import GlacierMessage, Message
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_owns_everything
+from tests.helpers.mail_rows import insert_row
 
 _TARGETS = (
     "mail_verdict.api.mcp_tools.get_db_connection",
@@ -80,24 +82,15 @@ async def _seed_glacier_message(
     thread_id: uuid.UUID | None = None, is_seen: bool = False,
 ) -> uuid.UUID:
     glacier_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO glacier_messages "
-            "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-            " to_addrs, body_text, raw_source, size_bytes, received_at, is_seen, "
-            " msg_key, state, visible_at, glaciered_at) "
-            "VALUES (:id, :account_id, :folder_id, :thread_id, :message_id_hdr, :subject, "
-            " :from_addr, '[\"me@example.com\"]', :body_text, :raw_source, :size_bytes, "
-            " :received_at, :is_seen, :msg_key, 'glaciered', now(), now())"
-        ),
-        {
-            "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-            "thread_id": thread_id or glacier_id, "message_id_hdr": f"<{glacier_id}@example.com>",
-            "subject": subject, "from_addr": from_addr, "body_text": body_text,
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            "received_at": received_at or datetime.now(timezone.utc), "is_seen": is_seen,
-            "msg_key": f"msg-{glacier_id}",
-        },
+    await insert_row(
+        session, GlacierMessage,
+        id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+        thread_id=thread_id or glacier_id, message_id=f"<{glacier_id}@example.com>",
+        subject=subject, from_addr=from_addr, to_addrs=["me@example.com"],
+        body_text=body_text, raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        received_at=received_at or datetime.now(timezone.utc), is_seen=is_seen,
+        msg_key=f"msg-{glacier_id}", state="glaciered",
+        visible_at=datetime.now(timezone.utc), glaciered_at=datetime.now(timezone.utc),
     )
     return glacier_id
 
@@ -143,20 +136,13 @@ class TestGetThreadAcrossBothTables:
                 {"id": live_folder_id, "account_id": account_id},
             )
             newest_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO messages "
-                    "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                    " from_addr, raw_source, size_bytes, received_at) "
-                    "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, 'Re: Thread', "
-                    " 'sender@example.com', :raw_source, :size_bytes, :received_at)"
-                ),
-                {
-                    "id": newest_id, "account_id": account_id, "folder_id": live_folder_id,
-                    "thread_id": thread_id, "msg_id": f"<{newest_id}@example.com>",
-                    "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-                    "received_at": now,
-                },
+            await insert_row(
+                session, Message,
+                id=newest_id, account_id=account_id, folder_id=live_folder_id,
+                imap_uid=1, thread_id=thread_id,
+                message_id=f"<{newest_id}@example.com>", subject="Re: Thread",
+                from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+                size_bytes=len(_RAW_SOURCE), received_at=now,
             )
             glacier_id = await _seed_glacier_message(
                 session, account_id=account_id, glacier_folder_id=glacier_folder_id,

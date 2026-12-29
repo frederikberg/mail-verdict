@@ -18,23 +18,20 @@ which is exactly the failure a liveness probe exists to catch.
 
 PostIMAP handles all IMAP sync. MailVerdict is a pure PostgreSQL application.
 The FastAPI root is built first, MCP is mounted underneath it (inverted from
-a design where routes get inserted into the MCP app), and one lifespan
-composes every component: database, settings, the postimap event listener,
-and the spam/rules consumers that listener drives.
+a design where routes get inserted into the MCP app), and one lifespan runs
+everything beside the requests (processes/).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from typing import Any, NamedTuple
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -47,6 +44,9 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
 from mail_verdict import __version__
+from mail_verdict.api.event_ring import EventRing
+from mail_verdict.api.events import init_event_ring
+from mail_verdict.api.locked import answer_locked
 from mail_verdict.api.security_headers import (
     OriginCheckMiddleware,
     SecurityHeadersMiddleware,
@@ -54,47 +54,20 @@ from mail_verdict.api.security_headers import (
     compute_inline_script_hashes,
 )
 from mail_verdict.config import MCP_TRANSPORT, get_config
-from mail_verdict.database import close_database, get_db_connection, init_database
-from mail_verdict.postimap.commands import request_sync_now
+from mail_verdict.core.anthropic_provider import reset_anthropic_provider
+from mail_verdict.core.logging import setup_logging
+from mail_verdict.core.openai_provider import reset_openai_provider
+from mail_verdict.database.connection import get_db_connection
 from mail_verdict.postimap.contract import (
     ContractMismatchError,
     assert_contract_version,
     read_postimap_info,
 )
-from mail_verdict.postimap.listener import PostimapListener, parse_dsn_from_sqlalchemy_url
-from mail_verdict.settings.credentials import (
-    init_provider_credential_repo,
-    reset_provider_credential_repo,
-)
-from mail_verdict.settings.secret_store import reset_secret_repo
-from mail_verdict.settings.service import init_settings_service, reset_settings_service
+from mail_verdict.processes.children import Children
+from mail_verdict.processes.runtime import Runtime
 
 logger = logging.getLogger(__name__)
 
-_postimap_listener: PostimapListener | None = None
-_spam_processor: Any | None = None
-_calendar_intake_handler: Any | None = None
-_queue_manager: Any | None = None
-_embedding_components: Any | None = None
-_pipeline_notifier: Any | None = None
-_pipeline_reconciler: Any | None = None
-_pending_send_timer: Any | None = None
-_stalled_outbox_timer: Any | None = None
-_provider_alert_timer: Any | None = None
-_ownerless_alert_timer: Any | None = None
-_reminder_producer: Any | None = None
-_reminder_delivery_timer: Any | None = None
-_usage_exporter: Any | None = None
-_action_submission_pruner: Any | None = None
-_mail_alert_finalizer: Any | None = None
-_retention_sweeper: Any | None = None
-_order_auto_closer: Any | None = None
-_order_file_pruner: Any | None = None
-_glacier_sweeper: Any | None = None
-_read_state_reconciler: Any | None = None
-_correspondent_harvester: Any | None = None
-_assistant_runner: Any | None = None
-_assistant_setup_timers: list[Any] = []
 _contract_ok: bool = False
 _liveness_server: ThreadingHTTPServer | None = None
 _liveness_thread: Thread | None = None
@@ -147,31 +120,14 @@ def stop_liveness_server(server: ThreadingHTTPServer, thread: Thread) -> None:
     thread.join(timeout=1.0)
 
 
-def get_spam_processor() -> Any | None:
-    """Get the global spam feedback listener (for the feedback endpoint)."""
-    return _spam_processor
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Lifespan context manager -- initializes all components via DI."""
-    global _postimap_listener, _spam_processor, _contract_ok
-    global _queue_manager, _pipeline_notifier, _pipeline_reconciler
-    global _embedding_components, _calendar_intake_handler
-    global _liveness_server, _liveness_thread, _pending_send_timer
-    global _mail_alert_finalizer, _retention_sweeper, _read_state_reconciler, _glacier_sweeper
-    global _correspondent_harvester
-    global _order_auto_closer
-    global _order_file_pruner
-    global _stalled_outbox_timer, _action_submission_pruner, _provider_alert_timer
-    global _ownerless_alert_timer, _reminder_producer, _reminder_delivery_timer
-    global _usage_exporter
-    global _assistant_runner, _assistant_setup_timers
+    """Everything the web process runs beside the requests it answers: what
+    the processes share (processes/runtime.py), the other processes, and what
+    each area registered in its `background.py`."""
+    global _contract_ok, _liveness_server, _liveness_thread
 
     config = get_config()
-
-    from mail_verdict.core.logging import setup_logging
-
     setup_logging(config.server.log_level)
     logger.info("MailVerdict server starting")
 
@@ -184,525 +140,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     logger.info("Liveness listener started on port %d", config.server.liveness_port)
 
-    await init_database(config.database)
-    logger.info("Database initialized")
-
-    db = get_db_connection()
-
-    from mail_verdict.auth.bootstrap import ensure_owner
-
-    await ensure_owner(db, config.auth.owner_subjects)
-    settings_service = await init_settings_service(db)
-    logger.info("Settings loaded from DB")
-
-    cred_repo = init_provider_credential_repo(db, config.security.encryption_key)
-    logger.info(
-        "Provider credential storage ready"
-        if config.security.encryption_key
-        else "No ENCRYPTION_KEY set -- provider keys must come from environment variables",
-    )
-
-    from mail_verdict.settings.secret_store import init_secret_repo
-
-    secret_repo = init_secret_repo(db, config.security.encryption_key)
-
-    from mail_verdict.push.vapid import init_vapid_key_repo
-
-    vapid_repo = init_vapid_key_repo(db, config.security.encryption_key)
-    logger.info(
-        "VAPID key storage ready -- push notifications available"
-        if config.security.encryption_key
-        else "No ENCRYPTION_KEY set -- push notifications unavailable",
-    )
-
-    from mail_verdict.push.relay import init_relay_client
-
-    relay_client = init_relay_client(config.security.encryption_key, config.push)
-    native_push_off = relay_client.unavailable_reason()
-    if native_push_off:
-        logger.info("Native push unavailable: %s", native_push_off)
-    else:
-        logger.info("Native push available through %s", ", ".join(relay_client.relay_urls))
-
-    from mail_verdict.api.event_ring import EventRing
-    from mail_verdict.api.events import init_event_ring
-
     event_ring = EventRing()
     init_event_ring(event_ring)
-    logger.info("EventRing initialized")
-
-    # The feedback listener is always constructed -- it is not gated on a
-    # setting at startup, since the pipeline itself (and its classify
-    # stage's own account_spam_enabled check) is what decides whether
-    # anything gets classified; the listener only ever reacts to a folder
-    # move, and a move can happen whether or not spam detection is on.
-    from mail_verdict.alerts.dispatch import create_mail_alert_for_arrival
-    from mail_verdict.database.repository import (
-        AccountPrefsRepository,
-        FolderRepository,
-        VerdictRepository,
-    )
-    from mail_verdict.embeddings.worker import register_embeddings
-    from mail_verdict.orders.intake import enqueue_thread_follow_up
-    from mail_verdict.pipeline.enqueue import (
-        build_reconciliation_timer,
-        enqueue_live_arrival,
-        record_folder_watermark,
-    )
-    from mail_verdict.pipeline.runner import PipelineRunner
-    from mail_verdict.providers import apply_folder_defaults_for_event
-    from mail_verdict.queue.manager import init_queue_manager
-    from mail_verdict.queue.notify import WorkQueueNotifier
-    from mail_verdict.spam.feedback import SpamFeedbackHandler
-    from mail_verdict.spam.processor import SpamFeedbackListener
-
-    verdict_repo = VerdictRepository(db)
-    folder_repo = FolderRepository(db)
-    account_prefs_repo = AccountPrefsRepository(db)
-    feedback = SpamFeedbackHandler(db, verdict_repo, event_ring)
-    _spam_processor = SpamFeedbackListener(feedback=feedback, folder_repo=folder_repo)
-    logger.info("Spam feedback listener initialized")
-
-    # Constructed unconditionally too, the same reasoning as the spam
-    # feedback listener -- calendar/intake.py's own message/insert gate
-    # is what decides whether anything gets imported, not a setting here.
-    from mail_verdict.calendar.intake import CalendarIntakeHandler
-    from mail_verdict.calendar.repository import (
-        CalendarIntakeRepository,
-        CalendarPrefsRepository,
-        CollectionRepository,
-        DavAccountRepository,
-        DavObjectRepository,
-    )
-
-    _calendar_intake_handler = CalendarIntakeHandler(
-        db, CalendarIntakeRepository(db), DavObjectRepository(db),
-        CalendarPrefsRepository(db), CollectionRepository(db), DavAccountRepository(db),
-    )
-    logger.info("Calendar intake handler initialized")
-
-    dsn = parse_dsn_from_sqlalchemy_url(config.database.url)
-    _pipeline_notifier = WorkQueueNotifier(dsn)
-    await _pipeline_notifier.start()
-
-    _queue_manager = init_queue_manager(
-        db, reserved_for_requests=config.database.reserved_for_requests,
-    )
-    pipeline_runner = PipelineRunner(
-        db, settings_service, cred_repo, account_prefs_repo, event_ring, _pipeline_notifier,
-    )
-    pipeline_runner.register(_queue_manager)
-
-    # Registered before the manager starts, so its worker supervisor comes up
-    # with the rest. Embedding is upstream of the pipeline: a message is
-    # encoded first and only then becomes eligible for a run, so both queues
-    # have to be running for anything to move.
-    _embedding_components = register_embeddings(
-        _queue_manager, db, cred_repo, settings_service,
-    )
-
-    from mail_verdict.orders.worker import register_orders
-
-    register_orders(_queue_manager, db, cred_repo, settings_service, event_ring)
-
-    from mail_verdict.webhooks.worker import register_webhooks
-
-    register_webhooks(
-        _queue_manager, db, secret_repo, config.webhooks, event_ring, vapid_repo,
-    )
-
-    await _queue_manager.start()
-    await _embedding_components.start()
-    logger.info("Pipeline and embedding queues registered and started")
-
-    _pipeline_reconciler = build_reconciliation_timer(db, settings_service)
-    await _pipeline_reconciler.start()
-
-    from mail_verdict.outbox.pending import build_pending_send_timer
-
-    _pending_send_timer = build_pending_send_timer(db)
-    await _pending_send_timer.start()
-
-    from mail_verdict.alerts.dispatch import build_mail_alert_finalizer_timer
-
-    _mail_alert_finalizer = build_mail_alert_finalizer_timer(
-        db, event_ring, vapid_repo, settings_service,
-    )
-    await _mail_alert_finalizer.start()
-
-    from mail_verdict.outbox.stalled import build_stalled_outbox_timer
-
-    _stalled_outbox_timer = build_stalled_outbox_timer(
-        db, event_ring, vapid_repo,
-        timedelta(seconds=config.outbox.stalled_alert_after_seconds),
-    )
-    await _stalled_outbox_timer.start()
-
-    from mail_verdict.alerts.provider_health import build_provider_alert_timer
-
-    _provider_alert_timer = build_provider_alert_timer(
-        db, event_ring, vapid_repo,
-        timedelta(seconds=config.providers.suspended_alert_after_seconds),
-    )
-    await _provider_alert_timer.start()
-
-    from mail_verdict.alerts.ownerless import build_ownerless_alert_timer
-
-    _ownerless_alert_timer = build_ownerless_alert_timer(db, event_ring, vapid_repo)
-    await _ownerless_alert_timer.start()
-
-    from mail_verdict.alerts.calendar_reminders import (
-        ReminderProducer,
-        build_reminder_delivery_timer,
-        init_reminder_producer,
-    )
-
-    _reminder_producer = ReminderProducer(
-        db, event_ring,
-        sweep_interval_seconds=config.alerts.reminder_sweep_interval_seconds,
-        lead_days=config.alerts.reminder_lead_days,
-    )
-    init_reminder_producer(_reminder_producer)
-    await _reminder_producer.start()
-    _reminder_delivery_timer = build_reminder_delivery_timer(
-        db, event_ring, vapid_repo, config.alerts.reminder_delivery_interval_seconds,
-    )
-    await _reminder_delivery_timer.start()
-
-    from mail_verdict.alerts.encryption_key import check_encryption_key_once
-
+    runtime = await Runtime.start(config, "web", event_ring=event_ring)
+    children = Children()
+    await children.start()
+    _contract_ok = await _check_contract(runtime.services.db)
     try:
-        await check_encryption_key_once(
-            db, event_ring, vapid_repo, encryption_key=config.security.encryption_key,
-        )
-    except Exception:
-        logger.exception("Could not check for a missing encryption key")
-
-    from mail_verdict.usage.export import build_usage_export_timer
-
-    _usage_exporter = build_usage_export_timer(db, cred_repo, config.usage_export)
-    await _usage_exporter.start()
-
-    from mail_verdict.mail_actions.submissions import build_submission_prune_timer
-
-    _action_submission_pruner = build_submission_prune_timer(
-        db, timedelta(hours=config.mail_actions.submission_retention_hours),
-    )
-    await _action_submission_pruner.start()
-
-    from mail_verdict.retention.sweep import build_retention_timer
-
-    _retention_sweeper = build_retention_timer(db)
-    await _retention_sweeper.start()
-
-    from mail_verdict.orders.auto_close import build_auto_close_timer
-
-    _order_auto_closer = build_auto_close_timer(db, settings_service, event_ring)
-    await _order_auto_closer.start()
-
-    from mail_verdict.orders.file_prune import build_file_prune_timer
-
-    _order_file_pruner = build_file_prune_timer(db, config.order_files.failed_retention_days)
-    await _order_file_pruner.start()
-
-    from mail_verdict.glacier.sweep import build_glacier_sweep_timer
-
-    _glacier_sweeper = build_glacier_sweep_timer(db, event_ring, config.glacier, vapid_repo)
-    await _glacier_sweeper.start()
-
-    from mail_verdict.alerts.resolve import resolve_for_message_event
-    from mail_verdict.filing.read_state import build_read_state_timer, mark_read_on_landing
-    from mail_verdict.outbox.stalled import resolve_stalled_for_outbox_event
-
-    _read_state_reconciler = build_read_state_timer(db, event_ring, settings_service)
-    await _read_state_reconciler.start()
-
-    from mail_verdict.correspondents.index import build_harvest_timer
-
-    _correspondent_harvester = build_harvest_timer(db)
-    await _correspondent_harvester.start()
-
-    from mail_verdict.assistant.runner import AssistantRunner, StoreChatWriter, init_runner
-    from mail_verdict.assistant.setup import chat as setup_chat
-    from mail_verdict.assistant.setup.timers import create_timers as create_setup_timers
-
-    _assistant_runner = AssistantRunner(db, config.assistant)
-    init_runner(_assistant_runner)
-    setup_chat.connect(StoreChatWriter(db))
-    await _assistant_runner.start()
-    _assistant_setup_timers = create_setup_timers(db)
-    for timer in _assistant_setup_timers:
-        await timer.start()
-
-    async def _on_postimap_event(event: Any) -> None:
-        """Dispatch a parsed postimap_events payload to EventRing, the
-        pipeline's live-arrival enqueue, the spam feedback listener, and
-        the read-state reactions (filing/read_state.py, alerts/resolve.py)."""
-        import uuid as _uuid
-
-        try:
-            account_uuid = _uuid.UUID(event.account_id)
-        except ValueError:
-            return
-
-        if event.type == "message":
-            sse_data = {
-                "id": event.id, "account_id": event.account_id, "folder_id": event.folder_id,
-            }
-            if event.op == "insert":
-                await event_ring.add(account_uuid, "mail.new", sse_data)
-                if event.origin == "sync":
-                    # Ahead of the alert below: mail landing in Archive or
-                    # Trash is read by the time its alert is created, so
-                    # that alert resolves at birth instead of announcing.
-                    await mark_read_on_landing(db, settings_service, event)
-                    await enqueue_live_arrival(db, event, settings_service)
-                    await enqueue_thread_follow_up(db, event)
-                    if _calendar_intake_handler:
-                        await _calendar_intake_handler.handle_message_event(event)
-                    try:
-                        message_uuid = _uuid.UUID(event.id)
-                    except ValueError:
-                        message_uuid = None
-                    if message_uuid is not None:
-                        try:
-                            folder_uuid = _uuid.UUID(event.folder_id) if event.folder_id else None
-                        except ValueError:
-                            folder_uuid = None
-                        await create_mail_alert_for_arrival(
-                            db, event_ring, vapid_repo,
-                            account_id=account_uuid, message_id=message_uuid,
-                            settings_service=settings_service,
-                            folder_id=folder_uuid,
-                        )
-                # A row can arrive already read -- the destination half of
-                # a move another client made after reading it.
-                await resolve_for_message_event(db, event_ring, event.id)
-            elif event.op == "update":
-                updated: dict[str, Any] = {**sse_data, "changed": list(event.changed)}
-                if event.old_folder_id:
-                    # A move names both ends, so a client re-reads only the
-                    # lists showing either folder.
-                    updated["old_folder_id"] = event.old_folder_id
-                await event_ring.add(account_uuid, "mail.updated", updated)
-                if "folder_id" in event.changed:
-                    await mark_read_on_landing(db, settings_service, event)
-                if "is_seen" in event.changed:
-                    await resolve_for_message_event(db, event_ring, event.id)
-                if _spam_processor:
-                    await _spam_processor.handle_message_event(event)
-            elif event.op == "delete":
-                await event_ring.add(account_uuid, "mail.deleted", sse_data)
-
-        elif event.type == "folder":
-            if event.op == "insert" or (event.op == "sync_complete" and event.backfill):
-                await apply_folder_defaults_for_event(db, event)
-            if event.op == "sync_complete":
-                await event_ring.add(
-                    account_uuid, "folder.synced",
-                    {"folder_id": event.folder_id, "backfill": event.backfill},
-                )
-                await record_folder_watermark(db, event)
-            else:
-                await event_ring.add(account_uuid, "folder.changed", {"folder_id": event.folder_id})
-
-        elif event.type == "account":
-            await event_ring.add(account_uuid, "account.changed", {"id": event.id, "op": event.op})
-
-        elif event.type == "outbox":
-            outbox_data = await _outbox_event_payload(db, event)
-            await event_ring.add(account_uuid, "outbox.updated", outbox_data)
-            if outbox_data.get("status") == "sent":
-                await resolve_stalled_for_outbox_event(db, event_ring, event.id)
-                # The copy PostIMAP appended to Sent (or Drafts) reaches the
-                # mirror only on that folder's next sync, a periodic cycle
-                # away for anything but the inbox. Asking for one now lands
-                # it -- and the open conversation's refresh with it -- in
-                # seconds.
-                await request_sync_now(db, account_uuid)
-
-        elif event.type == "notification":
-            await event_ring.add(
-                account_uuid, "notification.new",
-                {"id": event.id, "account_id": event.account_id},
-            )
-
-        elif event.type == "dav_account":
-            await event_ring.add(
-                account_uuid, "calendar.account", {"dav_account_id": event.account_id},
-            )
-            await _note_reminder_change(account_uuid)
-
-        elif event.type == "dav_collection":
-            kind = await _dav_collection_kind(db, event.id)
-            sse_type = "contact.collection" if kind == "addressbook" else "calendar.collection"
-            payload: dict[str, Any] = {"dav_account_id": event.account_id}
-            payload["addressbook_id" if kind == "addressbook" else "calendar_id"] = event.id
-            await event_ring.add(account_uuid, sse_type, payload)
-            if kind != "addressbook":
-                await _note_reminder_change(account_uuid)
-
-        elif event.type == "dav_object":
-            context = await _dav_object_event_context(db, event)
-            sse_type = "contact.object" if context.kind == "addressbook" else "calendar.object"
-            payload = {"id": event.id, "dav_account_id": event.account_id, "op": event.op}
-            collection_key = "addressbook_id" if context.kind == "addressbook" else "calendar_id"
-            payload[collection_key] = event.collection_id
-            if sse_type == "calendar.object":
-                payload["dtstart"] = context.dtstart.isoformat() if context.dtstart else None
-                payload["dtend"] = context.dtend.isoformat() if context.dtend else None
-                payload["is_recurring"] = context.is_recurring
-            await event_ring.add(account_uuid, sse_type, payload)
-            if context.kind != "addressbook":
-                await _note_reminder_change(account_uuid, event.id)
-            if event.op == "delete" or ("deleted_at" in event.changed and context.removed):
-                _spawn_background(_mark_deleted_dav_chips(db, account_uuid, context.kind, event.id))
-
-        elif event.type == "dav_notification":
-            await event_ring.add(
-                account_uuid, "notification.new",
-                {
-                    "id": event.id, "account_id": event.account_id,
-                    "dav_account_id": event.account_id,
-                },
-            )
-
-    async def _note_reminder_change(
-        dav_account_id: uuid.UUID, object_id: str | None = None,
-    ) -> None:
-        """An event, calendar or account changed on the DAV side: its
-        owner's reminder alerts follow (alerts/calendar_reminders.py)."""
-        if _reminder_producer is None:
-            return
-        try:
-            changed = uuid.UUID(object_id) if object_id else None
-        except ValueError:
-            changed = None
-        try:
-            await _reminder_producer.note_dav_account(dav_account_id, changed)
-        except Exception:
-            logger.exception("Could not note a calendar change for reminders")
-
-    async def _on_postimap_reconnect() -> None:
-        from mail_verdict.api.events import broadcast_resync
-
-        await broadcast_resync(db, event_ring)
-        if _reminder_producer is not None:
-            _reminder_producer.request_sweep()
-
-    _postimap_listener = PostimapListener(dsn)
-    _postimap_listener.add_handler(_on_postimap_event)
-    _postimap_listener.add_reconnect_handler(_on_postimap_reconnect)
-    await _postimap_listener.start()
-    logger.info("PostIMAP event listener started")
-
-    _contract_ok = await _check_contract(db)
-
-    yield
-
-    logger.info("MailVerdict server shutting down")
-
-    if _postimap_listener:
-        await _postimap_listener.stop()
-    if _pipeline_reconciler:
-        await _pipeline_reconciler.stop()
-    if _pending_send_timer:
-        await _pending_send_timer.stop()
-    if _mail_alert_finalizer:
-        await _mail_alert_finalizer.stop()
-    if _stalled_outbox_timer:
-        await _stalled_outbox_timer.stop()
-    if _provider_alert_timer:
-        await _provider_alert_timer.stop()
-    if _ownerless_alert_timer:
-        await _ownerless_alert_timer.stop()
-    if _reminder_producer:
-        from mail_verdict.alerts.calendar_reminders import reset_reminder_producer
-
-        await _reminder_producer.stop()
-        reset_reminder_producer()
-    if _reminder_delivery_timer:
-        await _reminder_delivery_timer.stop()
-    if _usage_exporter:
-        await _usage_exporter.stop()
-    if _action_submission_pruner:
-        await _action_submission_pruner.stop()
-    if _retention_sweeper:
-        await _retention_sweeper.stop()
-    if _glacier_sweeper:
-        await _glacier_sweeper.stop()
-    if _order_auto_closer:
-        await _order_auto_closer.stop()
-    if _order_file_pruner:
-        await _order_file_pruner.stop()
-    if _read_state_reconciler:
-        await _read_state_reconciler.stop()
-    if _correspondent_harvester:
-        await _correspondent_harvester.stop()
-    for timer in _assistant_setup_timers:
-        await timer.stop()
-    _assistant_setup_timers = []
-    if _assistant_runner:
-        from mail_verdict.assistant.runner import reset_runner
-
-        await _assistant_runner.stop()
-        reset_runner()
-    if _embedding_components:
-        await _embedding_components.stop()
-    if _queue_manager:
-        await _queue_manager.stop()
-    from mail_verdict.orders.documents import close_extraction_pool
-
-    close_extraction_pool()
-    if _pipeline_notifier:
-        await _pipeline_notifier.stop()
-
-    _spam_processor = None
-    _queue_manager = None
-    _embedding_components = None
-    _pipeline_notifier = None
-    _pipeline_reconciler = None
-    _pending_send_timer = None
-    _stalled_outbox_timer = None
-    _provider_alert_timer = None
-    _ownerless_alert_timer = None
-    _reminder_producer = None
-    _reminder_delivery_timer = None
-    _usage_exporter = None
-    _action_submission_pruner = None
-    _mail_alert_finalizer = None
-    _retention_sweeper = None
-    _glacier_sweeper = None
-    _order_auto_closer = None
-    _order_file_pruner = None
-    _read_state_reconciler = None
-    _correspondent_harvester = None
-    _assistant_runner = None
-    _contract_ok = False
-
-    from mail_verdict.core.anthropic_provider import reset_anthropic_provider
-    from mail_verdict.core.openai_provider import reset_openai_provider
-    from mail_verdict.push.relay import reset_relay_client
-    from mail_verdict.push.vapid import reset_vapid_key_repo
-
-    reset_anthropic_provider()
-    reset_openai_provider()
-    reset_provider_credential_repo()
-    reset_secret_repo()
-    reset_vapid_key_repo()
-    reset_relay_client()
-    reset_settings_service()
-    await close_database()
-    logger.info("Database connection closed")
-
-    _postimap_listener = None
-
-    # Stopped last -- liveness should keep answering through every step
-    # above, including one that hangs or raises.
-    if _liveness_server and _liveness_thread:
+        yield
+    finally:
+        logger.info("MailVerdict server shutting down")
+        await children.stop()
+        await runtime.stop()
+        _contract_ok = False
+        reset_anthropic_provider()
+        reset_openai_provider()
+        # Stopped last -- liveness should keep answering through every step
+        # above, including one that hangs or raises.
         stop_liveness_server(_liveness_server, _liveness_thread)
-    _liveness_server = None
-    _liveness_thread = None
+        _liveness_server = _liveness_thread = None
 
 
 async def _check_contract(db: Any) -> bool:
@@ -741,171 +197,6 @@ async def _check_contract(db: Any) -> bool:
         extra={"contract_version": info.contract_version, "service_version": info.service_version},
     )
     return True
-
-
-async def _outbox_event_payload(db: Any, event: Any) -> dict[str, Any]:
-    """
-    Build the outbox.updated SSE payload, re-reading the row's current status/kind.
-
-    The raw NOTIFY only names which columns changed, never their new values
-    -- the UI's send/fail/dead toasts and the Sent-folder refresh all key
-    off the current status, so it's re-read here rather than forwarded raw.
-
-    itip="reply" marks a row calendar_events.py's respond_to_event inserted
-    for an RSVP send -- calendar_replies.outbox_id is the one place that
-    link is recorded. The UI reads this to refresh the invitation card and
-    the calendar event instead of showing a mail send toast for a message
-    the person never composed.
-
-    Args:
-        db: The initialized DatabaseConnection
-        event: The parsed outbox PostimapEvent
-
-    Returns:
-        SSE payload with id and changed, plus status and kind when the row
-        still exists, plus itip="reply" when it is an RSVP reply's own send
-    """
-    from sqlalchemy import select
-
-    from mail_verdict.database.models import CalendarReply, Outbox
-
-    data: dict[str, Any] = {"id": event.id, "changed": list(event.changed)}
-    try:
-        outbox_id = uuid.UUID(event.id)
-    except ValueError:
-        return data
-
-    async with db.session() as session:
-        result = await session.execute(
-            select(Outbox.status, Outbox.kind).where(Outbox.id == outbox_id)
-        )
-        row = result.one_or_none()
-        is_itip_reply = await session.scalar(
-            select(CalendarReply.id).where(CalendarReply.outbox_id == outbox_id).limit(1)
-        )
-    if row is not None:
-        data["status"] = row.status
-        data["kind"] = row.kind
-    if is_itip_reply is not None:
-        data["itip"] = "reply"
-    return data
-
-
-async def _dav_collection_kind(db: Any, collection_id: str) -> str | None:
-    """
-    Whether a dav_collections row is a calendar or an address book --
-    what tells a dav_collection/dav_object event apart as calendar.* or
-    contact.* on the wire. None if the id doesn't parse or the row is
-    already gone (a delete event's own collection can outlive the row it
-    named, so a missing kind is not an error here).
-    """
-    from sqlalchemy import select
-
-    from mail_verdict.database.models import DavCollection
-
-    try:
-        collection_uuid = uuid.UUID(collection_id)
-    except ValueError:
-        return None
-
-    async with db.session() as session:
-        kind: str | None = await session.scalar(
-            select(DavCollection.kind).where(DavCollection.id == collection_uuid)
-        )
-    return kind
-
-
-class _DavObjectEventContext(NamedTuple):
-    """What a dav_object event needs from the database to build its SSE payload."""
-
-    kind: str | None
-    dtstart: datetime | None
-    dtend: datetime | None
-    is_recurring: bool | None
-    # The object row is gone or tombstoned. Also True where that cannot be
-    # told (no readable collection), as an event naming a deleted object
-    # must be taken as one.
-    removed: bool
-
-
-async def _dav_object_event_context(db: Any, event: Any) -> _DavObjectEventContext:
-    """
-    The collection kind (calendar vs. address book) plus, for a calendar
-    object, its dtstart/dtend/is_recurring -- one round trip, joining the
-    object onto its collection, rather than a second query for the object
-    on top of _dav_collection_kind's.
-
-    Every field is None when the collection id doesn't parse, the
-    collection row is already gone (a delete event can outlive the
-    collection it named, as in _dav_collection_kind), or the object row
-    itself is gone (deleted and since purged) -- calendar.object then
-    carries null for dtstart/dtend/is_recurring, and a listener falls back
-    to treating the change as covering every month. `removed` says whether
-    the object is gone or tombstoned, which an update naming `deleted_at`
-    does not: it names the column on a restore too.
-    """
-    from sqlalchemy import select
-
-    from mail_verdict.database.models import DavCollection, DavObject
-
-    empty = _DavObjectEventContext(None, None, None, None, True)
-    if not event.collection_id:
-        return empty
-
-    try:
-        collection_uuid = uuid.UUID(event.collection_id)
-        object_uuid = uuid.UUID(event.id)
-    except ValueError:
-        return empty
-
-    async with db.session() as session:
-        row = (
-            await session.execute(
-                select(
-                    DavCollection.kind, DavObject.dtstart, DavObject.dtend,
-                    DavObject.is_recurring, DavObject.id.label("object_id"),
-                    DavObject.deleted_at,
-                )
-                .select_from(DavCollection)
-                .outerjoin(
-                    DavObject,
-                    (DavObject.id == object_uuid)
-                    & (DavObject.collection_id == DavCollection.id),
-                )
-                .where(DavCollection.id == collection_uuid)
-            )
-        ).one_or_none()
-
-    if row is None:
-        return empty
-    return _DavObjectEventContext(
-        row.kind, row.dtstart, row.dtend, row.is_recurring,
-        removed=row.object_id is None or row.deleted_at is not None,
-    )
-
-
-_background_tasks: set[asyncio.Task[None]] = set()
-
-
-def _spawn_background(coro: Coroutine[Any, Any, None]) -> None:
-    """Run `coro` beside the listener so a slow job never holds up the next
-    event; the set keeps the task referenced until it ends."""
-    task = asyncio.create_task(coro)
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
-
-
-async def _mark_deleted_dav_chips(
-    db: Any, dav_account_id: uuid.UUID, kind: str | None, object_id: str,
-) -> None:
-    """Turn the assistant chips of a calendar or contact object deleted
-    elsewhere into `missing`; a failure is logged, never raised."""
-    from mail_verdict.assistant.store import mark_dav_chips_missing
-
-    try:
-        await mark_dav_chips_missing(db, dav_account_id, kind, uuid.UUID(object_id))
-    except Exception:
-        logger.exception("Marking chips of a deleted calendar object missing failed")
 
 
 def _resolve_ui_build_dir() -> Path:
@@ -1051,6 +342,7 @@ def build_api_app() -> FastAPI:
     # Read from the installed distribution rather than restated here, so the
     # served document cannot drift from the package it describes.
     api_router = FastAPI(title="MailVerdict API", version=__version__)
+    answer_locked(api_router)
     for router in all_routers:
         api_router.include_router(router)
 

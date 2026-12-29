@@ -1,13 +1,18 @@
 """
-pg-layer fixtures: a migrated database next to a real PostIMAP, zero
-accounts. Every test under tests/pg/ is auto-marked `pg` by the root
+pg-layer fixtures: a database with PostIMAP's tables and this server's own,
+zero accounts. `migrated_db` has no PostIMAP running beside it -- nothing
+syncs, sends or changes an account's state behind a test's back; a test of
+the two services together takes `synced_db`. Every test under tests/pg/ is
+auto-marked `pg` by the root
 conftest's pytest_collection_modifyitems.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 
 import pytest
 import pytest_asyncio
@@ -23,19 +28,23 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.ext.asyncio import create_async_engine
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 
+from mail_verdict.auth.bootstrap import ensure_owner
 from mail_verdict.config.loader import reset_config
 from mail_verdict.database.connection import DatabaseConnection, close_database, init_database
 from mail_verdict.orders import model_calls
 from mail_verdict.orders.documents import close_extraction_pool
 from mail_verdict.seal.guard import watch
-from mail_verdict.seal.keys import set_key_source, unsealed
+from mail_verdict.seal.keys import set_unlocked, unsealed
 from tests.helpers.orders_pg import ModelStub
-from tests.helpers.sealed_pg import TEST_KEYS, seal_schema
-from tests.setup.containers import POSTGRES_DB
+from tests.helpers.sealed_pg import TEST_KEYS
 from tests.setup.migrations import run_migrations
+from tests.setup.postimap_schema import install_postimap_schema
+
+_TABLES_DB = "tables_only"
 
 # A LOGIN role carrying nothing but GRANT postimap_app -- the actual write
 # boundary a production deployment runs under (consumer-contract.md:
@@ -46,23 +55,48 @@ _RESTRICTED_ROLE = "mailverdict_test_app"
 _RESTRICTED_PASSWORD = "restricted-test-role"  # noqa: S105 -- throwaway, container-local only
 
 
+@pytest.fixture(scope="session")
+def tables_url(postgres_url: str) -> str:
+    """A database of its own holding PostIMAP's tables and this server's,
+    installed in the order a deployment does."""
+    url = f"{postgres_url.rsplit('/', 1)[0]}/{_TABLES_DB}"
+
+    async def install() -> None:
+        admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
+        async with admin.connect() as connection:
+            await connection.execute(text(f'CREATE DATABASE "{_TABLES_DB}"'))
+        await admin.dispose()
+        await install_postimap_schema(url)
+        await run_migrations(url)
+
+    asyncio.run(install())
+    return url
+
+
 @pytest_asyncio.fixture()
-async def migrated_db(
+async def migrated_db(tables_url: str) -> AsyncIterator[DatabaseConnection]:
+    """The global DatabaseConnection to a database holding both schemas and
+    the owner's row, with everybody unlocked (`TEST_KEYS`)."""
+    async with _connected(tables_url) as db:
+        yield db
+
+
+@pytest_asyncio.fixture()
+async def synced_db(
     postgres_url: str, postimap_container: DockerContainer,
 ) -> AsyncIterator[DatabaseConnection]:
-    """
-    A DatabaseConnection to a Postgres migrated with both PostIMAP's own
-    schema (via the postimap_container fixture, which only becomes ready
-    after PostIMAP finishes its own migrations) and MailVerdict's owned
-    tables (via Alembic here) -- proving the two can migrate independently,
-    in either order, with no FK coupling between them.
-    """
+    """Another database, beside a running PostIMAP that installed its own
+    tables there."""
     await run_migrations(postgres_url)
+    async with _connected(postgres_url) as db:
+        yield db
 
-    await seal_schema(postgres_url)
 
-    db = await init_database_for_url(postgres_url)
-    set_key_source(TEST_KEYS)
+@asynccontextmanager
+async def _connected(url: str) -> AsyncIterator[DatabaseConnection]:
+    db = await init_database_for_url(url)
+    await ensure_owner(db, [])
+    set_unlocked(TEST_KEYS)
     computed_on: list[str] = []
     watch(db.engine.sync_engine, lambda offence, _statement: computed_on.append(offence))
     try:
@@ -123,7 +157,7 @@ async def restricted_db(
     port = postgres_container.get_exposed_port(5432)
     restricted_url = (
         f"postgresql+asyncpg://{_RESTRICTED_ROLE}:{_RESTRICTED_PASSWORD}"
-        f"@{host}:{port}/{POSTGRES_DB}"
+        f"@{host}:{port}/{_TABLES_DB}"
     )
 
     restricted = DatabaseConnection(

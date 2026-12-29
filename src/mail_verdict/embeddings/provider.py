@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Any
 from mail_verdict.core.errors import ProviderUnavailableError
 from mail_verdict.core.openai_provider import get_openai_client
 from mail_verdict.core.structured_llm import resolve_client
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS
 from mail_verdict.usage.tokens import from_embeddings
 
 if TYPE_CHECKING:
@@ -38,6 +37,10 @@ if TYPE_CHECKING:
     from mail_verdict.usage.recorder import UsageRecorder
 
 logger = logging.getLogger(__name__)
+
+# Every model is asked for vectors of this length; how they are stored and
+# compared is the search file's.
+EMBEDDING_DIMENSIONS = 1536
 
 def resolve_active_embedding_model(settings: Mapping[str, Any]) -> str:
     """

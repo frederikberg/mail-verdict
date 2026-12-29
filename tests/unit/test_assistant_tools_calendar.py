@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.api.schemas import EventAttendeeOut, EventInstanceOut
 from mail_verdict.assistant.tools import calendar
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing, when_text

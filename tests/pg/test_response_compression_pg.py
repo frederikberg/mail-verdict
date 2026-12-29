@@ -20,7 +20,9 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from mail_verdict.api.mails import router as mails_router
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, Message
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 _MAILS_TARGET = "mail_verdict.api.mails.get_db_connection"
 
@@ -59,34 +61,24 @@ async def _seed_message_with_attachment(
             ),
             {"id": folder_id, "account_id": account_id},
         )
-        message_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " raw_source) "
-                "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, 'Test', "
-                " :raw_source)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-                "raw_source": raw_source,
-            },
+        mail_id = uuid.uuid4()
+        await insert_row(
+            session, Message,
+            id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+            thread_id=mail_id, message_id=f"<{mail_id}@example.com>",
+            subject="Test", raw_source=raw_source,
         )
-        attachment_id = await _attach(session, message_id, attachment_data)
+        attachment_id = await _attach(session, mail_id, attachment_data)
         await session.commit()
-    return message_id, attachment_id
+    return mail_id, attachment_id
 
 
 async def _attach(session: AsyncSession, message_id: uuid.UUID, data: bytes) -> uuid.UUID:
     attachment_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-            "VALUES (:id, :message_id, 'report.pdf', 'application/pdf', :data)"
-        ),
-        {"id": attachment_id, "message_id": message_id, "data": data},
+    await insert_row(
+        session, Attachment,
+        id=attachment_id, message_id=message_id, filename="report.pdf",
+        content_type="application/pdf", data=data,
     )
     return attachment_id
 

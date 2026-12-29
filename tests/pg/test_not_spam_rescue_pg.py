@@ -62,7 +62,7 @@ def _not_spam(
 ) -> dict[str, object]:
     processor = SimpleNamespace(feedback=SpamFeedbackHandler(db, VerdictRepository(db)))
     with patch("mail_verdict.api.mails.get_db_connection", return_value=db), \
-         patch("mail_verdict.server.get_spam_processor", return_value=processor):
+         patch("mail_verdict.spam.processor.get_spam_processor", return_value=processor):
         resp = client.post(f"/messages/{message_id}/action", json={"action": "not_spam"})
     assert resp.status_code == 200, resp.text
     body: dict[str, object] = resp.json()

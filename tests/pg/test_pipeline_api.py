@@ -15,6 +15,7 @@ import functools
 import itertools
 import uuid
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -27,10 +28,12 @@ from mail_verdict.api.pipeline import admin_router, router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import act_as, owner_scope, user_scope
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 
 _imap_uid_counter = itertools.count(1)
@@ -109,19 +112,14 @@ async def _seed_message(
 ) -> uuid.UUID:
     mail_id = uuid.uuid4()
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-                "subject, body_text, received_at, size_bytes) "
-                "VALUES (:id, :account_id, :folder_id, :imap_uid, :thread_id, :message_id, "
-                "'sender@example.com', 'Cheap viagra offer', 'Buy now.', now(), 1024)"
-            ),
-            {
-                "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-                "imap_uid": next(_imap_uid_counter), "thread_id": uuid.uuid4(),
-                "message_id": f"<{uuid.uuid4()}@example.com>",
-            },
+        await insert_row(
+            session, Message,
+            id=mail_id, account_id=account_id, folder_id=folder_id,
+            imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
+            message_id=f"<{uuid.uuid4()}@example.com>",
+            from_addr="sender@example.com", subject="Cheap viagra offer",
+            body_text="Buy now.", received_at=datetime.now(timezone.utc),
+            size_bytes=1024,
         )
         await session.commit()
     return mail_id

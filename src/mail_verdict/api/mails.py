@@ -77,6 +77,7 @@ from mail_verdict.core.sanitizer import (
 )
 from mail_verdict.core.snippet import build_snippet
 from mail_verdict.database.connection import DatabaseConnection, get_db_connection
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     AccountPrefs,
     Attachment,
@@ -153,6 +154,7 @@ _LIST_DEFERRED_COLUMNS = (
     defer(Message.raw_source),
     defer(Message.raw_headers),
     defer(Message.body_html),
+    defer(Message.body_text),
 )
 
 # MessageDetail renders body_text/body_html but never raw_source (the
@@ -195,7 +197,7 @@ def _flat_summary(
         is_draft=m.is_draft,
         is_truncated=m.is_truncated,
         pending_sync=False if is_glacier else m.imap_uid is None,
-        snippet=build_snippet(m.body_text),
+        snippet=m.snippet,
         mirrored_at=m.created_at,
         is_glacier=is_glacier,
     )
@@ -223,7 +225,7 @@ def _threaded_summary(
         is_draft=m.is_draft,
         is_truncated=m.is_truncated,
         pending_sync=False if is_glacier else m.imap_uid is None,
-        snippet=build_snippet(m.body_text),
+        snippet=m.snippet,
         thread_count=thread_count,
         unread_in_thread=unread_in_thread,
         mirrored_at=m.created_at,
@@ -1460,7 +1462,7 @@ async def get_raw_source(message_id: uuid.UUID) -> Response:
         if await was_permanently_expunged(session, message_id):
             raise HTTPException(status_code=404, detail="Message not found")
         result = await session.execute(
-            select(Message.subject, Message.raw_source, Message.is_truncated)
+            select(Message.envelope, Message.raw_source, Message.is_truncated)
             .where(Message.id == message_id)
         )
         row = result.one_or_none()
@@ -1469,7 +1471,7 @@ async def get_raw_source(message_id: uuid.UUID) -> Response:
             if glacier_id is not None:
                 glacier_result = await session.execute(
                     select(
-                        GlacierMessage.subject, GlacierMessage.raw_source,
+                        GlacierMessage.envelope, GlacierMessage.raw_source,
                         GlacierMessage.is_truncated,
                     ).where(GlacierMessage.id == glacier_id)
                 )
@@ -1489,7 +1491,7 @@ async def get_raw_source(message_id: uuid.UUID) -> Response:
             ),
         )
 
-    filename = f"{row.subject or 'message'}.eml"
+    filename = f"{Envelope.of(row.envelope).subject or 'message'}.eml"
     return Response(
         content=row.raw_source,
         media_type="message/rfc822",
@@ -1546,7 +1548,7 @@ async def get_message_quote(
         result = await session.execute(
             select(
                 Message.body_html, Message.body_text,
-                Message.account_id, Message.from_addr,
+                Message.account_id, Message.envelope,
             ).where(
                 Message.id == message_id, Message.expunged_at.is_(None),
             )
@@ -1561,7 +1563,7 @@ async def get_message_quote(
                 glacier_result = await session.execute(
                     select(
                         GlacierMessage.body_html, GlacierMessage.body_text,
-                        GlacierMessage.account_id, GlacierMessage.from_addr,
+                        GlacierMessage.account_id, GlacierMessage.envelope,
                     ).where(GlacierMessage.id == glacier_id)
                 )
                 row = glacier_result.one_or_none()
@@ -1584,7 +1586,8 @@ async def get_message_quote(
     if row is None:
         raise HTTPException(status_code=404, detail="Message not found")
 
-    body_html, body_text, account_id, from_addr = row
+    body_html, body_text, account_id, envelope = row
+    from_addr = Envelope.of(envelope).from_addr
     if body_html:
         # restore_remote_images must never run on the raw column: it
         # splices a data-x-style/data-x-stylesheet marker's stored value
@@ -2016,8 +2019,8 @@ async def _handle_spam_action(
     way, but "moved to Junk" would otherwise be reported for a message
     that never moved.
     """
-    from mail_verdict.server import get_spam_processor
     from mail_verdict.spam.feedback import FolderResolutionError
+    from mail_verdict.spam.processor import get_spam_processor
 
     processor = get_spam_processor()
     if processor is None:
@@ -2502,8 +2505,8 @@ async def _apply_bulk_action(
                     if landed and _should_mark_read_on_file(target_role, user_id):
                         await set_flags_bulk(session, landed, is_seen=True)
     elif action in ("spam", "not_spam"):
-        from mail_verdict.server import get_spam_processor
         from mail_verdict.spam.feedback import FolderResolutionError
+        from mail_verdict.spam.processor import get_spam_processor
 
         target = await _resolve_special_folder(account_id, "junk" if action == "spam" else "inbox")
         processor = get_spam_processor()

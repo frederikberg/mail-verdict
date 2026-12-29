@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Select, false, select, true, union_all
 
+from mail_verdict.database.envelope import HasEnvelope
 from mail_verdict.database.models import GlacierMessage, Message
 
 if TYPE_CHECKING:
@@ -26,23 +27,21 @@ if TYPE_CHECKING:
 # Message columns a result row is built from; GlacierMessage carries the
 # same names (tests/unit/test_glacier_columns.py).
 DISPLAY_COLUMNS: tuple[str, ...] = (
-    "id", "account_id", "folder_id", "thread_id", "subject", "from_addr", "to_addrs",
+    "id", "account_id", "folder_id", "thread_id", "envelope",
     "received_at", "is_seen", "is_flagged", "is_answered", "is_draft", "imap_uid",
     "is_truncated", "created_at",
 )
 
 
 @dataclass(frozen=True)
-class MessageDisplay:
+class MessageDisplay(HasEnvelope):
     """One message as a search result shows it."""
 
     id: uuid.UUID
     account_id: uuid.UUID
     folder_id: uuid.UUID
     thread_id: uuid.UUID
-    subject: str | None
-    from_addr: str | None
-    to_addrs: Any | None
+    envelope: dict[str, Any]
     received_at: datetime | None
     is_seen: bool
     is_flagged: bool

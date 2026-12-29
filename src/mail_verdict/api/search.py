@@ -1,27 +1,21 @@
 """
 Search API endpoint.
 
-GET /api/search — field- and folder-scoped search over the caller's own
-accounts, ranked by field tier then newest first, keyset-paginated the
-same way GET /api/accounts/:id/messages is.
-
-Complements the MCP search_mail tool (search_fulltext_with_snippet,
-untouched here): that tool ranks by relevance over a stemmed tsquery,
-this endpoint is the search page's own backend and needs a single,
-predictable notion of "matches" once results are ranked by tier rather
-than relevance -- see MessageRepository.search_messages's docstring.
+GET /api/search -- the caller's own mail, answered from their search file by
+the search processes (search/).
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
-from mail_verdict.api.deps import current_scope, get_message_repo
+from mail_verdict.api.deps import current_scope
 from mail_verdict.api.schemas import (
     SearchField,
     SearchResponse,
@@ -29,14 +23,9 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
-from mail_verdict.database.projection import MessageDisplay
-from mail_verdict.database.repository import (
-    FALLBACK_MATCH_TIER,
-    SEARCH_FIELDS,
-    MessageRepository,
-    RowMarks,
-    list_row_marks,
-)
+from mail_verdict.database.projection import MessageDisplay, load_display
+from mail_verdict.database.repository import RowMarks, list_row_marks
+from mail_verdict.processes.search import ask
 
 logger = logging.getLogger(__name__)
 
@@ -73,11 +62,6 @@ def _to_search_result(
     )
 
 
-async def _row_marks(message_ids: list[uuid.UUID]) -> dict[uuid.UUID, RowMarks]:
-    async with get_db_connection().session() as session:
-        return await list_row_marks(session, message_ids)
-
-
 @router.get("", response_model=SearchResponse)
 async def search_messages(
     q: str = Query(min_length=1),
@@ -112,12 +96,7 @@ async def search_messages(
     scope: Scope = Depends(current_scope),
 ) -> SearchResponse:
     """
-    Search over the toggled fields, scoped to the given folders and, if
-    given, a received_at range, ranked by field tier then newest first.
-    See MessageRepository.search_messages for the
-    matching and ranking rule itself; this endpoint resolves the cursor,
-    falls back to the trigram tier when the primary stage's first page is
-    empty, and shapes the response.
+    Search the caller's mail.
 
     received_after/received_before are named distinctly from `before` (the
     pagination cursor) deliberately -- both are dates, but one bounds the
@@ -127,78 +106,17 @@ async def search_messages(
     of them, and one that is not theirs matches nothing -- as does a
     `folder_ids` or `before` naming another account's folder or message.
     """
-    account_ids = scope.narrow(account_id)
-    msg_repo: MessageRepository = get_message_repo()
-    field_set = frozenset(fields) if fields else SEARCH_FIELDS
-
-    tokens = await msg_repo.tokenize(q)
-    if not tokens:
-        # A query that is pure punctuation or otherwise tokenizes to
-        # nothing has no lexemes to build a tsquery, a fallback trigram
-        # comparison, or a total from -- this is the query's own "no
-        # results" rather than a database round trip to discover it.
-        return SearchResponse(results=[], has_more=False, next_cursor=None, query=q, total=0)
-
-    cursor_received_at, cursor_id, cursor_tier = None, None, None
-    if before is not None:
-        cursor_row = await msg_repo.resolve_search_cursor(account_ids, before, tokens)
-        if cursor_row is None:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid cursor: message {before} not found"
-            )
-        cursor_received_at, cursor_id, cursor_tier = cursor_row
-
-    rows = await msg_repo.search_messages(
-        account_ids,
-        tokens,
-        folder_ids=folder_ids,
-        fields=field_set,
-        received_after=received_after,
-        received_before=received_before,
-        is_seen=is_seen,
-        cursor_received_at=cursor_received_at,
-        cursor_id=cursor_id,
-        cursor_tier=cursor_tier,
-        limit=limit + 1,
-    )
-
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    total = await msg_repo.count_search_candidates(
-        account_ids, tokens, folder_ids=folder_ids, fields=field_set,
-        received_after=received_after, received_before=received_before,
-        is_seen=is_seen,
-    )
-
-    if not rows and before is None:
-        # The primary (tsquery prefix) stage found nothing on the very
-        # first page -- try the trigram fallback tier (subject+from,
-        # typo-tolerant). Never on a later page: a cursor here always
-        # means the primary stage, whose page this is a continuation of.
-        fallback_rows = await msg_repo.search_messages_fallback(
-            account_ids, tokens, folder_ids=folder_ids,
-            received_after=received_after, received_before=received_before,
-            is_seen=is_seen, limit=limit,
-        )
-        fallback_ids = [msg.id for msg, _snippet in fallback_rows]
-        fallback_marks = await _row_marks(fallback_ids)
-        results = [
-            _to_search_result(msg, snippet, FALLBACK_MATCH_TIER, fallback_marks)
-            for msg, snippet in fallback_rows
-        ]
-        # The fallback is a single, unpaginated page -- its own count is
-        # exactly what's shown, not the (zero) primary total above.
-        return SearchResponse(
-            results=results, has_more=False, next_cursor=None, query=q, total=len(results),
-        )
-
-    row_ids = [msg.id for msg, _snippet, _tier in rows]
-    marks = await _row_marks(row_ids)
+    # Words of subject and sender, newest first, one page: folders, fields,
+    # dates and paging are the search files' to answer (search/lookup.py).
+    found = await ask(replace(scope, account_ids=scope.narrow(account_id)), "words", query=q)
+    ids = [uuid.UUID(message_id) for message_id in found["ids"]][:limit]
+    async with get_db_connection().session() as session:
+        shown = await load_display(session, ids)
+        marks = await list_row_marks(session, ids)
     results = [
-        _to_search_result(msg, snippet, tier, marks) for msg, snippet, tier in rows
+        _to_search_result(shown[message_id], shown[message_id].snippet, 0, marks)
+        for message_id in ids if message_id in shown
     ]
-    next_cursor = str(results[-1].id) if has_more and results else None
-
     return SearchResponse(
-        results=results, has_more=has_more, next_cursor=next_cursor, query=q, total=total,
+        results=results, has_more=False, next_cursor=None, query=q, total=len(results),
     )

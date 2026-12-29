@@ -16,13 +16,19 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS, MessageEmbedding
+from mail_verdict.database.models import (
+    EMBEDDING_DIMENSIONS,
+    GlacierMessage,
+    Message,
+    MessageEmbedding,
+)
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.provider import FakeEmbeddingProvider
 from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.embeddings.search import semantic_search
 from mail_verdict.embeddings.worker import _handle_one
 from mail_verdict.queue.work_queue import WorkQueue
+from tests.helpers.mail_rows import insert_row
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -73,23 +79,15 @@ async def _seed_glacier_message(
     """Returns (glacier_id, msg_key)."""
     glacier_id = uuid.uuid4()
     msg_key = f"msg-{glacier_id}"
-    await session.execute(
-        text(
-            "INSERT INTO glacier_messages "
-            "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-            " body_text, raw_source, size_bytes, received_at, msg_key, state, visible_at, "
-            " glaciered_at) "
-            "VALUES (:id, :account_id, :folder_id, :thread_id, :message_id_hdr, :subject, "
-            " 'sender@example.com', :body_text, :raw_source, :size_bytes, :received_at, "
-            " :msg_key, 'glaciered', now(), now())"
-        ),
-        {
-            "id": glacier_id, "account_id": account_id, "folder_id": glacier_folder_id,
-            "thread_id": glacier_id, "message_id_hdr": f"<{glacier_id}@example.com>",
-            "subject": subject, "body_text": body_text, "raw_source": _RAW_SOURCE,
-            "size_bytes": len(_RAW_SOURCE),
-            "received_at": received_at or datetime.now(timezone.utc), "msg_key": msg_key,
-        },
+    await insert_row(
+        session, GlacierMessage,
+        id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
+        thread_id=glacier_id, message_id=f"<{glacier_id}@example.com>",
+        subject=subject, from_addr="sender@example.com", body_text=body_text,
+        raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        received_at=received_at or datetime.now(timezone.utc), msg_key=msg_key,
+        state="glaciered", visible_at=datetime.now(timezone.utc),
+        glaciered_at=datetime.now(timezone.utc),
     )
     return glacier_id, msg_key
 
@@ -399,16 +397,11 @@ async def test_missing_received_at_is_filled_from_the_live_and_the_glacier_messa
         )
         live_id, dateless_id = uuid.uuid4(), uuid.uuid4()
         for message_id, received in ((live_id, live_at), (dateless_id, None)):
-            await session.execute(
-                text(
-                    "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                    "message_id, received_at) VALUES (:id, :a, :f, :uid, :id, :hdr, :at)"
-                ),
-                {
-                    "id": message_id, "a": account_id, "f": folder_id,
-                    "uid": 1 if message_id == live_id else 2,
-                    "hdr": f"<{message_id}@example.com>", "at": received,
-                },
+            await insert_row(
+                session, Message,
+                id=message_id, account_id=account_id, folder_id=folder_id,
+                imap_uid=1 if message_id == live_id else 2, thread_id=message_id,
+                message_id=f"<{message_id}@example.com>", received_at=received,
             )
         await session.commit()
     async with migrated_db.session() as session:

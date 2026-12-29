@@ -24,7 +24,7 @@ from mail_verdict.api.mails import router as mails_router
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Attachment, Message
 from tests.helpers.auth import act_as_owner_of_everything
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 
 @pytest.fixture()
@@ -67,12 +67,12 @@ async def _seed_thread(migrated_db: DatabaseConnection) -> dict[str, uuid.UUID]:
             (older_id, 1, "allowed@sender.example", "Older", '<img src="https://a.example/x.png">'),
             (newer_id, 2, "blocked@sender.example", "Newer", '<img src="https://b.example/y.png">'),
         ):
-            await insert_sealed(
+            await insert_row(
                 session, Message,
                 id=msg_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
-                thread_id=thread_id, message_id=f"<{msg_id}@example.com>", subject=subject,
-                from_addr=from_addr, body_html=sent_html, body_text="body",
-                received_at=datetime.now(timezone.utc),
+                thread_id=thread_id, message_id=f"<{msg_id}@example.com>",
+                subject=subject, from_addr=from_addr, body_html=sent_html,
+                body_text="body", received_at=datetime.now(timezone.utc),
             )
 
         await session.execute(
@@ -97,10 +97,10 @@ async def _seed_thread(migrated_db: DatabaseConnection) -> dict[str, uuid.UUID]:
 
 
 async def _attach(session: AsyncSession, message_id: uuid.UUID, filename: str) -> None:
-    await insert_sealed(
+    await insert_row(
         session, Attachment,
-        id=uuid.uuid4(), message_id=message_id, filename=filename, content_type="application/pdf",
-        data=b"%PDF",
+        id=uuid.uuid4(), message_id=message_id, filename=filename,
+        content_type="application/pdf", data=b"%PDF",
     )
 
 

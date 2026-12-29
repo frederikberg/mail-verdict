@@ -44,16 +44,16 @@ import uuid
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, text
+from sqlalchemy import Boolean, literal_column, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mail_verdict.auth.scope import Scope
-from mail_verdict.database.models import Message, PipelineRun
-from mail_verdict.database.msg_key import compute_msg_key
+from mail_verdict.database.envelope import Envelope
+from mail_verdict.database.models import AccountOwner, Message, PipelineRun
 from mail_verdict.pipeline.scope import FOLDER_IN_PIPELINE_SCOPE_SQL
-from mail_verdict.queue.notify import ReconciliationTimer, WorkQueueNotifier
-from mail_verdict.seal.errors import PersonLocked
-from mail_verdict.seal.keys import unlocked_accounts
-from mail_verdict.seal.types import opened, sealed_param
+from mail_verdict.queue.notify import WorkQueueNotifier
+from mail_verdict.seal.keys import sealing_for
+from mail_verdict.seal.types import opened
 from mail_verdict.settings.defaults import SETTING_DEFAULTS, SettingCategory
 
 if TYPE_CHECKING:
@@ -68,26 +68,44 @@ logger = logging.getLogger(__name__)
 # Distinct from queue/manager.py's own reclaim-timer lock key (761_034_221)
 # and from any future sweep controller's -- every ReconciliationTimer in
 # the process must pick a key nothing else uses.
-_RECONCILE_LOCK_KEY = 761_034_331
+RECONCILE_LOCK_KEY = 761_034_331
 
-_DEFAULT_RECONCILE_INTERVAL_S = 30.0
+RECONCILE_INTERVAL_SECONDS = 30.0
 _RECONCILE_BATCH_SIZE = 200
 
-# What a msg_key is computed from.
-_ENVELOPE = (Message.message_id, Message.from_addr, Message.subject)
 
-_INSERT_LIVE_RUN = text(
+async def _insert_live_run(
+    session: AsyncSession, *, account_id: uuid.UUID, msg_key: bytes, message_id: uuid.UUID,
+    envelope: dict[str, Any],
+) -> bool:
     """
-    INSERT INTO pipeline_runs
-        (account_id, msg_key, message_id, from_addr, from_hash, dedup_key, origin,
-         apply, priority)
-    VALUES (:account_id, :msg_key, :message_id, :from_addr, :from_hash, 'live', 'live', true, 0)
-    ON CONFLICT (account_id, msg_key, dedup_key, (coalesce(from_hash, ''::bytea))) DO UPDATE
-        SET message_id = EXCLUDED.message_id
-        WHERE pipeline_runs.message_id IS DISTINCT FROM EXCLUDED.message_id
-    RETURNING (xmax = 0) AS was_inserted
+    Queue the run of a message, once for good.
+
+    A UIDVALIDITY resync mirrors mail that already has a run as a new row. Its
+    msg_key is unchanged, so the existing run is found and pointed at the new
+    row -- what GET /api/mails/{id}/runs joins on -- instead of being left
+    stale.
+
+    Returns:
+        Whether there was none yet
     """
-).bindparams(sealed_param(PipelineRun.from_addr), sealed_param(PipelineRun.from_hash))
+    row = {
+        "account_id": account_id, "msg_key": msg_key, "message_id": message_id,
+        "from_addr": Envelope.of(envelope).from_addr,
+        "user_id": select(AccountOwner.user_id).where(
+            AccountOwner.account_id == account_id
+        ).scalar_subquery(),
+        "dedup_key": "live", "origin": "live", "apply": True, "priority": 0,
+    }
+    insert = pg_insert(PipelineRun).values(**row)
+    inserted = await session.scalar(
+        insert.on_conflict_do_update(
+            index_elements=["account_id", "msg_key", "dedup_key"],
+            set_={"message_id": insert.excluded.message_id},
+            where=PipelineRun.message_id.is_distinct_from(insert.excluded.message_id),
+        ).returning(literal_column("(xmax = 0)", Boolean))
+    )
+    return bool(inserted)
 
 
 async def enqueue_live_arrival(
@@ -158,12 +176,11 @@ async def _select_live_eligible_row(
     that files one message under several folders (Gmail's labels and All
     Mail) gives it a row in each, and the embedding keeps a single row for
     all of them. So the answer is the first qualifying copy sharing the
-    message's Message-ID header, the asked-about one first -- mail that
+    message's msg_key, the asked-about one first -- mail that
     arrived in the inbox is classified even when its embedding was written
     for its copy in All Mail.
 
-    Returns the row needed to compute msg_key when eligible (`id` names the
-    copy that qualified), None otherwise -- None is also the answer for
+    Returns the copy that qualified, None otherwise -- None is also the answer for
     "this message is gone", since an expunged message and one that will
     never be pipeline-live-eligible mean exactly the same thing to every
     caller of this.
@@ -171,12 +188,11 @@ async def _select_live_eligible_row(
     row = await session.execute(
         opened(text(
             f"""
-            SELECT m.id, m.message_id, m.from_addr, m.subject,
-                   m.received_at, m.size_bytes
+            SELECT m.id, m.msg_key, m.envelope
             FROM messages src
             JOIN messages m ON m.account_id = src.account_id
                 AND (m.id = src.id
-                     OR m.message_id_hash = src.message_id_hash)
+                     OR m.msg_key = src.msg_key)
             JOIN folders f ON f.id = m.folder_id
             JOIN pipeline_folder_state s ON s.folder_id = f.id
             LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
@@ -189,7 +205,7 @@ async def _select_live_eligible_row(
             ORDER BY (m.id = src.id) DESC, m.received_at, m.id
             LIMIT 1
             """
-        ), *_ENVELOPE),
+        ), Message.envelope),
         {"message_id": message_id, "account_id": account_id, "max_age_days": max_age_days},
     )
     return row.one_or_none()
@@ -247,7 +263,7 @@ async def enqueue_pipeline_run_if_live_eligible(
     together and the second enqueue can never be lost independently of the
     first.
 
-    Live-eligible mirrors _reconcile_once's own definition exactly, since
+    Live-eligible mirrors reconcile_once's own definition exactly, since
     both answer the same question at different moments -- see
     _select_live_eligible_row for what "eligible" means. A message that
     fails this check produces no row and no explanation, the same "never
@@ -267,24 +283,10 @@ async def enqueue_pipeline_run_if_live_eligible(
     if result is None:
         return False
 
-    msg_key = compute_msg_key(
-        account_id=account_id, message_id_hdr=result.message_id, from_addr=result.from_addr,
-        subject=result.subject, received_at=result.received_at, size_bytes=result.size_bytes,
+    return await _insert_live_run(
+        session, account_id=account_id, msg_key=result.msg_key, message_id=result.id,
+        envelope=result.envelope,
     )
-
-    # A UIDVALIDITY resync fires an ordinary message/insert for mail that
-    # already has a run under the old message id -- not suppressed by
-    # PostIMAP the way a folder's first sync is (see the consumer
-    # contract's backfill-suppression section). msg_key is unchanged, so
-    # ON CONFLICT still finds the existing row; DO UPDATE repoints its
-    # message_id at the new one instead of DO NOTHING silently leaving it
-    # stale, which is what GET /api/mails/{id}/runs joins on.
-    insert_result = await session.execute(_INSERT_LIVE_RUN, {
-        "account_id": account_id, "msg_key": msg_key, "message_id": result.id,
-        "from_addr": result.from_addr, "from_hash": result.from_addr,
-    })
-    row_result = insert_result.one_or_none()
-    return bool(row_result is not None and row_result.was_inserted)
 
 
 async def record_folder_watermark(db: DatabaseConnection, event: PostimapEvent) -> None:
@@ -305,7 +307,7 @@ async def record_folder_watermark(db: DatabaseConnection, event: PostimapEvent) 
     by however long that gap happens to be. Any message PostIMAP inserts
     in that gap gets a `created_at` earlier than a watermark taken from
     this side's clock and is permanently excluded from
-    `enqueue_pipeline_run_if_live_eligible` and `_reconcile_once` alike,
+    `enqueue_pipeline_run_if_live_eligible` and `reconcile_once` alike,
     since both compare against the same stored value and it is never
     moved once set.
 
@@ -325,16 +327,17 @@ async def record_folder_watermark(db: DatabaseConnection, event: PostimapEvent) 
         folder_id = uuid.UUID(event.folder_id) if event.folder_id else uuid.UUID(event.id)
         account_id = uuid.UUID(event.account_id)
     except ValueError:
-        logger.warning("Invalid folder sync_complete payload: %s", event)
+        logger.warning("Invalid ids in a folder sync_complete event")
         return
 
     async with db.session() as session:
         await session.execute(
             text(
                 """
-                INSERT INTO pipeline_folder_state (folder_id, account_id, backfill_completed_at)
-                SELECT f.id, f.account_id, f.last_synced_at
-                FROM folders f
+                INSERT INTO pipeline_folder_state
+                    (folder_id, user_id, account_id, backfill_completed_at)
+                SELECT f.id, o.user_id, f.account_id, f.last_synced_at
+                FROM folders f JOIN account_owners o ON o.account_id = f.account_id
                 WHERE f.id = :folder_id AND f.account_id = :account_id
                 ON CONFLICT (folder_id) DO UPDATE
                     SET backfill_completed_at = COALESCE(
@@ -346,9 +349,11 @@ async def record_folder_watermark(db: DatabaseConnection, event: PostimapEvent) 
         )
 
 
-async def _reconcile_once(db: DatabaseConnection, settings_service: SettingsService) -> None:
+async def reconcile_once(
+    db: DatabaseConnection, settings_service: SettingsService, scope: Scope,
+) -> None:
     """
-    Find live-eligible messages with a terminal embedding and no pipeline
+    Find one person's live-eligible messages with a terminal embedding and no pipeline
     run yet, and enqueue them -- the gap a listener reconnect leaves,
     bounded to one batch per tick so a very large gap does not hold the
     advisory lock for long.
@@ -388,7 +393,7 @@ async def _reconcile_once(db: DatabaseConnection, settings_service: SettingsServ
                     AND me.message_id = m.id AND me.model = :embedding_model
                     AND me.status IN ('done', 'failed')
                 LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
-                WHERE m.account_id = ANY(:unlocked)
+                WHERE m.account_id = ANY(:accounts)
                   AND m.expunged_at IS NULL
                   AND m.is_draft = false
                   AND f.deleted_at IS NULL
@@ -407,7 +412,7 @@ async def _reconcile_once(db: DatabaseConnection, settings_service: SettingsServ
             ),
             {
                 "max_age_days": max_age_days, "embedding_model": embedding_model,
-                "batch": _RECONCILE_BATCH_SIZE, "unlocked": unlocked_accounts(),
+                "batch": _RECONCILE_BATCH_SIZE, "accounts": list(scope.account_ids),
             },
         )
         candidates: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
@@ -416,12 +421,8 @@ async def _reconcile_once(db: DatabaseConnection, settings_service: SettingsServ
 
     newly_inserted = 0
     for account_id, message_ids in candidates.items():
-        scope = await Scope.for_account_owner(db, account_id)
-        try:
-            with scope.unsealed(account_id):
-                newly_inserted += await _enqueue_candidates(db, message_ids)
-        except PersonLocked:
-            continue  # locked since the query above; a later pass finds them again
+        with sealing_for(account_id):
+            newly_inserted += await _enqueue_candidates(db, message_ids)
     if candidates:
         logger.info(
             "Reconciliation pass",
@@ -435,48 +436,22 @@ async def _enqueue_candidates(db: DatabaseConnection, message_ids: list[uuid.UUI
     """
     Enqueue one account's candidates, returning how many got a new run.
 
-    The candidate query's anti-join is on message_id, which is cheap but
-    wrong for the resync case: msg_key is the durable identity, and
-    computing it needs content, which only the owner's scope opens. So the
-    candidates are found by id, msg_key is computed here per message and the
-    real dedup happens at the INSERT's ON CONFLICT. A conflict means this
-    message already has a run under a different message_id (the UIDVALIDITY
-    case): DO UPDATE repoints it, which is what makes the anti-join converge
-    on the next tick instead of reselecting the row forever.
+    The candidate query's anti-join is on message_id, which is wrong for the
+    resync case: msg_key is the durable identity. The insert settles it, and
+    pointing the existing run at the new row is what makes the anti-join
+    converge on the next tick instead of selecting the message forever.
     """
     newly_inserted = 0
     async with db.session() as session:
         rows = await session.execute(
-            select(
-                Message.id, Message.account_id, *_ENVELOPE, Message.received_at,
-                Message.size_bytes,
-            ).where(Message.id.in_(message_ids)).order_by(Message.received_at)
+            select(Message.id, Message.account_id, Message.msg_key, Message.envelope)
+            .where(Message.id.in_(message_ids)).order_by(Message.received_at)
         )
         for row in rows.all():
-            msg_key = compute_msg_key(
-                account_id=row.account_id, message_id_hdr=row.message_id,
-                from_addr=row.from_addr, subject=row.subject,
-                received_at=row.received_at, size_bytes=row.size_bytes,
+            newly_inserted += await _insert_live_run(
+                session, account_id=row.account_id, msg_key=row.msg_key, message_id=row.id,
+                envelope=row.envelope,
             )
-            result = (await session.execute(_INSERT_LIVE_RUN, {
-                "account_id": row.account_id, "msg_key": msg_key, "message_id": row.id,
-                "from_addr": row.from_addr, "from_hash": row.from_addr,
-            })).one_or_none()
-            if result is not None and result.was_inserted:
-                newly_inserted += 1
         if newly_inserted:
             await WorkQueueNotifier.notify(session, "pipeline")
     return newly_inserted
-
-
-def build_reconciliation_timer(
-    db: DatabaseConnection, settings_service: SettingsService,
-) -> ReconciliationTimer:
-    """The advisory-locked periodic pass -- one per process, safe with
-    more than one replica because only the lock holder runs the query."""
-
-    async def _callback() -> None:
-        await _reconcile_once(db, settings_service)
-
-    interval = _DEFAULT_RECONCILE_INTERVAL_S
-    return ReconciliationTimer(db, _RECONCILE_LOCK_KEY, _callback, interval)

@@ -40,9 +40,8 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Attachment, GlacierMessage, Message
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
-from mail_verdict.seal.types import opened
 from tests.helpers.auth import owner_scope
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row, read_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -78,11 +77,12 @@ async def _seed_ready_message(
             ),
             {"id": folder_id, "account_id": account_id},
         )
-        await insert_sealed(
+        await insert_row(
             session, Message,
             id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
-            thread_id=message_id, message_id=f"<{message_id}@example.com>", subject="Test",
-            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            thread_id=message_id, message_id=f"<{message_id}@example.com>",
+            subject="Test", from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+            size_bytes=len(_RAW_SOURCE),
             received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
         if glacier_enabled:
@@ -218,10 +218,11 @@ async def test_attachment_survives_the_move_and_downloads_byte_identical(
     attachment_id = uuid.uuid4()
     attachment_data = b"some pdf bytes"
     async with migrated_db.session() as session:
-        await insert_sealed(
+        await insert_row(
             session, Attachment,
             id=attachment_id, message_id=message_id, filename="f.pdf",
-            content_type="application/pdf", size_bytes=len(attachment_data), data=attachment_data,
+            content_type="application/pdf", size_bytes=len(attachment_data),
+            data=attachment_data,
         )
         glacier_folder_id = await _glacier_folder_id(session, account_id)
 
@@ -285,17 +286,12 @@ async def test_expunge_on_a_glaciered_message_requires_confirmation(
         # A tombstone, not a physically deleted row -- the same shape a
         # completed restore leaves, so the id can still be recognised
         # and refused rather than falling through to a stale live row.
-        gone = (
-            await session.execute(
-                opened(text(
-                    "SELECT state, visible_at, raw_source FROM glacier_messages WHERE id = :id"
-                ), GlacierMessage.raw_source),
-                {"id": glacier_id},
-            )
-        ).mappings().one()
-        assert gone["state"] == "expunged"
-        assert gone["visible_at"] is None
-        assert gone["raw_source"] is None
+        gone = await read_row(
+            session, GlacierMessage, glacier_id, "state", "visible_at", "raw_source",
+        )
+        assert gone.state == "expunged"
+        assert gone.visible_at is None
+        assert gone.raw_source is None
 
 
 @pytest.mark.asyncio
@@ -337,15 +333,15 @@ async def test_disabling_glacier_while_a_row_is_still_mid_flight_is_refused(
     glacier_id = uuid.uuid4()
     async with migrated_db.session() as session:
         glacier_folder_id = await _glacier_folder_id(session, account_id)
-        await insert_sealed(
+        await insert_row(
             session, GlacierMessage,
             id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
             origin_message_id=message_id, thread_id=glacier_id,
             message_id=f"<{glacier_id}@example.com>", subject="Mid-flight",
-            from_addr="sender@example.com", to_addrs=["me@example.com"], body_text="Body",
-            raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
-            received_at=datetime.now(timezone.utc), is_seen=False, msg_key=f"msg-{glacier_id}",
-            state="copied",
+            from_addr="sender@example.com", to_addrs=["me@example.com"],
+            body_text="Body", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc), is_seen=False,
+            msg_key=f"msg-{glacier_id}", state="copied",
         )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -475,14 +471,8 @@ async def test_duplicate_identity_refusal_answers_applied_false(
     async with migrated_db.session() as session:
         glacier_folder_id = await _glacier_folder_id(session, account_id)
         message_id_hdr = (
-            await session.execute(
-                opened(
-                    text("SELECT message_id FROM messages WHERE id = :id"),
-                    Message.message_id,
-                ),
-                {"id": message_id},
-            )
-        ).scalar_one()
+            await read_row(session, Message, message_id, "message_id")
+        ).message_id
     await api_message_action(
         message_id, MessageActionRequest(action="move", target_folder_id=glacier_folder_id),
     )
@@ -499,7 +489,7 @@ async def test_duplicate_identity_refusal_answers_applied_false(
             )
         ).scalar_one()
         forged_id = uuid.uuid4()
-        await insert_sealed(
+        await insert_row(
             session, Message,
             id=forged_id, account_id=account_id, folder_id=archive_folder_id, imap_uid=2,
             thread_id=forged_id, message_id=message_id_hdr, subject="Forged",
@@ -647,17 +637,9 @@ async def test_permanently_deleted_message_is_gone_under_its_old_id_too(
     assert thread_exc.value.status_code == 404
 
     async with migrated_db.session() as session:
-        stale_row = (
-            await session.execute(
-                opened(
-                    text("SELECT raw_source FROM messages WHERE id = :id"),
-                    Message.raw_source,
-                ),
-                {"id": message_id},
-            )
-        ).mappings().one()
+        stale_row = await read_row(session, Message, message_id, "raw_source")
         # The stale row itself is PostIMAP-owned and outside this
         # application's write grant -- raw_source cannot be cleared
         # there, which is exactly why every read path has to refuse it
         # by other means rather than relying on the row being empty.
-        assert stale_row["raw_source"] == _RAW_SOURCE
+        assert stale_row.raw_source == _RAW_SOURCE

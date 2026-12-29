@@ -19,10 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import OrderJob, OrderMail
+from mail_verdict.database.models import Message, OrderJob, OrderMail
 from mail_verdict.orders import repository
 from mail_verdict.orders.catch_up import run_catch_up
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -62,20 +63,12 @@ async def _seed_message(
 ) -> tuple[uuid.UUID, str]:
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, is_seen) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id, :from_addr, "
-            ":subject, 'body', :received_at, 512, false)"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": next(_imap_uid_counter), "thread_id": uuid.uuid4(),
-            "message_id": header, "from_addr": "shop@example.com", "subject": subject,
-            "received_at": received_at,
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
+        message_id=header, from_addr="shop@example.com", subject=subject,
+        body_text="body", received_at=received_at, size_bytes=512, is_seen=False,
     )
     return mail_id, header
 

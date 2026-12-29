@@ -9,6 +9,7 @@ Built on the loop test's harness (scripted model, test tools, runner).
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -24,6 +25,7 @@ from mail_verdict.database.models import (
 )
 from tests.helpers.assistant_setup import setup_env
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import own_account
 from tests.pg.test_assistant_loop_pg import Harness, _call, harness  # noqa: F401
 
@@ -93,18 +95,14 @@ async def _glaciered_mail(db: DatabaseConnection, user_id: uuid.UUID) -> uuid.UU
             ),
             {"id": account_id, "name": f"acct-{account_id}"},
         )
-        await session.execute(
-            text(
-                "INSERT INTO glacier_messages (id, account_id, folder_id, thread_id, "
-                "message_id, subject, from_addr, raw_source, size_bytes, received_at, "
-                "msg_key, state, visible_at, glaciered_at) VALUES (:id, :account_id, "
-                ":folder_id, :id, :header, 'Old invoice', 'sender@example.com', :raw, 1, "
-                "now(), :key, 'glaciered', now(), now())"
-            ),
-            {
-                "id": mail_id, "account_id": account_id, "folder_id": glacier_folder_id,
-                "header": f"<{mail_id}@example.com>", "raw": b"x", "key": f"msg-{mail_id}",
-            },
+        now = datetime.now(timezone.utc)
+        await insert_row(
+            session, GlacierMessage,
+            id=mail_id, account_id=account_id, folder_id=glacier_folder_id, thread_id=mail_id,
+            message_id=f"<{mail_id}@example.com>", subject="Old invoice",
+            from_addr="sender@example.com", raw_source=b"x", size_bytes=1,
+            received_at=now, msg_key=f"msg-{mail_id}", state="glaciered",
+            visible_at=now, glaciered_at=now,
         )
     await own_account(db, account_id, user_id)
     return mail_id

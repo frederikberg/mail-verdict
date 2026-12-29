@@ -90,7 +90,6 @@ from mail_verdict.calendar.repository import (
 )
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import DavObject, Message
-from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.postimap.actions import create_object, replace_object_data
 from mail_verdict.postimap.contract import read_postimap_info, supports_dav
 
@@ -549,11 +548,7 @@ async def _build_response(
     object_repo = DavObjectRepository(db)
     reply_repo = CalendarReplyRepository(db)
 
-    msg_key = compute_msg_key(
-        account_id=message.account_id, message_id_hdr=message.message_id,
-        from_addr=message.from_addr, subject=message.subject,
-        received_at=message.received_at, size_bytes=message.size_bytes,
-    )
+    msg_key = message.msg_key
     intake_row = await intake_repo.get_by_account_msg_key(message.account_id, msg_key)
 
     if intake_row is not None:
@@ -766,11 +761,7 @@ async def import_invitation(
         status = "imported"
 
     intake_repo = CalendarIntakeRepository(db)
-    msg_key = compute_msg_key(
-        account_id=message.account_id, message_id_hdr=message.message_id,
-        from_addr=message.from_addr, subject=message.subject,
-        received_at=message.received_at, size_bytes=message.size_bytes,
-    )
+    msg_key = message.msg_key
     intake_row = await intake_repo.get_by_account_msg_key(message.account_id, msg_key)
     if intake_row is None:
         await intake_repo.create_if_absent(

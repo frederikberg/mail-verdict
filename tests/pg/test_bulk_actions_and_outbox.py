@@ -27,7 +27,7 @@ from mail_verdict.postimap.actions import (
     move_message_bulk,
     set_flags_bulk,
 )
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 # asyncpg refuses a statement with more than 32767 bind parameters -- an
 # IN (...) list binds one per element, so anything padded past this count
@@ -86,13 +86,14 @@ async def _seed_messages(
     """
     ids = []
     for i in range(count):
-        message_id = uuid.uuid4()
-        await insert_sealed(
+        mail_id = uuid.uuid4()
+        await insert_row(
             session, Message,
-            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid_start + i,
-            thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>", is_seen=is_seen,
+            id=mail_id, account_id=account_id, folder_id=folder_id,
+            imap_uid=uid_start + i, thread_id=uuid.uuid4(),
+            message_id=f"<{mail_id}@example.com>", is_seen=is_seen,
         )
-        ids.append(message_id)
+        ids.append(mail_id)
     return ids
 
 

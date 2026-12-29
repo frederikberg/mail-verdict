@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 DEFAULT_CONFIG_PATH = Path("/app/config/config.yaml")
 OVERRIDE_CONFIG_PATH = Path("/app/config-custom/config.override.yaml")
@@ -307,6 +307,24 @@ class DatabaseConfig(BaseModel):
         return value
 
 
+class KeeperConfig(BaseModel):
+    """Where the keeper runs and how this server proves who it is to it."""
+
+    addresses: list[str]
+    secrets_dir: str
+    token_file: str
+    recipient_ports: list[int]
+    repeat_seconds: float
+
+    @model_validator(mode="after")
+    def _one_proof(self) -> KeeperConfig:
+        """Exactly one way of proving who is calling, so that a deployment
+        never runs with the weaker one by accident."""
+        if bool(self.secrets_dir) == bool(self.token_file):
+            raise ValueError("set exactly one of keeper.secrets_dir and keeper.token_file")
+        return self
+
+
 class OutboxConfig(BaseModel):
     """Limits on an outgoing message's attachments, and how long one may
     wait on its way out before it is alerted on (outbox/stalled.py).
@@ -343,8 +361,9 @@ class UsageExportConfig(BaseModel):
 
 
 class SearchConfig(BaseModel):
-    """Semantic search settings -- see config.yaml's own comments."""
+    """Search files and semantic search -- see config.yaml's own comments."""
 
+    directory: str
     exact_scan_max_rows: int
     query_cache_size: int
     query_timeout_seconds: float
@@ -496,6 +515,7 @@ class InfraConfig(BaseModel):
     server: ServerConfig
     auth: AuthConfig
     security: SecurityConfig
+    keeper: KeeperConfig
     outbox: OutboxConfig
     providers: ProvidersConfig
     usage_export: UsageExportConfig
@@ -554,6 +574,7 @@ def get_config() -> InfraConfig:
                 server=ServerConfig(**(cfg.get("server") or {})),
                 auth=AuthConfig(**(cfg.get("auth") or {})),
                 security=SecurityConfig(**(cfg.get("security") or {})),
+                keeper=KeeperConfig(**(cfg.get("keeper") or {})),
                 outbox=OutboxConfig(**(cfg.get("outbox") or {})),
                 providers=ProvidersConfig(**(cfg.get("providers") or {})),
                 usage_export=UsageExportConfig(**(cfg.get("usage_export") or {})),

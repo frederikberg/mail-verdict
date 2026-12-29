@@ -1,0 +1,538 @@
+"""
+Brings people's keys from the keeper into this process, and keeps them right.
+
+The keeper (keeper/, its own service) holds each unlocked person's key in
+memory. Postgres holds the data keys and account keys, wrapped with it. Every
+process of this server that opens content runs one `KeyService`, which every
+few seconds, and at once when something about keys changed,
+
+- reads from the database whose keys there are and which version is current,
+- repeats those versions to every copy of the keeper, which is how a copy that
+  missed a key change drops the old key,
+- fetches the keys of everybody who is unlocked there and not here, or whose
+  keys changed, and hands them to `seal/keys.py`'s `Unlocked`,
+- drops the keys of everybody whose key changed and is not unlocked under the
+  new version, and of people who are gone.
+
+So a restarted process has everybody's keys again before its first request,
+without a device taking part. Keys are kept when the keeper loses them (all
+copies restarted) or cannot be reached: nobody is locked out by that, and
+`missing_in_keeper` names whose devices should unlock the keeper again.
+
+Rows are only ever written here for new keys: a new person's (`create_person`)
+and a new account's (`new_account`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import uuid
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import asyncpg  # type: ignore[import-untyped]
+from mail_verdict_keeper.client import (
+    KeeperClient,
+    LockedError,
+    OutdatedError,
+    RefusedError,
+    RejectedError,
+    UnreachableError,
+    Version,
+    seal_secret,
+)
+from mail_verdict_keeper.gate import SharedSecretGate, TokenGate
+from mail_verdict_keeper.memory import Arena
+from mail_verdict_keeper.recipient import Recipient
+from mail_verdict_keeper.sealing import b64, unb64
+from sqlalchemy import text
+
+from mail_verdict.config.loader import KeeperConfig
+from mail_verdict.content import CURRENT_VERSION
+from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import AccountKey, KeyHolder, Opener, PersonKey
+from mail_verdict.seal.codec import KEY_ID_LEN, SealKey, search_file_key
+from mail_verdict.seal.errors import PersonLocked
+from mail_verdict.seal.keys import KeyRing, KeySet, Unlocked, Vault, unsealed
+
+logger = logging.getLogger(__name__)
+
+# PostIMAP announces every change of a key row here.
+_ROWS_CHANGED = "postimap_keys"
+# This server announces here that somebody was unlocked, which changes no row.
+_UNLOCKED = "mail_verdict_keys"
+
+# The kinds the keeper is told. `account` is the one the sync service may ask for.
+_ACCOUNT, _PERSON = "account", "person"
+_SEAL, _LOOKUP = "seal", "lookup"
+
+_ARENA_SLOTS = 512
+_FETCHES_AT_ONCE = 8
+
+_KEY_ROWS = text("""
+    SELECT h.id AS person, h.generation, h.key_id AS person_key_id, u.content_version,
+           k.account_id, k.kind, k.purpose, k.key_id, k.wrap_id, k.wrapped, k.retired
+    FROM key_holders h
+    JOIN users u ON u.id = h.id
+    LEFT JOIN (
+        SELECT user_id AS person, CAST(NULL AS uuid) AS account_id, 'person' AS kind,
+               purpose, key_id, wrap_id, wrapped, retired_at IS NOT NULL AS retired
+        FROM person_keys
+        UNION ALL
+        SELECT a.key_holder_id, a.id, 'account',
+               ak.purpose, ak.key_id, ak.wrap_id, ak.wrapped, ak.retired_at IS NOT NULL
+        FROM account_keys ak
+        JOIN (SELECT id, key_holder_id FROM accounts
+              UNION ALL SELECT id, key_holder_id FROM dav_accounts) a
+          ON a.id = COALESCE(ak.account_id, ak.dav_account_id)
+    ) k ON k.person = h.id
+""")
+
+
+class _WrappedKey(NamedTuple):
+    """One key as stored."""
+
+    account_id: uuid.UUID | None
+    kind: str
+    purpose: str
+    key_id: bytes | None
+    wrap_id: str
+    wrapped: bytes
+    retired: bool
+
+
+@dataclass
+class _Person:
+    """What the database says about one person's keys."""
+
+    version: Version
+    content_version: int
+    keys: list[_WrappedKey] = field(default_factory=list)
+
+    @property
+    def fingerprint(self) -> tuple[Version, frozenset[tuple[str, bool]]]:
+        """Differs whenever a vault made from an earlier state is out of date."""
+        return self.version, frozenset((key.wrap_id, key.retired) for key in self.keys)
+
+
+@dataclass(frozen=True)
+class NewAccount:
+    """The keys of a mail or DAV account that is about to be written.
+
+    In one transaction, inside `with new.unsealed():`, insert the account, its
+    owner row, and `rows` after them.
+    """
+
+    rows: Sequence[AccountKey]
+    _ring: KeyRing
+    _account_id: uuid.UUID
+
+    @contextmanager
+    def unsealed(self) -> Iterator[None]:
+        """Act as the person with the new account in reach, writing for it."""
+        with unsealed(self._ring, self._account_id):
+            yield
+
+
+class KeyService:
+    """Keeps an `Unlocked` in step with the keeper and the database."""
+
+    def __init__(
+        self,
+        db: DatabaseConnection,
+        client: KeeperClient,
+        unlocked: Unlocked,
+        *,
+        dsn: str,
+        interval_seconds: float,
+        listener: asyncio.Server | None = None,
+        prepare: Callable[[uuid.UUID], Awaitable[None]] | None = None,
+        upgrade: Callable[[uuid.UUID], Awaitable[bool]] | None = None,
+        on_change: Callable[[uuid.UUID, bool], Awaitable[None]] | None = None,
+    ) -> None:
+        """
+        Args:
+            db: Database connection, to the primary
+            client: The keeper's copies
+            unlocked: Whom this process holds keys of; filled here
+            dsn: asyncpg-style address of the same database, for LISTEN
+            interval_seconds: Longest time between two rounds
+            listener: What shows this process's public key (`connect_keeper`)
+            prepare: Awaited with a person's keys open before anything else
+                sees them: loads what is kept in memory while they are here
+            upgrade: Brings one person's stored content up to date and says
+                whether it is (content/upgrade.py). None in a process that
+                waits for another one to do it
+            on_change: Told that a person was locked (True) or unlocked
+        """
+        self._db, self._client, self._unlocked = db, client, unlocked
+        self._dsn, self._interval = dsn, interval_seconds
+        self._listener, self._prepare = listener, prepare
+        self._upgrade, self._on_change = upgrade, on_change
+        self._built: dict[uuid.UUID, Any] = {}
+        self._upgrading: dict[uuid.UUID, asyncio.Task[None]] = {}
+        self._round = asyncio.Lock()
+        self._wake = asyncio.Event()
+        self._listening: asyncpg.Connection | None = None
+        self._task: asyncio.Task[None] | None = None
+        self.missing_in_keeper: frozenset[uuid.UUID] = frozenset()
+
+    async def start(self) -> None:
+        """Fetch the keys of everybody who is unlocked, then stay in step."""
+        await self._attempt()
+        self._task = asyncio.create_task(self._loop(), name="key-service")
+
+    async def stop(self) -> None:
+        """Stop, and drop every key."""
+        for task in (self._task, *self._upgrading.values()):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        self._task = None
+        if self._listening is not None:
+            await self._listening.close()
+        for user_id in list(self._built):
+            self._unlocked.lock(user_id)
+        if self._listener is not None:
+            self._listener.close()
+        await self._client.http.aclose()
+
+    async def refresh(self) -> None:
+        """One round, now."""
+        async with self._round:
+            people = await self._read()
+            for gone in self._built.keys() - people.keys():
+                await self._lock(gone)
+            answers = await self._client.tell({str(p): s.version for p, s in people.items()})
+            states = [reply["persons"] for reply in answers.values()]
+            open_ids = {p for p in people if any(s.get(str(p)) == "open" for s in states)}
+            if any(reply["filled"] for reply in answers.values()):
+                self.missing_in_keeper = frozenset(self._built.keys() - open_ids)
+                for person in self._built.keys() - open_ids:
+                    if self._built[person][0] != people[person].version:
+                        await self._lock(person)
+            at_once = asyncio.Semaphore(_FETCHES_AT_ONCE)
+
+            async def bring(person: uuid.UUID) -> None:
+                async with at_once:
+                    await self._fetch(person, people[person])
+
+            await asyncio.gather(*(
+                bring(p) for p in open_ids if self._built.get(p) != people[p].fingerprint
+            ))
+            for person in self._built.keys() & people.keys():
+                self._note_ready(person, people[person].content_version)
+
+    async def announce(self) -> None:
+        """Somebody was unlocked: have every process look at once."""
+        async with self._db.session() as session:
+            await session.execute(text("SELECT pg_notify(:c, '')"), {"c": _UNLOCKED})
+
+    async def create_person(
+        self, user_id: uuid.UUID, opener_id: uuid.UUID, kind: str, secret: bytes,
+    ) -> None:
+        """Make the keys of a person who has none, with a first way in.
+
+        Args:
+            user_id: The person; the `users` row exists
+            opener_id: Id of the new way in
+            kind: Its `openers.kind`
+            secret: Its secret, 15 to 64 bytes
+        """
+        person, opener = str(user_id), str(opener_id)
+        made = await self._client.call("/create", {
+            "person": person, "generation": 1, "opener": opener, "tag": [],
+            **await self._sealed_secret(person, opener, secret),
+        })
+        version = Version(made["generation"], made["key_id"])
+        names = _new_names()
+        reply = await self._client.request(
+            "/keys/new", person, version, items=_items(_PERSON, names),
+        )
+        entry = made["opener"]
+        async with self._db.session() as session:
+            session.add(KeyHolder(id=user_id, generation=version.generation,
+                                  key_id=version.key_id))
+            session.add_all(
+                PersonKey(user_id=user_id, **row) for row in _rows(names, reply["wrapped"])
+            )
+            session.add(Opener(
+                id=opener_id, user_id=user_id, kind=kind, public=unb64(entry["public"]),
+                sealed=unb64(entry["sealed"]), tag=unb64(entry["tag"]),
+            ))
+        await self.announce()
+        await self.refresh()
+
+    async def unlock(self, user_id: uuid.UUID, opener_id: uuid.UUID, secret: bytes) -> None:
+        """Unlock a person with the secret of one of their ways in.
+
+        Raises:
+            RejectedError: The secret does not open that way in
+            UnreachableError: No copy of the keeper answers
+        """
+        async with self._db.session() as session:
+            holder = await session.get(KeyHolder, user_id)
+            opener = await session.get(Opener, opener_id)
+        if holder is None or opener is None or opener.user_id != user_id:
+            raise RejectedError(422, "no such way in")
+        await self._client.request(
+            "/unlock", str(user_id), Version(holder.generation, holder.key_id), tag=[],
+            entry={
+                "id": str(opener.id), "public": b64(opener.public),
+                "sealed": b64(opener.sealed), "tag": b64(opener.tag),
+            },
+            **await self._sealed_secret(str(user_id), str(opener_id), secret),
+        )
+        await self.announce()
+        await self.refresh()
+
+    async def new_account(
+        self, user_id: uuid.UUID, account_id: uuid.UUID, *, dav: bool = False,
+    ) -> NewAccount:
+        """Make the keys of an account that is about to be created.
+
+        Raises:
+            PersonLocked: The person is not unlocked
+        """
+        names = _new_names()
+        async with self._db.session() as session:
+            holder = await session.get(KeyHolder, user_id)
+        vault = self._unlocked.vault_of(user_id)
+        if holder is None or vault is None:
+            raise PersonLocked("the person's keys are locked")
+        version = Version(holder.generation, holder.key_id)
+        try:
+            reply = await self._client.request(
+                "/keys/new", str(user_id), version, items=_items(_ACCOUNT, names),
+            )
+            wrapped = {item["id"]: unb64(item["key"]) for item in reply["wrapped"]}
+            keys = await self._open(user_id, version, [
+                _WrappedKey(account_id, _ACCOUNT, purpose, key_id, wrap_id, wrapped[wrap_id], False)
+                for purpose, key_id, wrap_id in names
+            ])
+        except LockedError as error:
+            raise PersonLocked("the person's keys are locked") from error
+        account = _key_set([k for k in keys if k[0].account_id == account_id])
+        assert account is not None
+        holds = Vault(
+            KeyRing(vault, frozenset()).person_keys(), {**vault.accounts, account_id: account},
+            vault.search_file_key,
+        )
+        vault.take_over(holds)
+        column = "dav_account_id" if dav else "account_id"
+        return NewAccount(
+            [AccountKey(**{column: account_id}, **row) for row in _rows(names, reply["wrapped"])],
+            KeyRing(vault, frozenset({account_id})), account_id,
+        )
+
+    async def _sealed_secret(self, person: str, opener: str, secret: bytes) -> dict[str, Any]:
+        transport = await self._client.transport()
+        return seal_secret(self._client.arena, transport, person, opener, secret)
+
+    async def _loop(self) -> None:
+        while True:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), self._interval)
+            self._wake.clear()
+            await self._attempt()
+
+    async def _attempt(self) -> None:
+        """One round that reports a failure instead of raising it: the next
+        round tries again, and everybody keeps the keys that are here."""
+        try:
+            await self._listen()
+            await self.refresh()
+        except Exception:
+            logger.exception("Could not bring the keys in step with the keeper")
+
+    async def _listen(self) -> None:
+        if self._listening is not None and not self._listening.is_closed():
+            return
+        self._listening = await asyncpg.connect(self._dsn)
+        for channel in (_ROWS_CHANGED, _UNLOCKED):
+            await self._listening.add_listener(channel, lambda *_: self._wake.set())
+
+    async def _read(self) -> dict[uuid.UUID, _Person]:
+        async with self._db.session() as session:
+            rows = (await session.execute(_KEY_ROWS)).all()
+        people: dict[uuid.UUID, _Person] = {}
+        for row in rows:
+            person = people.setdefault(
+                row.person, _Person(Version(row.generation, row.person_key_id),
+                                    row.content_version),
+            )
+            if row.wrap_id is not None:
+                person.keys.append(_WrappedKey(
+                    row.account_id, row.kind, row.purpose, row.key_id, row.wrap_id,
+                    row.wrapped, row.retired,
+                ))
+        return people
+
+    async def _fetch(self, user_id: uuid.UUID, person: _Person) -> None:
+        """Fetch one person's keys and hold them."""
+        try:
+            opened = await self._open(user_id, person.version, person.keys)
+        except LockedError, OutdatedError, UnreachableError, RefusedError, RejectedError:
+            # The next round reads the row again; what is held stays held.
+            logger.warning("Could not fetch a person's keys", extra={"user_id": str(user_id)},
+                           exc_info=True)
+            return
+        own = _key_set([k for k in opened if k[0].account_id is None])
+        if own is None:
+            logger.error("A person has no complete keys", extra={"user_id": str(user_id)})
+            return
+        current = next(
+            secret for key, secret in opened
+            if key.account_id is None and key.purpose == _SEAL and not key.retired
+        )
+        accounts = {}
+        for account_id in {k.account_id for k, _ in opened if k.account_id is not None}:
+            keys = _key_set([k for k in opened if k[0].account_id == account_id])
+            if keys is not None:
+                accounts[account_id] = keys
+        vault = Vault(own, accounts, search_file_key(current))
+        if self._prepare is not None:
+            with unsealed(KeyRing(vault, frozenset(accounts))):
+                await self._prepare(user_id)
+        was_locked = self._unlocked.vault_of(user_id) is None
+        self._unlocked.hold(user_id, vault)
+        self._built[user_id] = person.fingerprint
+        if was_locked and self._on_change is not None:
+            await self._on_change(user_id, False)
+
+    async def _open(
+        self, user_id: uuid.UUID, version: Version, keys: Sequence[_WrappedKey],
+    ) -> list[tuple[_WrappedKey, bytes]]:
+        """The secrets themselves, as the keeper unwraps them."""
+        secrets = await self._client.keys(str(user_id), version, [
+            {"kind": key.kind, "id": key.wrap_id, "key": b64(bytes(key.wrapped))} for key in keys
+        ])
+        opened = []
+        for key, secret in zip(keys, secrets, strict=True):
+            with secret.dropping():
+                opened.append((key, bytes(secret.view)))
+        return opened
+
+    async def _lock(self, user_id: uuid.UUID) -> None:
+        self._unlocked.lock(user_id)
+        self._built.pop(user_id, None)
+        if self._on_change is not None:
+            await self._on_change(user_id, True)
+
+    def _note_ready(self, user_id: uuid.UUID, content_version: int) -> None:
+        """Let queued work run, once the content has this release's format."""
+        if content_version >= CURRENT_VERSION:
+            self._unlocked.set_ready(user_id)
+        elif self._upgrade is not None and user_id not in self._upgrading:
+            self._upgrading[user_id] = asyncio.create_task(
+                self._bring_up_to_date(self._upgrade, user_id), name="content-upgrade",
+            )
+
+    async def _bring_up_to_date(
+        self, upgrade: Callable[[uuid.UUID], Awaitable[bool]], user_id: uuid.UUID,
+    ) -> None:
+        """Whether it worked is read from the database in the next round,
+        which starts it again where it did not."""
+        try:
+            if await upgrade(user_id):
+                await self.announce()
+        except PersonLocked:
+            pass
+        except Exception:
+            logger.exception("Bringing a person's content up to date failed",
+                             extra={"user_id": str(user_id)})
+        finally:
+            del self._upgrading[user_id]
+
+
+def _new_names() -> list[tuple[str, bytes | None, str]]:
+    """Purpose, key id and wrap id of an owner's two new keys."""
+    return [
+        (_SEAL, os.urandom(KEY_ID_LEN), f"{_SEAL}-{uuid.uuid4()}"),
+        (_LOOKUP, None, f"{_LOOKUP}-{uuid.uuid4()}"),
+    ]
+
+
+def _items(kind: str, names: Sequence[tuple[str, bytes | None, str]]) -> list[dict[str, str]]:
+    return [{"kind": kind, "id": wrap_id} for _, _, wrap_id in names]
+
+
+def _rows(
+    names: Sequence[tuple[str, bytes | None, str]], wrapped: Sequence[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """The columns `person_keys` and `account_keys` share, for new keys."""
+    by_id = {item["id"]: unb64(item["key"]) for item in wrapped}
+    return [
+        {"purpose": purpose, "key_id": key_id, "wrap_id": wrap_id, "wrapped": by_id[wrap_id]}
+        for purpose, key_id, wrap_id in names
+    ]
+
+
+def _key_set(opened: Sequence[tuple[_WrappedKey, bytes]]) -> KeySet | None:
+    """One owner's keys, or None when a current one or the lookup key is missing."""
+    lookup = next((secret for key, secret in opened if key.purpose == _LOOKUP), None)
+    if lookup is None:
+        return None
+    current, older = None, []
+    for key, secret in opened:
+        if key.purpose != _SEAL or key.key_id is None:
+            continue
+        made = SealKey.from_secrets(bytes(key.key_id), secret, lookup)
+        if key.retired:
+            older.append(made)
+        else:
+            current = made
+    return None if current is None else KeySet(current, tuple(older))
+
+
+async def connect_keeper(
+    config: KeeperConfig, port_index: int,
+) -> tuple[KeeperClient, asyncio.Server | None]:
+    """
+    The keeper as one process of this server reaches it.
+
+    Args:
+        config: The `keeper` section
+        port_index: Which of `recipient_ports` this process shows its key at
+
+    Returns:
+        The client, and on Kubernetes the listener showing this process's
+        public key, which the caller closes
+    """
+    arena = Arena(_ARENA_SLOTS)
+    if not config.token_file:
+        gate = SharedSecretGate(Path(config.secrets_dir), "app")
+        return KeeperClient(gate, config.addresses, arena, Recipient(arena)), None
+    recipient = Recipient(arena, config.recipient_ports[port_index])
+    client = KeeperClient(
+        TokenGate(Path(config.token_file)), config.addresses, arena, recipient,
+    )
+    return client, await recipient.serve()
+
+
+_service: KeyService | None = None
+
+
+def set_key_service(service: KeyService | None) -> None:
+    """Configure the process's key service."""
+    global _service
+    _service = service
+
+
+def get_key_service() -> KeyService:
+    """The process's key service."""
+    if _service is None:
+        raise RuntimeError("the key service is not running")
+    return _service
+
+
+__all__ = [
+    "KeyService", "NewAccount", "connect_keeper", "get_key_service", "set_key_service",
+]

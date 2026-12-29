@@ -89,7 +89,9 @@ class DatabaseConnection:
         # pooled connection, leaving their own callbacks and the requests
         # with none. These connections stay out of the pool and last as long
         # as the lock does.
-        self._lock_engine = create_async_engine(self._config.url, echo=False, poolclass=NullPool)
+        self._lock_engine = create_async_engine(
+            self._config.url, echo=False, poolclass=NullPool, hide_parameters=True,
+        )
         self._session_factory = async_sessionmaker(
             self._engine,
             class_=AsyncSession,
@@ -121,6 +123,28 @@ class DatabaseConnection:
             raise RuntimeError("Database not initialized. Call init() first.")
         async with self._lock_engine.connect() as conn:
             yield conn
+
+    @asynccontextmanager
+    async def advisory_lock(self, key: int) -> AsyncIterator[bool]:
+        """
+        Hold a session-level advisory lock for the block, on a connection
+        outside the pool, if nobody else holds it.
+
+        Yields:
+            Whether the lock was acquired
+        """
+        async with self.lock_connection() as conn:
+            acquired = bool(
+                await conn.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": key})
+            )
+            # The lock belongs to the connection; an open transaction would
+            # only stand in the way of vacuum.
+            await conn.commit()
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:

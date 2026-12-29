@@ -1,10 +1,10 @@
 """
 postimap/actions.py SQL round-trips against a real PostIMAP-migrated schema.
 
-Account/folder/message rows are seeded with raw SQL rather than through a
-real IMAP sync -- these tests are about actions.py's SQL shape (does the
-UPDATE hit the columns the contract says it may, does the format byte land
-correctly), not about PostIMAP's own sync engine.
+Account/folder/message rows are seeded with direct inserts rather than
+through a real IMAP sync -- these tests are about actions.py's SQL shape
+(does the UPDATE hit the columns the contract says it may, does the format
+byte land correctly), not about PostIMAP's own sync engine.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ from mail_verdict.postimap.contract import (
     supports_draft_edit,
     supports_folder_crud,
 )
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -59,7 +59,7 @@ pytestmark = pytest.mark.usefixtures("owner_keys")
 async def _seed_account_folder_message(
     session: AsyncSession,
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
-    """Insert a minimal account/folder/message chain via raw SQL, return their ids."""
+    """Insert a minimal account/folder/message chain, return their ids."""
     account_id = uuid.uuid4()
     inbox_id = uuid.uuid4()
     junk_id = uuid.uuid4()
@@ -87,7 +87,7 @@ async def _seed_account_folder_message(
                 "imap_name": imap_name, "special_use": special_use,
             },
         )
-    await insert_sealed(
+    await insert_row(
         session, Message,
         id=message_id, account_id=account_id, folder_id=inbox_id, imap_uid=1,
         thread_id=uuid.uuid4(), message_id="<seed-1@example.com>",

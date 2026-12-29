@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -20,9 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_owns_everything
+from tests.helpers.mail_rows import insert_row
 
 _TARGETS = (
     "mail_verdict.api.mcp_tools.get_db_connection",
@@ -78,20 +81,13 @@ async def _seed_ready_message(session: AsyncSession) -> tuple[uuid.UUID, uuid.UU
         ),
         {"id": folder_id, "account_id": account_id},
     )
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, body_text, raw_source, size_bytes, received_at) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id_hdr, "
-            " 'Findable by its old id', 'sender@example.com', 'Body text', :raw_source, "
-            " :size_bytes, now())"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": message_id, "message_id_hdr": f"<{message_id}@example.com>",
-            "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=message_id, message_id=f"<{message_id}@example.com>",
+        subject="Findable by its old id", from_addr="sender@example.com",
+        body_text="Body text", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        received_at=datetime.now(timezone.utc),
     )
     await session.execute(
         text(

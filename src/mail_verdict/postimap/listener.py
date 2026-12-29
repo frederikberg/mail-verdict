@@ -14,9 +14,12 @@ import json
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import asyncpg  # type: ignore[import-untyped]
+
+from mail_verdict.database.models import JournalLine
 
 logger = logging.getLogger(__name__)
 
@@ -41,15 +44,15 @@ DISPATCH_QUEUE_MAXSIZE = 10_000
 
 @dataclass(frozen=True)
 class PostimapEvent:
-    """A single parsed postimap_events NOTIFY payload.
+    """One line of PostIMAP's journal: what changed, never what it changed to.
 
-    Four more `type` values cover calendars and contacts: `dav_account`,
-    `dav_collection`, `dav_object`, `dav_notification`. `account_id`
-    carries `dav_accounts.id` for all four, exactly as it carries
-    `accounts.id` for mail -- a handler filtering by mail account id never
-    matches one of these. `collection_id` is present on the latter three;
-    `old_collection_id` only on a `dav_object` move, mirroring
-    `old_folder_id`.
+    The same line arrives twice, as a NOTIFY for whoever is listening right now
+    (`from_payload`: live updates to clients) and as a row for whoever has to
+    miss none (`from_line`: everything that acts on a change).
+
+    `account_id` carries `dav_accounts.id` for the four `dav_*` types, exactly
+    as it carries `accounts.id` for mail. `folder_id` or `collection_id` is
+    the container the row is in, the `old_` one where it was before a move.
     """
 
     v: int
@@ -60,16 +63,18 @@ class PostimapEvent:
     folder_id: str | None = None
     origin: str | None = None
     changed: tuple[str, ...] = ()
+    # On sync_complete: the folder's first sync is what completed.
     backfill: bool = False
-    # Present only when changed includes "folder_id" (a move made inside
-    # this application); omitted entirely otherwise, never null -- read
-    # with .get(), not raw["old_folder_id"].
     old_folder_id: str | None = None
-    # DAV events only -- see the class docstring.
     collection_id: str | None = None
     old_collection_id: str | None = None
-    # Present only on type="dav_notification": put|move|delete|mkcol|proppatch|rmcol.
+    # A NOTIFY of type dav_notification only: put|move|delete|mkcol|proppatch|rmcol.
     action: str | None = None
+    # Mail mirrored again because the server renumbered a folder: not new.
+    replay: bool = False
+    # From a row only: when it happened, and the message's durable key.
+    at: datetime | None = None
+    msg_key: bytes | None = None
 
     @classmethod
     def from_payload(cls, raw: dict[str, Any]) -> PostimapEvent:
@@ -83,23 +88,37 @@ class PostimapEvent:
             KeyError: If a required field is missing
             TypeError: If a field has the wrong type
         """
+        kind = str(raw["type"])
         return cls(
             v=int(raw["v"]),
-            type=str(raw["type"]),
+            type=kind,
             op=str(raw["op"]),
             id=str(raw["id"]),
             account_id=str(raw["account_id"]),
-            folder_id=str(raw["folder_id"]) if raw.get("folder_id") else None,
             origin=str(raw["origin"]) if raw.get("origin") else None,
             changed=tuple(raw.get("changed") or ()),
             backfill=bool(raw.get("backfill", False)),
-            old_folder_id=str(raw["old_folder_id"]) if raw.get("old_folder_id") else None,
-            collection_id=str(raw["collection_id"]) if raw.get("collection_id") else None,
-            old_collection_id=(
-                str(raw["old_collection_id"]) if raw.get("old_collection_id") else None
-            ),
             action=str(raw["action"]) if raw.get("action") else None,
+            replay=bool(raw.get("replay", False)),
+            **_containers(kind, raw.get("container_id"), raw.get("old_container_id")),
         )
+
+    @classmethod
+    def from_line(cls, line: JournalLine) -> PostimapEvent:
+        """The event a stored journal line stands for."""
+        return cls(
+            v=2, type=line.type, op=line.op, id=line.row_id, account_id=str(line.account_id),
+            origin=line.origin, changed=tuple(line.changed or ()),
+            backfill=line.op == "sync_complete", replay=line.replay, at=line.at,
+            msg_key=line.msg_key,
+            **_containers(line.type, line.container_id, line.old_container_id),
+        )
+
+
+def _containers(kind: str, container: Any, old: Any) -> dict[str, Any]:
+    """The container under the name a reader of this type of event uses."""
+    name = "collection_id" if kind.startswith("dav_") else "folder_id"
+    return {name: str(container) if container else None, f"old_{name}": str(old) if old else None}
 
 
 EventHandler = Callable[[PostimapEvent], Coroutine[Any, Any, None]]
@@ -210,7 +229,7 @@ class PostimapListener:
             raw = json.loads(payload)
             event = PostimapEvent.from_payload(raw)
         except (json.JSONDecodeError, TypeError, KeyError, ValueError):
-            logger.warning("Invalid postimap_events payload: %s", payload, exc_info=True)
+            logger.warning("Invalid postimap_events payload", exc_info=True)
             return
 
         try:

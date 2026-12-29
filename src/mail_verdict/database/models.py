@@ -56,6 +56,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.orm.properties import MappedColumn
 from sqlalchemy.types import TypeEngine
 
+from mail_verdict.database.envelope import HasConnection, HasDavEnvelope, HasEnvelope
 from mail_verdict.seal.classify import instance_key, readable, wrapped
 from mail_verdict.seal.types import (
     BlindIndex,
@@ -152,7 +153,7 @@ class AccountKey(Base):
     )
 
 
-class Account(Base):
+class Account(HasConnection, Base):
     """One mailbox.
 
     PostIMAP's table."""
@@ -253,7 +254,7 @@ class Folder(Base):
     )
 
 
-class Message(Base):
+class Message(HasEnvelope, Base):
     """One message of a mailbox.
 
     PostIMAP's table."""
@@ -653,7 +654,7 @@ class DavCollection(Base):
     )
 
 
-class DavObject(Base):
+class DavObject(HasDavEnvelope, Base):
     """One event, task, journal entry or contact.
 
     PostIMAP's table."""
@@ -880,7 +881,13 @@ _mine_hash = partial(BlindIndex, keyed_by="person")
 def _col(
     kind: TypeEngine[Any] | type[TypeEngine[Any]], reason: str, **options: Any
 ) -> MappedColumn[Any]:
-    """A column stored as it is, with why it has to be."""
+    """A column stored as it is, with why it has to be. A plain default is the
+    database's too, so that an INSERT written as SQL need not repeat it."""
+    default = options.get("default")
+    if isinstance(default, (bool, int, str)):
+        options.setdefault(
+            "server_default", str(default).lower() if isinstance(default, bool) else str(default)
+        )
     return mapped_column(kind, info=readable(reason), **options)
 
 
@@ -1136,32 +1143,6 @@ class SignIn(Base):
     )
 
 
-class KeyList(Base):
-    """A person's ways in, as the key service made them: one entry per opener
-    with the public half of its key pair and the person's key encrypted to
-    it. The list is stored and handed back unchanged, and the key service
-    refuses one that was altered. Which version of the person's key it goes
-    with is PostIMAP's `key_holders` row of the same id."""
-
-    __tablename__ = "key_lists"
-
-    user_id: Mapped[uuid.UUID] = _owner(primary_key=True)
-    devices: Mapped[str] = _col(
-        Text,
-        "For each of the person's ways in: its id, the public half of its key pair and "
-        "the person's key encrypted to it. It opens nothing without the secret a device, the "
-        "Mail Key or an agent holds.",
-        nullable=False,
-    )
-    mac: Mapped[bytes] = _col(
-        LargeBinary,
-        "A check value over that list, made with the person's key, so that a "
-        "list changed in the database is refused.",
-        nullable=False,
-    )
-    updated_at: Mapped[datetime] = _updated()
-
-
 class PersonKey(Base):
     """A key of one person, encrypted with the person's key: the `seal` key
     encrypts what only this server reads and is named by `key_id` in every
@@ -1223,8 +1204,10 @@ class PersonKey(Base):
 class Opener(Base):
     """One way in for a person: a phone, a browser, the Mail Key, an agent's
     key, or the custody opener the server keeps for somebody who has not set
-    up a device yet. What makes it work is its entry in `key_lists`; this row
-    is what the Security page shows about it."""
+    up a device yet. `public`, `sealed` and `tag` are the entry the key service
+    made and gets back unchanged: it refuses one that was altered or inserted
+    in the database. Which version of the person's key it goes with is
+    PostIMAP's `key_holders` row of the person."""
 
     __tablename__ = "openers"
 
@@ -1234,6 +1217,26 @@ class Opener(Base):
         Text, "Phone, browser, Mail Key, agent, or kept by the server.", nullable=False
     )
     label: Mapped[str | None] = mapped_column(_mine("opener.label"), nullable=True)
+    public: Mapped[bytes] = _col(
+        LargeBinary,
+        "The public half of its key pair, to which the person's key is encrypted anew "
+        "whenever that key changes.",
+        nullable=False,
+    )
+    sealed: Mapped[bytes] = mapped_column(
+        LargeBinary,
+        nullable=False,
+        info=wrapped(
+            "The person's key, encrypted to this way in. It opens only with the secret the "
+            "device, the Mail Key or the agent holds."
+        ),
+    )
+    tag: Mapped[bytes] = _col(
+        LargeBinary,
+        "A check value made with the person's key, so that a way in inserted or changed in "
+        "the database is refused.",
+        nullable=False,
+    )
     sign_in_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("sign_ins.id", ondelete="SET NULL"),
         nullable=True,
@@ -1287,7 +1290,7 @@ class DeviceSession(Base):
         nullable=False,
         unique=True,
     )
-    mac: Mapped[bytes] = _col(
+    tag: Mapped[bytes] = _col(
         LargeBinary,
         "A check value made with the person's key, so that a session inserted in "
         "the database is refused.",
@@ -1297,6 +1300,96 @@ class DeviceSession(Base):
     last_seen_at: Mapped[datetime | None] = _when("When it was last used.")
     expires_at: Mapped[datetime | None] = _when("When a visit on a borrowed computer ends.")
     ended_at: Mapped[datetime | None] = _when("When it was signed out.")
+
+
+class DeviceApproval(Base):
+    """A new device waiting for one that is already set up to let it in. The
+    row is removed once it was decided or has expired."""
+
+    __tablename__ = "device_approvals"
+
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = _owner()
+    sign_in_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("sign_ins.id", ondelete="CASCADE"),
+        nullable=True,
+        info=readable("Which signed-in device asks."),
+    )
+    kind: Mapped[str] = _col(Text, "Phone or browser.", nullable=False)
+    label: Mapped[bytes | None] = mapped_column(
+        LargeBinary,
+        nullable=True,
+        info=instance_key(
+            "What the new device calls itself. The person may be locked when it asks, so "
+            "their own key cannot seal it."
+        ),
+    )
+    is_visit: Mapped[bool] = _flag(
+        "Whether it is a borrowed computer that is let in only for this visit.", False
+    )
+    digits: Mapped[str] = _col(
+        Text,
+        "The two digits the new device shows, which the person types on the other one. They "
+        "tell two waiting devices apart and open nothing.",
+        nullable=False,
+    )
+    copy: Mapped[str] = _col(
+        Text, "Which running copy of the key service the secret was sealed to.", nullable=False
+    )
+    secret: Mapped[bytes] = mapped_column(
+        LargeBinary,
+        nullable=False,
+        info=wrapped(
+            "The secret the new device made for itself, encrypted to a key that exists only in "
+            "the memory of the key service."
+        ),
+    )
+    is_classic: Mapped[bool] = _flag(
+        "Whether the secret was sealed in the form for phones without post-quantum "
+        "encryption.",
+        False,
+    )
+    state: Mapped[str] = _col(
+        Text,
+        "Whether it waits, was let in or was refused.",
+        nullable=False,
+        default="waiting",
+        server_default="waiting",
+    )
+    wrong_digits: Mapped[int] = _col(
+        Integer,
+        "How often other digits were typed; it is refused after a few.",
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime] = _col(
+        DateTime(timezone=True), "Until when it can be decided.", nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('phone', 'browser')", name="ck_device_approvals_kind"),
+        CheckConstraint(
+            "state IN ('waiting', 'approved', 'refused')", name="ck_device_approvals_state"
+        ),
+        CheckConstraint("digits ~ '^[0-9]{2}$'", name="ck_device_approvals_digits"),
+    )
+
+
+class ProviderAgreement(Base):
+    """An address of an AI provider that a person agreed their mail may be
+    sent to. A feature pointed at another address waits until they agree."""
+
+    __tablename__ = "provider_agreements"
+
+    user_id: Mapped[uuid.UUID] = _owner(primary_key=True)
+    address: Mapped[str] = _col(
+        Text,
+        "The provider's address, as whoever runs the server configured it.",
+        primary_key=True,
+    )
+    agreed_at: Mapped[datetime] = _created()
 
 
 class UnlockEvent(Base):
@@ -1550,7 +1643,7 @@ class ImageException(Base):
 # --- archived mail, retention ----------------------------------------------------
 
 
-class GlacierMessage(Base):
+class GlacierMessage(HasEnvelope, Base):
     """A message that has left the mail server for good and lives on only
     here. It has every column of `messages`, the sealed ones under the same
     domains and the account's key, so a copy is made in SQL without opening

@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message
 from mail_verdict.pipeline.message_view import load_message_view
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -46,12 +46,14 @@ async def _seed_message_with_body(
     body_text: str | None = None, body_html: str | None = None,
 ) -> uuid.UUID:
     mail_id = uuid.uuid4()
-    await insert_sealed(
+    await insert_row(
         session, Message,
         id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
         thread_id=uuid.uuid4(), message_id=f"<{uuid.uuid4()}@example.com>",
-        from_addr="sender@example.com", subject="test", body_text=body_text, body_html=body_html,
-        received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024, is_seen=False,
+        from_addr="sender@example.com", subject="test",
+        body_text=body_text, body_html=body_html,
+        received_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        size_bytes=1024, is_seen=False,
     )
     return mail_id
 

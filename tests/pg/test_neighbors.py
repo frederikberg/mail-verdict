@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import EMBEDDING_DIMENSIONS, Message
 from mail_verdict.pipeline.neighbors import NeighborService
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -66,11 +66,12 @@ async def _seed_message_with_embedding(
     """Insert a message plus its 'done' embedding. Returns (mail_id, msg_key)."""
     mail_id = uuid.uuid4()
     msg_key = f"sha256:{uuid.uuid4().hex}"
-    await insert_sealed(
+    await insert_row(
         session, Message,
-        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=next(_imap_uid_counter),
-        thread_id=uuid.uuid4(), message_id=None, from_addr=from_addr, subject=subject,
-        body_text="Body.", received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024,
+        id=mail_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(), message_id=None,
+        from_addr=from_addr, subject=subject, body_text="Body.",
+        received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024,
     )
     await session.execute(
         text(

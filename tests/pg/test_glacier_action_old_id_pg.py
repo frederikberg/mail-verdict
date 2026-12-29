@@ -24,7 +24,7 @@ from mail_verdict.database.models import Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_scope
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -82,11 +82,12 @@ async def _seed_ready_message(
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
     async with db.session() as session:
-        await insert_sealed(
+        await insert_row(
             session, Message,
             id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
-            thread_id=message_id, message_id=f"<{message_id}@example.com>", subject="Test",
-            from_addr="sender@example.com", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+            thread_id=message_id, message_id=f"<{message_id}@example.com>",
+            subject="Test", from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+            size_bytes=len(_RAW_SOURCE),
             received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
     return message_id

@@ -40,7 +40,7 @@ from mail_verdict.api.unified import (
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message
 from tests.helpers.auth import owner_owns_everything as _owner_scope
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_threaded_messages import _seed_account_and_inbox, _seed_message
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
@@ -276,10 +276,11 @@ async def test_location_follows_a_move_made_in_another_mail_client(
         )
         header = f"<{original}@example.com>"
         twin = uuid.uuid4()
-        await insert_sealed(
+        await insert_row(
             session, Message,
-            id=twin, account_id=account_id, folder_id=work_id, imap_uid=7, thread_id=uuid.uuid4(),
-            message_id=header, received_at=_BASE_TIME, is_seen=False,
+            id=twin, account_id=account_id, folder_id=work_id, imap_uid=7,
+            thread_id=uuid.uuid4(), message_id=header, received_at=_BASE_TIME,
+            is_seen=False,
         )
         untouched = await _seed_message(
             session, account_id=account_id, folder_id=inbox_id, thread_id=uuid.uuid4(),

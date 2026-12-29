@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.mails import get_attachment, get_raw_source
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Attachment, Message
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -45,11 +45,11 @@ async def _seed_account_inbox_and_message(
         ),
         {"id": inbox_id, "account_id": account_id},
     )
-    await insert_sealed(
+    await insert_row(
         session, Message,
         id=message_id, account_id=account_id, folder_id=inbox_id, imap_uid=1,
-        thread_id=message_id, message_id=f"<{message_id}@example.com>", subject=subject,
-        raw_source=raw_source, is_truncated=is_truncated,
+        thread_id=message_id, message_id=f"<{message_id}@example.com>",
+        subject=subject, raw_source=raw_source, is_truncated=is_truncated,
     )
     return account_id, message_id
 
@@ -105,7 +105,7 @@ async def test_attachment_download_with_non_latin1_filename_does_not_raise(
     async with migrated_db.session() as session:
         _, message_id = await _seed_account_inbox_and_message(session, raw_source=None)
         attachment_id = uuid.uuid4()
-        await insert_sealed(
+        await insert_row(
             session, Attachment,
             id=attachment_id, message_id=message_id, filename="请假条_😀.pdf",
             content_type="application/pdf", data=b"%PDF-1.4 fake",

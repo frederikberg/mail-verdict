@@ -60,6 +60,7 @@ from mail_verdict.database.models import (
     AssistantNotes,
     AssistantRun,
     LlmUsage,
+    Message,
     User,
 )
 from mail_verdict.settings.service import (
@@ -69,6 +70,7 @@ from mail_verdict.settings.service import (
 )
 from tests.helpers.assistant_setup import setup_env
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user
 from tests.pg.test_assistant_loop_pg import _config
 from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
@@ -231,12 +233,12 @@ async def _own_mail(env: Env, body: str) -> uuid.UUID:
             text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :a, 'INBOX')"),
             {"id": inbox, "a": account},
         )
-        await session.execute(text(
-            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "subject, from_addr, body_text) VALUES (:id, :a, :f, 1, :id, :header, "
-            "'Security alert', 'alerts@example.net', :body)"
-        ), {"id": message, "a": account, "f": inbox, "header": f"<{message}@example.net>",
-            "body": body})
+        await insert_row(
+            session, Message,
+            id=message, account_id=account, folder_id=inbox, imap_uid=1, thread_id=message,
+            message_id=f"<{message}@example.net>", subject="Security alert",
+            from_addr="alerts@example.net", body_text=body,
+        )
     return message
 
 

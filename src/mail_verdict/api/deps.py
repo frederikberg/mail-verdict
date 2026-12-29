@@ -27,6 +27,7 @@ from mail_verdict.database.repository import (
     TagRepository,
     VerdictRepository,
 )
+from mail_verdict.seal.errors import PersonLocked
 from mail_verdict.seal.keys import bind_keys
 
 
@@ -90,6 +91,17 @@ def require_principal() -> Principal:
     return principal
 
 
+async def scope_even_locked() -> Scope:
+    """
+    current_scope() for the few routes that work for somebody who is locked:
+    unlocking itself, and managing the server. What such a route reads of
+    their content still raises PersonLocked, answered like everywhere else.
+    """
+    scope = await Scope.for_principal(get_db_connection(), require_principal())
+    bind_keys(scope.keys)
+    return scope
+
+
 async def current_scope() -> Scope:
     """
     The caller's Scope: who they are and which accounts they own.
@@ -97,13 +109,18 @@ async def current_scope() -> Scope:
     A FastAPI dependency (`scope: Scope = Depends(current_scope)`), resolved
     once per request; MCP tools await it directly. It also binds the caller's
     keys, so what the rest of the request reads of theirs comes back opened.
+
+    Raises:
+        PersonLocked: The caller is locked; api/locked.py answers it
     """
-    scope = await Scope.for_principal(get_db_connection(), require_principal())
-    bind_keys(scope.keys)
+    scope = await scope_even_locked()
+    if scope.keys is None:
+        raise PersonLocked("the person's keys are locked")
     return scope
 
 
-async def require_admin(scope: Scope = Depends(current_scope)) -> Scope:
-    """current_scope(), refusing (403) anyone who is not admin."""
+async def require_admin(scope: Scope = Depends(scope_even_locked)) -> Scope:
+    """The caller's scope, refusing (403) anyone who is not admin. Managing the
+    server does not depend on the admin's own mail being unlocked."""
     scope.require_admin()
     return scope

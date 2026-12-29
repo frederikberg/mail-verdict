@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -21,10 +21,11 @@ from sqlalchemy import text
 from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.calendars import router as calendars_router
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity
+from mail_verdict.database.models import Identity, Message
 from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
+from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.calendar_events.get_db_connection"
 _CALENDARS_TARGET = "mail_verdict.api.calendars.get_db_connection"
@@ -101,14 +102,12 @@ async def _seed_mailbox(
             ),
             {"id": folder_id, "account_id": account_id, "role": folder_role},
         )
-        await session.execute(
-            text(
-                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                "message_id, subject, from_addr, received_at, size_bytes) VALUES "
-                "(:id, :account_id, :folder_id, 1, :id, :header, 'Kickoff', "
-                "'anna@example.com', now(), 1024)"
-            ),
-            {"id": message_id, "account_id": account_id, "folder_id": folder_id, "header": header},
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+            thread_id=message_id, message_id=header, subject="Kickoff",
+            from_addr="anna@example.com", received_at=datetime.now(timezone.utc),
+            size_bytes=1024,
         )
         identity_id = None
         if email is not None:

@@ -32,7 +32,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Attachment, Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -72,16 +72,16 @@ async def _seed_ready_message(
         ),
         {"id": folder_id, "account_id": account_id},
     )
-    await insert_sealed(
+    await insert_row(
         session, Message,
         id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
         thread_id=message_id, message_id=f"<{message_id}@example.com>",
-        subject="Findable by its old id", from_addr="sender@example.com", body_text="Body text",
-        raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        subject="Findable by its old id", from_addr="sender@example.com",
+        body_text="Body text", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
         received_at=datetime.now(timezone.utc),
     )
     attachment_id = uuid.uuid4()
-    await insert_sealed(
+    await insert_row(
         session, Attachment,
         id=attachment_id, message_id=message_id, filename="report.pdf",
         content_type="application/pdf", size_bytes=4, data=b"%PDF",

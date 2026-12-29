@@ -164,7 +164,9 @@ class Scope:
 
     def unsealed(self, account_id: uuid.UUID | None = None) -> AbstractContextManager[None]:
         """Open the user's sealed content for a block of background work.
-        `account_id` names the account the block writes mail content for."""
+        `account_id` names the mail or DAV account the block writes content
+        for. The loops in background/ open it for what they run; code called
+        by one of them does not."""
         return unsealed(self.keys, account_id)
 
     def ring_keys(self) -> frozenset[str]:
@@ -201,7 +203,7 @@ class Scope:
             account_ids=account_ids,
             dav_account_ids=dav_account_ids,
             grant=grant,
-            keys=ring_for(principal.user_id, account_ids),
+            keys=ring_for(principal.user_id, account_ids | dav_account_ids),
         )
 
     @classmethod
@@ -218,7 +220,7 @@ class Scope:
             is_admin=is_admin or user_id == OWNER_USER_ID,
             account_ids=account_ids,
             dav_account_ids=dav_account_ids,
-            keys=ring_for(user_id, account_ids),
+            keys=ring_for(user_id, account_ids | dav_account_ids),
         )
 
     @classmethod

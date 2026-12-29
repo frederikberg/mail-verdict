@@ -28,8 +28,10 @@ from mail_verdict.api.invitations import router as invitations_router
 from mail_verdict.calendar.intake import CalendarIntakeHandler
 from mail_verdict.calendar.repository import CalendarIntakeRepository
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, Message
 from mail_verdict.postimap.actions import create_object
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 
 _ADDRESS = "sam@example.com"
 _STAMP = "%Y%m%dT%H%M%SZ"
@@ -180,25 +182,18 @@ async def _mail(
     message_id = uuid.uuid4()
     header = f"<{message_id}@example.com>"
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                "message_id, subject, from_addr, received_at, size_bytes) VALUES "
-                "(:id, :account_id, :folder_id, :uid, :id, :header, 'Kickoff', "
-                "'anna@example.com', now(), 1024)"
-            ),
-            {
-                "id": message_id, "account_id": person.account_id, "header": header,
-                "uid": message_id.int % 2_000_000_000,
-                "folder_id": person.junk_id if folder == "junk" else person.inbox_id,
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=person.account_id,
+            folder_id=person.junk_id if folder == "junk" else person.inbox_id,
+            imap_uid=message_id.int % 2_000_000_000, thread_id=message_id,
+            message_id=header, subject="Kickoff", from_addr="anna@example.com",
+            received_at=datetime.now(UTC), size_bytes=1024,
         )
-        await session.execute(
-            text(
-                "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-                "VALUES (:id, :message_id, 'invite.ics', 'text/calendar', :data)"
-            ),
-            {"id": uuid.uuid4(), "message_id": message_id, "data": data.encode()},
+        await insert_row(
+            session, Attachment,
+            id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
+            content_type="text/calendar", data=data.encode(),
         )
     return message_id, header
 

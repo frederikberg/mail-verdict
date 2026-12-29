@@ -113,6 +113,25 @@ security:
 # Limits on an outgoing message's attachments. Both are enforced while the
 # upload is being read, because the cost being bounded is memory: every
 # attachment is held whole to be handed to PostIMAP.
+# The keeper (keeper/): the service that holds the keys of everybody who is
+# unlocked, so that a restart of this one locks nobody out. Without it nobody's
+# mail can be read.
+keeper:
+  # host:port names; one name may stand for all copies.
+  addresses: ["keeper:8090"]
+  # How this server proves who it is. Set exactly one: a folder with the shared
+  # secret file `app` (compose, a single host), or the service-account token
+  # mounted for the keeper's audience (Kubernetes).
+  secrets_dir: "/run/keeper"
+  token_file: ""
+  # With a token only: where each process shows the public key its keys are
+  # sealed to -- web, the two search processes, writer, in this order. The
+  # keeper is told the same ports by the install.
+  recipient_ports: [8101, 8102, 8103, 8104]
+  # The longest time between two rounds in which the versions of everybody's
+  # keys are repeated to every copy and missing keys are fetched.
+  repeat_seconds: 3
+
 outbox:
   # Largest single attachment. Most providers reject well below this.
   max_attachment_bytes: 26214400
@@ -322,6 +341,9 @@ database:
   reserved_for_requests: 3
 
 search:
+  # Where each person's encrypted search file is kept, about as large as the
+  # text of their mail. A lost file is made again from the database.
+  directory: "/app/data/search"
   # Semantic search finds its pool of nearest messages one of two ways
   # (embeddings/search.py). Inside a scope (account, folders, time window)
   # of at most this many messages it ranks exactly those messages' vectors:

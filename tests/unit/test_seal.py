@@ -27,8 +27,8 @@ from mail_verdict.seal.errors import (
     SealedExpression,
 )
 from mail_verdict.seal.guard import offences
-from mail_verdict.seal.keys import KeyRing, Vault, sealing_for, unsealed
-from mail_verdict.seal.types import Sealed, stored
+from mail_verdict.seal.keys import KeyRing, KeySet, Unlocked, Vault, sealing_for, unsealed
+from mail_verdict.seal.types import BlindIndex, Sealed, stored
 from mail_verdict.seal.wire import SealedBytes
 
 _DIALECT = postgresql.dialect()
@@ -36,7 +36,9 @@ _SUBJECT = Sealed("message.subject")
 
 
 def _ring(*account_ids: uuid.UUID, reach: set[uuid.UUID] | None = None) -> KeyRing:
-    vault = Vault(SealKey.generate(), {a: SealKey.generate() for a in account_ids})
+    vault = Vault(
+        KeySet(SealKey.generate()), {a: KeySet(SealKey.generate()) for a in account_ids},
+    )
     return KeyRing(vault, frozenset(account_ids if reach is None else reach))
 
 
@@ -111,7 +113,48 @@ class TestWhoseKey:
             with sealing_for(uuid.uuid4()), pytest.raises(ForeignValue):
                 _SUBJECT.process_bind_param("Hello", _DIALECT)
         assert sealed is not None
-        assert key_id_of(sealed, "message.subject") == ring.vault.accounts[other].key_id
+        assert key_id_of(sealed, "message.subject") == ring.vault.accounts[other].current.key_id
+
+
+class TestAfterAllLocksWereChanged:
+    """The account has a new seal key, the old one and the lookup secret both
+    keys were made with."""
+
+    @staticmethod
+    def _changed(account: uuid.UUID) -> tuple[KeyRing, KeyRing]:
+        lookup = bytes(range(32))
+        old, new = (
+            SealKey.from_secrets(bytes([i]) * 8, bytes([i]) * 32, lookup) for i in (1, 2)
+        )
+        person = KeySet(SealKey.generate())
+        reach = frozenset({account})
+        return (
+            KeyRing(Vault(person, {account: KeySet(old)}), reach),
+            KeyRing(Vault(person, {account: KeySet(new, (old,))}), reach),
+        )
+
+    def test_old_values_open_new_ones_name_the_new_key_and_hashes_stay(self) -> None:
+        before, after = self._changed(uuid.uuid4())
+        with unsealed(before):
+            old_value = _SUBJECT.process_bind_param("Hello", _DIALECT)
+            old_hash = BlindIndex("message.subject").process_bind_param("Hello", _DIALECT)
+        with unsealed(after):
+            assert _SUBJECT.process_result_value(old_value, _DIALECT) == "Hello"
+            new_value = _SUBJECT.process_bind_param("Hello", _DIALECT)
+            assert BlindIndex("message.subject").process_bind_param("Hello", _DIALECT) == old_hash
+        assert new_value is not None
+        assert key_id_of(new_value, "message.subject") == bytes([2]) * 8
+
+    def test_newer_keys_reach_a_ring_that_is_already_in_use(self) -> None:
+        account = uuid.uuid4()
+        before, after = self._changed(account)
+        person, held = uuid.uuid4(), Unlocked()
+        held.hold(person, before.vault)
+        with unsealed(before):
+            held.hold(person, after.vault)
+            value = _SUBJECT.process_bind_param("Hello", _DIALECT)
+        assert value is not None
+        assert key_id_of(value, "message.subject") == bytes([2]) * 8
 
 
 class TestWhatAStatementMayAsk:

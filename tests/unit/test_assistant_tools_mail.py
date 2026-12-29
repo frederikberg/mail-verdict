@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.assistant.tools import mail
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal
 from mail_verdict.assistant.tools.mail_store import MailRef, StoredDraft, load_mails

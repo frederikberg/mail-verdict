@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.config.loader import WebhooksConfig
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import WebhookDelivery
+from mail_verdict.database.models import Message, WebhookDelivery
 from mail_verdict.pipeline.contracts import StageDefinition, Webhook
 from mail_verdict.pipeline.effect_codec import parse_effect
 from mail_verdict.pipeline.effects import apply_effects
@@ -36,6 +36,7 @@ from mail_verdict.webhooks import repository
 from mail_verdict.webhooks.backfill import BACKFILL_PRIORITY, backfill_webhook
 from mail_verdict.webhooks.oauth import ClientTokenCache
 from mail_verdict.webhooks.worker import fail_exhausted_deliveries, handle_delivery
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -142,17 +143,12 @@ async def _seed_message(
     raw: bytes | None = _RAW,
 ) -> tuple[uuid.UUID, str]:
     message_id, header = uuid.uuid4(), f"<{uuid.uuid4()}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "from_addr, subject, body_text, received_at, size_bytes, is_seen, raw_source) "
-            "VALUES (:id, :a, :f, :uid, :t, :h, 'kitchen@example.com', :s, 'Schnitzel', "
-            ":r, 512, false, :raw)"
-        ),
-        {
-            "id": message_id, "a": account_id, "f": folder_id, "uid": next(_uid),
-            "t": uuid.uuid4(), "h": header, "s": subject, "r": received_at, "raw": raw,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=next(_uid),
+        thread_id=uuid.uuid4(), message_id=header, from_addr="kitchen@example.com",
+        subject=subject, body_text="Schnitzel", received_at=received_at, size_bytes=512,
+        is_seen=False, raw_source=raw,
     )
     return message_id, header
 

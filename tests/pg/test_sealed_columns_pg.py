@@ -37,7 +37,7 @@ from mail_verdict.seal.errors import (
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.pipeline_pg import insert_user, own_account
-from tests.helpers.sealed_pg import TEST_KEYS, insert_sealed
+from tests.helpers.sealed_pg import TEST_KEYS, insert_row
 from tests.pg.test_glacier_operations_pg import _seed_ready_message
 from tests.pg.test_pipeline_runner import (
     _enqueue_and_run,
@@ -55,7 +55,7 @@ async def _seed_mail(db: DatabaseConnection, user_id: uuid.UUID) -> tuple[uuid.U
     message_id = uuid.uuid4()
     async with db.session() as session:
         account_id, inbox_id, _junk = await _seed_account_and_folders(session)
-        await insert_sealed(
+        await insert_row(
             session, Message, id=message_id, account_id=account_id, folder_id=inbox_id,
             imap_uid=1, thread_id=uuid.uuid4(), message_id=f"<{_MARKER}.{message_id}@example.com>",
             subject=f"{_MARKER} viagra", from_addr=f"{_MARKER}@example.com",
@@ -66,7 +66,7 @@ async def _seed_mail(db: DatabaseConnection, user_id: uuid.UUID) -> tuple[uuid.U
             raw_source=_MARKER.encode() * 40, received_at=datetime.now(timezone.utc),
             size_bytes=1024, is_seen=False,
         )
-        await insert_sealed(
+        await insert_row(
             session, Attachment, id=uuid.uuid4(), message_id=message_id,
             filename=f"{_MARKER}.pdf", content_type="application/pdf",
             content_id=f"<{_MARKER}>", data=_MARKER.encode() * 40,

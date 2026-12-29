@@ -38,8 +38,9 @@ from mail_verdict.queue.manager import QueueManager
 from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
-from tests.helpers.sealed_pg import TEST_KEYS, insert_sealed
+from tests.helpers.sealed_pg import TEST_KEYS
 
 
 async def _seed_account_and_folders(
@@ -87,12 +88,13 @@ async def _seed_message(
     """Insert a message; returns (mail_id, message_id_hdr)."""
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
-    await insert_sealed(
+    await insert_row(
         session, Message,
         id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
-        thread_id=uuid.uuid4(), message_id=header, from_addr=from_addr, subject=subject,
-        body_text="Buy now, cheap viagra, no prescription needed.",
-        received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024, is_seen=False,
+        thread_id=uuid.uuid4(), message_id=header, from_addr=from_addr,
+        subject=subject, body_text="Buy now, cheap viagra, no prescription needed.",
+        received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024,
+        is_seen=False,
     )
     return mail_id, header
 

@@ -19,7 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.orders import _load_detail
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, Message
 from mail_verdict.orders import repository
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,20 +52,13 @@ async def _seed_message(
 ) -> tuple[uuid.UUID, str]:
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, is_seen, expunged_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id, :from_addr, "
-            ":subject, 'body', :received_at, 512, false, :expunged_at)"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": abs(hash(mail_id)) % 100000 + 1, "thread_id": uuid.uuid4(),
-            "message_id": header, "from_addr": "shop@example.com", "subject": subject,
-            "received_at": _NOW, "expunged_at": _NOW if expunged else None,
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=abs(hash(mail_id)) % 100000 + 1, thread_id=uuid.uuid4(),
+        message_id=header, from_addr="shop@example.com", subject=subject,
+        body_text="body", received_at=_NOW, size_bytes=512, is_seen=False,
+        expunged_at=_NOW if expunged else None,
     )
     return mail_id, header
 
@@ -138,15 +133,10 @@ async def test_documents_come_from_order_documents_and_link_to_the_attachment_wh
             (pdf_id, "ticket.pdf", "application/pdf", None),
             (uuid.uuid4(), "logo.png", "image/png", "inline-logo-cid"),
         ):
-            await session.execute(
-                text(
-                    "INSERT INTO attachments (id, message_id, filename, content_type, content_id) "
-                    "VALUES (:id, :message_id, :filename, :content_type, :content_id)"
-                ),
-                {
-                    "id": attachment_id, "message_id": mail_id, "filename": filename,
-                    "content_type": content_type, "content_id": content_id,
-                },
+            await insert_row(
+                session, Attachment,
+                id=attachment_id, message_id=mail_id, filename=filename,
+                content_type=content_type, content_id=content_id,
             )
         # Only the PDF was extracted; its stored attachment id is stale, so
         # the link has to find the attachment by name and type.

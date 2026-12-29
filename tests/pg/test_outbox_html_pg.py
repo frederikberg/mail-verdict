@@ -22,8 +22,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.mails import router as mails_router
 from mail_verdict.api.outbox import router as outbox_router
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import ImageException, ImageExceptionType, Outbox
+from mail_verdict.database.models import (
+    Attachment,
+    ImageException,
+    ImageExceptionType,
+    Message,
+    Outbox,
+)
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 
 @pytest.fixture()
@@ -71,19 +78,12 @@ async def _seed_account_with_message(
             ),
             {"id": folder_id, "account_id": account_id},
         )
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                "from_addr, body_html, body_text) "
-                "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id, 'Original', "
-                ":from_addr, :body_html, :body_text)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "thread_id": uuid.uuid4(), "message_id": f"<{message_id}@example.com>",
-                "from_addr": from_addr, "body_html": body_html, "body_text": body_text,
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+            thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
+            subject="Original", from_addr=from_addr,
+            body_html=body_html, body_text=body_text,
         )
         await session.commit()
     return account_id, message_id
@@ -430,13 +430,10 @@ async def _attach_inline_image(
 ) -> uuid.UUID:
     attachment_id = uuid.uuid4()
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO attachments "
-                "(id, message_id, filename, content_type, size_bytes, content_id, data) "
-                "VALUES (:id, :message_id, 'pic.png', 'image/png', 3, :content_id, 'png')"
-            ),
-            {"id": attachment_id, "message_id": message_id, "content_id": content_id},
+        await insert_row(
+            session, Attachment,
+            id=attachment_id, message_id=message_id, filename="pic.png",
+            content_type="image/png", size_bytes=3, content_id=content_id, data=b"png",
         )
         await session.commit()
     return attachment_id

@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 from sqlalchemy import select, text
 
-import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.api.accounts import list_folders as api_list_folders
 from mail_verdict.assistant.tools import accounts, mail
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal

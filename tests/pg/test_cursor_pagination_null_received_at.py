@@ -19,7 +19,7 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message
 from tests.helpers.auth import owner_owns_everything as _owner_scope
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -55,13 +55,14 @@ async def _seed_message(
     received_at: datetime | None,
     uid: int,
 ) -> uuid.UUID:
-    message_id = uuid.uuid4()
-    await insert_sealed(
+    mail_id = uuid.uuid4()
+    await insert_row(
         session, Message,
-        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
-        thread_id=message_id, message_id=f"<{message_id}@example.com>", received_at=received_at,
+        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
+        thread_id=mail_id, message_id=f"<{mail_id}@example.com>",
+        received_at=received_at,
     )
-    return message_id
+    return mail_id
 
 
 async def _paginate_all(account_id: uuid.UUID) -> list[uuid.UUID]:
