@@ -193,7 +193,7 @@ class TestNavigationShellUi:
         search_input.fill(query)
         page.keyboard.press("Enter")
 
-        expect(page).to_have_url(re.compile(rf"/search\?q={query}"))
+        expect(page).to_have_url(re.compile(rf"/search#q={query}"))
         expect(page.get_by_placeholder("Search messages…")).to_have_value(
             query, timeout=10_000,
         )
@@ -205,7 +205,7 @@ class TestNavigationShellUi:
         expect(page.get_by_placeholder("Search messages…")).to_have_value(
             second, timeout=10_000,
         )
-        expect(page).to_have_url(re.compile(rf"/search\?q={second}"))
+        expect(page).to_have_url(re.compile(rf"/search#q={second}"))
 
     def test_question_mark_opens_the_shortcuts_overlay(
         self, page: Page, app_server: str, ui_account: dict[str, Any],

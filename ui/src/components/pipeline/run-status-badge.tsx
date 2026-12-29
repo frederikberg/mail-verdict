@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { statusText } from "@/lib/pipeline-words";
 
 const STATUS_VARIANT: Record<string, "secondary" | "destructive" | "outline"> = {
   done: "secondary",
@@ -10,5 +11,5 @@ const STATUS_VARIANT: Record<string, "secondary" | "destructive" | "outline"> = 
 };
 
 export function RunStatusBadge({ status }: { status: string }) {
-  return <Badge variant={STATUS_VARIANT[status] ?? "outline"}>{status}</Badge>;
+  return <Badge variant={STATUS_VARIANT[status] ?? "outline"}>{statusText(status)}</Badge>;
 }

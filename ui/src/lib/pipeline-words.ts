@@ -19,6 +19,18 @@ const PROVIDER_TROUBLE: Record<string, string> = {
   call_failed: "The provider answers with an error.",
 };
 
+/** What a run or a queue's entry is doing. The search index comes first: a run
+ * waits until its mail is in it. */
+const STATUS: Record<string, string> = {
+  waiting: "waiting for the index",
+  pending: "queued",
+  claimed: "running",
+};
+
+export function statusText(status: string): string {
+  return STATUS[status] ?? status;
+}
+
 function words(known: Record<string, string>, code: string): string {
   return known[code] ?? code.replaceAll("_", " ");
 }
