@@ -7,6 +7,7 @@ configuration says so.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
@@ -113,6 +114,40 @@ async def test_a_search_moves_over_when_all_of_a_persons_mail_is_ready(
     # What a search asks that was embedded with the model before.
     assert await person.found_with(before) == set()
     assert await person.rows() == ({wanted: 2} if prune else {before: 2, wanted: 2})
+
+
+@pytest.mark.asyncio
+async def test_it_moves_over_without_anything_else_happening_in_the_account(
+    migrated_db: DatabaseConnection, search_files: SearchFiles, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mail_verdict.search.writer._MODEL_CHECK_SECONDS", 0.2)
+    before, wanted = _unique_model(), _unique_model()
+    await search_files.embed_with(before)
+    person = await _Person(migrated_db).make()
+    for mail_id in person.mail:
+        await person.embed(mail_id, before)
+    search_files.follows = False
+    await search_files.writer.start()
+    try:
+        await _until(person, before)
+        search_files.settings.semantic |= {"model": wanted, "active_model": before}
+        for mail_id in person.mail:
+            await person.embed(mail_id, wanted)
+        await _until(person, wanted)
+        async with asyncio.timeout(30):
+            while await person.found_with(wanted) != set(person.mail):
+                await asyncio.sleep(0.1)
+    finally:
+        await search_files.writer.stop()
+
+
+async def _until(person: _Person, model: str) -> None:
+    async with asyncio.timeout(60):
+        while True:
+            found = await ask_about_mail(person.db, person.scope, "model", MailFilter())
+            if found.answer is not None and found.answer["model"] == model:
+                return
+            await asyncio.sleep(0.1)
 
 
 @pytest.mark.asyncio

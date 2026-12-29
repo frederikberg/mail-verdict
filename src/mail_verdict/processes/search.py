@@ -14,6 +14,7 @@ import contextlib
 import json
 import logging
 import struct
+import time
 import uuid
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
@@ -30,6 +31,10 @@ logger = logging.getLogger(__name__)
 _LENGTH = struct.Struct("!I")
 _BUSY = 2
 _PATIENCE_SECONDS = 15.0
+# The server answers requests a moment before its search processes listen, and
+# one that ended is back after about as long.
+_STARTING_SECONDS = 10.0
+_LOOK_AGAIN_SECONDS = 0.1
 
 
 class SearchUnavailable(Exception):
@@ -128,6 +133,21 @@ class SearchClient:
             "dav_account_ids": [str(a) for a in scope.dav_account_ids],
             "operation": operation, "arguments": arguments,
         }
+        started = time.monotonic()
+        while True:
+            reply, listening = await self._first_answer(order, question)
+            if reply is not None:
+                return reply["answer"]
+            if listening or time.monotonic() - started > _STARTING_SECONDS:
+                raise SearchUnavailable("no search process answered")
+            await asyncio.sleep(_LOOK_AGAIN_SECONDS)
+
+    async def _first_answer(
+        self, order: list[int], question: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """What the first process that can answer replies, None if none does,
+        and whether any was listening."""
+        listening = False
         for index in order:
             self._asked[index] += 1
             try:
@@ -138,15 +158,19 @@ class SearchClient:
                         reply = await _receive(reader)
                     finally:
                         writer.close()
+            except FileNotFoundError, ConnectionRefusedError:
+                continue
             except OSError, asyncio.IncompleteReadError, TimeoutError:
+                listening = True
                 continue
             finally:
                 self._asked[index] -= 1
             if reply.get("error") == "locked":
                 raise PersonLocked("the search process has no keys of this person")
+            listening = True
             if "error" not in reply:
-                return reply["answer"]
-        raise SearchUnavailable("no search process answered")
+                return reply, True
+        return None, listening
 
 
 _client: SearchClient | None = None

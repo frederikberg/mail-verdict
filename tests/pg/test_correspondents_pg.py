@@ -23,6 +23,7 @@ from mail_verdict.api.contacts import router as contacts_router
 from mail_verdict.correspondents.index import suggest, written_to
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Folder, Identity, Message
+from mail_verdict.processes.search import set_search_client
 from tests.helpers.auth import act_as, owner_scope
 from tests.helpers.mail_rows import insert_row
 
@@ -150,6 +151,10 @@ class TestCorrespondents:
         assert await written_to(
             migrated_db, owner_scope([ids["account"]]), [wrote, written, "x@example.com"],
         ) == {written}
+
+        # Nobody to ask: unknown, so that the assistant asks the person.
+        set_search_client(None)
+        assert await written_to(migrated_db, owner_scope([ids["account"]]), [written]) == set()
 
     @pytest.mark.asyncio
     async def test_another_users_correspondents_stay_theirs(

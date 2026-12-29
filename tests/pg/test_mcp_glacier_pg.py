@@ -189,7 +189,7 @@ class TestSearchMailFindsAGlacieredMessage:
         result = await mcp_client.call_tool(
             "search_mail", {"query": "zzyzxsearch", "account_id": str(account_id)},
         )
-        hits = result.data
+        hits = result.data["results"]
         assert any(h["id"] == str(glacier_id) and h["is_glacier"] for h in hits)
 
 
