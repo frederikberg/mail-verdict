@@ -270,6 +270,9 @@ class WaysIn:
         # Called when all locks of a person were changed: what is stored is
         # sealed again from then on (auth/background.py).
         self.on_renewed: Callable[[uuid.UUID], None] | None = None
+        # Called when a device asked to be let in or was answered
+        # (alerts/device_approvals.py).
+        self.on_approvals: Callable[[uuid.UUID], None] | None = None
 
     # --- what the keeper is asked ----------------------------------------------------------
 
@@ -793,6 +796,7 @@ class WaysIn:
         event_ring = self._events
         if event_ring is not None:
             await event_ring.add(user_id, "devices.approval", {"id": str(opener_id)})
+        self.approvals_changed(user_id)
         return Asked(opener_id, digits, sealed.copy, expires, own)
 
     async def approve(
@@ -823,6 +827,8 @@ class WaysIn:
                 if left <= 0:
                     waiting.state = "refused"
                 await session.commit()
+                if left <= 0:
+                    self.approvals_changed(user_id)
                 raise WrongDigits(max(left, 0))
             asked = SealedSecret(waiting.copy, b64(waiting.secret), waiting.is_classic)
             kind, visit, raw_label = waiting.kind, waiting.is_visit, waiting.label
@@ -839,6 +845,7 @@ class WaysIn:
             raise ProofRefused from error
         except TransportChanged:
             await self._decide(approval_id, "refused")
+            self.approvals_changed(user_id)
             raise
         expires = _now() + VISIT if visit else None
         label = decrypt(raw_label, self._instance_key) if raw_label else None
@@ -854,8 +861,14 @@ class WaysIn:
             session.add(UnlockEvent(
                 user_id=user_id, opener_id=approval_id, opener_kind=kind, cause="enrolment",
             ))
+        self.approvals_changed(user_id)
         await self._changed(user_id)
         await self.settle(user_id)
+
+    def approvals_changed(self, user_id: uuid.UUID) -> None:
+        """A device asks to be let in, or is no longer waiting."""
+        if self.on_approvals is not None:
+            self.on_approvals(user_id)
 
     async def _decide(self, approval_id: uuid.UUID, state: str) -> None:
         async with self._db.session() as session:
@@ -879,6 +892,7 @@ class WaysIn:
             )
         if not done.rowcount:  # type: ignore[attr-defined]
             raise NotFound
+        self.approvals_changed(user_id)
         await self._changed(user_id)
 
     # --- the Mail Key ----------------------------------------------------------------------

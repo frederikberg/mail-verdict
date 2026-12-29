@@ -1058,6 +1058,10 @@ class User(Base):
         ),
     )
     parked_at: Mapped[datetime | None] = _when("When the mailbox was set aside.")
+    asked_to_open_at: Mapped[datetime | None] = _when(
+        "When the person was asked by a notification to open the app, because the server is "
+        "waiting for one of their devices. Empty once it has their keys again."
+    )
     assistant_enabled: Mapped[bool] = _flag("Whether the person may use the assistant.", True)
     assistant_monthly_allowance_tokens: Mapped[int | None] = _col(
         BigInteger, "How much the person's assistant may use per month.", nullable=True
@@ -2254,7 +2258,9 @@ class Alert(Base):
     account_id: Mapped[uuid.UUID | None] = _account(nullable=True)
     message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True)
     folder_id: Mapped[uuid.UUID | None] = _col(Uuid, _FOLDER, nullable=True)
-    object_id: Mapped[uuid.UUID | None] = _col(Uuid, "Which event it is about.", nullable=True)
+    object_id: Mapped[uuid.UUID | None] = _col(
+        Uuid, "Which event, chat or waiting device it is about.", nullable=True
+    )
     recurrence_id: Mapped[str | None] = _col(
         Text, "Which date of a repeating event.", nullable=True
     )
@@ -2269,6 +2275,7 @@ class Alert(Base):
         ),
         CheckConstraint("code IS NULL OR code ~ '^[a-z0-9_.:-]{1,80}$'", name="ck_alerts_code"),
         Index("idx_alerts_due", "deliver_at", postgresql_where=text("delivered_at IS NULL")),
+        Index("idx_alerts_object", "object_id", postgresql_where=text("object_id IS NOT NULL")),
         Index(
             "idx_alerts_unresolved_mail",
             "message_id",

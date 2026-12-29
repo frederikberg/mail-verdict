@@ -74,11 +74,13 @@ from mail_verdict.alerts.calendar_text import person_zone, span_text
 from mail_verdict.alerts.dispatch import deliver_alert
 from mail_verdict.alerts.resolve import announce_alerts_dismissed
 from mail_verdict.auth.scope import Scope
+from mail_verdict.background.people import opened
 from mail_verdict.database.models import Alert, DavAccountOwner
 from mail_verdict.database.repository import REMINDER_DEDUPE_PREFIX, PushSubscriptionRepository
 from mail_verdict.push.relay import get_relay_client_if_ready
 from mail_verdict.push.send import PushContent
 from mail_verdict.queue.notify import ReconciliationTimer
+from mail_verdict.seal.keys import unlocked
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
@@ -429,7 +431,7 @@ async def sync_user(
                     object_id=item.instance.object_id,
                     recurrence_id=item.instance.recurrence_id, user_id=user_id,
                 )
-                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .on_conflict_do_nothing(index_elements=["dedupe_key"])
                 .returning(Alert.id)
             )
             if inserted is not None:
@@ -495,8 +497,34 @@ async def deliver_due_once(
     db: DatabaseConnection, event_ring: EventRing | None,
     vapid_repo: VapidKeyRepository | None, now: datetime,
 ) -> list[uuid.UUID]:
+    """One pass of the delivery timer, over everybody who is unlocked and has
+    a reminder due. Returns the ids of the rows delivered."""
+    async with db.session() as session:
+        people = (await session.scalars(
+            select(Alert.user_id).where(
+                Alert.kind == KIND, Alert.delivered_at.is_(None), Alert.dismissed_at.is_(None),
+                Alert.deliver_at <= now, Alert.user_id.in_(unlocked().ready_people()),
+            ).distinct()
+        )).all()
+    delivered: list[uuid.UUID] = []
+    for user_id in people:
+        assert user_id is not None
+        try:
+            async with opened(db, user_id):
+                delivered += await _deliver_due_of(db, event_ring, vapid_repo, now, user_id)
+        except Exception:
+            logger.exception(
+                "Delivering a person's reminders failed", extra={"user_id": str(user_id)},
+            )
+    return delivered
+
+
+async def _deliver_due_of(
+    db: DatabaseConnection, event_ring: EventRing | None,
+    vapid_repo: VapidKeyRepository | None, now: datetime, user_id: uuid.UUID,
+) -> list[uuid.UUID]:
     """
-    One pass of the delivery timer: every reminder row whose time has come
+    One person's part of the pass, with their content open: every reminder row whose time has come
     is checked against its occurrence once more and delivered, or deleted
     unsent (module docstring).
 
@@ -512,6 +540,7 @@ async def deliver_due_once(
                 .where(
                     Alert.kind == KIND, Alert.delivered_at.is_(None),
                     Alert.dismissed_at.is_(None), Alert.deliver_at <= now,
+                    Alert.user_id == user_id,
                 )
                 .order_by(Alert.deliver_at)
                 .limit(_DELIVERY_BATCH)
@@ -581,7 +610,8 @@ class ReminderProducer:
         self._lead_days = lead_days
         self._dirty: dict[uuid.UUID, set[uuid.UUID]] = {}
         self._sweep_due = True
-        self._wake = asyncio.Event()
+        # Wakes the loop for a change, and for somebody whose keys arrive.
+        self._arrivals = unlocked().arrivals()
         self._task: asyncio.Task[None] | None = None
         self._lock = ReconciliationTimer(db, _PRODUCER_LOCK_KEY, self._pass, sweep_interval_seconds)
 
@@ -591,7 +621,7 @@ class ReminderProducer:
         objects = self._dirty.setdefault(user_id, set())
         if object_id is not None:
             objects.add(object_id)
-        self._wake.set()
+        self._arrivals.nudge()
 
     async def note_dav_account(
         self, dav_account_id: uuid.UUID, object_id: uuid.UUID | None = None,
@@ -611,7 +641,7 @@ class ReminderProducer:
         """Bring everyone's reminders up to date soon -- after a gap in
         which changes may have gone unheard."""
         self._sweep_due = True
-        self._wake.set()
+        self._arrivals.nudge()
 
     async def run_once(self) -> bool:
         """One pass now, under the producer's lock: the people noted so far,
@@ -629,17 +659,25 @@ class ReminderProducer:
             for user in await self._sweep_people():
                 people.setdefault(user, frozenset())
             invited |= await calendar_invitations.people_with_open_alerts(self._db)
+        # Somebody locked is brought up to date the moment their keys arrive.
+        here = set(unlocked().ready_people())
         for user, objects in people.items():
+            if user not in here:
+                continue
             try:
-                await sync_user(
-                    self._db, user, now, lead_days=self._lead_days, event_ring=self._event_ring,
-                    changed_objects=objects,
-                )
+                async with opened(self._db, user):
+                    await sync_user(
+                        self._db, user, now, lead_days=self._lead_days,
+                        event_ring=self._event_ring, changed_objects=objects,
+                    )
             except Exception:
                 logger.exception("Reminder alerts of a person failed", extra={"user_id": str(user)})
-        for user in invited:
+        for user in invited & here:
             try:
-                await calendar_invitations.settle_user(self._db, user, event_ring=self._event_ring)
+                async with opened(self._db, user):
+                    await calendar_invitations.settle_user(
+                        self._db, user, event_ring=self._event_ring,
+                    )
             except Exception:
                 logger.exception(
                     "Invitation alerts of a person failed", extra={"user_id": str(user)},
@@ -674,12 +712,11 @@ class ReminderProducer:
     async def _loop(self) -> None:
         next_sweep = time.monotonic()
         while True:
-            wait = max(0.0, next_sweep - time.monotonic())
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=wait)
-            if self._wake.is_set():
+            arrived = await self._arrivals.wait(max(0.0, next_sweep - time.monotonic()))
+            for user in arrived:
+                self._dirty.setdefault(user, set())
+            if self._dirty:
                 await asyncio.sleep(_SETTLE_SECONDS)
-                self._wake.clear()
             if time.monotonic() >= next_sweep:
                 self._sweep_due = True
             sweep = self._sweep_due
@@ -694,7 +731,7 @@ class ReminderProducer:
                 # Another replica's pass; what this one was asked to do is
                 # still noted, so try again shortly.
                 await asyncio.sleep(_LOCKED_RETRY_SECONDS)
-                self._wake.set()
+                self._arrivals.nudge()
                 continue
             if sweep:
                 next_sweep = time.monotonic() + self._sweep_interval

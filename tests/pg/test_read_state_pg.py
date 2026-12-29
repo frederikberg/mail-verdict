@@ -131,7 +131,7 @@ async def _delivered_alert(
 ) -> uuid.UUID:
     with unsealed(TEST_KEYS.ring_of_everything()):
         alert = await AlertRepository(db).create_mail_alert(
-            account_id=account_id, message_id=message_id, msg_key=f"test-{uuid.uuid4()}",
+            account_id=account_id, message_id=message_id, msg_key=f"test-{uuid.uuid4()}".encode(),
             title="Read state", body="sender@example.com", delivered=True,
         )
     assert alert is not None

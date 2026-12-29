@@ -311,7 +311,7 @@ class TestPush:
         alert = Alert(id=uuid.uuid4(), kind="reminder", title="Dentist", body="b", url="/calendar")
         post = AsyncMock(return_value=send.RelayOutcome.DELIVERED)
 
-        with patch.object(send, "_post_webpush", post):
+        with patch.object(send, "post_webpush", post):
             await send._send_webpush(
                 object(),  # type: ignore[arg-type]
                 alert, PushSubscription(id=uuid.uuid4(), transport="webpush"), content,

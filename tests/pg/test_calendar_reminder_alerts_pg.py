@@ -19,7 +19,7 @@ from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from mail_verdict.alerts import calendar_reminders as cr
 from mail_verdict.api.calendar_events import list_events
@@ -34,7 +34,6 @@ from mail_verdict.database.models import (
     CalendarIntake,
     CalendarPrefs,
     DavAccount,
-    DavAccountOwner,
     DavCollection,
     DavObject,
     Folder,
@@ -44,8 +43,10 @@ from mail_verdict.database.models import (
 from mail_verdict.database.repository import PushSubscriptionRepository
 from mail_verdict.postimap.actions import delete_object, replace_object_data
 from mail_verdict.push.send import PushContent
-from tests.helpers.mail_rows import insert_row, set_owner
+from mail_verdict.seal.keys import bind_keys, sealing_for, unsealed
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
+from tests.helpers.sealed_pg import TEST_KEYS
 
 _LEAD_DAYS = 14
 
@@ -70,13 +71,15 @@ async def _person(
 ) -> _Person:
     """A person owning one calendar, with a device that takes reminders."""
     user_id = await insert_user(db)
+    # The rest of the test acts as this person.
+    bind_keys(TEST_KEYS.ring_of_everything(user_id))
     dav_account_id, calendar_id = uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
         await insert_row(
             session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
             url="https://dav.example.com/", username="user@example.com", password="pw",
+            key_holder_id=user_id,
         )
-        await set_owner(session, dav_account_id, user_id, DavAccountOwner)
         await insert_row(
             session, DavCollection, id=calendar_id, account_id=dav_account_id, kind="calendar",
             slug="home", display_name="Home",
@@ -115,13 +118,19 @@ async def _store(
             collection_id=person.calendar_id, data=data,
         )
         session.add(obj)
-        await session.flush()
+        with sealing_for(person.dav_account_id):
+            await session.flush()
         return obj.id
 
 
 async def _replace(db: DatabaseConnection, object_id: uuid.UUID, data: str) -> None:
     async with db.session() as session:
-        assert await replace_object_data(session, object_id, data) == 1
+        account_id = await session.scalar(
+            select(DavObject.account_id).where(DavObject.id == object_id)
+        )
+        assert account_id is not None
+        with sealing_for(account_id):
+            assert await replace_object_data(session, object_id, data) == 1
 
 
 async def _rows(db: DatabaseConnection, person: _Person) -> list[Alert]:
@@ -135,7 +144,8 @@ async def _rows(db: DatabaseConnection, person: _Person) -> list[Alert]:
 
 
 async def _sync(db: DatabaseConnection, person: _Person, now: datetime) -> cr.SyncResult:
-    result = await cr.sync_user(db, person.user_id, now, lead_days=_LEAD_DAYS)
+    with unsealed(TEST_KEYS.ring_of_everything(person.user_id)):
+        result = await cr.sync_user(db, person.user_id, now, lead_days=_LEAD_DAYS)
     assert result is not None, "the events could not be read"
     return result
 
@@ -154,7 +164,7 @@ def _utc(text_value: str) -> datetime:
     return datetime.fromisoformat(text_value).astimezone(UTC)
 
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys", "instance_key")]
 
 
 class TestRowsFollowTheCalendar:
@@ -399,6 +409,7 @@ class TestDelivery:
         async with migrated_db.session() as session:
             await insert_row(
                 session, CalendarPrefs, collection_id=person.calendar_id, notify_reminders=False,
+                user_id=person.user_id,
             )
 
         sent = await _deliver(migrated_db, person, _utc("2026-12-21T13:45:02+00:00"), delivered)
@@ -436,12 +447,16 @@ async def _link_identity(db: DatabaseConnection, person: _Person, email: str) ->
         await insert_row(
             session, Account, id=account_id, name=f"acct-{account_id}",
             imap_host="imap.example.com", imap_port=993, imap_user=email, imap_password="pw",
-            is_active=False,
+            is_active=False, key_holder_id=person.user_id,
         )
-        session.add(Identity(id=identity_id, account_id=account_id, email=email))
+        session.add(Identity(
+            id=identity_id, account_id=account_id, email=email,
+            user_id=person.user_id,
+        ))
         await session.flush()
         await insert_row(
             session, CalendarPrefs, collection_id=person.calendar_id, identity_id=identity_id,
+            user_id=person.user_id,
         )
     await own_account(db, account_id, person.user_id)
 
@@ -489,7 +504,7 @@ async def _mailbox(db: DatabaseConnection, person: _Person) -> _Mailbox:
         await insert_row(
             session, Account, id=box.account_id, name=f"acct-{box.account_id}",
             imap_host="imap.example.com", imap_port=993, imap_user="sam@example.com",
-            imap_password="pw", is_active=False,
+            imap_password="pw", is_active=False, key_holder_id=person.user_id,
         )
         for folder_id, name, role in ((box.inbox_id, "INBOX", None), (box.junk_id, "Junk", "junk")):
             await insert_row(
@@ -497,10 +512,14 @@ async def _mailbox(db: DatabaseConnection, person: _Person) -> _Mailbox:
                 special_use=role,
             )
         identity_id = uuid.uuid4()
-        session.add(Identity(id=identity_id, account_id=box.account_id, email="sam@example.com"))
+        session.add(Identity(
+            id=identity_id, account_id=box.account_id, email="sam@example.com",
+            user_id=person.user_id,
+        ))
         await session.flush()
         await insert_row(
             session, CalendarPrefs, collection_id=person.calendar_id, identity_id=identity_id,
+            user_id=person.user_id,
         )
     await own_account(db, box.account_id, person.user_id)
     return box
@@ -511,8 +530,13 @@ async def _store_meeting(db: DatabaseConnection, person: _Person, uid: str) -> u
     would fill in and confirming a mail looks the event up by."""
     object_id = await _store(db, person, _meeting(uid))
     async with db.session() as session:
+        uid_hash = DavObject.__table__.c.uid_hash
         await session.execute(
-            text("UPDATE dav_objects SET uid = :uid WHERE id = :id"), {"uid": uid, "id": object_id},
+            update(DavObject.__table__).where(DavObject.__table__.c.id == object_id).values(
+                uid_hash=TEST_KEYS.account_key(person.dav_account_id).blind_hash(
+                    uid, uid_hash.type.domain,
+                ),
+            )
         )
     return object_id
 
@@ -565,7 +589,11 @@ async def _organizer_mail(
             content_type="text/calendar", data=data.encode(),
         )
         await insert_row(
-            session, CalendarIntake, id=uuid.uuid4(), account_id=box.account_id, msg_key=header,
+            session, CalendarIntake, id=uuid.uuid4(), account_id=box.account_id,
+            msg_key=await session.scalar(
+                select(Message.msg_key).where(Message.id == message_id)
+            ),
+            user_id=person.user_id,
             ical_uid=uid, method=method, sequence=1, dav_account_id=person.dav_account_id,
             collection_id=person.calendar_id, object_id=object_id, status="pending_review",
         )
@@ -646,7 +674,7 @@ class TestHeldByMail:
                 await session.execute(
                     text(
                         "INSERT INTO invitation_set_aside (user_id, item) "
-                        "SELECT :u, 'mail:' || account_id || ':' || message_id "
+                        "SELECT :u, 'mail:' || account_id || ':' || encode(msg_key, 'hex') "
                         "FROM messages WHERE id = :m"
                     ),
                     {"u": person.user_id, "m": message_id},

@@ -41,7 +41,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -50,6 +50,7 @@ import aiohttp
 from pywebpush import WebPushException, webpush_async
 
 from mail_verdict.alerts.badge import badge_count
+from mail_verdict.alerts.instance_text import words
 from mail_verdict.auth.scope import Scope
 from mail_verdict.config import get_config
 from mail_verdict.core.encryption import EncryptionError
@@ -58,6 +59,7 @@ from mail_verdict.database.repository import (
     PushSubscriptionRepository,
     withdrawn_kinds,
 )
+from mail_verdict.push.browser import open_address
 from mail_verdict.push.endpoint_guard import PublicOnlyConnector
 from mail_verdict.push.envelope import (
     MAX_RESOLVED_IDS,
@@ -67,6 +69,7 @@ from mail_verdict.push.envelope import (
 )
 from mail_verdict.push.relay import RelayOutcome
 from mail_verdict.push.vapid import VapidUnavailableError
+from mail_verdict.seal.keys import ring_for, unsealed
 from mail_verdict.settings.service import get_settings_service
 
 if TYPE_CHECKING:
@@ -100,10 +103,12 @@ class PushContent:
         fields: Keys of the alert's kind, added to the sealed payload and
             to the Web Push message
         ttl_seconds: How long a push service or relay may hold it
+        folder_ids: For one line about several mails, the folders they are in
     """
 
     fields: Mapping[str, Any] = field(default_factory=dict)
     ttl_seconds: int = _TTL_SECONDS
+    folder_ids: Sequence[uuid.UUID] = ()
 
 
 class PushUnavailableError(Exception):
@@ -146,6 +151,7 @@ async def dispatch_push_for_alert(
     repo = PushSubscriptionRepository(db)
     subscriptions = await repo.list_for_alert(
         audience, kind=alert.kind, folder_id=folder_id, invitation_raised=invitation_raised,
+        folder_ids=content.folder_ids if content is not None else (),
     )
     if not subscriptions:
         return
@@ -161,7 +167,7 @@ async def dispatch_push_for_alert(
         if isinstance(result, PushUnavailableError):
             continue
         if isinstance(result, BaseException):
-            logger.warning("Unexpected error sending push to a subscription: %s", result)
+            logger.error("Unexpected error sending push to a subscription", exc_info=result)
 
 
 async def send_to_subscription(
@@ -209,8 +215,9 @@ async def send_to_subscription(
 async def _send_webpush(
     vapid_repo: VapidKeyRepository, alert: Alert, sub: PushSubscription, content: PushContent,
 ) -> RelayOutcome:
+    title, body = words(alert)
     message: dict[str, Any] = {
-        "title": alert.title or "MailVerdict", "body": alert.body, "url": alert.url,
+        "title": title or "MailVerdict", "body": body, "url": alert.url,
         # The same id the SSE-driven in-app notification tags itself
         # with (see live-notifications.ts) -- a page open and
         # subscribed at once gets one OS notification, not two,
@@ -224,7 +231,7 @@ async def _send_webpush(
         if key in message or key == "type":
             raise ValueError(f"{key!r} is a key every Web Push message carries")
         message[key] = value
-    return await _post_webpush(vapid_repo, sub, message, ttl_seconds=content.ttl_seconds)
+    return await post_webpush(vapid_repo, sub, message, ttl_seconds=content.ttl_seconds)
 
 
 async def send_read_sync_webpush(
@@ -242,7 +249,7 @@ async def send_read_sync_webpush(
     if not rows:
         return
     # Devices of one user with the same switches are told the same list.
-    known: dict[tuple[uuid.UUID | None, tuple[str, ...]], list[str]] = {}
+    known: dict[tuple[uuid.UUID, tuple[str, ...]], list[str]] = {}
     resolved_per_row: list[list[str]] = []
     for sub in rows:
         key = (sub.user_id, withdrawn_kinds(sub))
@@ -252,7 +259,7 @@ async def send_read_sync_webpush(
         resolved_per_row.append(known[key])
     outcomes = await asyncio.gather(
         *(
-            _post_webpush(vapid_repo, sub, {"type": "read-sync", "resolved": resolved})
+            post_webpush(vapid_repo, sub, {"type": "read-sync", "resolved": resolved})
             for sub, resolved in zip(rows, resolved_per_row)
         ),
         return_exceptions=True,
@@ -261,7 +268,9 @@ async def send_read_sync_webpush(
         if isinstance(outcome, PushUnavailableError):
             continue
         if isinstance(outcome, BaseException):
-            logger.warning("Unexpected error sending read-sync to a subscription: %s", outcome)
+            logger.error(
+                "Unexpected error sending read-sync to a subscription", exc_info=outcome,
+            )
         elif outcome is RelayOutcome.DELIVERED:
             await repo.mark_seen(sub.id)
         elif outcome is RelayOutcome.GONE:
@@ -270,10 +279,16 @@ async def send_read_sync_webpush(
             await repo.mark_failed(sub.id)
 
 
-async def _post_webpush(
+async def post_webpush(
     vapid_repo: VapidKeyRepository, sub: PushSubscription, message: dict[str, Any],
     *, ttl_seconds: int = _TTL_SECONDS,
 ) -> RelayOutcome:
+    """
+    Send one Web Push message and say what came of it.
+
+    Raises:
+        PushUnavailableError: This server cannot sign one
+    """
     try:
         vapid = await vapid_repo.get_or_create()
     except VapidUnavailableError as exc:
@@ -281,12 +296,17 @@ async def _post_webpush(
 
     payload = json.dumps(message)
     try:
+        address = open_address(sub)
+    except EncryptionError:
+        logger.warning(
+            "Browser subscription unreadable under the current ENCRYPTION_KEY, removing it",
+            extra={"subscription_id": str(sub.id)},
+        )
+        return RelayOutcome.GONE
+    try:
         async with aiohttp.ClientSession(connector=PublicOnlyConnector()) as session:
             await webpush_async(
-                subscription_info={
-                    "endpoint": sub.endpoint,
-                    "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
-                },
+                subscription_info=address,
                 data=payload,
                 vapid_private_key=vapid,
                 vapid_claims={"sub": _VAPID_SUBJECT},
@@ -312,8 +332,16 @@ async def _send_native(
     if relay is None or not relay.allows(sub.relay_url):
         raise PushUnavailableError("native push is unavailable for this subscription")
     assert sub.installation_id is not None
+    # An alert of the instance goes to several people, each with keys of their own.
+    ring = ring_for(sub.user_id, frozenset())
+    if ring is None:
+        raise PushUnavailableError("the device's person is locked")
+    with unsealed(ring):
+        key = await PushSubscriptionRepository(db).content_key(sub.id)
+    if key is None:
+        raise PushUnavailableError("the device was just removed")
     try:
-        ticket, key = relay.open_credentials(sub)
+        ticket = relay.open_ticket(sub)
     except EncryptionError:
         # Stored under an ENCRYPTION_KEY this server no longer has -- the
         # row can never be sent to again; the app re-registers.

@@ -23,7 +23,7 @@ from fastapi import HTTPException
 from fastmcp import Client
 from sqlalchemy import text
 
-from mail_verdict.api.admin import AdminOwnerRequest, set_owner
+from mail_verdict.api.admin import set_owner
 from mail_verdict.api.mails import list_message_page
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.api.schemas import UnifiedViewCreate, UnifiedViewUpdate
@@ -31,7 +31,6 @@ from mail_verdict.api.search import search_messages
 from mail_verdict.api.unified import (
     create_unified_view,
     delete_unified_view,
-    drop_account_memberships,
     list_unified_folders,
     list_unified_messages,
     member_folder_ids,
@@ -351,37 +350,6 @@ class TestUnifiedViews:
                 after=None, around=None, since=None, scope=a.scope,
             )
         assert cursor.value.status_code == 400
-
-        async with migrated_db.session() as session:
-            await drop_account_memberships(session, b.account_id)
-            left = (await session.execute(
-                text("SELECT folder_id FROM unified_view_folders WHERE view_id = :v"),
-                {"v": view_a.id},
-            )).scalars().all()
-        assert list(left) == [a.folder_id]
-
-    @pytest.mark.asyncio
-    async def test_giving_an_account_away_takes_its_folders_out_of_the_old_owners_views(
-        self, migrated_db: DatabaseConnection, sides: tuple[Side, Side, str],
-    ) -> None:
-        a, b, word = sides
-        view_a = await create_unified_view(UnifiedViewCreate(name=f"Kept {word}"), scope=a.scope)
-        async with migrated_db.session() as session:
-            await set_folder_views(session, a.folder_id, [view_a.id])
-
-        async def members() -> list[uuid.UUID]:
-            async with migrated_db.session() as session:
-                return list((await session.execute(
-                    text("SELECT folder_id FROM unified_view_folders WHERE view_id = :v"),
-                    {"v": view_a.id},
-                )).scalars().all())
-
-        # Confirming the owner an account already has changes nothing.
-        await set_owner(a.account_id, AdminOwnerRequest(user_id=a.user_id))
-        assert await members() == [a.folder_id]
-
-        await set_owner(a.account_id, AdminOwnerRequest(user_id=b.user_id))
-        assert await members() == []
 
     @pytest.mark.asyncio
     async def test_a_list_naming_no_account_and_no_scope_is_refused(

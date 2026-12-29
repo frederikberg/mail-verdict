@@ -36,10 +36,9 @@ def _client(handler: Any, **kwargs: Any) -> RelayClient:
 
 
 def _native_row(client: RelayClient, relay_url: str = _RELAY) -> PushSubscription:
-    ticket, key = client.seal_credentials("the-ticket", bytes(32))
     return PushSubscription(
         id=uuid.uuid4(), transport="native", installation_id=uuid.uuid4(), relay_url=relay_url,
-        encrypted_relay_ticket=ticket, encrypted_content_key=key, muted_channels=[],
+        encrypted_relay_ticket=client.seal_ticket("the-ticket"), muted_channels=[],
     )
 
 
@@ -86,7 +85,7 @@ async def test_an_alert_request_carries_the_ticket_and_blob_and_nothing_readable
 
     client = _client(handler)
     row = _native_row(client)
-    ticket, _key = client.open_credentials(row)
+    ticket = client.open_ticket(row)
     await client.send_alert(row, ticket=ticket, blob="c2VhbGVk", collapse_id="id", ttl_seconds=300)
 
     assert str(seen[0].url) == f"{_RELAY}/v1/push"
@@ -162,7 +161,7 @@ def test_credentials_under_another_encryption_key_do_not_open() -> None:
     row = _native_row(writer)
     reader = RelayClient(encryption_key="11" * 32, config=_config())
     with pytest.raises(EncryptionError):
-        reader.open_credentials(row)
+        reader.open_ticket(row)
 
 
 class TestAvailability:

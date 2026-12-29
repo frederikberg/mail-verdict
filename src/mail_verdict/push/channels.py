@@ -11,6 +11,8 @@ a channel of their own: an app rewrites muted_channels from the channels it
 knows, so a third channel muted on one client would be unmuted by an older
 one. An invitation stands in for the mail alert of its message, so muting
 mail mutes it too; nothing but its own switch mutes a reminder.
+
+Nothing mutes a device asking to be let in: the person is holding it.
 """
 
 from __future__ import annotations
@@ -24,6 +26,6 @@ PUSH_CHANNELS: tuple[PushChannel, ...] = ("mail", "system")
 def channel_for_kind(kind: str) -> PushChannel | None:
     """The channel an alert of this kind is pushed on; None for a kind no
     channel mutes."""
-    if kind == "reminder":
+    if kind in ("reminder", "device_approval"):
         return None
-    return "mail" if kind in ("mail", "invitation") else "system"
+    return "mail" if kind in ("mail", "mail_summary", "invitation") else "system"

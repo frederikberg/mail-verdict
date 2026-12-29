@@ -13,10 +13,11 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import delete, select
 
+from mail_verdict.alerts.instance_text import words
 from mail_verdict.alerts.ownerless import ALERT_KIND, DEDUPE_PREFIX, raise_ownerless_alerts_once
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account, Alert, DavAccount
+from mail_verdict.database.models import Account, AccountOwner, Alert, DavAccount, DavAccountOwner
 from mail_verdict.database.repository import AlertRepository
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row, set_owner
@@ -43,6 +44,7 @@ async def _seed_mail_account(db: DatabaseConnection) -> uuid.UUID:
             imap_host="imap.example.com", imap_port=993, imap_user="u@example.com",
             imap_password="pw", is_active=False,
         )
+        await session.execute(delete(AccountOwner).where(AccountOwner.account_id == account_id))
     return account_id
 
 
@@ -70,7 +72,7 @@ async def test_an_account_without_an_owner_raises_one_alert_for_the_admins(
 
     [alert] = await _alerts(migrated_db, account_id)
     assert alert.account_id is None and alert.user_id is None
-    assert alert.body is not None and f"stray-{account_id}" in alert.body
+    assert str(account_id) in str(words(alert)[1])
     assert alert.delivered_at is not None and alert.dismissed_at is None
     owners_alerts = await AlertRepository(migrated_db).list_recent(owner_scope(), limit=500)
     assert alert.id in {a.id for a in owners_alerts}
@@ -100,8 +102,11 @@ async def test_a_dav_account_without_an_owner_is_named_too(
             url="https://dav.example.com/", username="u@example.com", password="pw",
             is_active=False,
         )
+        await session.execute(
+            delete(DavAccountOwner).where(DavAccountOwner.dav_account_id == dav_account_id)
+        )
 
     await raise_ownerless_alerts_once(migrated_db, None, None)
 
     [alert] = await _alerts(migrated_db, dav_account_id)
-    assert alert.body is not None and "calendars and contacts" in alert.body
+    assert "calendars and contacts" in str(words(alert)[1])

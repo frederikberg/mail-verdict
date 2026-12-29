@@ -106,6 +106,7 @@ def upgrade() -> None:
         sa.Column("last_open_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("parked_for", sa.Uuid(), nullable=True),
         sa.Column("parked_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("asked_to_open_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "assistant_enabled", sa.Boolean(), server_default=sa.text("true"), nullable=False
         ),
@@ -223,6 +224,12 @@ def upgrade() -> None:
         sa.UniqueConstraint("dedupe_key"),
     )
     with op.batch_alter_table("alerts", schema=None) as batch_op:
+        batch_op.create_index(
+            "idx_alerts_object",
+            ["object_id"],
+            unique=False,
+            postgresql_where=sa.text("object_id IS NOT NULL"),
+        )
         batch_op.create_index(
             "idx_alerts_due",
             ["deliver_at"],
