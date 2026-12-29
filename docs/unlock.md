@@ -410,7 +410,7 @@ On the event stream, to the person's own devices:
 | `keys.changed` | `{"locked": bool}` | locked: unlock. Unlocked: ask again for what is shown |
 | `keys.wanted` | `{}` | unlock quietly (`POST /api/unlock`, `session: false`) |
 | `devices.approval` | `{"id"}` | a device waits to be let in: offer "Approve" |
-| `devices.changed` | `{}` | read the lists of the Security page again |
+| `devices.changed` | `{}` | read the lists of the Security page again; also sent when the mailbox was started over or an earlier one brought back, and a session that then no longer counts leads to set-up |
 | `ai_providers.changed` | `{}` | the person answered whether mail may go to an AI provider: read `GET /api/me/ai-providers` again |
 
 ## Wake pushes
