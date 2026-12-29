@@ -1322,7 +1322,7 @@ class AlertRepository:
                     kind=kind, deliver_at=now, delivered_at=now, title=title, body=body,
                     dedupe_key=dedupe_key, user_id=user_id, url=url, object_id=object_id,
                 )
-                .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
+                .on_conflict_do_nothing(index_elements=[Alert.dedupe_key])
                 .returning(Alert)
             )
             result = await session.execute(stmt)

@@ -1454,7 +1454,7 @@
         "type": "object"
       },
       "AdminUserResponse": {
-        "description": "A user as an admin sees them: who, which subjects sign in as them, and\nhow many accounts they own -- nothing inside those accounts.",
+        "description": "A user as an admin sees them: who, which subjects sign in as them, and\nhow many accounts they own -- nothing inside those accounts. `parked_for`\nmarks a mailbox that person set aside when they started over: nobody signs\nin to it, and it goes with them.",
         "properties": {
           "account_count": {
             "title": "Account Count",
@@ -1509,6 +1509,30 @@
             ],
             "title": "Last Seen At"
           },
+          "parked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parked At"
+          },
+          "parked_for": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parked For"
+          },
           "role": {
             "enum": [
               "admin",
@@ -1536,7 +1560,9 @@
           "account_count",
           "dav_account_count",
           "created_at",
-          "last_seen_at"
+          "last_seen_at",
+          "parked_for",
+          "parked_at"
         ],
         "title": "AdminUserResponse",
         "type": "object"
@@ -17454,7 +17480,7 @@
     },
     "/admin/users/{user_id}": {
       "delete": {
-        "description": "Remove a user completely, in one transaction: their mail accounts (as\ndeleting each one does: its orders, then the account and its mirrored\nmailbox), their calendar and contact accounts, and then every row that\nnames them -- orders, files, rules, views, settings, alerts, push\ndevices, sign-ins and subjects -- and the user. Nothing on any mail or\nDAV server is touched. Their tokens are refused from then on, as an\nunknown subject's (with auth.auto_provision on, a later sign-in starts\nan empty new user).\n\n400 for the owner or the caller themselves; 409 while the glacier holds\nmail of one of their accounts; 501 if PostIMAP cannot delete what they\nown.",
+        "description": "Remove a user completely, in one transaction: their mail accounts (as\ndeleting each one does: its orders, then the account and its mirrored\nmailbox), their calendar and contact accounts, and then every row that\nnames them -- orders, files, rules, views, settings, alerts, push\ndevices, sign-ins and subjects -- their ways in and keys, and the user.\nThe mailboxes they set aside when they started over go with them. Nothing\non any mail or DAV server is touched. The keeper drops their key at once,\nso nothing stored for them opens any more; only a backup made earlier\ntogether with one of their devices or their Mail Key does. Their tokens\nare refused from then on, as an unknown subject's (with\nauth.auto_provision on, a later sign-in starts an empty new user).\n\n400 for the owner or the caller themselves; 409 while the glacier holds\nmail of one of their accounts, which exists only here, unless\n`with_archive` says that it goes too; 501 if PostIMAP cannot delete what they\nown.",
         "operationId": "remove_user_admin_users__user_id__delete",
         "parameters": [
           {
@@ -17465,6 +17491,16 @@
               "format": "uuid",
               "title": "User Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "with_archive",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "With Archive",
+              "type": "boolean"
             }
           }
         ],
@@ -22427,7 +22463,7 @@
     },
     "/me/sign-ins/{sign_in_id}/revoke": {
       "post": {
-        "description": "Revoke one of the caller's sign-ins -- the current one included,\nwhose next request is then refused. 403 for someone else's.",
+        "description": "Revoke one of the caller's sign-ins -- the current one included,\nwhose next request is then refused -- and remove the device it belongs\nto. 403 for someone else's; 409 `last_way_in` if that device is the only\nway in.",
         "operationId": "revoke_own_sign_in_me_sign_ins__sign_in_id__revoke_post",
         "parameters": [
           {
@@ -25986,7 +26022,7 @@
     },
     "/unlock/devices": {
       "get": {
-        "description": "The person's set-up phones and browsers.",
+        "description": "The person's phones and browsers: the set-up ones, then those that are\nsigned in and were never set up.",
         "operationId": "devices_unlock_devices_get",
         "responses": {
           "200": {
@@ -26055,7 +26091,7 @@
     },
     "/unlock/devices/{opener_id}": {
       "delete": {
-        "description": "Remove a device; its session ends at once.",
+        "description": "Remove an entry of the list: a set-up device with its session and its\nsign-in, or a sign-in that was never set up.",
         "operationId": "remove_device_unlock_devices__opener_id__delete",
         "parameters": [
           {
@@ -26284,6 +26320,30 @@
           }
         },
         "summary": "Prove Mail Key",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/operator-view": {
+      "get": {
+        "description": "What whoever runs the server can still see, in plain words.",
+        "operationId": "what_the_operator_sees_unlock_operator_view_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response What The Operator Sees Unlock Operator View Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "What The Operator Sees",
         "tags": [
           "unlock"
         ]

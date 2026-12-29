@@ -442,6 +442,7 @@ def world(
         }),
         b_content=frozenset({b_subject, b_sender}),
         stack=stack,
+        a_subject=a_person.subject,
         b_subject=b_person.subject,
     )
 
@@ -473,6 +474,8 @@ def test_route(app_client: httpx.Client, world: World, case: RouteCase) -> None:
             response.text
         )
         assert not _leaked(response.text, world.b_markers)
+        if case.after:
+            case.after(world)
     elif case.kind == "stream":
         assert call(_NO_TOKEN).status_code == 401
     elif case.kind in ("account_path", "resource_id"):

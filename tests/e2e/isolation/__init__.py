@@ -90,7 +90,8 @@ class World:
         b_content: B's mail content (subject, sender), which no admin
             response may carry either.
         stack: The services, for a check that reads or writes their database.
-        b_subject: B's token subject: `stack.person(b_subject)` has their keys.
+        a_subject / b_subject: Their token subjects: `stack.person(b_subject)` has
+            B's keys and phone.
     """
 
     owner_token: str
@@ -106,6 +107,7 @@ class World:
     b_markers: frozenset[str]
     b_content: frozenset[str]
     stack: Stack
+    a_subject: str
     b_subject: str
 
 
@@ -127,6 +129,8 @@ class RouteCase:
     owner_also: tuple[int, ...] = ()
     # Own routes only: the same, for A.
     also: tuple[int, ...] = ()
+    # Run after the case, for one that takes something A needs later on.
+    after: Callable[[World], None] | None = None
 
 
 @dataclass(frozen=True)
