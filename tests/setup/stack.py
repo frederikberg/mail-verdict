@@ -41,6 +41,7 @@ from mail_verdict.seal.keeper import KeyService
 from mail_verdict.seal.keys import KeyRing, Unlocked, Vault, unsealed
 from tests.helpers.devices import Phone
 from tests.helpers.enrolment import key_service
+from tests.setup.app_role import create_app_role
 from tests.setup.auth import OWNER_SUBJECT, TestIssuer, bearer
 from tests.setup.containers import (
     DOVECOT_ALIAS,
@@ -399,13 +400,14 @@ def running_stack(
             )
         for number, container in enumerate(keepers.result().containers, start=1):
             started(f"keeper-{number}", container)
+        url = postgres_url_for(postgres.result())
+        _run(create_app_role(url))
         wait_dovecot_ready(dovecot.result())
         wait_mailpit_ready(mailpit.result())
         wait_radicale_ready(radicale.result())
         postimap = start("postimap", build_postimap_container(network, keepers.result()))
         wait_postimap_ready(postimap)
 
-        url = postgres_url_for(postgres.result())
         server: ServerProcess
         if image := os.environ.get("MAIL_VERDICT_TEST_SERVER_IMAGE"):
             assert not acting_as, "the image serves nobody without a token"
