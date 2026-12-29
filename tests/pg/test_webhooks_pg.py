@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import socket
 import threading
 import time
 import uuid
@@ -19,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +33,7 @@ from mail_verdict.pipeline.contracts import StageDefinition, Webhook
 from mail_verdict.pipeline.effect_codec import parse_effect
 from mail_verdict.pipeline.effects import apply_effects
 from mail_verdict.pipeline.message_view import load_message_view
+from mail_verdict.push import endpoint_guard
 from mail_verdict.queue.work_queue import WorkQueue
 from mail_verdict.queue.worker_loop import run_claimed
 from mail_verdict.settings.secret_store import SecretRepository
@@ -40,6 +43,7 @@ from mail_verdict.webhooks.oauth import ClientTokenCache
 from mail_verdict.webhooks.worker import fail_exhausted_deliveries, handle_delivery
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.orders_pg import keys_of
 from tests.helpers.pipeline_pg import act_for, insert_user, own_account
 from tests.helpers.sealed_pg import TEST_KEYS
 
@@ -54,7 +58,10 @@ _RAW = b"From: kitchen@example.com\r\nSubject: Guten Appetit\r\n\r\nSchnitzel \x
 class _Stub:
     """Records every request and answers from a scripted status list."""
 
-    def __init__(self, statuses: list[int], delay: float = 0.0) -> None:
+    def __init__(
+        self, statuses: list[int], delay: float = 0.0, *, address: str = "127.0.0.1",
+        location: str | None = None,
+    ) -> None:
         self.statuses = list(statuses)
         self.requests: list[dict[str, Any]] = []
         stub = self
@@ -69,14 +76,16 @@ class _Stub:
                 time.sleep(delay)
                 status = stub.statuses.pop(0) if len(stub.statuses) > 1 else stub.statuses[0]
                 self.send_response(status)
+                if location is not None:
+                    self.send_header("Location", location)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
             def log_message(self, *args: object) -> None:
                 return
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/api/canteen/mails"
+        self._server = ThreadingHTTPServer((address, 0), Handler)
+        self.url = f"http://{address}:{self._server.server_address[1]}/api/canteen/mails"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
@@ -88,8 +97,8 @@ class _Stub:
 def stub_factory() -> Iterator[Any]:
     stubs: list[_Stub] = []
 
-    def make(statuses: list[int], delay: float = 0.0) -> _Stub:
-        stubs.append(_Stub(statuses, delay))
+    def make(statuses: list[int], delay: float = 0.0, **options: Any) -> _Stub:
+        stubs.append(_Stub(statuses, delay, **options))
         return stubs[-1]
 
     yield make
@@ -912,3 +921,139 @@ async def test_a_locked_persons_delivery_waits_and_goes_out_once(
     await _drain(migrated_db, repo, _cfg())
 
     assert [r["body"] for r in stub.requests] == [_RAW]
+
+
+# --- where a person's webhook may go ---------------------------------------------------------
+#
+# 127.0.0.1 stands for the public internet and 127.0.0.2 for a service only the server reaches:
+# a refusal is proven by that service never seeing a request.
+
+_INSIDE = "127.0.0.2"
+
+
+@pytest.fixture()
+def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """What names resolve to: each lookup takes the next answer, the last one stays."""
+    monkeypatch.setattr(
+        endpoint_guard, "is_public_address", lambda address: address == "127.0.0.1",
+    )
+    known: dict[str, list[str]] = {}
+    real = socket.getaddrinfo
+
+    def lookup(host: Any, port: Any, *args: Any, **options: Any) -> Any:
+        name = host.decode() if isinstance(host, bytes) else host
+        if name in known:
+            answers = known[name]
+            host = answers.pop(0) if len(answers) > 1 else answers[0]
+        return real(host, port, *args, **options)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    return known
+
+
+async def _send_as(
+    db: DatabaseConnection, role: str, url: str, *, secret: str = _TOKEN,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    """One attempt of a new person's webhook to `url`, and the row it leaves."""
+    person = await insert_user(db, role=role)
+    account_id, message_id, msg_key = await _setup(db)
+    await own_account(db, account_id, person)
+    repo = SecretRepository(db)
+    with keys_of(person):
+        await repo.put(person, "CANTEEN_TOKEN", secret)
+        effect = parse_effect({"webhook": {
+            "name": "canteen", "url": url,
+            "headers": headers or {"Authorization": "Bearer {{secret:CANTEEN_TOKEN}}"},
+        }})
+        assert isinstance(effect, Webhook)
+        await _enqueue(db, effect, account_id, message_id, msg_key)
+        await _drain(
+            db, repo, _cfg(max_attempts=1),
+            ClientTokenCache(request_timeout_seconds=5, refresh_margin_seconds=30),
+        )
+        return await _row(db, account_id)
+
+
+@pytest.mark.parametrize("by_name", [False, True])
+async def test_a_persons_webhook_never_reaches_an_internal_service_and_an_admins_does(
+    migrated_db: DatabaseConnection, stub_factory: Any, names: dict[str, list[str]], by_name: bool,
+) -> None:
+    inside = stub_factory([200], address=_INSIDE)
+    names["database.internal"] = [_INSIDE]
+    url = inside.url.replace(_INSIDE, "database.internal") if by_name else inside.url
+
+    refused = await _send_as(migrated_db, "user", url)
+    assert (refused.status, refused.error_class) == ("failed", "not_public")
+    assert inside.requests == []
+
+    assert (await _send_as(migrated_db, "admin", url)).status == "done"
+    assert len(inside.requests) == 1
+
+
+async def test_a_public_receiver_cannot_send_a_persons_webhook_on_to_an_internal_service(
+    migrated_db: DatabaseConnection, stub_factory: Any, names: dict[str, list[str]],
+) -> None:
+    inside = stub_factory([200], address=_INSIDE)
+    outside = stub_factory([307], location=inside.url)
+
+    assert (await _send_as(migrated_db, "user", outside.url)).error_class == "http_307"
+    assert len(outside.requests) == 1
+    assert inside.requests == []
+
+
+async def test_a_redirect_that_is_followed_is_checked_like_the_first_request(
+    stub_factory: Any, names: dict[str, list[str]],
+) -> None:
+    inside = stub_factory([200], address=_INSIDE)
+    outside = stub_factory([307], location=inside.url)
+
+    async with httpx.AsyncClient(
+        transport=endpoint_guard.PublicOnlyTransport(), follow_redirects=True,
+    ) as client:
+        with pytest.raises(endpoint_guard.NoPublicAddress):
+            await client.post(outside.url, content=b"mail")
+    assert len(outside.requests) == 1
+    assert inside.requests == []
+
+
+async def test_a_name_that_changes_its_mind_is_connected_to_where_it_was_checked(
+    migrated_db: DatabaseConnection, stub_factory: Any, names: dict[str, list[str]],
+) -> None:
+    """The second lookup would answer with the internal address: there must be none."""
+    outside = stub_factory([200])
+    names["two-faced.example"] = ["127.0.0.1", _INSIDE]
+
+    row = await _send_as(
+        migrated_db, "user", outside.url.replace("127.0.0.1", "two-faced.example"),
+    )
+
+    assert row.status == "done"
+    assert outside.requests[0]["headers"]["Host"].startswith("two-faced.example:")
+
+
+async def test_the_token_request_of_a_persons_webhook_is_held_to_public_addresses_too(
+    migrated_db: DatabaseConnection, stub_factory: Any, names: dict[str, list[str]],
+) -> None:
+    inside, outside = stub_factory([200], address=_INSIDE), stub_factory([200])
+    client = json.dumps({"token_url": inside.url, "client_id": "a", "client_secret": "b"})
+
+    row = await _send_as(
+        migrated_db, "user", outside.url, secret=client,
+        headers={"Authorization": "Bearer {{oauth:CANTEEN_TOKEN}}"},
+    )
+
+    assert (row.status, row.error_class) == ("failed", "no_token")
+    assert inside.requests == [] and outside.requests == []
+
+
+async def test_an_unknown_name_and_an_internal_one_are_refused_in_the_same_words(
+    migrated_db: DatabaseConnection, names: dict[str, list[str]],
+) -> None:
+    names["database.internal"] = [_INSIDE]
+    rows = [
+        await _send_as(migrated_db, "user", f"http://{host}/in")
+        for host in ("database.internal", "nothing-here.invalid")
+    ]
+    assert rows[0].last_error == rows[1].last_error
+    assert rows[0].error_class == rows[1].error_class

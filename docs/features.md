@@ -203,7 +203,7 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   or a short-lived access token that MailVerdict fetches with a stored OAuth2 client's credentials. A
   delivery is queued, retried when the receiver is unavailable, never repeated once it succeeded,
   and raises an alert when it gives up. Mail that predates a rule can be sent once, oldest first,
-  through the API. Only an administrator may write a webhook rule. Its sentence names the
+  through the API. A webhook goes to an address on the public internet; an administrator's may also go to one inside the server's own network. Its sentence names the
   webhook and the host it posts to ("send to **archive** at **hooks.example.net**").
 - **Rules from a sentence:** "Add rule" on an open mail and "Describe a rule" on the Rules page
   open an assistant chat (below). The assistant looks at similar mail and proposes the change as a

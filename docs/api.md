@@ -236,7 +236,7 @@ accepts an optional `base_revision`: supply the revision your edit was computed 
 agent editing at the same time, most notably. Omit it to write unconditionally.
 
 A write is rejected with `400` when a stage's `accounts` names an account the caller does not own
-(`foreign_account`) or a non-admin writes a `webhook` effect (`effect_not_allowed`). A message
+(`foreign_account`) or somebody without the admin role aims a `webhook` effect at an internal address (`internal_address`). A message
 named in a test must be on one of the caller's accounts, else `403`, and a
 revision number belonging to another user restores as `404`. `GET /api/admin/pipeline/overview`
 (admin) lists every user with their document's revision number, when it last changed and how many

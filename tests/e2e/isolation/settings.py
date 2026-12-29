@@ -1,4 +1,4 @@
-"""Settings, account order, and the admin-only machinery: secrets, webhooks,
+"""Settings, account order, a person's secrets and webhooks, and the admin-only machinery:
 queues, provider status, embedding coverage and backfill."""
 
 from __future__ import annotations
@@ -48,28 +48,28 @@ ROUTE_CASES: list[RouteCase] = [
     RouteCase("PUT /api/settings/{category}", "own", params=_category_mail, body=_mail_setting),
     RouteCase("POST /api/settings/import", "admin", body=lambda world: {"data": {}}),
     RouteCase("GET /api/settings/providers", "admin"),
-    RouteCase("GET /api/secrets", "admin"),
+    RouteCase("GET /api/secrets", "own"),
     RouteCase(
-        "PUT /api/secrets/{name}", "admin", params=_secret,
-        body=lambda world: {"value": "unused"}, owner_also=(400,),
+        "PUT /api/secrets/{name}", "own", params=_secret,
+        body=lambda world: {"value": "unused"},
     ),
-    RouteCase("DELETE /api/secrets/{name}", "admin", params=_secret, owner_also=(404,)),
+    RouteCase("DELETE /api/secrets/{name}", "own", params=_secret, also=(404,)),
     RouteCase("GET /api/queues", "admin"),
     RouteCase("GET /api/queues/{name}", "admin", params=_queue, owner_also=(404,)),
     RouteCase(
         "PATCH /api/queues/{name}", "admin", params=_queue, body=lambda world: {},
         owner_also=(404,),
     ),
-    RouteCase("GET /api/webhooks/deliveries", "admin"),
+    RouteCase("GET /api/webhooks/deliveries", "own"),
     RouteCase(
-        "POST /api/webhooks/deliveries/{delivery_id}/retry", "admin",
-        params=lambda world: {"delivery_id": str(uuid.uuid4())}, owner_also=(409,),
+        "POST /api/webhooks/deliveries/{delivery_id}/retry", "own",
+        params=lambda world: {"delivery_id": str(uuid.uuid4())}, also=(409,),
     ),
-    RouteCase("POST /api/webhooks/{name}/retry-failed", "admin", params=_webhook),
+    RouteCase("POST /api/webhooks/{name}/retry-failed", "own", params=_webhook),
     RouteCase(
-        "POST /api/webhooks/{name}/backfill", "admin", params=_webhook,
+        "POST /api/webhooks/{name}/backfill", "own", params=_webhook,
         body=lambda world: {"since": "2020-01-01T00:00:00Z", "dry_run": True},
-        owner_also=(404, 409),
+        also=(404, 409),
     ),
     RouteCase("GET /api/embeddings/status", "admin"),
     RouteCase(
