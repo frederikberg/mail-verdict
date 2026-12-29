@@ -39,7 +39,6 @@ from typing import Any, ClassVar
 from pydantic import BaseModel
 
 from mail_verdict.core.prompts import escape_delimiter_breakout, load_static_prompt, render_prompt
-from mail_verdict.embeddings.provider import resolve_active_embedding_model
 from mail_verdict.pipeline.context import RunContext
 from mail_verdict.pipeline.contracts import RecordVerdict, StageOutcome, Usage
 from mail_verdict.pipeline.message_view import MessageView, build_identity_facts
@@ -206,14 +205,10 @@ class ClassifyStage:
         see that method's docstring) or nothing in scope has a human
         label yet."""
         semantic_settings = ctx.settings.get("semantic", {})
-        # The model actually serving search right now, not the migration
-        # target -- a re-embed in progress must not starve every neighbour
-        # lookup of hints until it completes (embeddings/provider.py).
-        embedding_model = resolve_active_embedding_model(semantic_settings)
         k = int(semantic_settings.get("neighbor_k", 5))
         min_similarity = float(semantic_settings.get("neighbor_min_similarity", 0.75))
         hints = await ctx.neighbors.hints_for(
-            msg_key=msg.msg_key, model=embedding_model, k=k, min_similarity=min_similarity,
+            msg_key=msg.msg_key, k=k, min_similarity=min_similarity,
         )
         return tuple(hints)
 

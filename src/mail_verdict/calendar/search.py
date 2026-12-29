@@ -223,7 +223,7 @@ _series: LruCache[_SeriesKey, tuple[tuple[ical.ParsedEvent, bool] | None]] = Lru
 )
 
 
-def _forget() -> None:
+def _forget(_user_id: uuid.UUID) -> None:
     with _texts_lock:
         _texts.forget()
         _series.forget()

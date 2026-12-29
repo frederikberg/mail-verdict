@@ -382,7 +382,6 @@ class SearchConfig(BaseModel):
     """Search files and semantic search -- see config.yaml's own comments."""
 
     directory: str
-    exact_scan_max_rows: int
     query_cache_size: int
     query_timeout_seconds: float
     query_rate_limit_retry_seconds: float

@@ -1,10 +1,9 @@
 """
-Correspondents: harvested from mirrored mail by the periodic walk, offered
-by the compose autocomplete -- against a real Postgres with PostIMAP's own
-schema, so the harvest's SQL reads the columns as PostIMAP stores them.
+Correspondents: kept in the search file from the mail it indexes, offered by
+the compose autocomplete.
 
-The database is shared by the whole pg layer and the harvest reads every
-folder in it, so every address below is unique to its test.
+The database is shared by the whole pg layer and the owner's file holds all of
+their mail, so every address below is unique to its test.
 """
 
 from __future__ import annotations
@@ -18,13 +17,16 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from mail_verdict.api.contacts import router as contacts_router
-from mail_verdict.correspondents.index import harvest_once, suggest
+from mail_verdict.correspondents.index import suggest, written_to
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Folder, Identity, Message
-from tests.helpers.auth import act_as, user_scope
+from tests.helpers.auth import act_as, owner_scope
 from tests.helpers.mail_rows import insert_row
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
 def _tag() -> str:
@@ -63,19 +65,13 @@ async def _message(
         await insert_row(
             session, Message,
             id=uuid.uuid4(), account_id=account_id, folder_id=folder_id, imap_uid=uid,
-            thread_id=uuid.uuid4(), subject="Hello", from_addr=from_addr,
+            thread_id=uuid.uuid4(), message_id=f"<{uuid.uuid4()}@example.com>", subject="Hello", from_addr=from_addr,
             to_addrs=to or [], raw_headers=headers or {},
             received_at=datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
         )
 
 
-async def _harvest_all(db: DatabaseConnection) -> None:
-    """Run ticks until the shared database's backlog is read."""
-    while await harvest_once(db):
-        pass
-
-
-class TestHarvest:
+class TestCorrespondents:
     @pytest.mark.asyncio
     async def test_people_mailed_with_are_suggested_and_bulk_senders_are_not(
         self, migrated_db: DatabaseConnection,
@@ -101,10 +97,9 @@ class TestHarvest:
         )
         await _message(migrated_db, account, ids["junk"], 1, from_addr=f"spam-{tag}@example.com")
 
-        await _harvest_all(migrated_db)
 
         found = await suggest(
-            migrated_db, user_scope(uuid.uuid4(), [account]), tag, exclude=[], limit=20,
+            migrated_db, owner_scope([account]), tag, exclude=[], limit=20,
         )
         assert [(s.address, s.name) for s in found] == [
             (f"anna-{tag}@example.com", f"Anna {tag}"),
@@ -112,22 +107,48 @@ class TestHarvest:
         ]
 
     @pytest.mark.asyncio
-    async def test_a_second_harvest_counts_only_new_mail(
+    async def test_a_message_counts_once_wherever_it_moves_and_not_at_all_as_junk(
         self, migrated_db: DatabaseConnection,
     ) -> None:
         tag = _tag()
         ids = await _seed_account(migrated_db, f"me-{tag}@example.com")
-        person = f"carla-{tag}@example.com"
+        scope = owner_scope([ids["account"]])
+        person, spammer = f"carla-{tag}@example.com", f"spam-{tag}@example.com"
         await _message(migrated_db, ids["account"], ids["inbox"], 1, from_addr=person)
-        await _harvest_all(migrated_db)
-        await _harvest_all(migrated_db)
-        await _message(migrated_db, ids["account"], ids["inbox"], 2, from_addr=person)
-        await _harvest_all(migrated_db)
+        await _message(migrated_db, ids["account"], ids["inbox"], 2, from_addr=spammer)
 
-        found = await suggest(
-            migrated_db, user_scope(uuid.uuid4(), [ids["account"]]), tag, exclude=[], limit=5,
-        )
-        assert [(s.address, s.received_count) for s in found] == [(person, 2)]
+        async def counts() -> dict[str, int]:
+            found = await suggest(migrated_db, scope, tag, exclude=[], limit=5)
+            return {s.address: s.received_count for s in found}
+
+        assert await counts() == {person: 1, spammer: 1}
+
+        # What filing a message does; the search file hears of it.
+        async with migrated_db.session() as session:
+            for uid, folder in ((1, "sent"), (2, "junk")):
+                await session.execute(
+                    text(
+                        "UPDATE messages SET folder_id = :to, imap_uid = NULL "
+                        "WHERE account_id = :account AND imap_uid = :uid"
+                    ),
+                    {"to": ids[folder], "account": ids["account"], "uid": uid},
+                )
+        await _message(migrated_db, ids["account"], ids["inbox"], 3, from_addr=person)
+        assert await counts() == {person: 2}
+
+    @pytest.mark.asyncio
+    async def test_only_mail_sent_makes_somebody_written_to(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        tag = _tag()
+        own = f"me-{tag}@example.com"
+        ids = await _seed_account(migrated_db, own)
+        wrote, written = f"in-{tag}@example.com", f"out-{tag}@example.com"
+        await _message(migrated_db, ids["account"], ids["inbox"], 1, from_addr=wrote)
+        await _message(migrated_db, ids["account"], ids["sent"], 1, from_addr=own, to=[written])
+        assert await written_to(
+            migrated_db, owner_scope([ids["account"]]), [wrote, written, "x@example.com"],
+        ) == {written}
 
     @pytest.mark.asyncio
     async def test_another_users_correspondents_stay_theirs(
@@ -139,14 +160,13 @@ class TestHarvest:
         await _message(
             migrated_db, theirs["account"], theirs["inbox"], 1, from_addr=f"dora-{tag}@example.com",
         )
-        await _harvest_all(migrated_db)
 
         owner_reads = await suggest(
-            migrated_db, user_scope(uuid.uuid4(), [theirs["account"]]), tag, exclude=[], limit=5,
+            migrated_db, owner_scope([theirs["account"]]), tag, exclude=[], limit=5,
         )
         assert [s.address for s in owner_reads] == [f"dora-{tag}@example.com"]
         assert await suggest(
-            migrated_db, user_scope(uuid.uuid4(), [mine["account"]]), tag, exclude=[], limit=5,
+            migrated_db, owner_scope([mine["account"]]), tag, exclude=[], limit=5,
         ) == []
 
 
@@ -176,12 +196,11 @@ class TestSearchRoute:
                 migrated_db, ids["account"], ids["inbox"], 1,
                 from_addr=f"Erik {tag} <erik-{tag}@example.com>",
             )
-            await _harvest_all(migrated_db)
             return ids
 
         assert client.portal is not None
         ids = client.portal.call(_setup)
-        act_as(app, user_scope(uuid.uuid4(), [ids["account"]]))
+        act_as(app, owner_scope([ids["account"]]))
 
         plain = client.get("/contacts/search", params={"q": tag})
         with_recent = client.get("/contacts/search", params={"q": tag, "recent": "true"})

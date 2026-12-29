@@ -74,12 +74,15 @@ class SearchServer:
 
     async def _result(self, question: dict[str, Any]) -> dict[str, Any]:
         user_id = uuid.UUID(question["user_id"])
-        accounts = frozenset(uuid.UUID(a) for a in question["account_ids"])
+        accounts, dav_accounts = (
+            frozenset(uuid.UUID(a) for a in question[name])
+            for name in ("account_ids", "dav_account_ids")
+        )
         # The asker's reach as the web process determined it: the scope of an
         # access key stays as narrow here.
         scope = Scope(
             user_id=user_id, is_admin=False, account_ids=accounts,
-            keys=ring_for(user_id, accounts),
+            dav_account_ids=dav_accounts, keys=ring_for(user_id, accounts | dav_accounts),
         )
         try:
             with scope.unsealed():
@@ -122,6 +125,7 @@ class SearchClient:
         )
         question = {
             "user_id": str(user_id), "account_ids": [str(a) for a in scope.account_ids],
+            "dav_account_ids": [str(a) for a in scope.dav_account_ids],
             "operation": operation, "arguments": arguments,
         }
         for index in order:

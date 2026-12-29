@@ -2,20 +2,21 @@
 Who a person has written with, offered while they type a recipient.
 
 Counting per address needs addresses that can be compared, which the database
-cannot do: they belong in the person's search file (search/), filled by its
-writer with `harvest.sightings` and asked through a search operation.
+cannot do: they are in the person's search file (search/), filled by its
+writer with `harvest.sightings`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
 from mail_verdict.database.models import Account, Identity
+from mail_verdict.search.client import ask_about_people
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,6 +56,40 @@ async def suggest(
     Correspondents of the caller's mail accounts whose address or name
     contains `query`, never one of the caller's own addresses.
 
-    The search file does not hold them yet, so nobody is offered.
+    Ranked: a match at the start of the address or of a word of the name
+    first, then anyone mail was ever sent to, then by the last exchange.
+
+    Args:
+        db: Database connection
+        scope: The caller's scope; only its mail accounts are read
+        query: The typed fragment
+        exclude: Addresses the caller already has as suggestions
+        limit: Most suggestions returned
+
+    Returns:
+        The suggestions, best first
     """
-    return []
+    if not scope.account_ids:
+        return []
+    async with db.session() as session:
+        own = await own_addresses(session, scope)
+    found = await ask_about_people(
+        db, scope, "correspondents", query=query, limit=limit,
+        exclude=sorted(own | {address.lower() for address in exclude}),
+    )
+    return [
+        Suggestion(address, name, sent, received, at and datetime.fromtimestamp(at, UTC))
+        for address, name, sent, received, at in (found.answer["people"] if found.answer else [])
+    ]
+
+
+async def written_to(
+    db: DatabaseConnection, scope: Scope, addresses: Collection[str],
+) -> set[str]:
+    """Those of `addresses`, lower-case, that the caller has ever sent mail
+    to. While the search file is still being filled one can be missing, never
+    one too many."""
+    if not scope.account_ids or not addresses:
+        return set()
+    found = await ask_about_people(db, scope, "written_to", addresses=sorted(addresses))
+    return set(found.answer["addresses"]) if found.answer else set()

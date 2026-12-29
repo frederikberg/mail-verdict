@@ -57,7 +57,7 @@ async def _seed_row(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, str]:
     async with db.session() as session:
         await _insert_message(session, account_id, folder_id, mail_id)
     await EmbeddingRepository(db).enqueue_missing_batch(
-        model=model, batch_size=50, account_id=account_id,
+        model=model, batch_size=50, account_ids=[account_id],
     )
     async with db.session() as session:
         item_id = (await session.execute(
@@ -146,7 +146,7 @@ async def test_a_row_that_keeps_failing_is_retried_in_rounds_then_skipped(
     assert row["status"] == "skipped"
     assert row["last_error"] == "provider says no"
 
-    status = await repo.status(model=model, account_id=account_id)
+    status = await repo.status(model=model, account_ids=[account_id])
     assert (status.failed, status.skipped, status.outstanding) == (0, 1, 0)
     assert await repo.requeue_failed(**heal) == (0, 0)
 
@@ -237,7 +237,7 @@ async def test_a_row_whose_message_is_gone_is_skipped_at_once(
 
     row = await _row(migrated_db, item_id)
     assert (row["status"], row["last_error"]) == ("skipped", "message no longer exists")
-    assert (await repo.status(model=model, account_id=account_id)).failed == 0
+    assert (await repo.status(model=model, account_ids=[account_id])).failed == 0
 
 
 @pytest.mark.asyncio
@@ -250,7 +250,7 @@ async def test_the_manual_refill_revives_failed_and_skipped_rows(
     await repo.requeue_failed(model=model, max_rounds=0, base_seconds=0.0, cap_seconds=0.0)
     assert (await _row(migrated_db, item_id))["status"] == "skipped"
 
-    assert await repo.revive_failed(model=model, account_id=account_id) == 1
+    assert await repo.revive_failed(model=model, account_ids=[account_id]) == 1
 
     row = await _row(migrated_db, item_id)
     assert (row["status"], row["attempts"], row["retry_rounds"]) == ("pending", 0, 0)

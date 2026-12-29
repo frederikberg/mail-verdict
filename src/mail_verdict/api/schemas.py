@@ -477,6 +477,11 @@ class SelectionSnapshotResponse(BaseModel):
 
 SearchField = Literal["subject", "from", "to", "body"]
 
+_CATCHING_UP = (
+    "The search file does not hold everything yet, as after a longer outage: mail can be "
+    "missing from the results, older mail first. A client says so beside them."
+)
+
 
 class SearchResult(MessageSummary):
     """One search hit: MessageSummary's full shape (so a result carries
@@ -484,8 +489,7 @@ class SearchResult(MessageSummary):
     trash, not just read/flagged display) plus how the query matched it.
 
     Shared by both search endpoints: GET /api/search (match_tier
-    meaningful -- see MessageRepository's _match_tier for what each value
-    means, and FALLBACK_MATCH_TIER for the trigram stage's own) and GET
+    meaningful -- search/words.py says what each value means) and GET
     /api/embeddings/search (match_tier always its default -- a semantic
     hit has no field-tier concept of its own; see SemanticSearchHit).
     """
@@ -502,6 +506,7 @@ class SearchResponse(BaseModel):
     next_cursor: str | None = None
     query: str
     total: int
+    catching_up: bool = Field(default=False, description=_CATCHING_UP)
 
 
 # --- Account schemas ---
@@ -1494,6 +1499,7 @@ class SemanticSearchResponse(BaseModel):
     results: list[SemanticSearchHit]
     query: str
     model: str
+    catching_up: bool = Field(default=False, description=_CATCHING_UP)
 
 
 # --- Pipeline configuration schemas ---

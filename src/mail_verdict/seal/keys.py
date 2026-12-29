@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import uuid
 import weakref
 from collections.abc import Callable, Collection, Iterator, Mapping
@@ -222,13 +223,17 @@ class Arrivals:
         return arrived
 
 
-_forgetters: list[Callable[[], None]] = []
+_Forget = Callable[[uuid.UUID], None]
+_forgetters: list[Callable[[], _Forget | None]] = []
 
 
-def when_locked(forget: Callable[[], None]) -> None:
-    """Have `forget` called whenever somebody is locked: for a module that
-    keeps something it read from opened content between requests."""
-    _forgetters.append(forget)
+def when_locked(forget: _Forget) -> None:
+    """Have `forget` called with whoever is locked: for what keeps something it
+    read from opened content between requests. A method is held only as long as
+    its object lives."""
+    _forgetters.append(
+        weakref.WeakMethod(forget) if inspect.ismethod(forget) else lambda: forget
+    )
 
 
 class Unlocked:
@@ -282,8 +287,9 @@ class Unlocked:
         self._ready.discard(user_id)
         if (vault := self._vaults.pop(user_id, None)) is not None:
             vault.lock()
-            for forget in _forgetters:
-                forget()
+        for held in _forgetters:
+            if (forget := held()) is not None:
+                forget(user_id)
 
 
 _unlocked = Unlocked()

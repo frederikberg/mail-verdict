@@ -142,9 +142,12 @@ from mail_verdict.database.repository import (
 )
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.glacier.restore import start_restore
-from mail_verdict.glacier.rows import glacier_ids_among, resolve_glacier_id
+from mail_verdict.glacier.rows import resolve_glacier_id
 from mail_verdict.outbox.submissions import record_submission
 from mail_verdict.postimap.actions import insert_outbox, move_message, set_flags
+from mail_verdict.processes.search import SearchUnavailable
+from mail_verdict.search.client import MailFilter
+from mail_verdict.search.mail import search_mail as _search_mail
 
 mcp = FastMCP(
     name="mail-verdict",
@@ -175,7 +178,7 @@ def _message_summary(
     `is_glacier` must be given explicitly by the caller whenever `msg`
     could have come from a union spanning both tables -- imap_uid alone
     cannot tell a glacier row (always NULL) from a live one with a move
-    pending (also NULL); see glacier/rows.py:glacier_ids_among."""
+    pending (also NULL); a result says which it is itself."""
     return {
         "id": str(msg.id),
         "account_id": str(msg.account_id),
@@ -239,9 +242,12 @@ async def search_mail(
     query: str,
     account_id: str | None = None,
     limit: int = 20,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """
-    Search emails by full-text content match (subject, sender, body).
+    Search emails by their words (subject, sender, recipients, body). Every
+    word has to be there, as a word or the beginning of one; "a phrase",
+    -without and OR work. When nothing matches, words of subject and sender
+    that are spelled almost the same are tried.
 
     Args:
         query: Search query text
@@ -249,19 +255,32 @@ async def search_mail(
         limit: Max results, 1-100 (default 20)
 
     Returns:
-        List of message summaries with id, account_id, subject, from_addr,
-        received_at, is_seen, is_flagged, ranked by relevance
+        results: message summaries with id, account_id, subject, from_addr,
+        received_at, is_seen, is_flagged and a snippet; matches in the subject
+        first, then in the sender, then elsewhere, each newest first.
+        catching_up: true while the search index is still being filled, as
+        after an outage -- then mail can be missing from the results, so do
+        not conclude that something does not exist
     """
-    db = get_db_connection()
-    msg_repo = MessageRepository(db)
-    account_ids = (await current_scope()).narrow(uuid.UUID(account_id) if account_id else None)
-    rows = await msg_repo.search_fulltext_with_snippet(account_ids, query, limit=limit)
-    async with db.session() as session:
-        glacier_ids = await glacier_ids_among(session, [msg.id for msg, _snippet in rows])
-    return [
-        {**_message_summary(msg, is_glacier=msg.id in glacier_ids), "snippet": snippet}
-        for msg, snippet in rows
-    ]
+    scope = await current_scope()
+    try:
+        page = await _search_mail(
+            get_db_connection(), scope, query,
+            MailFilter(uuid.UUID(account_id) if account_id else None), terms=True,
+            limit=min(max(limit, 1), 100),
+        )
+    except SearchUnavailable:
+        return {"error": "search_unavailable"}
+    return {
+        "results": [
+            {
+                **_message_summary(hit.message, is_glacier=hit.message.is_glacier),
+                "snippet": hit.snippet,
+            }
+            for hit in page.hits
+        ],
+        "catching_up": page.catching_up,
+    }
 
 
 @mcp.tool(
@@ -1406,7 +1425,7 @@ async def semantic_search_mail(
     limit: int = 20,
     received_after: str | None = None,
     received_before: str | None = None,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """
     Find mail by meaning rather than exact words -- "that email about the
     conference I said I might attend" finds it even with none of those
@@ -1423,26 +1442,34 @@ async def semantic_search_mail(
         received_before: Only mail received at or before this ISO 8601 time
 
     Returns:
-        List of message summaries, each with a tier: 1 for a likely match,
+        results: message summaries, each with a tier: 1 for a likely match,
         2 for a less likely one (see embeddings/search.py). Tier 1 comes
         first, each tier newest first -- up to limit, and fewer when the
-        query has fewer matches. Only messages already encoded with the model
-        currently serving search are searched -- which lags the configured
-        one during a re-embed -- see get_semantic_status for coverage.
+        query has fewer matches. Only messages already encoded with the
+        model currently serving search are searched -- which lags the
+        configured one during a re-embed -- see get_semantic_status for
+        coverage. catching_up: as in search_mail
     """
     from mail_verdict.embeddings.service import search_by_meaning
 
-    account_ids = (await current_scope()).narrow(uuid.UUID(account_id) if account_id else None)
-    _model, hits = await search_by_meaning(
-        get_db_connection(), query,
-        account_ids=account_ids,
-        received_after=_parse_instant(received_after),
-        received_before=_parse_instant(received_before),
-    )
-    return [
-        {**_message_summary(hit.message, is_glacier=hit.message.is_glacier), "tier": hit.tier}
-        for hit in hits[:limit]
-    ]
+    try:
+        _model, page = await search_by_meaning(
+            get_db_connection(), await current_scope(), query,
+            MailFilter(
+                uuid.UUID(account_id) if account_id else None,
+                received_after=_parse_instant(received_after),
+                received_before=_parse_instant(received_before),
+            ),
+        )
+    except SearchUnavailable:
+        return {"error": "search_unavailable"}
+    return {
+        "results": [
+            {**_message_summary(hit.message, is_glacier=hit.message.is_glacier), "tier": hit.tier}
+            for hit in page.hits[:limit]
+        ],
+        "catching_up": page.catching_up,
+    }
 
 
 @mcp.tool(
@@ -1472,7 +1499,7 @@ async def get_semantic_status(account_id: str | None = None) -> dict[str, Any]:
     settings = get_settings_service().get("semantic")
     model = str(settings["model"])
     account_ids = (await current_scope()).narrow(uuid.UUID(account_id) if account_id else None)
-    status = await EmbeddingRepository(get_db_connection()).status_for_accounts(
+    status = await EmbeddingRepository(get_db_connection()).status(
         model=model, account_ids=account_ids,
     )
     return {

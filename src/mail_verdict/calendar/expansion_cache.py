@@ -100,7 +100,7 @@ _expansion_cache: LruCache[
 _lock = threading.Lock()
 
 
-def _forget() -> None:
+def _forget(_user_id: uuid.UUID) -> None:
     with _lock:
         _query_cache.forget()
         _expansion_cache.forget()

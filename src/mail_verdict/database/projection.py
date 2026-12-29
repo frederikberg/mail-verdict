@@ -60,11 +60,11 @@ class MessageDisplay(HasEnvelope):
 
 
 def display_statement(ids: Sequence[uuid.UUID]) -> Select[Any]:
-    """The live and the visible glaciered messages among `ids`, as
+    """The messages among `ids` that still exist and the visible glaciered ones, as
     DISPLAY_COLUMNS plus whether the row came from the glacier."""
     live = select(
         *[Message.__table__.c[name] for name in DISPLAY_COLUMNS], false().label("is_glacier"),
-    ).where(Message.id.in_(ids))
+    ).where(Message.id.in_(ids), Message.expunged_at.is_(None))
     glacier = select(
         *[GlacierMessage.__table__.c[name] for name in DISPLAY_COLUMNS],
         true().label("is_glacier"),

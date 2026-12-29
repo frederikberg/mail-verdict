@@ -28,15 +28,23 @@ never a reason to skip the model call.
 
 from __future__ import annotations
 
+import base64
+import logging
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
+from mail_verdict.auth.scope import Scope
 from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.envelope import Envelope
+from mail_verdict.database.models import Message, MessageEmbedding
+from mail_verdict.processes.search import SearchUnavailable
 from mail_verdict.seal.types import opened
+from mail_verdict.search.client import MailFilter, ask_about_mail
+
+logger = logging.getLogger(__name__)
 
 # How many candidates to pull by raw similarity before label-based
 # filtering narrows them down to at most `k` -- generous enough that a
@@ -59,14 +67,15 @@ class NeighborHint:
 
 class NeighborService:
     """Semantic neighbours for one message, filtered to human labels and
-    scoped to one account -- a stage never writes vector SQL directly."""
+    scoped to one account. The person's search file finds them; what they are
+    labelled comes from the rows."""
 
     def __init__(self, db: DatabaseConnection, account_id: uuid.UUID) -> None:
         self._db = db
         self._account_id = account_id
 
     async def hints_for(
-        self, *, msg_key: str, model: str, k: int, min_similarity: float,
+        self, *, msg_key: bytes, k: int, min_similarity: float,
     ) -> list[NeighborHint]:
         """
         The message's k nearest human-labelled neighbours, nearest first.
@@ -74,79 +83,87 @@ class NeighborService:
         Args:
             msg_key: The message being classified -- excluded from its
                 own results
-            model: Only vectors under this embedding model are compared;
-                mixing models would compare unrelated spaces
             k: Maximum hints to return
             min_similarity: Cosine similarity floor; a neighbour below it
                 is dropped rather than padding the result with noise
 
         Returns:
             Up to k hints ordered by similarity, descending. Empty if the
-            message has no embedding yet, or nothing in scope has a human
-            label.
+            message has no embedding yet, nothing in scope has a human
+            label, or no search process answers.
         """
         if k <= 0:
             return []
+        try:
+            alike = await self._nearest(msg_key, k * _CANDIDATE_POOL_MULTIPLIER)
+        except SearchUnavailable:
+            logger.warning("No search process answered; classifying without neighbours")
+            return []
+        alike = {i: similarity for i, similarity in alike.items() if similarity >= min_similarity}
+        if not alike:
+            return []
         async with self._db.session() as session:
-            rows = await session.execute(
+            rows = (await session.execute(
                 opened(text(
                     f"""
-                    WITH query_vec AS (
-                        SELECT embedding FROM message_embeddings
-                        WHERE account_id = :account_id AND msg_key = :msg_key
-                          AND model = :model AND status = 'done'
-                        LIMIT 1
-                    ),
-                    candidates AS (
-                        SELECT me.msg_key, me.message_id,
-                               (1 - (me.embedding <=> qv.embedding)) AS similarity
-                        FROM message_embeddings me, query_vec qv
-                        WHERE me.account_id = :account_id AND me.model = :model
-                          AND me.status = 'done' AND me.msg_key != :msg_key
-                        ORDER BY me.embedding <=> qv.embedding
-                        LIMIT :pool_size
-                    )
-                    SELECT c.similarity, m.from_addr, m.subject,
-                           {EFFECTIVE_ROLE_SQL} AS effective_special_use,
+                    SELECT m.id, m.envelope, {EFFECTIVE_ROLE_SQL} AS effective_special_use,
                            uf.is_spam AS user_feedback_is_spam
-                    FROM candidates c
-                    JOIN messages m ON m.id = c.message_id AND m.account_id = :account_id
+                    FROM messages m
                     JOIN folders f ON f.id = m.folder_id
                     LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
                     LEFT JOIN LATERAL (
                         SELECT is_spam FROM verdicts v
-                        WHERE v.account_id = :account_id AND v.msg_key = c.msg_key
+                        WHERE v.account_id = :account_id AND v.msg_key = m.msg_key
                           AND v.source = 'user_feedback'
                         ORDER BY v.created_at DESC LIMIT 1
                     ) uf ON true
-                    WHERE m.expunged_at IS NULL AND f.deleted_at IS NULL
-                      AND c.similarity >= :min_similarity
-                      AND coalesce({EFFECTIVE_ROLE_SQL}, '')
-                          NOT IN ('sent', 'drafts')
-                    ORDER BY c.similarity DESC
+                    WHERE m.id = ANY(:ids) AND m.account_id = :account_id
+                      AND m.msg_key <> :msg_key
+                      AND m.expunged_at IS NULL AND f.deleted_at IS NULL
+                      AND coalesce({EFFECTIVE_ROLE_SQL}, '') NOT IN ('sent', 'drafts')
                     """
-                ), Message.from_addr, Message.subject),
-                {
-                    "account_id": self._account_id, "msg_key": msg_key, "model": model,
-                    "pool_size": k * _CANDIDATE_POOL_MULTIPLIER, "min_similarity": min_similarity,
-                },
+                ), Message.envelope),
+                {"account_id": self._account_id, "msg_key": msg_key, "ids": list(alike)},
+            )).all()
+        hints: list[NeighborHint] = []
+        for row in sorted(rows, key=lambda row: alike[row.id], reverse=True):
+            labelled = _label(
+                user_feedback_is_spam=row.user_feedback_is_spam,
+                effective_special_use=row.effective_special_use,
             )
-            hints: list[NeighborHint] = []
-            for row in rows.all():
-                labelled = _label(
-                    user_feedback_is_spam=row.user_feedback_is_spam,
-                    effective_special_use=row.effective_special_use,
+            if labelled is None:
+                continue
+            is_spam, label_source = labelled
+            envelope = Envelope.of(row.envelope)
+            hints.append(NeighborHint(
+                similarity=alike[row.id], is_spam=is_spam, label_source=label_source,
+                from_addr=envelope.from_addr or "", subject=envelope.subject or "",
+            ))
+        return hints[:k]
+
+    async def _nearest(self, msg_key: bytes, limit: int) -> dict[uuid.UUID, float]:
+        """The messages nearest to this one, itself among them, compared with
+        the vector in its row: it may not have reached the search file."""
+        scope = await Scope.for_account_owner(self._db, self._account_id)
+        account = MailFilter(self._account_id)
+        held = (await ask_about_mail(self._db, scope, "model", account)).answer
+        if held is None or held["model"] is None:
+            return {}
+        async with self._db.session() as session:
+            vector = await session.scalar(
+                select(MessageEmbedding.embedding).where(
+                    MessageEmbedding.account_id == self._account_id,
+                    MessageEmbedding.msg_key == msg_key, MessageEmbedding.status == "done",
+                    MessageEmbedding.model == held["model"],
                 )
-                if labelled is None:
-                    continue
-                is_spam, label_source = labelled
-                hints.append(NeighborHint(
-                    similarity=float(row.similarity), is_spam=is_spam, label_source=label_source,
-                    from_addr=row.from_addr or "", subject=row.subject or "",
-                ))
-                if len(hints) >= k:
-                    break
-            return hints
+            )
+        if vector is None:
+            return {}
+        found = (await ask_about_mail(
+            self._db, scope, "meaning", account, model=held["model"], limit=limit + 1,
+            vector=base64.b64encode(vector).decode(),
+        )).answer
+        return {uuid.UUID(i): similarity for i, similarity in (found or {"hits": []})["hits"]}
 
 
 def _label(

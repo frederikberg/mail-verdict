@@ -582,6 +582,20 @@ def upgrade() -> None:
         )
         batch_op.create_index(batch_op.f("ix_glacier_messages_user_id"), ["user_id"], unique=False)
 
+    # The search files' writer hears that archived mail came, went, moved or was
+    # read (search/writer.py). It names the account and nothing else.
+    op.execute("""
+        CREATE FUNCTION announce_archive_change() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_notify('mail_verdict_archive', coalesce(NEW.account_id, OLD.account_id)::text);
+            RETURN NULL;
+        END $$
+    """)
+    op.execute("""
+        CREATE TRIGGER announce_archive_change
+        AFTER INSERT OR DELETE OR UPDATE OF visible_at, folder_id, is_seen ON glacier_messages
+        FOR EACH ROW EXECUTE FUNCTION announce_archive_change()
+    """)
     op.create_table(
         "image_exceptions",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -2212,6 +2226,7 @@ def downgrade() -> None:
         )
 
     op.drop_table("glacier_messages")
+    op.execute("DROP FUNCTION announce_archive_change()")
     with op.batch_alter_table("folder_prefs", schema=None) as batch_op:
         batch_op.drop_index(batch_op.f("ix_folder_prefs_user_id"))
         batch_op.drop_index(batch_op.f("ix_folder_prefs_account_id"))

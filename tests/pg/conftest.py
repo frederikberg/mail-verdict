@@ -12,6 +12,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -35,11 +36,14 @@ from mail_verdict.config.loader import DatabaseConfig, get_config, reset_config
 from mail_verdict.database.connection import DatabaseConnection, close_database, init_database
 from mail_verdict.orders import model_calls
 from mail_verdict.orders.documents import close_extraction_pool
+from mail_verdict.processes import search as processes_search
+from mail_verdict.processes.search import set_search_client
 from mail_verdict.seal.guard import watch
 from mail_verdict.seal.keeper import KeyService, set_key_service
 from mail_verdict.seal.keys import set_unlocked, unsealed
 from tests.helpers.orders_pg import ModelStub
 from tests.helpers.sealed_pg import TEST_KEYS, SeededKeyService
+from tests.helpers.search_files import SearchFiles
 from tests.setup.migrations import run_migrations
 from tests.setup.postimap_schema import create_database
 
@@ -60,12 +64,34 @@ def tables_url(postgres_url: str) -> str:
     return asyncio.run(create_database(postgres_url, _TABLES_DB))
 
 
+@pytest.fixture(scope="session")
+def search_directory(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where the search files are, for as long as the database: a file made
+    anew for each test would be filled with what every one before it seeded."""
+    return tmp_path_factory.mktemp("search")
+
+
 @pytest_asyncio.fixture()
-async def migrated_db(tables_url: str) -> AsyncIterator[DatabaseConnection]:
+async def migrated_db(tables_url: str, search_directory: Path) -> AsyncIterator[DatabaseConnection]:
     """The global DatabaseConnection to a database holding both schemas and
-    the owner's row, with everybody unlocked (`TEST_KEYS`)."""
+    the owner's row, with everybody unlocked (`TEST_KEYS`) and searches
+    answered from search files of the test's own (`search_files`)."""
     async with _connected(tables_url) as db:
-        yield db
+        files = SearchFiles(db, search_directory)
+        set_search_client(files)
+        try:
+            yield db
+        finally:
+            set_search_client(None)
+            await files.writer.stop()
+
+
+@pytest.fixture()
+def search_files(migrated_db: DatabaseConnection) -> SearchFiles:
+    """What answers searches in this test."""
+    client = processes_search._client
+    assert isinstance(client, SearchFiles)
+    return client
 
 
 @pytest_asyncio.fixture()
