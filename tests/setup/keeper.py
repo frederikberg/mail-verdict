@@ -137,12 +137,19 @@ def run_keeper(
 
 
 @pytest.fixture(scope="session")
-def keeper(
+def _one_keeper(
     _container_runtime: None, tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[RunningKeeper]:
-    """One copy of the keeper, holding nobody's key yet."""
     with run_keeper(tmp_path_factory.mktemp("keeper"), copies=1) as running:
         yield running
+
+
+@pytest.fixture(scope="module")
+def keeper(_one_keeper: RunningKeeper) -> Iterator[RunningKeeper]:
+    """One copy of the keeper, holding nobody's key yet: the next module's
+    people have the same ids and start at an older version."""
+    yield _one_keeper
+    _one_keeper.forget()
 
 
 @pytest.fixture(scope="session")
