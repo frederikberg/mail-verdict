@@ -30,7 +30,7 @@ from mail_verdict.database.models import (
     OrderMail,
 )
 from mail_verdict.orders import documents as order_documents
-from mail_verdict.orders import repository
+from mail_verdict.orders import model_calls, repository
 from mail_verdict.orders.content import AttachmentRef
 from mail_verdict.orders.documents import read_mail_documents, store_mail_documents
 from mail_verdict.orders.extract import EXTRACTOR_VERSION
@@ -700,3 +700,33 @@ class TestStoringWhatWasRead:
         [stored] = await _documents(migrated_db, order_id)
         assert stored.text == "Gate ? 12"
         assert [b["text"] for b in stored.barcodes] == ["A?B"]
+
+
+class TestNoModelIsAskedInsideAWritingTransaction:
+    async def test_documents_read_for_a_rewrite_are_committed_before_the_write_call(
+        self, migrated_db: DatabaseConnection, orders_config: None,
+        monkeypatch: pytest.MonkeyPatch, number: str,
+    ) -> None:
+        """An open transaction that has written holds up every journal reader."""
+        service = await _stub_tasks(migrated_db, "write")
+        _, order_id, _, _ = await TestARewriteRepairsAnOldOrder()._old_order(migrated_db, number)
+        writing: list[int] = []
+
+        async def model(*_args: object, **_kwargs: object) -> tuple[dict[str, Any], str, float]:
+            async with migrated_db.session() as session:
+                writing.append(await session.scalar(text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND backend_xid IS NOT NULL"
+                )))
+            return {
+                "merchant": "Shop", "subject": "Ticket", "status": "issued", "open": True,
+                "kind": "ticket", "event_start": "", "event_end": "", "expected_until": "",
+                "icon": "ticket", "summary": "s", "facts": [],
+            }, "stub", 1.0
+
+        monkeypatch.setattr(model_calls, "structured_call", model)
+
+        await _run_write(migrated_db, service, order_id)
+
+        assert writing == [0]
+        assert await _documents(migrated_db, order_id)
