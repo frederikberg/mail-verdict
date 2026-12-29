@@ -267,6 +267,10 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
             while not any(path.is_file() for path in run.server.search_files.rglob("*")):
                 await asyncio.sleep(0.2)
         found = await run.findings()
+    answered = Counter(status // 100 for status in opened.values())
+    with capsys.disabled():
+        print(f"\ncalls by answer: {sorted(answered.items())}")
+        print("not carried out:", sorted((s, n) for n, s in opened.items() if s >= 300))
     assert not found, f"content is readable:\n{places.report(found)}"
 
     # Nothing found says something only where the calls got anywhere.
@@ -276,11 +280,14 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
     assert not refused, f"never ran, for want of a sample in tests/leaks/samples.py: {refused}"
     not_the_person = {name for name, status in opened.items() if status in (401, 423)}
     assert not not_the_person, f"the calls were not the unlocked person's: {not_the_person}"
-    answered = Counter(status // 100 for status in opened.values())
-    with capsys.disabled():
-        print(f"\ncalls by answer: {sorted(answered.items())}")
-        print("not carried out:", sorted((s, n) for n, s in opened.items() if s >= 300))
-    assert answered[2] > 80, f"hardly a call worked: {answered}"
+    # A route that never worked has shown nothing. These need a provider for
+    # searches by meaning or a push relay, which a machine without a way out has not.
+    broken = {name for name, status in opened.items() if status >= 500} - {
+        "POST /api/embeddings/search", "tool semantic_search_mail",
+        "POST /api/alerts/subscriptions/native",
+    }
+    assert not broken, f"these failed; plant what they can read: {sorted(broken)}"
+    assert answered[2] >= 195, f"fewer calls work than before: {answered}"
     assert Counter(locked.values())[423] > 80, "the calls were not a locked person's"
 
 

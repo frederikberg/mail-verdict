@@ -31,6 +31,7 @@ SAMPLES: dict[str, Sample] = {
     "GET /api/calendar/events start": lambda _ids, _mark: None,
     "GET /api/calendar/events end": lambda _ids, _mark: None,
     "GET /api/calendar/events calendars": lambda ids, _mark: str(ids["dav_collections"]),
+    "POST /api/calendar/events/search": lambda _ids, mark: {"q": mark},
     "tool semantic_search_mail received_after": _word("2026-01-01"),
     "tool semantic_search_mail received_before": _word(_START.isoformat()),
     "GET /api/settings/{category} category": _word("calendar"),
@@ -60,6 +61,10 @@ SAMPLES: dict[str, Sample] = {
 # The same for a field wherever it occurs, by its name alone.
 BY_NAME: dict[str, Sample] = {
     "copy": lambda _ids, _mark: os.urandom(8).hex(),
+    "birthday": _word("1990-05-04"),
+    "photo_data_url": lambda _ids, mark: (
+        f"data:image/png;base64,{base64.b64encode(mark.encode()).decode()}"
+    ),
     # The start of a list; a position in one is made by the server.
     "cursor": lambda _ids, _mark: None,
     "recurrence_id": _word("20260915T060000Z"),

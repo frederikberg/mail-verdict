@@ -107,13 +107,18 @@ _SHAPES: dict[str, Any] = {
         f"SUMMARY:{mark()}", f"LOCATION:{mark()}", f"DESCRIPTION:{mark()}",
         "END:VEVENT", "END:VCALENDAR", "",
     )),
+    "messages.keywords": lambda mark: [mark()],
+    "messages.references": lambda mark: [f"<{mark()}@example.com>"],
     "order_facts.content": lambda mark: {"label": mark(), "value": mark(), "carrier": None},
     "dav_objects.envelope": lambda mark: {
         "uid": mark(), "summary": mark(), "tz": "UTC", "organizer": None, "attendees": [],
         "emails": [f"{mark()}@example.com"],
     },
 }
-_SHAPES["glacier_messages.envelope"] = _SHAPES["messages.envelope"]
+_SHAPES |= {
+    f"glacier_messages.{column}": _SHAPES[f"messages.{column}"]
+    for column in ("envelope", "keywords", "references")
+}
 
 _WHEN = {"received_at", "dtstart", "dtend", "expires_at"}
 
