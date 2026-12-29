@@ -531,5 +531,9 @@ async def test_somebody_in_custody_is_asked_once_they_have_a_device(world: _Worl
 
     await add_way_in("custody")
     assert "ai.example.org" in await agreements.agreed_by(world.db, anna)
+    # An answer to one address, as the upgrade writes it, says nothing about another.
+    await world.answer(anna, **{"other.example.org": True, "refused.example.org": False})
+    agreed = await agreements.agreed_by(world.db, anna)
+    assert "ai.example.org" in agreed and "refused.example.org" not in agreed
     await add_way_in("browser")
     assert "ai.example.org" not in await agreements.agreed_by(world.db, anna)
