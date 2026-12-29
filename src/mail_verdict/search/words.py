@@ -219,10 +219,11 @@ def _tiers(connection: apsw.Connection, wanted: Wanted, found: Docs) -> NDArray[
     whole = having(lambda a: (
         f"({_all(a.words, _ALL, whole=True)}) OR ({_all(a.words, in_addresses)})"
     ))
-    tiers = np.full(len(found), _FIELD_TIERS - 1)
+    tiers: NDArray[np.int64] = np.full(len(found), _FIELD_TIERS - 1, np.int64)
     for tier in reversed(range(_FIELD_TIERS - 1)):
         tiers[having(lambda a, upto=tier + 1: _all(a.words, _ALL[:upto]))] = tier  # type: ignore[misc]
-    return tiers + np.where(whole, 0, _FIELD_TIERS)
+    tiers[~whole] += _FIELD_TIERS
+    return tiers
 
 
 def _alike(
