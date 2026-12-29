@@ -156,3 +156,76 @@ class HasConnection:
     def smtp_user(self) -> str | None:
         """The user name there."""
         return (self.connection["smtp"] or {}).get("user")
+
+
+class HasDavConnection:
+    """The parts of a calendar and contacts account's `connection` that are
+    not secret."""
+
+    connection: Any
+
+    @property
+    def url(self) -> str:
+        """Where the account is looked for."""
+        url: str = self.connection["url"]
+        return url
+
+    @property
+    def username(self) -> str:
+        """The user name there."""
+        username: str = self.connection["username"]
+        return username
+
+
+class HasDraft:
+    """The parts of `draft` as attributes of a message to send."""
+
+    draft: Any
+
+    def _part(self, name: str) -> Any:
+        return (self.draft or {}).get(name)
+
+    @property
+    def from_addr(self) -> str | None:
+        """The sender; None sends as the account's user name."""
+        sender: str | None = self._part("from")
+        return sender
+
+    @property
+    def to_addrs(self) -> list[str]:
+        """Who it goes to."""
+        return self._part("to") or []
+
+    @property
+    def cc_addrs(self) -> list[str]:
+        """Who gets a copy."""
+        return self._part("cc") or []
+
+    @property
+    def bcc_addrs(self) -> list[str]:
+        """Who gets a hidden copy."""
+        return self._part("bcc") or []
+
+    @property
+    def subject(self) -> str | None:
+        """The subject line."""
+        subject: str | None = self._part("subject")
+        return subject
+
+
+class HasFileMeta:
+    """The parts of `meta` as attributes of a file to send."""
+
+    meta: Any
+
+    @property
+    def filename(self) -> str | None:
+        """The file's name."""
+        name: str | None = self.meta["filename"]
+        return name
+
+    @property
+    def content_type(self) -> str | None:
+        """What kind of file it is."""
+        kind: str | None = self.meta["content_type"]
+        return kind

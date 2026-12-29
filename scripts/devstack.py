@@ -5,11 +5,11 @@ compose.dev.yaml's fixed container names, host ports, and pgdata bind mount
 mean only one instance of it can exist on a machine at a time, and two
 worktrees on different Alembic revisions cannot share its one database at
 all -- the app runs `alembic upgrade head` at startup and refuses on two
-heads. This script solves both by building the same five containers
-tests/setup/containers.py already gives the test suite (Postgres, Dovecot,
-Mailpit, Radicale, PostIMAP) on a private network with random host ports,
-migrating and starting *this worktree's* application against them, and
-printing where to reach it. Run one per worktree; nothing is shared
+heads. This script solves both by starting the stack the e2e tests run on
+(tests/setup/stack.py): Postgres, Dovecot, Mailpit, Radicale, three copies of
+the keeper and PostIMAP on a private network with random host ports, and
+*this worktree's* application, migrated, as processes of its own. It prints
+where to reach it. Run one per worktree; nothing is shared
 between them.
 
     python scripts/devstack.py
@@ -46,6 +46,11 @@ still up -- a wrapper shell has no reason to forward a signal to a child
 it never waited on. Find the actual `python scripts/devstack.py` PID
 (`pgrep -f scripts/devstack.py`) and signal that one directly.
 
+Both users have keys and are unlocked. Enter `restart` to restart the server,
+PostIMAP and the keeper one after the other, as an update does: nobody has to
+unlock again. `lock` is a power cut: every key is gone and requests answer 423
+until `unlock`.
+
 Teardown verifies its own work: every container this run started is
 checked again, by ID, against the container runtime after the exit stack
 has unwound, and force-removed if it is somehow still there. A run that
@@ -57,20 +62,18 @@ successful stop.
 from __future__ import annotations
 
 import argparse
-import asyncio
-import contextlib
 import os
 import secrets
 import signal
-import socket
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 from types import FrameType
 
 import httpx
-import uvicorn
+from testcontainers.core.container import DockerContainer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -83,32 +86,18 @@ from scripts.seed_dev import (  # noqa: E402
     seed_calendar,
 )
 from scripts.seed_large import seed_calendars, seed_contacts, seed_mail  # noqa: E402
-from tests.setup.auth import OWNER_SUBJECT, TestIssuer, inject_bearer  # noqa: E402
+from tests.setup.auth import OWNER_SUBJECT, TestIssuer  # noqa: E402
 from tests.setup.containers import (  # noqa: E402
-    DOVECOT_ALIAS,
     DOVECOT_IMAP_PORT,
     DOVECOT_LMTP_PORT,
-    DOVECOT_PASSWORD,
-    MAILPIT_ALIAS,
-    MAILPIT_HTTP_PORT,
-    MAILPIT_SMTP_PORT,
-    RADICALE_ALIAS,
     RADICALE_PORT,
-    build_dovecot_container,
-    build_mailpit_container,
-    build_postgres_container,
-    build_postimap_container,
-    build_radicale_container,
-    postgres_url_for,
-    wait_dovecot_ready,
-    wait_mailpit_ready,
-    wait_postimap_ready,
-    wait_radicale_ready,
 )
-from tests.setup.mail_delivery import deliver_message, load_corpus  # noqa: E402
-from tests.setup.migrations import run_migrations  # noqa: E402
+from tests.setup.mail_delivery import load_corpus  # noqa: E402
 from tests.setup.runtime import bootstrap_container_runtime  # noqa: E402
+from tests.setup.stack import Person, Stack, running_stack  # noqa: E402
 
+# The longest the server accepts (auth.max_token_lifetime_seconds).
+_TOKEN_LIFETIME_S = 24 * 3600
 DEFAULT_RECIPIENT = "alice@test.local"
 SECOND_SUBJECT = "second-user"
 # Who a request may act as: label -> (subject, email claim, name claim).
@@ -116,48 +105,6 @@ USERS = {
     "owner": (OWNER_SUBJECT, None, "Owner"),
     "second": (SECOND_SUBJECT, "second@test.local", "Second user"),
 }
-APP_READY_TIMEOUT_S = 30.0
-ACCOUNT_ACTIVE_TIMEOUT_S = 60.0
-
-
-def _get_random_port() -> int:
-    """Get a random available port by binding to port 0 and reading back the assigned port."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-class _ThreadedUvicornServer(uvicorn.Server):
-    """uvicorn.Server.install_signal_handlers() calls signal.signal(), which
-    this script's own main-thread handler already owns -- overridden to a
-    no-op, since shutdown here is driven by should_exit, not a signal."""
-
-    def install_signal_handlers(self) -> None:
-        pass
-
-
-def _wait_until(
-    condition: object, description: str, timeout_s: float, *, fatal: bool = True,
-) -> None:
-    """Poll a zero-arg callable until it returns truthy, or raise naming what didn't happen.
-
-    `fatal=False` warns and returns instead. An account still backfilling is
-    not a failure to start -- tearing the stack down over it destroys
-    everything already seeded, which is minutes of work for a condition that
-    resolves itself while the stack is being used."""
-    assert callable(condition)
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if condition():
-            return
-        time.sleep(0.5)
-    if fatal:
-        raise TimeoutError(f"{description} did not happen within {timeout_s}s")
-    print(
-        f"warning: {description} has not happened within {timeout_s}s -- carrying on, "
-        "it is still syncing.",
-        file=sys.stderr,
-    )
 
 
 def _verify_torn_down(container_ids: dict[str, str]) -> list[str]:
@@ -197,9 +144,9 @@ def _link_personal_calendar(api: httpx.Client, account_id: str, address: str) ->
     """Give the mailbox an identity and link the Personal calendar to it, so
     an invitation in it is the person's to answer. A Personal calendar not
     synced yet is reported, not waited for: the stack is usable without it."""
-    calendar = next(
-        (c for c in api.get("/api/calendars").json() if c["display_name"] == "Personal"), None,
-    )
+    calendars = api.get("/api/calendars")
+    calendars.raise_for_status()
+    calendar = next((c for c in calendars.json() if c["display_name"] == "Personal"), None)
     if calendar is None:
         print("warning: the Personal calendar has not synced; not linked.", file=sys.stderr)
         return
@@ -291,227 +238,161 @@ def main() -> int:
 def _run(container_ids: dict[str, str], args: argparse.Namespace, stop: threading.Event) -> None:
     """The stack's actual startup, seeding and run -- factored out of main()
     so its `finally` can verify teardown regardless of how this returns."""
-    with contextlib.ExitStack() as stack:
-        from testcontainers.core.network import Network
-
-        network = stack.enter_context(Network())
-
-        print("Starting Postgres ...")
-        postgres = stack.enter_context(build_postgres_container(network))
-        container_ids["postgres"] = postgres.get_container_id()
-
-        print("Starting Dovecot, Mailpit and Radicale ...")
-        dovecot = stack.enter_context(build_dovecot_container(network))
-        container_ids["dovecot"] = dovecot.get_container_id()
-        wait_dovecot_ready(dovecot)
-        mailpit = stack.enter_context(build_mailpit_container(network))
-        container_ids["mailpit"] = mailpit.get_container_id()
-        wait_mailpit_ready(mailpit)
-        radicale = stack.enter_context(build_radicale_container(network))
-        container_ids["radicale"] = radicale.get_container_id()
-        wait_radicale_ready(radicale)
-
-        print("Starting PostIMAP ...")
-        postimap = stack.enter_context(build_postimap_container(network))
-        container_ids["postimap"] = postimap.get_container_id()
-        wait_postimap_ready(postimap)
-
-        postgres_url = postgres_url_for(postgres)
-        print("Running this worktree's migrations ...")
-        asyncio.run(run_migrations(postgres_url))
-
-        os.environ["MAIL_VERDICT_DATABASE_URL"] = postgres_url
-        os.environ["MAIL_VERDICT_SERVER_LIVENESS_PORT"] = str(_get_random_port())
-        # A throwaway key for this stack's stored secrets (setup chats keep
-        # passwords only encrypted); one already in the environment is kept.
-        os.environ.setdefault("ENCRYPTION_KEY", secrets.token_hex(32))
+    issuer = TestIssuer(port=args.issuer_port)
+    tokens: dict[str, str] = {}
+    for label, (subject, email, name) in USERS.items():
+        tokens[label] = issuer.mint(subject, email=email, name=name, expires_in=_TOKEN_LIFETIME_S)
+        issuer.offer_sign_in(label, subject, email=email, name=name)
+    environment = {
+        # A throwaway key for this stack's stored provider keys; one already in
+        # the environment is kept.
+        "MAIL_VERDICT_SECURITY_ENCRYPTION_KEY":
+            os.environ.get("ENCRYPTION_KEY") or secrets.token_hex(32),
         # No push relay unless one is named: a phone signed in to this stack
         # would otherwise register with the production relays config.yaml
         # lists, and this stack's pushes would go out through them.
-        os.environ.setdefault("MAIL_VERDICT_PUSH_RELAY_URLS", "")
-        issuer = TestIssuer(port=args.issuer_port)
-        stack.callback(issuer.close)
-        os.environ.update(issuer.environment())
-        tokens: dict[str, str] = {}
-        for label, (subject, email, name) in USERS.items():
-            tokens[label] = issuer.mint(subject, email=email, name=name)
-            issuer.offer_sign_in(label, subject, email=email, name=name)
-        from mail_verdict.config.loader import reset_config
+        "MAIL_VERDICT_PUSH_RELAY_URLS": os.environ.get("MAIL_VERDICT_PUSH_RELAY_URLS", ""),
+        "MAIL_VERDICT_SERVER_LOG_LEVEL": "INFO",
+        "SERVED_WITHOUT_FEATURES": "1" if args.without_features else "",
+    }
 
-        reset_config()
+    def note(name: str, container: DockerContainer) -> None:
+        container_ids[name] = container.get_container_id()
+        print(f"Started {name}.")
 
-        from mail_verdict.server import create_app
-
-        if args.without_features:
-            from mail_verdict.api import me
-
-            me.CALENDAR_CONTACTS_COMPLETE = False
-
-        app = inject_bearer(create_app(), tokens[args.acting_user])
-        config = uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning")
-        server = _ThreadedUvicornServer(config)
-        thread = threading.Thread(target=server.run, daemon=True)
-        thread.start()
-
-        def _stop_app() -> None:
-            server.should_exit = True
-            thread.join(timeout=10)
-
-        stack.callback(_stop_app)
-
-        _wait_until(lambda: server.started, "uvicorn startup", APP_READY_TIMEOUT_S)
-        port = server.servers[0].sockets[0].getsockname()[1]
-        base_url = f"http://127.0.0.1:{port}"
-
-        def _app_ready() -> bool:
+    print("Starting the services ...")
+    try:
+        with tempfile.TemporaryDirectory(prefix="mail-verdict-devstack-") as folder, running_stack(
+            Path(folder), issuer, port=args.port, acting_as=tokens[args.acting_user],
+            environment=environment, started=note,
+        ) as stack:
+            people = {
+                label: stack.person(subject, email=email, name=name)
+                for label, (subject, email, name) in USERS.items()
+            }
+            person = people[args.acting_user]
             try:
-                return httpx.get(f"{base_url}/api/health", timeout=2.0).status_code == 200
-            except httpx.HTTPError:
-                return False
+                reminder_at = _seed(stack, person, args)
+            except Exception as error:  # noqa: BLE001 -- a half-seeded stack is still of use
+                print(f"warning: seeding stopped early: {error}", file=sys.stderr)
+                reminder_at = "unknown"
+            _print_where(stack, args, container_ids, tokens, reminder_at)
+            threading.Thread(
+                target=_take_orders, args=(stack, list(people.values())), daemon=True,
+            ).start()
+            stop.wait()
+            print("Stopping ...")
+    finally:
+        issuer.close()
 
-        _wait_until(_app_ready, "the app reaching /api/health", APP_READY_TIMEOUT_S)
 
-        dovecot_host = dovecot.get_container_host_ip()
-        dovecot_lmtp_port = int(dovecot.get_exposed_port(DOVECOT_LMTP_PORT))
-        print(f"Delivering the test corpus to {args.to} ...")
-        delivered = 0
-        for _name, message in load_corpus():
-            deliver_message(
-                message, dovecot_host, dovecot_lmtp_port,
-                sender="sender@example.com", recipient=args.to,
-            )
-            delivered += 1
-        print(f"Delivered {delivered} messages.")
+def _seed(stack: Stack, person: Person, args: argparse.Namespace) -> str:
+    """Fill the mailbox and the calendars and add both accounts as `person`.
 
-        radicale_host = radicale.get_container_host_ip()
-        radicale_port = int(radicale.get_exposed_port(RADICALE_PORT))
+    Returns:
+        When the first reminder is due
+    """
+    print(f"Delivering the test corpus to {args.to} ...")
+    corpus = load_corpus()
+    for _name, message in corpus:
+        stack.deliver(message, args.to)
+    print(f"Delivered {len(corpus)} messages.")
 
-        # Mail goes to Dovecot and the collections go to Radicale, so the two
-        # slowest parts of a --large run overlap instead of adding up.
-        dav_seeding: threading.Thread | None = None
-        if args.large:
-            def _seed_dav() -> None:
-                # Never fatal: seeding is a convenience, and a stack that has
-                # already spent minutes filling a mailbox must not be torn down
-                # because one collection write failed.
-                print("Seeding the large calendar set and address book on Radicale ...")
-                try:
-                    print(seed_calendars(radicale_host, radicale_port, username=DEFAULT_DAV_USER))
-                    print(seed_contacts(radicale_host, radicale_port, username=DEFAULT_DAV_USER))
-                except Exception as exc:  # noqa: BLE001 -- reported, never fatal
-                    print(f"warning: large DAV seeding stopped early: {exc!r}", file=sys.stderr)
+    radicale_host = stack.radicale.get_container_host_ip()
+    radicale_port = int(stack.radicale.get_exposed_port(RADICALE_PORT))
 
-            dav_seeding = threading.Thread(target=_seed_dav, daemon=True)
-            dav_seeding.start()
-
-            dovecot_imap_port = int(dovecot.get_exposed_port(DOVECOT_IMAP_PORT))
-            print("Seeding the large mail corpus over IMAP ...")
-            written = seed_mail(dovecot_host, dovecot_imap_port, mailbox=args.to)
-            print(f"Appended {sum(written.values())} messages: {written}")
-
-        api = httpx.Client(base_url=base_url, timeout=30.0)
-        resp = api.post(
-            "/api/accounts",
-            json={
-                "name": args.to,
-                "imap_host": DOVECOT_ALIAS, "imap_port": DOVECOT_IMAP_PORT,
-                "imap_user": args.to, "imap_password": DOVECOT_PASSWORD,
-                "smtp_host": MAILPIT_ALIAS, "smtp_port": MAILPIT_SMTP_PORT,
-                "smtp_user": args.to, "smtp_password": "unused",  # noqa: S106
-            },
-        )
-        resp.raise_for_status()
-        account_id = resp.json()["id"]
-
-        print("Waiting for the account to sync ...")
-
-        def _account_settled() -> bool:
-            # A read that times out means the application is busy, not that
-            # the account failed -- the poll simply has not learnt anything yet.
+    # Mail goes to Dovecot and the collections go to Radicale, so the two
+    # slowest parts of a --large run overlap instead of adding up.
+    dav_seeding: threading.Thread | None = None
+    if args.large:
+        def _seed_dav() -> None:
+            # Never fatal: a stack that has already spent minutes filling a
+            # mailbox is not torn down because one collection write failed.
+            print("Seeding the large calendar set and address book on Radicale ...")
             try:
-                account = api.get(f"/api/accounts/{account_id}").json()
-            except httpx.HTTPError:
-                return False
-            if account["state"] == "error":
-                raise RuntimeError(f"Account entered error state: {account['state_error']}")
-            return bool(account["state"] == "active")
+                print(seed_calendars(radicale_host, radicale_port, username=DEFAULT_DAV_USER))
+                print(seed_contacts(radicale_host, radicale_port, username=DEFAULT_DAV_USER))
+            except Exception as exc:  # noqa: BLE001 -- reported, never fatal
+                print(f"warning: large DAV seeding stopped early: {exc!r}", file=sys.stderr)
 
-        _wait_until(
-            _account_settled, "the account reaching 'active'", ACCOUNT_ACTIVE_TIMEOUT_S,
-            fatal=False,
+        dav_seeding = threading.Thread(target=_seed_dav, daemon=True)
+        dav_seeding.start()
+        print("Seeding the large mail corpus over IMAP ...")
+        written = seed_mail(
+            stack.dovecot.get_container_host_ip(),
+            int(stack.dovecot.get_exposed_port(DOVECOT_IMAP_PORT)), mailbox=args.to,
         )
+        print(f"Appended {sum(written.values())} messages: {written}")
 
-        print("Seeding calendars and an address book on Radicale ...")
-        seed_calendar(radicale_host, radicale_port, DEFAULT_DAV_USER, attendee=args.to)
-        seeded_at = time.time()
+    print("Adding the mail account ...")
+    account = person.add_mailbox(args.to)
+    print("Seeding calendars and an address book on Radicale ...")
+    seed_calendar(radicale_host, radicale_port, DEFAULT_DAV_USER, attendee=args.to)
+    seeded_at = time.time()
+    if dav_seeding is not None:
+        print("Waiting for the large calendar and contact seeding to finish ...")
+        dav_seeding.join()
+    print("Adding the calendar account ...")
+    person.add_calendars(DEFAULT_DAV_USER)
+    _link_personal_calendar(person.client, account["id"], args.to)
+    # After the link, so the invitation mail meets the state a person's
+    # mailbox is in when an invitation arrives.
+    stack.deliver(invitation_message(args.to), args.to, sender="dana.whitfield@example.org")
+    print("Delivered an invitation mail.")
+    return time.strftime(
+        "%H:%M:%S UTC", time.gmtime(seeded_at + (SOON_START - SOON_REMINDER).total_seconds()),
+    )
 
-        if dav_seeding is not None:
-            print("Waiting for the large calendar and contact seeding to finish ...")
-            dav_seeding.join()
 
-        resp = api.post(
-            "/api/dav-accounts",
-            json={
-                "name": DEFAULT_DAV_USER,
-                "discovery_url": f"http://{RADICALE_ALIAS}:{RADICALE_PORT}/",
-                "username": DEFAULT_DAV_USER,
-                "password": "unused",  # noqa: S106
-            },
-        )
-        resp.raise_for_status()
-        dav_account_id = resp.json()["id"]
+def _print_where(
+    stack: Stack, args: argparse.Namespace, container_ids: dict[str, str],
+    tokens: dict[str, str], reminder_at: str,
+) -> None:
+    """Everything somebody needs to use the stack."""
+    dovecot_host = stack.dovecot.get_container_host_ip()
+    lmtp_port = stack.dovecot.get_exposed_port(DOVECOT_LMTP_PORT)
+    radicale_host = stack.radicale.get_container_host_ip()
+    radicale_port = stack.radicale.get_exposed_port(RADICALE_PORT)
+    print()
+    print(f"MailVerdict:  {stack.server.url} (acting as {args.acting_user})")
+    print(f"Issuer:       {stack.issuer.issuer} (a phone's sign-in page offers both users)")
+    print(f"Mailpit:      {stack.mailpit_url}")
+    print(f"Calendar:     {DEFAULT_DAV_USER!r}'s Personal and Work calendars and Contacts "
+          f"address book; the first reminder is due at {reminder_at}")
+    print(f"Features:     {'none' if args.without_features else 'as this build carries'}")
+    print(f"Seeding:      LMTP {dovecot_host}:{lmtp_port}, "
+          f"Radicale {radicale_host}:{radicale_port} (scripts/seed_dev.py --lmtp-port "
+          f"{lmtp_port} --radicale-port {radicale_port})")
+    print(f"Server log:   {stack.server.log}")
+    for name, container_id in container_ids.items():
+        print(f"Container:    {name} {container_id[:12]}")
+    print()
+    for name, token in tokens.items():
+        print(f"Token ({name}): {token}")
+    print()
+    print("Enter restart, lock, unlock or report. Ctrl-C, or a `kill` of this process, stops "
+          "the stack and removes its containers.")
 
-        print("Waiting for the DAV account to sync ...")
 
-        def _dav_account_settled() -> bool:
-            try:
-                account = api.get(f"/api/dav-accounts/{dav_account_id}").json()
-            except httpx.HTTPError:
-                return False
-            if account["state"] == "error":
-                raise RuntimeError(f"DAV account entered error state: {account['state_error']}")
-            return bool(account["state"] == "active")
+def _take_orders(stack: Stack, people: list[Person]) -> None:
+    """Restart, lock and unlock on request, for as long as there is input."""
+    def unlock() -> None:
+        for person in people:
+            person.unlock()
 
-        _wait_until(
-            _dav_account_settled, "the DAV account reaching 'active'", ACCOUNT_ACTIVE_TIMEOUT_S,
-            fatal=False,
-        )
-        _link_personal_calendar(api, account_id, args.to)
-
-        # After the link, so the invitation mail meets the state a person's
-        # mailbox is in when an invitation arrives.
-        deliver_message(
-            invitation_message(args.to), dovecot_host, dovecot_lmtp_port,
-            sender="dana.whitfield@example.org", recipient=args.to,
-        )
-        print("Delivered an invitation mail.")
-
-        mailpit_port = int(mailpit.get_exposed_port(MAILPIT_HTTP_PORT))
-        mailpit_url = f"http://{mailpit.get_container_host_ip()}:{mailpit_port}"
-
-        print()
-        reminder_at = time.strftime(
-            "%H:%M:%S UTC", time.gmtime(seeded_at + (SOON_START - SOON_REMINDER).total_seconds()),
-        )
-        print(f"MailVerdict:  {base_url} (acting as {args.acting_user})")
-        print(f"Issuer:       {issuer.issuer} (a phone's sign-in page offers both users)")
-        print(f"Mailpit:      {mailpit_url}")
-        print(f"Calendar:     {DEFAULT_DAV_USER!r}'s Personal and Work calendars and Contacts "
-              f"address book; the first reminder is due at {reminder_at}")
-        print(f"Features:     {'none' if args.without_features else 'as this build carries'}")
-        print(f"Seeding:      LMTP {dovecot_host}:{dovecot_lmtp_port}, "
-              f"Radicale {radicale_host}:{radicale_port} (scripts/seed_dev.py --lmtp-port "
-              f"{dovecot_lmtp_port} --radicale-port {radicale_port})")
-        for name, container_id in container_ids.items():
-            print(f"Container:    {name} {container_id[:12]}")
-        print()
-        for name, token in tokens.items():
-            print(f"Token ({name}): {token}")
-        print()
-        print("Ctrl-C, or a `kill` of this process, stops the stack and removes its containers.")
-
-        stop.wait()
-        print("Stopping ...")
+    orders = {
+        "restart": stack.restart_everything, "lock": stack.lock_everybody, "unlock": unlock,
+        "report": lambda: print(stack.report()),
+    }
+    for line in sys.stdin:
+        if (order := orders.get(line.strip())) is None:
+            print(f"one of: {', '.join(orders)}")
+            continue
+        try:
+            order()
+            print(f"{line.strip()}: done")
+        except Exception as error:  # noqa: BLE001 -- the stack stays up for another try
+            print(f"{line.strip()} failed: {error}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ from mail_verdict.postimap.actions import (
 )
 from mail_verdict.postimap.commands import request_sync_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_dav
+from mail_verdict.seal.keeper import get_key_service
 
 router = APIRouter(prefix="/dav-accounts", tags=["dav-accounts"])
 
@@ -168,11 +169,13 @@ async def create_dav_account_endpoint(
     await require_dav_support()
     owner = scope.require_user()
     db = get_db_connection()
+    keys = await get_key_service().new_account(owner, uuid.uuid4(), dav=True)
     async with db.session() as session:
-        account = await create_dav_account(
-            session, name=owned_account_name(owner, request.name), url=request.discovery_url,
-            username=request.username, password=request.password,
-        )
+        with keys.unsealed():
+            account = await create_dav_account(
+                session, keys, owner=owner, name=owned_account_name(owner, request.name),
+                url=request.discovery_url, username=request.username, password=request.password,
+            )
         await set_dav_account_owner(session, account.id, owner)
         return _to_response(account, [])
 
