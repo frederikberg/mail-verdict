@@ -45,7 +45,8 @@ def _parsed(data: str) -> dict[str, Any]:
         # Only from an explicit DTEND, never from a DURATION.
         "dtend": master.dtend if "\nDTEND" in unfolded else None,
         "all_day": master.all_day, "is_recurring": master.is_recurring,
-        "has_exceptions": bool(exceptions), "status": master.status, "sequence": master.sequence,
+        "has_exceptions": bool(exceptions), "status": master.status.upper(),
+        "sequence": master.sequence,
     }
 
 

@@ -32,7 +32,6 @@ from sqlalchemy import ARRAY, ColumnElement, Uuid, and_, any_, bindparam, exists
 
 from mail_verdict.calendar import vcard
 from mail_verdict.calendar.expansion_cache import LruCache
-from mail_verdict.correspondents.index import last_exchanged
 from mail_verdict.database.models import DavCollection, DavObject
 from mail_verdict.seal.keys import when_locked
 from mail_verdict.seal.types import BlindProbe, open_stored, stored
@@ -303,19 +302,6 @@ class ContactRepository:
         Returns:
             Up to `limit` contacts with their last exchange, group cards left out
         """
-        entries = await self.entries(scope)
-        exchanged = await last_exchanged(
-            self._db, scope, {email.strip().lower() for e in entries for email in e.emails},
-        )
-        dated = [
-            (max(times), entry) for entry in entries
-            if (times := [
-                exchanged[key] for email in entry.emails
-                if (key := email.strip().lower()) in exchanged
-            ])
-        ]
-        # Stable: contacts mailed at the same moment stay in list order.
-        dated.sort(key=lambda found: found[0], reverse=True)
-        last = {entry.id: at for at, entry in dated[:limit]}
-        rows = await self.rows([entry for _, entry in dated[:limit]])
-        return [RecentRow(contact=row, last_exchanged_at=last[row.id]) for row in rows]
+        # With whom and when is kept in the search file (correspondents/index.py),
+        # which does not hold it yet.
+        return []

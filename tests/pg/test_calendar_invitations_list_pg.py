@@ -26,7 +26,7 @@ from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.events import init_event_ring
 from mail_verdict.api.invitations import router as invitations_router
 from mail_verdict.calendar.intake import CalendarIntakeHandler
-from mail_verdict.calendar.repository import CalendarIntakeRepository
+from mail_verdict.calendar.repository import CalendarIntakeRepository, mail_item
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
@@ -41,7 +41,7 @@ from mail_verdict.database.models import (
 )
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.dav_rows import written_here
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, msg_key_named
 
 _ADDRESS = "sam@example.com"
 _STAMP = "%Y%m%dT%H%M%SZ"
@@ -429,7 +429,9 @@ class TestWhatWaits:
         assert datetime.fromisoformat(change["start"]) == _at(3, 14)
         assert datetime.fromisoformat(change["old_start"]) == _at(3)
         assert change["from_addr"] == "anna@example.com"
-        assert change["item"] == f"mail:{person.account_id}:{moved_key}"
+        assert change["item"] == mail_item(
+            person.account_id, msg_key_named(person.account_id, moved_key),
+        )
         cancellation = items[cancelled_uid]
         assert (cancellation["kind"], cancellation["method"]) == ("pending_review", "CANCEL")
         assert cancellation["overlaps"] == []
@@ -751,7 +753,9 @@ class TestNotNow:
             client.post(
                 "/calendar/invitations/set-aside", json={"items": [item], "set_aside": True},
             ).status_code
-            for item in (f"event:{their_event}", f"mail:{theirs.account_id}:{their_key}")
+            for item in (f"event:{their_event}", mail_item(
+                theirs.account_id, msg_key_named(theirs.account_id, their_key),
+            ))
         ]
 
         assert listed == {"items": [], "count": 0}

@@ -317,7 +317,7 @@ class TestCalendars:
             await insert_row(
                 session, DavCollection, id=collection_id, account_id=dav_account_id,
                 kind="calendar", slug="tasks", display_name="Tasks",
-                supported_components="{VTODO}",
+                supported_components=["VTODO"],
             )
             await session.commit()
         return collection_id

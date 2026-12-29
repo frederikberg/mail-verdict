@@ -36,7 +36,7 @@ from mail_verdict.database.models import (
 )
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
 from tests.helpers.dav_rows import dav_body
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, read_row
 
 _TARGET = "mail_verdict.api.invitations.get_db_connection"
 _EVENTS_TARGET = "mail_verdict.api.calendar_events.get_db_connection"
@@ -233,9 +233,10 @@ class TestGetInvitation:
                     collection_id=collection_id, kind="calendar",
                     data=ical.strip_method(_request_ics(uid)), uid=uid,
                 )
+                message = await read_row(session, Message, mail_id, "msg_key")
                 await insert_row(
                     session, CalendarIntake, account_id=account_id,
-                    msg_key=f"<{mail_id}@example.com>", ical_uid=uid, method="REQUEST",
+                    msg_key=message.msg_key, ical_uid=uid, method="REQUEST",
                     sequence=0, dav_account_id=dav_account_id, collection_id=collection_id,
                     object_id=object_id, status="imported",
                 )
@@ -480,9 +481,10 @@ class TestImportInvitation:
                     data=ical.strip_method(_request_ics(uid)), uid=uid,
                     deleted_at=datetime.now(timezone.utc),
                 )
+                message = await read_row(session, Message, mail_id, "msg_key")
                 await insert_row(
                     session, CalendarIntake, account_id=account_id,
-                    msg_key=f"<{mail_id}@example.com>", ical_uid=uid, method="REQUEST",
+                    msg_key=message.msg_key, ical_uid=uid, method="REQUEST",
                     sequence=0, dav_account_id=dav_account_id, collection_id=collection_id,
                     object_id=dead_object_id, status="imported",
                 )
