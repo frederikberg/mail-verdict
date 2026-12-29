@@ -233,6 +233,9 @@ def upgrade() -> None:
             name="ck_alerts_kind",
         ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.CheckConstraint(
+            "recurrence_id ~ '^[0-9TZ]{1,20}$'", name="ck_alerts_recurrence_id"
+        ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("dedupe_key"),
     )
@@ -289,6 +292,10 @@ def upgrade() -> None:
             "title_source IN ('auto', 'user')", name="ck_assistant_chats_title_source"
         ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.CheckConstraint(
+            "starter_kind IN ('blank', 'mail', 'rule', 'setup_mail', 'setup_dav', 'fix_account')",
+            name="ck_assistant_chats_starter_kind",
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     with op.batch_alter_table("assistant_chats", schema=None) as batch_op:
@@ -1491,6 +1498,11 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["chat_id"], ["assistant_chats.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.CheckConstraint(
+            "content_type = '' OR "
+            "content_type ~ '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'",
+            name="ck_assistant_attachments_content_type",
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     with op.batch_alter_table("assistant_attachments", schema=None) as batch_op:
@@ -1680,6 +1692,11 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["glacier_message_id"], ["glacier_messages.id"], ondelete="CASCADE"
         ),
+        sa.CheckConstraint(
+            "content_type = '' OR "
+            "content_type ~ '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'",
+            name="ck_glacier_attachments_content_type",
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     with op.batch_alter_table("glacier_attachments", schema=None) as batch_op:
@@ -1791,6 +1808,11 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["order_id"], ["orders.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.CheckConstraint(
+            "content_type = '' OR "
+            "content_type ~ '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'",
+            name="ck_order_files_content_type",
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     with op.batch_alter_table("order_files", schema=None) as batch_op:
@@ -1988,6 +2010,11 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["file_id"], ["order_files.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["order_id"], ["orders.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.CheckConstraint(
+            "content_type = '' OR "
+            "content_type ~ '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'",
+            name="ck_order_documents_content_type",
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     with op.batch_alter_table("order_documents", schema=None) as batch_op:

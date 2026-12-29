@@ -19,8 +19,10 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, AccountOwner, Alert, DavAccount, DavAccountOwner
 from mail_verdict.database.repository import AlertRepository
+from mail_verdict.seal.keys import unsealed
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row, set_owner
+from tests.helpers.sealed_pg import TEST_KEYS
 
 pytestmark = pytest.mark.asyncio
 
@@ -75,7 +77,7 @@ async def test_an_account_without_an_owner_raises_one_alert_for_the_admins(
     assert str(account_id) in str(words(alert)[1])
     assert alert.delivered_at is not None and alert.dismissed_at is None
     # The list holds the owner's own alerts as well, which are sealed.
-    with owner_scope().unsealed():
+    with unsealed(TEST_KEYS.ring_of_everything()):
         owners_alerts = await AlertRepository(migrated_db).list_recent(owner_scope(), limit=500)
     assert alert.id in {a.id for a in owners_alerts}
 
