@@ -7,13 +7,24 @@ what the prompts held (the fixtures wiring them are in tests/pg/conftest.py).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import Attachment
+from mail_verdict.seal.keys import unsealed
 from tests.helpers.documents import barcode_image, make_pdf
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.sealed_pg import TEST_KEYS
+
+
+@contextmanager
+def keys_of(user_id: uuid.UUID) -> Iterator[None]:
+    """Work done for `user_id`: what is written and read is sealed with their keys."""
+    with unsealed(TEST_KEYS.ring_of_everything(user_id)):
+        yield
 
 
 def ticket_pdf(

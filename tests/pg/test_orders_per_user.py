@@ -2,8 +2,8 @@
 Orders belong to one user: the worker stamps the owner of the mail's account,
 retrieval, number lookup and number ownership see only that user's orders,
 the sweeps judge each order by its owner's settings, the routes and files act
-for the caller alone, and an account given to another user takes its orders
-along (or out of the previous owner's).
+for the caller alone, and an account given to another user leaves the previous
+owner's orders.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Order, OrderFact, OrderFile, OrderJob, OrderMail
 from mail_verdict.orders import repository
-from mail_verdict.orders.auto_close import auto_close_once
+from mail_verdict.orders.auto_close import auto_close
 from mail_verdict.orders.candidates import find_candidates
 from mail_verdict.orders.catch_up import run_catch_up
 from mail_verdict.orders.lookup import OrderLookup
@@ -34,7 +34,7 @@ from mail_verdict.orders.worker import _handle_file_job, _handle_mail_job, _hand
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.mail_rows import insert_row
-from tests.helpers.orders_pg import ModelStub, ticket_pdf
+from tests.helpers.orders_pg import ModelStub, keys_of, ticket_pdf
 from tests.helpers.pipeline_pg import insert_user
 from tests.pg.test_orders_documents import _stub_tasks
 from tests.pg.test_orders_worker import (
@@ -55,6 +55,17 @@ async def _written_order(
 ) -> uuid.UUID:
     """An order of `user_id` with a mail from `account_id` (and one from
     `extra_account_id`), a written text and optionally an order number."""
+    with keys_of(user_id):
+        return await _write_order(
+            db, user_id, account_id, number=number, last_mail_age_days=last_mail_age_days,
+            extra_account_id=extra_account_id,
+        )
+
+
+async def _write_order(
+    db: DatabaseConnection, user_id: uuid.UUID, account_id: uuid.UUID, *,
+    number: str | None, last_mail_age_days: float, extra_account_id: uuid.UUID | None,
+) -> uuid.UUID:
     async with db.session() as session:
         order_id = await repository.create_order(session, user_id=user_id)
         for account in (account_id, extra_account_id):
@@ -62,7 +73,7 @@ async def _written_order(
                 continue
             await repository.attach_mail(
                 session, order_id=order_id, account_id=account,
-                msg_key=f"<{uuid.uuid4()}@example.com>", message_id=None, thread_id=None,
+                msg_key=uuid.uuid4().bytes, message_id=None, thread_id=None,
                 subject="Your order", from_addr="shop@example.com",
                 received_at=_NOW - timedelta(days=last_mail_age_days), attached_by="ai",
             )
@@ -108,15 +119,18 @@ class TestTwoUsersNeverShareAnOrder:
                 subject=f"Order {number} has shipped", received_at=_NOW + timedelta(minutes=5),
                 body_text=f"Order number: {number}. On its way.",
             )
-            row_a = await _enqueue_mail_job(
-                session, account_id=account_a, message_id=mail_a, msg_key=key_a,
-            )
-            row_b = await _enqueue_mail_job(
-                session, account_id=account_b, message_id=mail_b, msg_key=key_b,
-            )
-
-        await _handle_mail_job(row_a, migrated_db, cred_repo, settings_service)
-        await _handle_mail_job(row_b, migrated_db, cred_repo, settings_service)
+        with keys_of(user_a):
+            async with migrated_db.session() as session:
+                row_a = await _enqueue_mail_job(
+                    session, account_id=account_a, message_id=mail_a, msg_key=key_a,
+                )
+            await _handle_mail_job(row_a, migrated_db, cred_repo, settings_service)
+        with keys_of(user_b):
+            async with migrated_db.session() as session:
+                row_b = await _enqueue_mail_job(
+                    session, account_id=account_b, message_id=mail_b, msg_key=key_b,
+                )
+            await _handle_mail_job(row_b, migrated_db, cred_repo, settings_service)
 
         async with migrated_db.session() as session:
             rows = (
@@ -126,13 +140,16 @@ class TestTwoUsersNeverShareAnOrder:
                     .where(OrderMail.account_id.in_((account_a, account_b)))
                 )
             ).all()
-            holders = (
-                await session.execute(
-                    select(OrderFact.order_id).where(
-                        OrderFact.value_norm == number.upper(),
-                    )
-                )
-            ).scalars().all()
+        holders: list[uuid.UUID] = []
+        for user_id in (user_a, user_b):
+            # A number's hash is its person's own.
+            with keys_of(user_id):
+                async with migrated_db.session() as session:
+                    holders += (
+                        await session.execute(
+                            select(OrderFact.order_id).where(OrderFact.value_hash == number)
+                        )
+                    ).scalars().all()
         by_account = {row.account_id: row for row in rows}
         assert by_account[account_a].user_id == user_a
         assert by_account[account_b].user_id == user_b
@@ -149,23 +166,27 @@ class TestTwoUsersNeverShareAnOrder:
         cred_repo = ProviderCredentialRepository(migrated_db, encryption_key="")
         async with migrated_db.session() as session:
             account_id = await _seed_account(session, orders_enabled=True)
-            await session.execute(
-                text("DELETE FROM account_owners WHERE account_id = :id"), {"id": account_id},
-            )
             folder_id = await _seed_folder(session, account_id=account_id)
             mail_id, key = await _seed_message(
                 session, account_id=account_id, folder_id=folder_id, subject="Order NK-1 sent",
             )
-            row = await _enqueue_mail_job(
-                session, account_id=account_id, message_id=mail_id, msg_key=key,
+            with keys_of(OWNER_USER_ID):
+                row = await _enqueue_mail_job(
+                    session, account_id=account_id, message_id=mail_id, msg_key=key,
+                )
+            # The owner is gone by the time the job runs.
+            await session.execute(
+                text("DELETE FROM account_owners WHERE account_id = :id"), {"id": account_id},
             )
 
-        await _handle_mail_job(row, migrated_db, cred_repo, settings_service)
+        with keys_of(OWNER_USER_ID):
+            await _handle_mail_job(row, migrated_db, cred_repo, settings_service)
 
+            async with migrated_db.session() as session:
+                job = (
+                    await session.execute(select(OrderJob).where(OrderJob.id == row["id"]))
+                ).scalar_one()
         async with migrated_db.session() as session:
-            job = (
-                await session.execute(select(OrderJob).where(OrderJob.id == row["id"]))
-            ).scalar_one()
             attached = (
                 await session.execute(
                     select(OrderMail.id).where(OrderMail.account_id == account_id)
@@ -181,23 +202,26 @@ class TestTwoUsersNeverShareAnOrder:
         order_a = await _written_order(migrated_db, user_a, account_a, number=number)
 
         async def candidates(user_id: uuid.UUID, account_id: uuid.UUID) -> list[uuid.UUID]:
-            async with migrated_db.session() as session:
-                found = await find_candidates(
-                    session, user_id=user_id, account_id=account_id, thread_id=None,
-                    subject=f"Order {number}", from_addr="shop@example.com",
-                    haystack_raw=f"Order number {number}",
-                )
+            with keys_of(user_id):
+                async with migrated_db.session() as session:
+                    found = await find_candidates(
+                        session, user_id=user_id, account_id=account_id, thread_id=None,
+                        subject=f"Order {number}", from_addr="shop@example.com",
+                        haystack_raw=f"Order number {number}",
+                    )
             return [c.order_id for c in found]
 
         assert order_a in await candidates(user_a, account_a)
         assert order_a not in await candidates(user_b, account_b)
         text_with_number = f"re: {number}"
-        assert await OrderLookup(migrated_db, user_a).known(
-            account_id=account_a, thread_id=None, text=text_with_number,
-        ) == "number"
-        assert await OrderLookup(migrated_db, user_b).known(
-            account_id=account_b, thread_id=None, text=text_with_number,
-        ) is None
+        with keys_of(user_a):
+            assert await OrderLookup(migrated_db, user_a).known(
+                account_id=account_a, thread_id=None, text=text_with_number,
+            ) == "number"
+        with keys_of(user_b):
+            assert await OrderLookup(migrated_db, user_b).known(
+                account_id=account_b, thread_id=None, text=text_with_number,
+            ) is None
 
     async def test_a_number_held_by_another_users_order_does_not_refuse_it(
         self, migrated_db: DatabaseConnection, number: str,
@@ -206,17 +230,19 @@ class TestTwoUsersNeverShareAnOrder:
         order_a = await _written_order(migrated_db, user_a, account_a, number=number)
         order_b = await _written_order(migrated_db, user_b, account_b, number=number)
         same_user = await _written_order(migrated_db, user_a, account_a)
-        async with migrated_db.session() as session:
-            await repository.store_identifier_facts(
-                session, same_user, [("order_number", number)],
-            )
-            held = {
-                row.order_id for row in (
-                    await session.execute(
-                        select(OrderFact.order_id).where(OrderFact.value_norm == number.upper())
-                    )
-                ).all()
-            }
+        held: set[uuid.UUID] = set()
+        for user_id in (user_a, user_b):
+            with keys_of(user_id):
+                async with migrated_db.session() as session:
+                    if user_id == user_a:
+                        await repository.store_identifier_facts(
+                            session, same_user, [("order_number", number)],
+                        )
+                    held |= set((
+                        await session.execute(
+                            select(OrderFact.order_id).where(OrderFact.value_hash == number)
+                        )
+                    ).scalars().all())
         # B's order holds it beside A's; a second order of A's is refused.
         assert held == {order_a, order_b}
 
@@ -228,16 +254,19 @@ class TestSweepsUseTheOwnersSettings:
     ) -> None:
         service = await _settings_service(migrated_db)
         user_a, user_b, account_a, account_b = await _two_users(migrated_db)
-        await service.update_for_user(
-            "orders", user_a, {"auto_close_days": 30}, is_admin=False,
-        )
-        await service.update_for_user(
-            "orders", user_b, {"auto_close_days": 0}, is_admin=False,
-        )
+        with keys_of(user_a):
+            await service.update_for_user(
+                "orders", user_a, {"auto_close_days": 30}, is_admin=False,
+            )
+        with keys_of(user_b):
+            await service.update_for_user(
+                "orders", user_b, {"auto_close_days": 0}, is_admin=False,
+            )
         order_a = await _written_order(migrated_db, user_a, account_a, last_mail_age_days=40)
         order_b = await _written_order(migrated_db, user_b, account_b, last_mail_age_days=40)
 
-        await auto_close_once(migrated_db, service, None)
+        for user_id in (user_a, user_b):
+            await auto_close(migrated_db, service, None, user_id=user_id)
 
         async with migrated_db.session() as session:
             states = dict(
@@ -252,11 +281,12 @@ class TestSweepsUseTheOwnersSettings:
     ) -> None:
         service = await _settings_service(migrated_db)
         user_a, user_b, account_a, account_b = await _two_users(migrated_db)
-        await service.update_for_user(
-            "orders", user_a,
-            {"filter": {"include": {"subject": ["zxqv-quokka"]}, "exclude": {}}},
-            is_admin=False,
-        )
+        with keys_of(user_a):
+            await service.update_for_user(
+                "orders", user_a,
+                {"filter": {"include": {"subject": ["zxqv-quokka"]}, "exclude": {}}},
+                is_admin=False,
+            )
         async with migrated_db.session() as session:
             for account_id in (account_a, account_b):
                 folder_id = await _seed_folder(session, account_id=account_id)
@@ -266,12 +296,14 @@ class TestSweepsUseTheOwnersSettings:
                     received_at=_NOW - timedelta(days=1), body_text="Nothing else to see.",
                 )
 
-        for_a = await run_catch_up(
-            migrated_db, service, user_id=user_a, account_id=account_a, days=7, dry_run=True,
-        )
-        for_b = await run_catch_up(
-            migrated_db, service, user_id=user_b, account_id=account_b, days=7, dry_run=True,
-        )
+        with keys_of(user_a):
+            for_a = await run_catch_up(
+                migrated_db, service, user_id=user_a, account_id=account_a, days=7, dry_run=True,
+            )
+        with keys_of(user_b):
+            for_b = await run_catch_up(
+                migrated_db, service, user_id=user_b, account_id=account_b, days=7, dry_run=True,
+            )
 
         assert (for_a.considered, for_a.passed) == (1, 1)
         assert (for_b.considered, for_b.passed) == (1, 0)
@@ -281,29 +313,34 @@ class TestSweepsUseTheOwnersSettings:
     ) -> None:
         service = await _stub_tasks(migrated_db, "write")
         user_a, user_b, account_a, account_b = await _two_users(migrated_db)
-        await service.update_for_user("orders", user_a, {"language": "Klingon"}, is_admin=False)
-        await service.update_for_user("orders", user_b, {"language": "Dothraki"}, is_admin=False)
+        with keys_of(user_a):
+            await service.update_for_user("orders", user_a, {"language": "Klingon"}, is_admin=False)
+        with keys_of(user_b):
+            await service.update_for_user("orders", user_b, {"language": "Dothraki"}, is_admin=False)
         order_b = await _written_order(migrated_db, user_b, account_b)
         model_stub.answers["write"] = {
             "merchant": "Shop", "subject": "Thing", "status": "ordered", "icon": "package",
             "summary": "A thing.", "open": True, "kind": "order", "facts": [],
             "expected_until": None, "event_start": None, "event_end": None,
         }
-        async with migrated_db.session() as session:
-            await session.execute(
-                text("UPDATE orders SET written_at = NULL WHERE id = :id"), {"id": order_b},
-            )
-            await repository.enqueue_write_job(session, order_b, priority=0)
-            job = (
+        with keys_of(user_b):
+            async with migrated_db.session() as session:
                 await session.execute(
-                    select(OrderJob).where(OrderJob.kind == "write", OrderJob.order_id == order_b)
+                    text("UPDATE orders SET written_at = NULL WHERE id = :id"), {"id": order_b},
                 )
-            ).scalar_one()
+                await repository.enqueue_write_job(session, order_b, priority=0)
+                job = (
+                    await session.execute(
+                        select(OrderJob).where(
+                            OrderJob.kind == "write", OrderJob.order_id == order_b,
+                        )
+                    )
+                ).scalar_one()
 
-        await _handle_write_job(
-            {"id": job.id, "kind": "write", "order_id": order_b},
-            migrated_db, ProviderCredentialRepository(migrated_db, encryption_key=""), service,
-        )
+            await _handle_write_job(
+                {"id": job.id, "kind": "write", "order_id": order_b},
+                migrated_db, ProviderCredentialRepository(migrated_db, encryption_key=""), service,
+            )
 
         prompt = model_stub.last("write")["system_prompt"]
         assert "Dothraki" in prompt and "Klingon" not in prompt
@@ -415,7 +452,7 @@ class TestRoutesActForTheCaller:
             async with migrated_db.session() as session:
                 await insert_row(
                     session, OrderFile, id=file_id, order_id=order_b, filename="b.pdf",
-                    content_type="application/pdf", size_bytes=3, sha256="x", data="\\x616263",
+                    content_type="application/pdf", size_bytes=3, data=b"abc",
                     status="attached", user_id=user_b,
                 )
 
@@ -444,19 +481,22 @@ async def test_a_file_job_never_places_a_file_into_another_users_order(
     async with migrated_db.session() as session:
         await insert_row(
             session, OrderFile, id=file_id, order_id=order_b, filename="n.txt",
-            content_type="text/plain", size_bytes=5, sha256="x", data="\\x68656c6c6f",
+            content_type="text/plain", size_bytes=5, data=b"hello",
             status="pending", user_id=user_a,
         )
         job = await session.execute(
-            pg_insert(OrderJob).values(kind="file", file_id=file_id, origin="upload", priority=5)
+            pg_insert(OrderJob).values(
+                kind="file", user_id=user_a, file_id=file_id, origin="upload", priority=5,
+            )
             .returning(OrderJob.id)
         )
         job_id = job.scalar_one()
 
-    await _handle_file_job(
-        {"id": job_id, "kind": "file", "file_id": file_id, "origin": "upload"},
-        migrated_db, ProviderCredentialRepository(migrated_db, encryption_key=""), service,
-    )
+    with keys_of(user_a):
+        await _handle_file_job(
+            {"id": job_id, "kind": "file", "file_id": file_id, "origin": "upload"},
+            migrated_db, ProviderCredentialRepository(migrated_db, encryption_key=""), service,
+        )
 
     async with migrated_db.session() as session:
         outcome = (
@@ -469,8 +509,8 @@ async def test_a_file_job_never_places_a_file_into_another_users_order(
 
 
 @pytest.mark.asyncio
-class TestGivingAnAccountAwayMovesItsOrders:
-    async def test_an_order_of_only_that_account_moves_a_mixed_one_loses_its_mail(
+class TestGivingAnAccountAwayTakesItsMailOutOfOrders:
+    async def test_the_accounts_mail_leaves_the_previous_owners_orders_and_nothing_moves(
         self, migrated_db: DatabaseConnection,
     ) -> None:
         user_a, user_b, account_a, account_b = await _two_users(migrated_db)
@@ -496,11 +536,10 @@ class TestGivingAnAccountAwayMovesItsOrders:
                     select(OrderMail.account_id).where(OrderMail.order_id == mixed)
                 )
             ).scalars().all()
-        assert owners == {pure: user_b, mixed: user_a, only_theirs: user_a}
+        assert owners == {mixed: user_a, only_theirs: user_a}
         assert mixed_accounts == [other_of_a]
         assert sorted((str(u), str(o), c) for u, o, c in changes) == sorted([
-            (str(user_a), str(pure), "deleted"), (str(user_b), str(pure), "updated"),
-            (str(user_a), str(mixed), "updated"),
+            (str(user_a), str(pure), "deleted"), (str(user_a), str(mixed), "updated"),
         ])
 
     async def test_an_owner_keeps_what_is_theirs_when_the_account_is_given_to_them(
@@ -526,10 +565,11 @@ async def test_the_owner_row_still_reads_the_orders_stamped_for_it(
 ) -> None:
     account = uuid.uuid4()
     order = await _written_order(migrated_db, OWNER_USER_ID, account, number=number)
-    async with migrated_db.session() as session:
-        found = await find_candidates(
-            session, user_id=OWNER_USER_ID, account_id=account, thread_id=None,
-            subject=f"Order {number}", from_addr="shop@example.com",
-            haystack_raw=f"Order number {number}",
-        )
+    with keys_of(OWNER_USER_ID):
+        async with migrated_db.session() as session:
+            found = await find_candidates(
+                session, user_id=OWNER_USER_ID, account_id=account, thread_id=None,
+                subject=f"Order {number}", from_addr="shop@example.com",
+                haystack_raw=f"Order number {number}",
+            )
     assert order in [c.order_id for c in found]
