@@ -156,6 +156,7 @@ restarted and knows nothing but what other copies told it.
 
 `{}` → `{ "copy": <id>, "hybrid": <public half>, "x25519": <X25519 public key> }`: the key a
 device seals its secret to. It belongs to one copy and changes when that copy restarts.
+A caller that needs the key of one particular copy asks every copy and takes the answer naming it.
 
 A **sealed secret** is three fields that travel together in a request:
 

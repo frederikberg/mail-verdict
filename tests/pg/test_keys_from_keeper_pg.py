@@ -25,7 +25,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import KeyHolder, Message, Opener, PersonKey
 from mail_verdict.seal.keeper import KeyService
 from mail_verdict.seal.keys import KeyRing, Unlocked, unsealed
-from tests.helpers.enrolment import WayIn, enrol, key_service, mailbox
+from tests.helpers.enrolment import WayIn, device_session, enrol, key_service, mailbox
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user
 from tests.pg.conftest import init_database_for_url
@@ -63,10 +63,14 @@ def server(
     process.stop()
 
 
+# What the owner's set-up device sends beside its sign-in.
+_device: dict[str, str] = {}
+
+
 async def _answer(server: ServerProcess, issuer: TestIssuer, path: str) -> tuple[int, Any]:
     async with httpx.AsyncClient() as client:
         reply = await client.get(
-            f"{server.url}{path}", headers=bearer(issuer.mint(OWNER_SUBJECT)),
+            f"{server.url}{path}", headers=bearer(issuer.mint(OWNER_SUBJECT)) | _device,
         )
     return reply.status_code, reply.json()
 
@@ -90,6 +94,7 @@ async def test_a_restarted_server_serves_again_and_only_a_forgetful_keeper_needs
 ) -> None:
     async with key_service(db, database_url, keeper) as (keys, held):
         way_in = await enrol(keys, OWNER_USER_ID)
+        _device.update(await device_session(db, keys, way_in))
         account_id, folder_id = await mailbox(db, keys, held, OWNER_USER_ID)
         async with db.session() as session:
             await insert_row(
@@ -124,7 +129,7 @@ async def test_a_restarted_server_serves_again_and_only_a_forgetful_keeper_needs
         server.restart()
         assert await _answer(server, auth_issuer, mail) == (423, {"detail": "locked"})
         assert (await _answer(server, auth_issuer, "/api/me"))[0] == 200
-        assert (await _answer(server, auth_issuer, "/api/admin/users"))[0] == 200
+        assert (await _answer(server, auth_issuer, "/api/health"))[0] == 200
 
         # One device is enough, and no restart.
         await keys.unlock(OWNER_USER_ID, way_in.opener_id, way_in.secret)

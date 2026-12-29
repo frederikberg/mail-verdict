@@ -1586,6 +1586,30 @@
         "title": "AdminUserUpdateRequest",
         "type": "object"
       },
+      "AgentKeyRequest": {
+        "description": "Which access key the agent signs in with.",
+        "properties": {
+          "proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SealedFields"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "title": "AgentKeyRequest",
+        "type": "object"
+      },
       "AlertBadgeResponse": {
         "description": "The notification badge -- see alerts/badge.py for what it counts.",
         "properties": {
@@ -1766,6 +1790,31 @@
           "by_kind"
         ],
         "title": "AlertUnseenCountResponse",
+        "type": "object"
+      },
+      "ApproveRequest": {
+        "description": "The digits the waiting device shows.",
+        "properties": {
+          "digits": {
+            "pattern": "^[0-9]{2}$",
+            "title": "Digits",
+            "type": "string"
+          },
+          "proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SealedFields"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "digits"
+        ],
+        "title": "ApproveRequest",
         "type": "object"
       },
       "AssistantAllowance": {
@@ -3012,6 +3061,32 @@
         "title": "CalendarUpdateRequest",
         "type": "object"
       },
+      "ChangeLocksRequest": {
+        "description": "Ways in to remove with the change.",
+        "properties": {
+          "proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SealedFields"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remove": {
+            "default": [],
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Remove",
+            "type": "array"
+          }
+        },
+        "title": "ChangeLocksRequest",
+        "type": "object"
+      },
       "ChatCreateRequest": {
         "description": "Open a chat. With `text` the assistant starts answering at once;\n`secrets` are stored before it does. A setup chat (`setup_mail`,\n`setup_dav`, `fix_account`) starts at once without `text` too: the\nassistant speaks first, so one request is the whole of \"Add account\".\n`timezone` is the device's IANA zone, which the assistant reads dates\nin. `client_id` is any string unique to this attempt: repeating the\nrequest with it answers with the chat the first one made.",
         "properties": {
@@ -3710,6 +3785,21 @@
           "state"
         ],
         "title": "CircuitStatusResponse",
+        "type": "object"
+      },
+      "ConfirmRequest": {
+        "description": "Said on purpose.",
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "title": "ConfirmRequest",
         "type": "object"
       },
       "ConfirmationItem": {
@@ -8247,6 +8337,36 @@
         "title": "ItemsPage",
         "type": "object"
       },
+      "LabelRequest": {
+        "description": "What a device is called.",
+        "properties": {
+          "label": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "LabelRequest",
+        "type": "object"
+      },
+      "MailKeyRequest": {
+        "description": "A typed, pasted or scanned Mail Key.",
+        "properties": {
+          "mail_key": {
+            "title": "Mail Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mail_key"
+        ],
+        "title": "MailKeyRequest",
+        "type": "object"
+      },
       "MeResponse": {
         "description": "The signed-in user. `role` is the effective one: the owner is admin\nwhatever the users table says, and a scoped access key is never admin.",
         "properties": {
@@ -9209,6 +9329,91 @@
         "title": "NativeSubscriptionCreate",
         "type": "object"
       },
+      "NewDeviceRequest": {
+        "description": "A device asking to be set up or let in.",
+        "properties": {
+          "classic": {
+            "default": false,
+            "title": "Classic",
+            "type": "boolean"
+          },
+          "copy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy"
+          },
+          "kind": {
+            "enum": [
+              "phone",
+              "browser"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "mail_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mail Key"
+          },
+          "opener_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opener Id"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          },
+          "visit": {
+            "default": false,
+            "title": "Visit",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "NewDeviceRequest",
+        "type": "object"
+      },
       "NoticeItem": {
         "description": "A line from the app itself: the run was stopped, the month's\nallowance is used up, the assistant cannot answer right now. `actions`\nis set where the notice asks something (`step_limit`: `continue`,\n`stop`) and emptied once answered. `secret_in_message`: a message sent\nwhile a key field was open looked like the value asked for, so it was\nkept as that secret and never reached the assistant; its action\n`not_password` drops the value and opens the key field again.",
         "properties": {
@@ -9458,6 +9663,63 @@
           "created_at"
         ],
         "title": "NotificationResponse",
+        "type": "object"
+      },
+      "OpenParkedRequest": {
+        "description": "A way in of the parked mailbox.",
+        "properties": {
+          "classic": {
+            "default": false,
+            "title": "Classic",
+            "type": "boolean"
+          },
+          "copy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy"
+          },
+          "mail_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mail Key"
+          },
+          "opener_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opener Id"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          }
+        },
+        "title": "OpenParkedRequest",
         "type": "object"
       },
       "OrderCatchUpRequest": {
@@ -11324,6 +11586,32 @@
         "title": "PipelineWriteRequest",
         "type": "object"
       },
+      "ProofRequest": {
+        "description": "What the proof is for.",
+        "properties": {
+          "proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SealedFields"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "purpose": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose"
+        ],
+        "title": "ProofRequest",
+        "type": "object"
+      },
       "ProviderKeyStatus": {
         "description": "Whether a provider's key is configured, and its last four characters.",
         "properties": {
@@ -12428,6 +12716,52 @@
           "matched_after"
         ],
         "title": "RuleProposalTest",
+        "type": "object"
+      },
+      "SealedFields": {
+        "description": "A phone's way in and its secret, sealed to one copy of the keeper.",
+        "properties": {
+          "classic": {
+            "default": false,
+            "title": "Classic",
+            "type": "boolean"
+          },
+          "copy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy"
+          },
+          "opener_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opener Id"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          }
+        },
+        "title": "SealedFields",
         "type": "object"
       },
       "SearchResponse": {
@@ -14598,6 +14932,57 @@
         "title": "UnifiedViewUpdate",
         "type": "object"
       },
+      "UnlockRequest": {
+        "description": "POST /api/unlock.",
+        "properties": {
+          "classic": {
+            "default": false,
+            "title": "Classic",
+            "type": "boolean"
+          },
+          "copy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy"
+          },
+          "opener_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opener Id"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          },
+          "session": {
+            "default": false,
+            "title": "Session",
+            "type": "boolean"
+          }
+        },
+        "title": "UnlockRequest",
+        "type": "object"
+      },
       "UsageExportStatus": {
         "description": "The token usage export (usage/export.py): its key, when a request\nlast delivered documents, the error of the last request if it failed,\nand how many usage rows wait to be sent.",
         "properties": {
@@ -15112,6 +15497,23 @@
           "accuracy"
         ],
         "title": "WeeklyTrendPoint",
+        "type": "object"
+      },
+      "WithProof": {
+        "description": "A sensitive step: a phone shows its secret again.",
+        "properties": {
+          "proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SealedFields"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "WithProof",
         "type": "object"
       }
     }
@@ -16953,6 +17355,33 @@
         ]
       }
     },
+    "/admin/unlock": {
+      "get": {
+        "description": "Everybody's state, in counts: nothing to do and nothing to hold.",
+        "operationId": "people_admin_unlock_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response People Admin Unlock Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "People",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
     "/admin/users": {
       "get": {
         "description": "Every user.",
@@ -17105,6 +17534,43 @@
         "summary": "Update User",
         "tags": [
           "admin"
+        ]
+      }
+    },
+    "/admin/users/{user_id}/custody": {
+      "post": {
+        "description": "Keep a way in for a person who has not come yet, so that their mail is\nfetched and filed until they have two of their own.",
+        "operationId": "place_in_custody_admin_users__user_id__custody_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Place In Custody",
+        "tags": [
+          "unlock"
         ]
       }
     },
@@ -25125,6 +25591,989 @@
         "summary": "Update Unified View",
         "tags": [
           "unified-view"
+        ]
+      }
+    },
+    "/unlock": {
+      "post": {
+        "description": "Unlock with a device's secret, and issue its session when asked.",
+        "operationId": "unlock_unlock_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Unlock Unlock Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unlock",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/agent-keys": {
+      "get": {
+        "description": "The person's agent keys, by the access key each goes with.",
+        "operationId": "agent_keys_unlock_agent_keys_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Agent Keys Unlock Agent Keys Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Agent Keys",
+        "tags": [
+          "unlock"
+        ]
+      },
+      "post": {
+        "description": "The key an agent sends with every request, shown once.",
+        "operationId": "new_agent_key_unlock_agent_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response New Agent Key Unlock Agent Keys Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "New Agent Key",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/agent-keys/{key_id}": {
+      "delete": {
+        "description": "Remove an agent key.",
+        "operationId": "remove_agent_key_unlock_agent_keys__key_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Agent Key",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/approvals": {
+      "get": {
+        "description": "Devices waiting to be let in. Their digits are not told: the person\nreads them off the waiting device.",
+        "operationId": "waiting_devices_unlock_approvals_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Waiting Devices Unlock Approvals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Waiting Devices",
+        "tags": [
+          "unlock"
+        ]
+      },
+      "post": {
+        "description": "A new device asks to be let in by one that is set up.",
+        "operationId": "ask_for_approval_unlock_approvals_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Ask For Approval Unlock Approvals Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ask For Approval",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/approvals/{approval_id}": {
+      "delete": {
+        "description": "The waiting device gives up.",
+        "operationId": "withdraw_approval_unlock_approvals__approval_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Withdraw Approval",
+        "tags": [
+          "unlock"
+        ]
+      },
+      "get": {
+        "description": "What became of the caller's request to be let in.",
+        "operationId": "approval_state_unlock_approvals__approval_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Approval State Unlock Approvals  Approval Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approval State",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/approvals/{approval_id}/approve": {
+      "post": {
+        "description": "Let a waiting device in: its digits, and this device's secret again.",
+        "operationId": "approve_unlock_approvals__approval_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/approvals/{approval_id}/refuse": {
+      "post": {
+        "description": "Say no to a waiting device.",
+        "operationId": "refuse_unlock_approvals__approval_id__refuse_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Refuse",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/devices": {
+      "get": {
+        "description": "The person's set-up phones and browsers.",
+        "operationId": "devices_unlock_devices_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Devices Unlock Devices Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Devices",
+        "tags": [
+          "unlock"
+        ]
+      },
+      "post": {
+        "description": "Set this device up with the Mail Key. Works for a locked person.",
+        "operationId": "device_by_mail_key_unlock_devices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Device By Mail Key Unlock Devices Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Device By Mail Key",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/devices/{opener_id}": {
+      "delete": {
+        "description": "Remove a device; its session ends at once.",
+        "operationId": "remove_device_unlock_devices__opener_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "opener_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Opener Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Device",
+        "tags": [
+          "unlock"
+        ]
+      },
+      "patch": {
+        "description": "Call a device something else.",
+        "operationId": "rename_device_unlock_devices__opener_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "opener_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Opener Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rename Device",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/history": {
+      "get": {
+        "description": "When the server got the person's keys back, newest first.",
+        "operationId": "history_unlock_history_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response History Unlock History Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "History",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/locks/change": {
+      "post": {
+        "description": "Remove the named ways in and replace every key.",
+        "operationId": "change_all_locks_unlock_locks_change_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeLocksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change All Locks",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/mail-key": {
+      "post": {
+        "description": "A new Mail Key in place of the one before, shown once.",
+        "operationId": "new_mail_key_unlock_mail_key_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithProof"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response New Mail Key Unlock Mail Key Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "New Mail Key",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/mail-key/prove": {
+      "post": {
+        "description": "The person shows they have the Mail Key; it counts from now on.",
+        "operationId": "prove_mail_key_unlock_mail_key_prove_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Prove Mail Key Unlock Mail Key Prove Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prove Mail Key",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/parked/{parked_id}/open": {
+      "post": {
+        "description": "Bring a parked mailbox back with one of its ways in.",
+        "operationId": "open_parked_unlock_parked__parked_id__open_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "parked_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Parked Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenParkedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Open Parked",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/proof": {
+      "post": {
+        "description": "Show this device's secret again: as the monthly check that its way in\nstill opens, or for a ticket to a sensitive step elsewhere.",
+        "operationId": "prove_unlock_proof_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProofRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Prove Unlock Proof Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prove",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/setup": {
+      "post": {
+        "description": "First set-up: the person's keys, this device, the Mail Key.",
+        "operationId": "set_up_unlock_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Up Unlock Setup Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Up",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/sign-out": {
+      "post": {
+        "description": "End this device's session. A device let in for one visit is removed.",
+        "operationId": "sign_out_unlock_sign_out_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sign Out",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/start-over": {
+      "get": {
+        "description": "What is still at the mail provider and what exists only here.",
+        "operationId": "what_starting_over_means_unlock_start_over_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response What Starting Over Means Unlock Start Over Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "What Starting Over Means",
+        "tags": [
+          "unlock"
+        ]
+      },
+      "post": {
+        "description": "Set the mailbox aside; the person is new afterwards.",
+        "operationId": "start_over_unlock_start_over_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Over Unlock Start Over Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Over",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/state": {
+      "get": {
+        "description": "Where the caller stands: new, set up, locked, and what this device is.",
+        "operationId": "state_unlock_state_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response State Unlock State Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "State",
+        "tags": [
+          "unlock"
+        ]
+      }
+    },
+    "/unlock/transport": {
+      "get": {
+        "description": "The key a phone seals its secret to: of any copy of the keeper, or of\nthe one named.",
+        "operationId": "transport_unlock_transport_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "copy",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Copy"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Transport Unlock Transport Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transport",
+        "tags": [
+          "unlock"
         ]
       }
     },

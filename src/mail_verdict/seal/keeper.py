@@ -155,6 +155,7 @@ class KeyService:
         prepare: Callable[[uuid.UUID], Awaitable[None]] | None = None,
         upgrade: Callable[[uuid.UUID], Awaitable[bool]] | None = None,
         on_change: Callable[[uuid.UUID, bool], Awaitable[None]] | None = None,
+        on_missing: Callable[[uuid.UUID], Awaitable[None]] | None = None,
     ) -> None:
         """
         Args:
@@ -170,11 +171,13 @@ class KeyService:
                 whether it is (content/upgrade.py). None in a process that
                 waits for another one to do it
             on_change: Told that a person was locked (True) or unlocked
+            on_missing: Told that the keeper lost the keys of a person this
+                process still holds: one of their devices should unlock
         """
         self._db, self._client, self._unlocked = db, client, unlocked
         self._dsn, self._interval = dsn, interval_seconds
         self._listener, self._prepare = listener, prepare
-        self._upgrade, self._on_change = upgrade, on_change
+        self._upgrade, self._on_change, self._on_missing = upgrade, on_change, on_missing
         self._built: dict[uuid.UUID, Any] = {}
         self._upgrading: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._round = asyncio.Lock()
@@ -182,6 +185,11 @@ class KeyService:
         self._listening: asyncpg.Connection | None = None
         self._task: asyncio.Task[None] | None = None
         self.missing_in_keeper: frozenset[uuid.UUID] = frozenset()
+
+    @property
+    def client(self) -> KeeperClient:
+        """The keeper, for what is asked of it about ways in (auth/ways_in.py)."""
+        return self._client
 
     async def start(self) -> None:
         """Fetch the keys of everybody who is unlocked, then stay in step."""
@@ -214,7 +222,11 @@ class KeyService:
             states = [reply["persons"] for reply in answers.values()]
             open_ids = {p for p in people if any(s.get(str(p)) == "open" for s in states)}
             if any(reply["filled"] for reply in answers.values()):
-                self.missing_in_keeper = frozenset(self._built.keys() - open_ids)
+                missing = frozenset(self._built.keys() - open_ids)
+                newly, self.missing_in_keeper = missing - self.missing_in_keeper, missing
+                if self._on_missing is not None:
+                    for person in newly:
+                        await self._on_missing(person)
                 for person in self._built.keys() - open_ids:
                     if self._built[person][0] != people[person].version:
                         await self._lock(person)
@@ -252,16 +264,16 @@ class KeyService:
             **await self._sealed_secret(person, opener, secret),
         })
         version = Version(made["generation"], made["key_id"])
-        names = _new_names()
+        names = new_key_names()
         reply = await self._client.request(
-            "/keys/new", person, version, items=_items(_PERSON, names),
+            "/keys/new", person, version, items=key_items(_PERSON, names),
         )
         entry = made["opener"]
         async with self._db.session() as session:
             session.add(KeyHolder(id=user_id, generation=version.generation,
                                   key_id=version.key_id))
             session.add_all(
-                PersonKey(user_id=user_id, **row) for row in _rows(names, reply["wrapped"])
+                PersonKey(user_id=user_id, **row) for row in key_rows(names, reply["wrapped"])
             )
             session.add(Opener(
                 id=opener_id, user_id=user_id, kind=kind, public=unb64(entry["public"]),
@@ -301,7 +313,7 @@ class KeyService:
         Raises:
             PersonLocked: The person is not unlocked
         """
-        names = _new_names()
+        names = new_key_names()
         async with self._db.session() as session:
             holder = await session.get(KeyHolder, user_id)
         vault = self._unlocked.vault_of(user_id)
@@ -310,7 +322,7 @@ class KeyService:
         version = Version(holder.generation, holder.key_id)
         try:
             reply = await self._client.request(
-                "/keys/new", str(user_id), version, items=_items(_ACCOUNT, names),
+                "/keys/new", str(user_id), version, items=key_items(_ACCOUNT, names),
             )
             wrapped = {item["id"]: unb64(item["key"]) for item in reply["wrapped"]}
             keys = await self._open(user_id, version, [
@@ -328,7 +340,10 @@ class KeyService:
         vault.take_over(holds)
         column = "dav_account_id" if dav else "account_id"
         return NewAccount(
-            [AccountKey(**{column: account_id}, **row) for row in _rows(names, reply["wrapped"])],
+            [
+                AccountKey(**{column: account_id}, **row)
+                for row in key_rows(names, reply["wrapped"])
+            ],
             KeyRing(vault, frozenset({account_id})), account_id,
         )
 
@@ -452,7 +467,7 @@ class KeyService:
             del self._upgrading[user_id]
 
 
-def _new_names() -> list[tuple[str, bytes | None, str]]:
+def new_key_names() -> list[tuple[str, bytes | None, str]]:
     """Purpose, key id and wrap id of an owner's two new keys."""
     return [
         (_SEAL, os.urandom(KEY_ID_LEN), f"{_SEAL}-{uuid.uuid4()}"),
@@ -460,11 +475,11 @@ def _new_names() -> list[tuple[str, bytes | None, str]]:
     ]
 
 
-def _items(kind: str, names: Sequence[tuple[str, bytes | None, str]]) -> list[dict[str, str]]:
+def key_items(kind: str, names: Sequence[tuple[str, bytes | None, str]]) -> list[dict[str, str]]:
     return [{"kind": kind, "id": wrap_id} for _, _, wrap_id in names]
 
 
-def _rows(
+def key_rows(
     names: Sequence[tuple[str, bytes | None, str]], wrapped: Sequence[dict[str, str]],
 ) -> list[dict[str, Any]]:
     """The columns `person_keys` and `account_keys` share, for new keys."""

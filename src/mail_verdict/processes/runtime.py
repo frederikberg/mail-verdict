@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from mail_verdict.auth.bootstrap import ensure_owner
 from mail_verdict.auth.scope import Scope
+from mail_verdict.auth.ways_in import WaysIn, set_ways_in
 from mail_verdict.background.registry import Background, Process, Services, load_areas
 from mail_verdict.content.upgrade import bring_up_to_date
 from mail_verdict.database.connection import close_database, init_database
@@ -69,11 +70,17 @@ class Runtime:
         init_relay_client(encryption_key, config.push)
 
         async def on_change(user_id: uuid.UUID, locked: bool) -> None:
+            if is_web:
+                ways_in.note(user_id, locked)
             if locked:
                 settings.forget_user(user_id)
             if event_ring is not None:
                 # Nothing but the fact: a client asks again for what it shows.
                 await event_ring.add(user_id, "keys.changed", {"locked": locked})
+
+        async def on_missing(user_id: uuid.UUID) -> None:
+            if event_ring is not None:
+                await event_ring.add(user_id, "keys.wanted", {})
 
         async def upgrade(user_id: uuid.UUID) -> bool:
             return await bring_up_to_date(db, await Scope.for_user(db, user_id))
@@ -83,9 +90,12 @@ class Runtime:
             db, client, held, dsn=dsn, listener=listener,
             interval_seconds=config.keeper.repeat_seconds * (1 if is_web else _FOLLOWER_FACTOR),
             prepare=settings.load_user, upgrade=upgrade if is_web else None,
-            on_change=on_change,
+            on_change=on_change, on_missing=on_missing,
         )
         set_key_service(keys)
+        ways_in = WaysIn(db, keys, encryption_key, event_ring)
+        if is_web:
+            set_ways_in(ways_in)
         notifier = WorkQueueNotifier(dsn)
         await notifier.start()
         services = Services(
@@ -113,6 +123,7 @@ class Runtime:
         await self.services.notifier.stop()
         await self.keys.stop()
         set_key_service(None)
+        set_ways_in(None)
         reset_queue_manager()
         reset_relay_client()
         reset_vapid_key_repo()

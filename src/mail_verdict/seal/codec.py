@@ -40,7 +40,9 @@ KEY_ID_LEN = 8
 _NONCE_LEN = 12
 _TAG_LEN = 16
 _PREFIX = MAGIC + bytes([VERSION])
-_HEADER_LEN = len(_PREFIX) + KEY_ID_LEN
+# Where a sealed value names its key: after the bytes that mark it as sealed.
+KEY_ID_OFFSET = len(_PREFIX)
+_HEADER_LEN = KEY_ID_OFFSET + KEY_ID_LEN
 _MIN_LEN = _HEADER_LEN + _NONCE_LEN + 1 + _TAG_LEN
 
 _RAW, _ZSTD = b"\x00", b"\x01"

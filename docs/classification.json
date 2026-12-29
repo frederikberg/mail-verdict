@@ -862,7 +862,7 @@
       }
     },
     "device_sessions": {
-      "holds": "What a device presents with every request beside its sign-in, issued when it unlocked or was approved. It ends with its opener.",
+      "holds": "What a device or an agent presents with every request beside its sign-in, issued when its way in showed its secret. It ends with its opener. An agent key that cannot unlock is a session without one.",
       "columns": {
         "id": {
           "form": "readable",
@@ -875,6 +875,10 @@
         "opener_id": {
           "form": "readable",
           "reason": "Which way in it belongs to."
+        },
+        "access_subject": {
+          "form": "readable",
+          "reason": "Which access key an agent's session goes with, by the id the sign-in service gives it. It works with that sign-in only."
         },
         "token_hash": {
           "form": "readable",
@@ -1584,10 +1588,6 @@
           "form": "readable",
           "reason": "Which signed-in device it is."
         },
-        "access_subject": {
-          "form": "readable",
-          "reason": "Which access key an agent's opener goes with, by the id the sign-in service gives it."
-        },
         "held_secret": {
           "form": "sealed",
           "key": "instance",
@@ -1600,6 +1600,10 @@
         "last_used_at": {
           "form": "readable",
           "reason": "When it was last used."
+        },
+        "expires_at": {
+          "form": "readable",
+          "reason": "When a visit on a borrowed computer ends."
         },
         "created_at": {
           "form": "readable",
@@ -2876,6 +2880,14 @@
         "last_seen_at": {
           "form": "readable",
           "reason": "When the person last used the server."
+        },
+        "parked_for": {
+          "form": "readable",
+          "reason": "Set on a mailbox its person set aside when they started over: whose it is now."
+        },
+        "parked_at": {
+          "form": "readable",
+          "reason": "When the mailbox was set aside."
         },
         "assistant_enabled": {
           "form": "readable",

@@ -49,7 +49,10 @@ async def ensure_owner(db: DatabaseConnection, owner_subjects: list[str]) -> Non
                 UserIdentity.user_id == OWNER_USER_ID
             )
         )
-        if held:
+        parked = await session.scalar(select(User.parked_at).where(User.id == OWNER_USER_ID))
+        if held or parked is not None:
+            # A parked owner row is a mailbox its person set aside: their
+            # subjects sign in as the row that took its place.
             return
         for subject in owner_subjects:
             linked = await session.scalar(
