@@ -34,6 +34,7 @@ jobs:
       chart: ${{ steps.filter.outputs.chart }}
       keeper: ${{ steps.filter.outputs.keeper }}
       install: ${{ steps.filter.outputs.install }}
+      upgrade: ${{ steps.filter.outputs.upgrade }}
     steps:
       - uses: actions/checkout@v7
 
@@ -43,6 +44,7 @@ jobs:
           filters: |
             python:
               - 'src/**'
+              - 'upgrade/**'
               - 'keeper/**'
               - 'tests/**'
               - 'pyproject.toml'
@@ -63,6 +65,7 @@ jobs:
               - 'docker/**'
               - 'keeper/**'
               - 'src/**'
+              - 'upgrade/**'
               - 'ui/**'
               - 'pyproject.toml'
               - '.github/workflows/ci.yaml'
@@ -83,6 +86,19 @@ jobs:
               - 'alembic/**'
               - 'tests/install/**'
               - 'tests/setup/**'
+              - '.github/workflows/ci.yaml'
+            upgrade:
+              - 'src/**'
+              - 'upgrade/**'
+              - 'alembic/**'
+              - 'config/**'
+              - 'keeper/**'
+              - 'pyproject.toml'
+              - 'scripts/pull_test_images.py'
+              - 'tests/upgrade/**'
+              - 'tests/setup/**'
+              - 'tests/helpers/devices.py'
+              - 'tests/conftest.py'
               - '.github/workflows/ci.yaml'
 
   lint:
@@ -106,7 +122,7 @@ jobs:
         run: ruff check .
 
       - name: Type check
-        run: mypy src/
+        run: mypy src/ upgrade/
 
       # docs/api-contract/ is what hand-written clients check themselves
       # against; a stale snapshot means an API change nobody reviewed as one.
@@ -368,6 +384,32 @@ jobs:
           MAIL_VERDICT_TEST_SERVER_IMAGE: mail-verdict:ci
         run: pytest tests/install/test_${{ matrix.by }}.py -v --tb=short
 
+  # Version 10 as its last release left it, carried over and gone on with.
+  upgrade:
+    name: Upgrade from version 10
+    needs: detect
+    if: ${{ needs.detect.outputs.upgrade == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+
+      - name: Pull test images
+        run: python scripts/pull_test_images.py --upgrade
+
+      # One world for all steps: after a failed one the rest say nothing.
+      - name: From the released images of version 10 to this version
+        run: pytest tests/upgrade -v --tb=short -x
+
   # The keeper has its own dependencies and image; nothing below installs the app.
   keeper:
     name: Keeper lint + tests
@@ -456,7 +498,7 @@ jobs:
 
   ci-ok:
     name: CI ok
-    needs: [detect, lint, unit, pg, e2e, ui, image, chart, install, keeper, keeper-image, keeper-cluster]
+    needs: [detect, lint, unit, pg, e2e, ui, image, chart, install, upgrade, keeper, keeper-image, keeper-cluster]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
