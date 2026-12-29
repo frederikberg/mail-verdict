@@ -1,8 +1,18 @@
 # MailVerdict on one machine: the app, PostIMAP, the keeper and their database.
-# docs/operating.md is the way through it, updating, backing up and restoring included.
+# docs/operating.md is the way through it, backing up and restoring included.
 #
 #   cp .prod.env.example .prod.env      # and fill it in
-#   docker compose --env-file .prod.env up -d
+#   export COMPOSE_ENV_FILES=.prod.env
+#   docker compose up -d
+#
+# Updating, with this file in its new version. The middle two lines replace one copy of the keeper
+# and wait until it holds everybody's keys; a bare `up -d` replaces both at once when their version
+# changed, and everybody is locked until one of their devices unlocks.
+#
+#   docker compose pull
+#   docker compose up -d --no-deps keeper
+#   docker compose run --rm --no-deps keeper-handover
+#   docker compose up -d
 #
 # None of the three services has a health check: a command run inside their containers is what
 # they watch for. From outside: curl -k https://localhost:8080/api/health
@@ -16,8 +26,7 @@ x-service: &service
 
 x-keeper: &keeper
   <<: *service
-  # Written out, not `latest`: a release of the app leaves the keeper running. When this line
-  # changes, `up -d` replaces the two copies one after the other.
+  # Written out, not `latest`: a release of the app leaves the keeper running.
   image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
   # A user id of its own: locked memory, where keys lie, is counted per user id.
   user: "10001:10001"
@@ -101,11 +110,12 @@ services:
     <<: *keeper
     container_name: mv-keeper-spare
     depends_on:
-      keeper-handover:
+      keeper-secrets:
         condition: service_completed_successfully
 
-  # Lets the second copy be replaced only once the first holds everybody's keys again.
+  # Run by hand while updating: ends once the first copy holds what the second one does.
   keeper-handover:
+    profiles: [update]
     image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
     user: "10001:10001"
     read_only: true
@@ -123,9 +133,6 @@ services:
             except OSError:
                 time.sleep(0.5)
         sys.exit("the keeper did not become ready: see docker logs mv-keeper")
-    depends_on:
-      keeper:
-        condition: service_started
     restart: "no"
 
   # Makes, once, the secrets with which the services prove themselves to the keeper. They open
