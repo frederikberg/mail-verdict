@@ -1029,6 +1029,14 @@ class User(Base):
     )
     created_at: Mapped[datetime] = _created()
     last_seen_at: Mapped[datetime | None] = _when("When the person last used the server.")
+    parked_for: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        info=readable(
+            "Set on a mailbox its person set aside when they started over: whose it is now."
+        ),
+    )
+    parked_at: Mapped[datetime | None] = _when("When the mailbox was set aside.")
     assistant_enabled: Mapped[bool] = _flag("Whether the person may use the assistant.", True)
     assistant_monthly_allowance_tokens: Mapped[int | None] = _col(
         BigInteger, "How much the person's assistant may use per month.", nullable=True
@@ -1242,11 +1250,6 @@ class Opener(Base):
         nullable=True,
         info=readable("Which signed-in device it is."),
     )
-    access_subject: Mapped[str | None] = _col(
-        Text,
-        "Which access key an agent's opener goes with, by the id the sign-in service gives it.",
-        nullable=True,
-    )
     held_secret: Mapped[bytes | None] = mapped_column(
         LargeBinary,
         nullable=True,
@@ -1257,6 +1260,7 @@ class Opener(Base):
     )
     proven_at: Mapped[datetime | None] = _when("When it last showed that it still opens.")
     last_used_at: Mapped[datetime | None] = _when("When it was last used.")
+    expires_at: Mapped[datetime | None] = _when("When a visit on a borrowed computer ends.")
     created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
@@ -1270,18 +1274,25 @@ class Opener(Base):
 
 
 class DeviceSession(Base):
-    """What a device presents with every request beside its sign-in, issued
-    when it unlocked or was approved. It ends with its opener."""
+    """What a device or an agent presents with every request beside its
+    sign-in, issued when its way in showed its secret. It ends with its opener.
+    An agent key that cannot unlock is a session without one."""
 
     __tablename__ = "device_sessions"
 
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = _owner()
-    opener_id: Mapped[uuid.UUID] = mapped_column(
+    opener_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("openers.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
         info=readable("Which way in it belongs to."),
+    )
+    access_subject: Mapped[str | None] = _col(
+        Text,
+        "Which access key an agent's session goes with, by the id the sign-in service gives "
+        "it. It works with that sign-in only.",
+        nullable=True,
     )
     token_hash: Mapped[bytes] = _col(
         LargeBinary,

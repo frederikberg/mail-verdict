@@ -21,11 +21,13 @@ import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 
+import pytest
 from fastapi import FastAPI
 from sqlalchemy import select, text
 
 from mail_verdict.api.deps import current_scope, require_principal, scope_even_locked
 from mail_verdict.api.locked import answer_locked
+from mail_verdict.auth.devices import Device, DeviceGate
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal, bind_principal
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection, get_db_connection
@@ -124,3 +126,14 @@ def as_principal(principal: Principal) -> Iterator[None]:
     opens, so the server's tasks inherit it."""
     with bind_principal(principal):
         yield
+
+
+def from_a_set_up_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the whole application take every signed-in request as sent by a
+    set-up device, for a test of something else that builds it without a
+    keeper. tests/pg/test_unlock_pg.py holds the gate itself to its word."""
+
+    async def admit(self: DeviceGate, principal: Principal, headers: object) -> Device:
+        return Device(uuid.uuid4(), None, None)
+
+    monkeypatch.setattr(DeviceGate, "admit", admit)

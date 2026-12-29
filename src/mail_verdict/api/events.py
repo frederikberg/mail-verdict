@@ -64,6 +64,14 @@ SSE_EVENT_TYPES: frozenset[str] = frozenset({
     # The person was locked or unlocked: {"locked": bool}. A client asks again for
     # what it shows.
     "keys.changed",
+    # The keeper lost the person's keys while this server still has them: one
+    # of their devices unlocks quietly. {}
+    "keys.wanted",
+    # A device waits to be let in: {"id"}.
+    "devices.approval",
+    # The person's devices, Mail Key or agent keys changed: {}. A client reads
+    # the lists of its Security page again.
+    "devices.changed",
     "alert.dismissed",
     "alert.new",
     "assistant.chat",

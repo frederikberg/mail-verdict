@@ -103,12 +103,15 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("parked_for", sa.Uuid(), nullable=True),
+        sa.Column("parked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "assistant_enabled", sa.Boolean(), server_default=sa.text("true"), nullable=False
         ),
         sa.Column("assistant_monthly_allowance_tokens", sa.BigInteger(), nullable=True),
         sa.Column("assistant_api_key", sa.LargeBinary(), nullable=True),
         sa.CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),
+        sa.ForeignKeyConstraint(["parked_for"], ["users.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_table(
@@ -1602,10 +1605,10 @@ def upgrade() -> None:
         sa.Column("sealed", sa.LargeBinary(), nullable=False),
         sa.Column("tag", sa.LargeBinary(), nullable=False),
         sa.Column("sign_in_id", sa.Uuid(), nullable=True),
-        sa.Column("access_subject", sa.Text(), nullable=True),
         sa.Column("held_secret", sa.LargeBinary(), nullable=True),
         sa.Column("proven_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_used_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -1787,7 +1790,8 @@ def upgrade() -> None:
         "device_sessions",
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("opener_id", sa.Uuid(), nullable=False),
+        sa.Column("opener_id", sa.Uuid(), nullable=True),
+        sa.Column("access_subject", sa.Text(), nullable=True),
         sa.Column("token_hash", sa.LargeBinary(), nullable=False),
         sa.Column("tag", sa.LargeBinary(), nullable=False),
         sa.Column(

@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from mail_verdict.auth.ways_in import WaysIn
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Folder
 from mail_verdict.postimap.listener import parse_dsn_from_sqlalchemy_url
@@ -49,6 +50,18 @@ async def key_service(
         yield service, held
     finally:
         await service.stop()
+
+
+async def device_session(
+    db: DatabaseConnection, service: KeyService, way_in: WayIn,
+) -> dict[str, str]:
+    """The header a set-up device sends beside its sign-in, for requests to a
+    server that runs beside this key service."""
+    _, token, _ = await WaysIn(db, service, "0" * 64, None).unlock(
+        way_in.opener_id, way_in.secret, want_session=True,
+    )
+    assert token is not None
+    return {"X-Device-Session": token}
 
 
 async def enrol(service: KeyService, user_id: uuid.UUID) -> WayIn:

@@ -1663,7 +1663,8 @@ application validates it itself (`auth/tokens.py`): signed by a key the issuer p
 the configured issuer, unexpired, with an audience shared with `auth.audiences`, and issued (`iat`)
 for no longer than `auth.max_token_lifetime_seconds`, and not issued to a client in `auth.refused_client_ids` (its `azp`, `client_id` or one of its audiences). The same validator serves every caller. A browser's token is the ID token an authenticating proxy in front
 of the application forwards; a native app or an agent sends its own access token. Only
-`/api/health` (readiness has no token) and `/api/auth/config` (how a native app starts a sign-in)
+`/api/health` (readiness has no token), `/api/auth/config` (how a native app starts a sign-in),
+`POST /api/unlock` and `GET /api/unlock/transport` (a device's secret is the proof there)
 answer without one, plus the bare `/mcp` redirect. A missing or invalid token is 401 with
 `WWW-Authenticate: Bearer`.
 
@@ -1802,6 +1803,48 @@ alert and push path. Neither can turn the refusal into an error: a failure to re
 the request is refused anyway.
 Each of those pushes `access_key.changed` (`{subject, user_id, op}`, `op` being `created`,
 `changed` or `removed`) to the key's user and to the admins, so an open list of keys refreshes.
+
+### A device beside the sign-in
+
+Whoever runs the identity provider can make a sign-in, so a sign-in alone opens nothing. Past
+the token and the sign-in check, the gate (`auth/devices.py`) holds every request under `/api`
+and `/mcp` to a second proof that only something of the person's holds: a **device session**
+(`X-Device-Session`, or a browser's `mv_session_<id>` cookie) or an **agent key**
+(`X-Agent-Key`), each a `device_sessions` row. Without one the answer is 403 `device_required`.
+`SIGN_IN_ONLY` there lists what a sign-in reaches without: where one stands, set-up, asking to
+be let in, starting over. [unlock.md](unlock.md) is the contract clients build from.
+
+A person's **ways in** are `openers` rows: a set-up phone or browser, the Mail Key, an agent
+key, or the server's own for a person in custody. Each is a secret its holder keeps and, in the
+row, the person's key sealed to that secret. Only the keeper opens one. `auth/ways_in.py` asks
+it and commits its answers; `api/unlock.py` is the routes.
+
+- **A row written from outside is refused.** Ways in and sessions carry a check value made with
+  the person's key, covering the way in a session belongs to, its token's hash, the sign-in it
+  is limited to and its end. The keeper confirms it, which it can only while it holds that key,
+  so a request of a locked person is answered 423 and the device unlocks. A row the keeper
+  refuses is deleted at the next key change rather than blocking it.
+- **Another way in needs the secret of one that exists, in the same request.** Approving a
+  device, a new Mail Key, a new agent key and changing all locks take the calling device's
+  secret again; a sign-in with a session is not enough. A step elsewhere that needs the same
+  takes `Depends(proven("<purpose>"))` (`api/unlock.py`).
+- **Unlocking needs no sign-in**, since the secret is the proof: a notification extension or a
+  service worker does it in the background. Sessions are issued there and nowhere else, one per
+  way in.
+- **A browser's secret and session are cookies its page cannot read**, named by way in, the
+  secret limited to `/api/unlock`. That is why every step that shows the secret again is a
+  route under that path.
+- **Removing a way in changes the person's key** (`WaysIn.change`): committed where
+  `key_holders.generation` is still the one read, with every way in, wrapped key and session
+  check value made anew. "Change all locks" also retires the key the person's content is sealed
+  with and each account's; `seal/reseal.py` seals this server's rows again and deletes a
+  retired key once no value names it, and the sync service does the same for its tables.
+- **Custody** is a way in whose secret the server keeps under the instance key, for somebody
+  the operator set up before they came. It ends, with all locks changed, in the request that
+  gives the person a second proven way in of their own (`WaysIn.settle`), never earlier.
+- **Starting over parks, never deletes** (`auth/parking.py`): the `users` row with everything
+  of the mailbox is set aside and the person's subjects lead to a new row; any way in of the
+  parked one swaps them back.
 
 ### Who owns what
 

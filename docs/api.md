@@ -51,6 +51,11 @@ reverting or deleting one that has attendees anywhere in it, in the master or in
 refusal is recorded and alerts the key's user (`access_key_refused`), see
 [architecture](architecture.md#access-keys).
 
+Beside the sign-in, every request presents a device session or an agent key; without one the
+answer is 403 `device_required`, and 423 `locked` while the person's keys are not on the server.
+Setting a person up, unlocking, devices, the Mail Key and agent keys are in
+[unlock.md](unlock.md).
+
 ## Two ways a write can be wrong, and they behave differently
 
 Most endpoints validate synchronously and reject a bad request outright: naming a folder that

@@ -251,7 +251,7 @@ def _user_owned_tables() -> list[Table]:
     users = Base.metadata.tables["users"]
     return [
         table for table in reversed(Base.metadata.sorted_tables)
-        if any(fk.column.table is users for fk in table.foreign_keys)
+        if table is not users and any(fk.column.table is users for fk in table.foreign_keys)
     ]
 
 

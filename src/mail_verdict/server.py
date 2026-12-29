@@ -53,6 +53,7 @@ from mail_verdict.api.security_headers import (
     build_content_security_policy,
     compute_inline_script_hashes,
 )
+from mail_verdict.api.unlock import answer_ways_in
 from mail_verdict.config import MCP_TRANSPORT, get_config
 from mail_verdict.core.anthropic_provider import reset_anthropic_provider
 from mail_verdict.core.logging import setup_logging
@@ -250,6 +251,7 @@ def _build_fastapi(ui_build_dir: Path) -> FastAPI:
     # principal it binds is set in the task that runs routing and every
     # endpoint. OriginCheckMiddleware below is a narrower thing -- not
     # identity, only whether a browser itself says a write crosses origins.
+    from mail_verdict.auth.devices import DeviceGate
     from mail_verdict.auth.middleware import AuthMiddleware
     from mail_verdict.auth.principal import (
         DatabaseUserDirectory,
@@ -280,6 +282,7 @@ def _build_fastapi(ui_build_dir: Path) -> FastAPI:
     )
     app.add_middleware(
         AuthMiddleware, verifier=TokenVerifier(config.auth), resolver=resolver, sign_ins=sign_ins,
+        devices=DeviceGate(),
     )
     app.add_middleware(
         CORSMiddleware,
@@ -343,6 +346,7 @@ def build_api_app() -> FastAPI:
     # served document cannot drift from the package it describes.
     api_router = FastAPI(title="MailVerdict API", version=__version__)
     answer_locked(api_router)
+    answer_ways_in(api_router)
     for router in all_routers:
         api_router.include_router(router)
 

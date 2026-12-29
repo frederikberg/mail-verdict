@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The server fetches people's keys from the keeper (`keeper` in config.yaml): a restarted server serves everybody again without a device. A locked person gets 423 `locked` from every route and the same from every MCP tool; `keys.changed` on the event stream says when that changes
 - Background work runs per person, with their keys: queues, timers and readers of PostIMAP's journal leave out who is locked, charge them no attempt and start when their keys arrive
 - The server runs as four processes: web, two for search and one that writes the search files (`search.directory`)
+- A sign-in alone opens nothing: every request also presents a device session or an agent key (403 `device_required`). People set up, unlock, let devices in by typing two digits or with their Mail Key, remove devices, change all locks and start over under `/api/unlock` (`docs/unlock.md`); somebody set up by the operator stays in custody until they have two proven ways in of their own
 
 ## [10.9.2] - 2026-12-27
 

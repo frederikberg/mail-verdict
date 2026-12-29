@@ -122,9 +122,22 @@ class KeeperClient:
         self._not_set_back(person, version)
         return await self.call(path, {"person": person, **version._asdict(), **fields})
 
-    async def transport(self) -> Body:
-        """A copy's transport key, for a device or `seal_secret` to seal a secret to."""
-        return await self.call("/transport", {})
+    async def transport(self, copy: str | None = None) -> Body:
+        """A copy's transport key, for a device or `seal_secret` to seal a secret to.
+
+        With `copy`, the key of that copy and no other: two secrets that travel in one request
+        are sealed to the same one.
+        """
+        if copy is None:
+            return await self.call("/transport", {})
+        for address in await addresses(self.names):
+            try:
+                status, reply = await ask(self.http, self.gate, address, "/transport", {})
+            except httpx.HTTPError:
+                continue
+            if status == 200 and reply["copy"] == copy:
+                return reply
+        raise RejectedError(421, "the copy this secret was sealed to is gone")
 
     async def keys(self, person: str, version: Version, wrapped: list[Body]) -> list[Secret]:
         """A person's account or data keys, in this process's own secret memory, in order."""

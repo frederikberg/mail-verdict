@@ -23,6 +23,7 @@ from starlette.types import Message, Receive, Scope, Send
 import mail_verdict.auth.principal as principal_module
 import mail_verdict.auth.sign_ins as sign_ins_module
 from mail_verdict.auth.principal import OWNER_USER_ID, _DirectoryEntry
+from tests.helpers.auth import from_a_set_up_device
 from tests.helpers.sign_ins import InMemorySignInStore
 from tests.setup.auth import OWNER_SUBJECT, TestIssuer, bearer
 
@@ -56,6 +57,7 @@ def client(auth_issuer: TestIssuer, monkeypatch: pytest.MonkeyPatch) -> TestClie
 
     monkeypatch.setattr(principal_module, "DatabaseUserDirectory", _OwnerOnly)
     monkeypatch.setattr(sign_ins_module, "DatabaseSignInStore", InMemorySignInStore)
+    from_a_set_up_device(monkeypatch)
     return TestClient(
         server_module.create_app(), headers=bearer(auth_issuer.mint(OWNER_SUBJECT)),
     )
