@@ -53,23 +53,20 @@ class AccountHealth:
 async def mail_health(db: DatabaseConnection, account_id: uuid.UUID) -> AccountHealth | None:
     """A mail account's health, or None if it does not exist."""
     async with db.session() as session:
-        row = (
+        found = (
             await session.execute(
-                select(
-                    Account.name, Account.imap_host, Account.imap_port, Account.imap_user,
-                    Account.smtp_host, Account.smtp_port, Account.smtp_user, Account.state,
-                    Account.state_error, SyncState.last_full_sync, SyncState.last_error,
-                )
+                select(Account, SyncState.last_full_sync, SyncState.last_error)
                 .outerjoin(SyncState, SyncState.account_id == Account.id)
                 .where(Account.id == account_id)
             )
         ).one_or_none()
-    if row is None:
+    if found is None:
         return None
+    row, last_full_sync, last_error = found.tuple()
     return AccountHealth(
-        name=row.name, kind="mail", host=row.imap_host,
-        user=row.imap_user, state=row.state, error=row.state_error or row.last_error,
-        ever_connected=row.last_full_sync is not None, port=row.imap_port,
+        name=account_display_name(row.name), kind="mail", host=row.imap_host,
+        user=row.imap_user, state=row.state, error=row.state_error or last_error,
+        ever_connected=last_full_sync is not None, port=row.imap_port,
         smtp_host=row.smtp_host, smtp_port=row.smtp_port, smtp_user=row.smtp_user,
     )
 
@@ -77,14 +74,7 @@ async def mail_health(db: DatabaseConnection, account_id: uuid.UUID) -> AccountH
 async def dav_health(db: DatabaseConnection, dav_account_id: uuid.UUID) -> AccountHealth | None:
     """A DAV account's health, or None if it does not exist."""
     async with db.session() as session:
-        row = (
-            await session.execute(
-                select(
-                    DavAccount.name, DavAccount.url, DavAccount.username, DavAccount.state,
-                    DavAccount.state_error, DavAccount.last_polled_at,
-                ).where(DavAccount.id == dav_account_id)
-            )
-        ).one_or_none()
+        row = await session.get(DavAccount, dav_account_id)
     if row is None:
         return None
     return AccountHealth(

@@ -27,7 +27,6 @@ from mail_verdict.api.quiet_validation import QuietValidationRoute
 from mail_verdict.assistant import secrets
 from mail_verdict.assistant.setup.requests import secret_saved
 from mail_verdict.database.connection import get_db_connection
-from mail_verdict.settings.credentials import EncryptionUnavailableError
 
 router = APIRouter(prefix="/assistant", tags=["assistant"], route_class=QuietValidationRoute)
 
@@ -46,7 +45,6 @@ async def list_secrets(chat_id: uuid.UUID) -> list[ChatSecret]:
 @router.put(
     "/chats/{chat_id}/secrets/{name}", response_model=ChatSecret,
     dependencies=[Depends(owned_chat)],
-    responses={503: {"description": "the server has no encryption key to store a secret with"}},
 )
 async def set_secret(
     chat_id: uuid.UUID, body: SecretSetRequest,
@@ -56,12 +54,7 @@ async def set_secret(
     secret request waiting for this name turns `filled` and the assistant
     carries on."""
     db = get_db_connection()
-    try:
-        stored = await secrets.store(db, chat_id=chat_id, name=name, value=body.value)
-    except EncryptionUnavailableError:
-        raise HTTPException(
-            status_code=503, detail="the server has no encryption key to store a secret with",
-        ) from None
+    stored = await secrets.store(db, chat_id=chat_id, name=name, value=body.value)
     await secret_saved(db, chat_id, name)
     return stored
 

@@ -71,7 +71,8 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import defer
 
 from mail_verdict.alerts.assistant_waiting import resolve_waiting
 from mail_verdict.api.assistant_schemas import (
@@ -82,7 +83,6 @@ from mail_verdict.api.assistant_schemas import (
     AssistantKeyUpdate,
     AssistantNotes,
     AssistantNotesUpdate,
-    AssistantSetupUnavailable,
     AssistantState,
     AttachmentInfo,
     ChatCreateRequest,
@@ -134,7 +134,6 @@ from mail_verdict.database.models import (
     User,
 )
 from mail_verdict.database.models import AssistantNotes as NotesRow
-from mail_verdict.settings.credentials import EncryptionUnavailableError
 from mail_verdict.settings.service import get_settings_service
 from mail_verdict.usage.allowance import (
     allowance_for,
@@ -264,14 +263,13 @@ async def _warn_allowance_low(chat_id: uuid.UUID, user_id: uuid.UUID, starter_ki
         return
     start, _ = month_bounds(datetime.now(UTC))
     async with chat_write(db, chat_id) as write:
-        warned = await write.session.scalar(
-            select(AssistantItem.id).where(
+        notices = await write.session.scalars(
+            select(AssistantItem.payload).where(
                 AssistantItem.chat_id == chat_id, AssistantItem.kind == "notice",
-                AssistantItem.payload["code"].astext == "allowance_low",
                 AssistantItem.created_at >= start,
-            ).limit(1)
+            )
         )
-        if warned is None:
+        if not any(notice.get("code") == "allowance_low" for notice in notices):
             write.add_item("notice", {
                 "level": "info", "code": "allowance_low",
                 "text": "Most of this month's allowance for the assistant is used.",
@@ -340,22 +338,6 @@ async def _check_starter(scope: Scope, starter: ChatStarter) -> None:
         scope.require_dav_account(starter.dav_account_id)
 
 
-def _setup_unavailable(scope: Scope) -> AssistantSetupUnavailable | None:
-    """Why accounts cannot be added through the assistant, or None. A setup
-    chat keeps the passwords it is given only encrypted, so it needs the
-    server's encryption key."""
-    if get_config().security.encryption_key:
-        return None
-    text = (
-        "Adding accounts through the assistant needs an encryption key on the server: set "
-        "ENCRYPTION_KEY (security.encryption_key) and restart."
-        if scope.is_admin
-        else "Adding accounts through the assistant is not set up on this server. Your "
-        "administrator has been told."
-    )
-    return AssistantSetupUnavailable(reason="no_encryption_key", text=text)
-
-
 @router.get("", response_model=AssistantState)
 async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
     """Whether the assistant can answer the caller, and how much of this
@@ -375,7 +357,6 @@ async def get_state(scope: Scope = Depends(current_scope)) -> AssistantState:
     return AssistantState(
         available=reason is None,
         unavailable_reason=reason,  # type: ignore[arg-type]
-        setup_unavailable=_setup_unavailable(scope),
         provider=provider,
         provider_notice_pending=_provider_notice_pending(settings, provider),
         web_lookup=searches_web(settings),
@@ -406,8 +387,6 @@ async def list_chats(
     title contains it."""
     user_id = scope.require_user()
     query = select(AssistantChat).where(AssistantChat.user_id == user_id)
-    if q:
-        query = query.where(AssistantChat.title.ilike(f"%{q}%"))
     if cursor:
         try:
             at_text, id_text = cursor.split("|", 1)
@@ -418,11 +397,14 @@ async def list_chats(
             AssistantChat.updated_at < at,
             and_(AssistantChat.updated_at == at, AssistantChat.id < last_id),
         ))
-    query = query.order_by(AssistantChat.updated_at.desc(), AssistantChat.id.desc()).limit(
-        limit + 1,
-    )
+    query = query.order_by(AssistantChat.updated_at.desc(), AssistantChat.id.desc())
+    if not q:
+        query = query.limit(limit + 1)
     async with get_db_connection().session() as session:
         chats = list((await session.scalars(query)).all())
+        if q:
+            wanted = q.casefold()
+            chats = [c for c in chats if wanted in (c.title or "").casefold()][: limit + 1]
         page = chats[:limit]
         summaries = [
             chat_summary(c, await waiting_item_id(session, c.id) if c.status == "waiting" else None)
@@ -441,9 +423,7 @@ async def list_chats(
         429: {"description": "`allowance_exhausted`: this month's allowance is used up "
                              "(for a setup chat only once the caller's free setup runs "
                              "of the day are used)"},
-        503: {"description": "`assistant_unavailable`: no usable model provider; "
-                             "`no_encryption_key`: a setup chat on a server without an "
-                             "encryption key (`setup_unavailable` in the state)"},
+        503: {"description": "`assistant_unavailable`: no usable model provider"},
     },
 )
 async def create_chat(
@@ -452,11 +432,9 @@ async def create_chat(
     """Open a chat from a starter. With `text`, the message is stored and
     the assistant starts on it; a setup chat starts without one, the
     assistant speaking first. The refusals above apply only when the
-    assistant starts, except a setup chat's `no_encryption_key`."""
+    assistant starts."""
     user_id = scope.require_user()
     await _check_starter(scope, body.starter)
-    if body.starter.kind in SETUP_STARTERS and _setup_unavailable(scope) is not None:
-        raise HTTPException(status_code=503, detail="no_encryption_key")
     db = get_db_connection()
     if body.text is not None and body.client_id is not None:
         async with db.session() as session:
@@ -476,19 +454,14 @@ async def create_chat(
     async with db.session() as session:
         chat = AssistantChat(
             id=uuid.uuid4(), user_id=user_id, starter_kind=body.starter.kind, starter=starter,
+            headline={},
         )
         session.add(chat)
     if body.secrets:
         from mail_verdict.assistant import secrets
-        from mail_verdict.settings.credentials import EncryptionUnavailableError
 
-        try:
-            for secret in body.secrets:
-                await secrets.store(db, chat_id=chat.id, name=secret.name, value=secret.value)
-        except EncryptionUnavailableError as exc:
-            async with db.session() as session:
-                await session.execute(delete(AssistantChat).where(AssistantChat.id == chat.id))
-            raise HTTPException(status_code=503, detail="no_encryption_key") from exc
+        for secret in body.secrets:
+            await secrets.store(db, chat_id=chat.id, name=secret.name, value=secret.value)
     origin = await _origin(scope, starter)
     if body.text is not None:
         await runs.queue_message(
@@ -662,7 +635,6 @@ async def _keep_typed_secret(
         looks_like_secret,
         secret_saved,
     )
-    from mail_verdict.settings.credentials import EncryptionUnavailableError
 
     db = get_db_connection()
     name = await awaited_secret_name(db, chat_id)
@@ -680,10 +652,7 @@ async def _keep_typed_secret(
                     chat=chat_summary(write.chat, await waiting_item_id(write.session, chat_id)),
                     item=item_out(earlier),  # type: ignore[arg-type]
                 )
-    try:
-        await secrets.store(db, chat_id=chat_id, name=name, value=SecretStr(body.text.strip()))
-    except EncryptionUnavailableError as exc:
-        raise HTTPException(status_code=503, detail="no_encryption_key") from exc
+    await secrets.store(db, chat_id=chat_id, name=name, value=SecretStr(body.text.strip()))
     async with chat_write(db, chat_id) as write:
         item = write.add_item(
             "user_message", {"text": KEPT_AS_SECRET.format(name=name)},
@@ -905,7 +874,8 @@ async def upload_attachment(
         raise HTTPException(status_code=415, detail="unsupported content type")
     data = await _read_capped_attachment(file, config.max_attachment_bytes)
     row = AssistantAttachment(
-        id=uuid.uuid4(), chat_id=chat_id, filename=file.filename or "attachment",
+        id=uuid.uuid4(), user_id=user_id, chat_id=chat_id,
+        filename=file.filename or "attachment",
         content_type=content_type, size_bytes=len(data), data=data,
     )
     async with get_db_connection().session() as session:
@@ -985,11 +955,16 @@ async def put_notes(
 
 async def _admin_rows(user_ids: list[uuid.UUID] | None = None) -> list[AdminAssistantUser]:
     db = get_db_connection()
-    query = select(User).order_by(User.display_name)
+    # Whether somebody has a key of their own can be seen; the key cannot.
+    query = select(
+        User.id, User.display_name, User.assistant_enabled,
+        User.assistant_monthly_allowance_tokens,
+        User.assistant_api_key.is_not(None).label("own_key"),
+    ).where(User.parked_for.is_(None)).order_by(User.display_name)
     if user_ids is not None:
         query = query.where(User.id.in_(user_ids))
     async with db.session() as session:
-        users = list((await session.scalars(query)).all())
+        users = (await session.execute(query)).all()
     now = datetime.now(UTC)
     this_start, this_end = month_bounds(now)
     last_start, _ = month_bounds(this_start - timedelta(days=1))
@@ -1008,7 +983,7 @@ async def _admin_rows(user_ids: list[uuid.UUID] | None = None) -> list[AdminAssi
             used_tokens_last_month=last_month.get(u.id, 0),
             used_eur_this_month=this_eur.get(u.id, 0.0),
             used_eur_last_month=last_eur.get(u.id, 0.0),
-            own_key=u.assistant_api_key_encrypted is not None,
+            own_key=u.own_key,
         )
         for u in users
     ]
@@ -1028,7 +1003,10 @@ async def update_assistant_user(
     """Switch the assistant on or off for a user, or set their monthly
     allowance."""
     async with get_db_connection().session() as session:
-        user = await session.get(User, user_id, with_for_update=True)
+        user = await session.get(
+            User, user_id, with_for_update=True,
+            options=[defer(User.assistant_api_key, raiseload=True)],
+        )
         if user is None:
             raise HTTPException(status_code=404, detail="no such user")
         if body.enabled is not None:
@@ -1068,8 +1046,7 @@ async def put_assistant_key(
     way, `provider_said` null, without asking). 429 `rate_limited` past
     `assistant.own_key_checks_per_minute` checks in a minute. 409
     `own_key_not_used` while the assistant runs on a provider that does not
-    use one (AssistantKeyStatus.applies). 503 `no_encryption_key` without
-    the server's encryption key."""
+    use one (AssistantKeyStatus.applies)."""
     user_id = scope.require_user()
     key = body.key.get_secret_value()
     settings = _settings(user_id)
@@ -1091,10 +1068,7 @@ async def put_assistant_key(
                 status_code=422,
                 content={"detail": "key_refused", "provider_said": exc.provider_said},
             )
-    try:
-        await own_key.store_key(get_db_connection(), user_id, key)
-    except EncryptionUnavailableError as exc:
-        raise HTTPException(status_code=503, detail="no_encryption_key") from exc
+    await own_key.store_key(get_db_connection(), user_id, key)
     return await _key_status(user_id)
 
 

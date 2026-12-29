@@ -11,16 +11,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing
 from mail_verdict.calendar.contact_repository import live_contacts
 from mail_verdict.core.folder_names import folder_display_name, name_columns
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
-    AssistantChat,
     AssistantItem,
     DavObject,
     Folder,
@@ -51,8 +51,7 @@ class MailRef:
 
 
 _COLUMNS = (
-    "id", "account_id", "folder_id", "subject", "from_addr", "received_at", "is_seen",
-    "is_flagged",
+    "id", "account_id", "folder_id", "envelope", "received_at", "is_seen", "is_flagged",
 )
 
 
@@ -72,6 +71,7 @@ async def load_mails(ctx: ToolContext, ids: list[uuid.UUID]) -> list[MailRef]:
                     await session.execute(
                         select(*(getattr(Message, c) for c in _COLUMNS)).where(
                             Message.id == mail_id, Message.expunged_at.is_(None),
+                            ctx.scope.account_filter(Message.account_id),
                         )
                     )
                 ).one_or_none()
@@ -83,14 +83,19 @@ async def load_mails(ctx: ToolContext, ids: list[uuid.UUID]) -> list[MailRef]:
                             await session.execute(
                                 select(*(getattr(GlacierMessage, c) for c in _COLUMNS)).where(
                                     GlacierMessage.id == resolved,
+                                    ctx.scope.account_filter(GlacierMessage.account_id),
                                 )
                             )
                         ).one_or_none()
                         glacier = row is not None
                 if row is None:
                     raise ToolRefusal(NOT_FOUND)
-                ctx.scope.require_account(row.account_id)
-                found.append(MailRef(**row._asdict(), is_glacier=glacier))
+                values = row._asdict()
+                envelope = Envelope.of(values.pop("envelope"))
+                found.append(MailRef(
+                    **values, subject=envelope.subject, from_addr=envelope.from_addr,
+                    is_glacier=glacier,
+                ))
     return found
 
 
@@ -204,11 +209,9 @@ async def _contacts_the_assistant_wrote(session: Any, user_id: uuid.UUID) -> set
     outcome: what the assistant added, changed or tried to. The address
     books record no author, the receipts do."""
     payloads = await session.scalars(
-        select(AssistantItem.payload).join(
-            AssistantChat, AssistantChat.id == AssistantItem.chat_id,
-        ).where(
-            AssistantChat.user_id == user_id, AssistantItem.kind == "receipt",
-            AssistantItem.payload.contains({"rows": [{"chips": [{"kind": "contact"}]}]}),
+        select(AssistantItem.payload).where(
+            AssistantItem.user_id == user_id, AssistantItem.kind == "receipt",
+            func.cardinality(AssistantItem.refs) > 0,
         )
     )
     return {
@@ -283,10 +286,11 @@ async def load_draft(ctx: ToolContext, draft_id: uuid.UUID) -> StoredDraft:
     """
     with refusing():
         async with ctx.db.session() as session:
-            row: Outbox | None = await session.get(Outbox, draft_id)
+            row: Outbox | None = await session.scalar(select(Outbox).where(
+                Outbox.id == draft_id, ctx.scope.account_filter(Outbox.account_id),
+            ))
             if row is None:
                 raise ToolRefusal(NOT_FOUND)
-            ctx.scope.require_account(row.account_id)
             if row.kind != "draft":
                 raise ToolRefusal("That is not a draft.")
             attachments = (

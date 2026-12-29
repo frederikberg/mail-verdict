@@ -1,19 +1,14 @@
 """
 A person's own Anthropic key for their assistant chats.
 
-Stored encrypted with the server's encryption key in
-`users.assistant_api_key_encrypted`, written through PUT and DELETE
-/api/me/assistant-key, and never returned: a client learns only whether one
+Sealed with the person's own keys in `users.assistant_api_key`, so it is
+used while they are unlocked and by nobody else; written through PUT and
+DELETE /api/me/assistant-key, and never returned: a client learns only whether one
 is stored and its last four characters. With one stored, the person's chats
 are billed to it (assistant/model.py's build_model), the monthly allowance
 does not apply to them (usage/allowance.py), and their calls are recorded
 under OWN_KEY_PURPOSE. A refused or exhausted personal key is told to that
 person in their chat and to nobody else.
-
-A stored key that no longer decrypts (the server's encryption key changed)
-leaves the assistant unavailable to that person, `own_key_unreadable`,
-until they enter it again or remove it: their chats never fall back to the
-instance's key on their own.
 
 A key is used only while the instance's assistant runs on Anthropic
 (applies()): on an OpenAI-compatible provider a stored key is kept but not
@@ -31,10 +26,7 @@ from typing import TYPE_CHECKING
 import anthropic
 from sqlalchemy import select, update
 
-from mail_verdict.config.loader import get_config
-from mail_verdict.core.encryption import EncryptionError, decrypt, encrypt
 from mail_verdict.database.models import User
-from mail_verdict.settings.credentials import EncryptionUnavailableError
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -45,10 +37,6 @@ _CHECK_TIMEOUT_SECONDS = 15.0
 
 # When each person's recent checks started, for allow_check.
 _recent_checks: defaultdict[uuid.UUID, deque[float]] = defaultdict(deque)
-
-
-class KeyUnreadable(Exception):
-    """A stored key does not decrypt under the server's encryption key."""
 
 
 class KeyRefused(Exception):
@@ -62,8 +50,7 @@ class KeyRefused(Exception):
 
 @dataclass(frozen=True)
 class KeyStatus:
-    """Whether a key is stored, and its last four characters (None when it
-    does not decrypt)."""
+    """Whether a key is stored, and its last four characters."""
 
     configured: bool
     hint: str | None
@@ -103,33 +90,18 @@ def _hint(key: str) -> str:
 
 
 async def stored_key(db: DatabaseConnection, user_id: uuid.UUID) -> str | None:
-    """
-    The person's key in plain text, or None when they stored none.
-
-    Raises:
-        KeyUnreadable: A key is stored and does not decrypt
-    """
+    """The person's key in plain text, or None when they stored none. Needs
+    their keys, like everything of theirs."""
     async with db.session() as session:
-        encrypted = await session.scalar(
-            select(User.assistant_api_key_encrypted).where(User.id == user_id)
+        key: str | None = await session.scalar(
+            select(User.assistant_api_key).where(User.id == user_id)
         )
-    if encrypted is None:
-        return None
-    secret = get_config().security.encryption_key
-    if not secret:
-        raise KeyUnreadable(str(user_id))
-    try:
-        return decrypt(encrypted, secret)
-    except EncryptionError as exc:
-        raise KeyUnreadable(str(user_id)) from exc
+    return key
 
 
 async def key_status(db: DatabaseConnection, user_id: uuid.UUID) -> KeyStatus:
     """Whether the person stored a key, never the key."""
-    try:
-        key = await stored_key(db, user_id)
-    except KeyUnreadable:
-        return KeyStatus(configured=True, hint=None)
+    key = await stored_key(db, user_id)
     return KeyStatus(configured=key is not None, hint=_hint(key) if key else None)
 
 
@@ -159,27 +131,20 @@ async def check_key(key: str, model: str) -> None:
 
 
 async def store_key(db: DatabaseConnection, user_id: uuid.UUID, key: str) -> KeyStatus:
-    """
-    Encrypt and store the person's key, replacing any earlier one.
-
-    Raises:
-        EncryptionUnavailableError: The server has no encryption key
-    """
-    secret = get_config().security.encryption_key
-    if not secret:
-        raise EncryptionUnavailableError("ENCRYPTION_KEY must be configured to store a key")
-    async with db.session() as session:
-        await session.execute(
-            update(User).where(User.id == user_id)
-            .values(assistant_api_key_encrypted=encrypt(key, secret))
-        )
+    """Store the person's key, replacing any earlier one."""
+    await _write_key(db, user_id, key)
     return KeyStatus(configured=True, hint=_hint(key))
 
 
 async def clear_key(db: DatabaseConnection, user_id: uuid.UUID) -> None:
     """Remove the person's key; their chats go back to the instance's key
     and their allowance."""
+    await _write_key(db, user_id, None)
+
+
+async def _write_key(db: DatabaseConnection, user_id: uuid.UUID, key: str | None) -> None:
     async with db.session() as session:
         await session.execute(
-            update(User).where(User.id == user_id).values(assistant_api_key_encrypted=None)
+            update(User).where(User.id == user_id).values(assistant_api_key=key)
+            .execution_options(synchronize_session=False)
         )

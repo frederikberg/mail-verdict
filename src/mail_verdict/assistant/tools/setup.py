@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from mail_verdict.api.accounts import unset_orders_models
 from mail_verdict.api.assistant_schemas import ChatSecret, ItemWarning
@@ -47,11 +47,9 @@ from mail_verdict.assistant.tools.base import (
 from mail_verdict.auth.scope import ScopeDenied
 from mail_verdict.database.models import (
     Account,
-    AccountOwner,
     AccountPrefs,
     AssistantChat,
     DavAccount,
-    DavAccountOwner,
 )
 from mail_verdict.postimap.contract import (
     MIN_SIGN_IN_PROBE_SERVICE_VERSION,
@@ -361,19 +359,13 @@ async def _mail_clash(ctx: ToolContext, owner: uuid.UUID, args: MailAccountArgs)
     """Why this account cannot be added: the name is taken, or it exists."""
     imap_user = args.imap_user or args.email
     async with ctx.db.session() as session:
-        clash = (
-            await session.execute(
-                select(Account.name, Account.imap_host, Account.imap_user)
-                .join(AccountOwner, AccountOwner.account_id == Account.id)
-                .where(
-                    AccountOwner.user_id == owner,
-                    or_(
-                        Account.name == args.display_name,
-                        (Account.imap_host == args.imap_host) & (Account.imap_user == imap_user),
-                    ),
-                )
-            )
-        ).first()
+        own = await session.scalars(
+            select(Account).where(ctx.scope.account_filter(Account.id))
+        )
+        clash = next((
+            a for a in own if a.name == owned_account_name(owner, args.display_name)
+            or (a.imap_host == args.imap_host and a.imap_user == imap_user)
+        ), None)
     if clash is None:
         return None
     existing = clash.name
@@ -553,15 +545,10 @@ async def _test_dav_account(
             is_error=True,
         )
     async with ctx.db.session() as session:
-        taken = await session.scalar(
-            select(DavAccount.id)
-            .join(DavAccountOwner, DavAccountOwner.dav_account_id == DavAccount.id)
-            .where(
-                DavAccountOwner.user_id == owner,
-                DavAccount.name == args.display_name,
-            )
+        taken = owned_account_name(owner, args.display_name) in await session.scalars(
+            select(DavAccount.name).where(ctx.scope.dav_account_filter(DavAccount.id))
         )
-    if taken is not None:
+    if taken:
         return ToolResult(
             content=f"A calendar account called “{args.display_name}” already exists; "
             "pick another display_name.",

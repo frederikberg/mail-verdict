@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from fastapi import Depends, HTTPException
 
+from mail_verdict.auth.devices import current_device
 from mail_verdict.auth.principal import Principal, current_principal
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
@@ -97,6 +98,9 @@ async def scope_even_locked() -> Scope:
     unlocking itself, and managing the server. What such a route reads of
     their content still raises PersonLocked, answered like everywhere else.
     """
+    device = current_device()
+    if device is not None and not device.confirmed:
+        raise PersonLocked("the device session was not checked")
     scope = await Scope.for_principal(get_db_connection(), require_principal())
     bind_keys(scope.keys)
     return scope

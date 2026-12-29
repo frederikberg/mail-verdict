@@ -139,7 +139,7 @@ async def allowance_for(
         row = (await session.execute(
             select(
                 User.assistant_monthly_allowance_tokens,
-                User.assistant_api_key_encrypted.is_not(None),
+                User.assistant_api_key.is_not(None),
             ).where(User.id == user_id)
         )).one_or_none()
     from mail_verdict.assistant.own_key import applies

@@ -122,6 +122,56 @@ class HasDavEnvelope:
         return self._part("emails") or []
 
 
+class HasChatHeadline:
+    """The parts of `headline`, what a row of the list of chats shows, as
+    attributes of a chat. Setting one replaces the stored value, which is how
+    the change is noticed."""
+
+    headline: Any
+
+    @property
+    def title(self) -> str:
+        """The chat's name, empty until it has one."""
+        title: str = (self.headline or {}).get("title", "")
+        return title
+
+    @title.setter
+    def title(self, title: str) -> None:
+        self.headline = {**(self.headline or {}), "title": title}
+
+    @property
+    def preview(self) -> str:
+        """Its latest words."""
+        preview: str = (self.headline or {}).get("preview", "")
+        return preview
+
+    @preview.setter
+    def preview(self, preview: str) -> None:
+        self.headline = {**(self.headline or {}), "preview": preview}
+
+
+def item_refs(payload: dict[str, Any]) -> list[str]:
+    """The things a chat item names that can go away without the chat hearing
+    of it otherwise: events and contacts by their chips, and the mail a send
+    preview sent. As `<kind>:<id>`."""
+    refs = set()
+
+    def look(value: Any) -> None:
+        if isinstance(value, list):
+            for entry in value:
+                look(entry)
+        elif isinstance(value, dict):
+            if value.get("kind") in ("event", "contact") and "label" in value:
+                refs.add(f"{value['kind']}:{value.get('id')}")
+            for entry in value.values():
+                look(entry)
+
+    look(payload)
+    if payload.get("outbox_id"):
+        refs.add(f"outbox:{payload['outbox_id']}")
+    return sorted(refs)
+
+
 class HasConnection:
     """The parts of a mail account's `connection` that are not secret."""
 
