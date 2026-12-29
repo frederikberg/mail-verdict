@@ -52,6 +52,7 @@ from mail_verdict.seal.keys import sealing_for
 from tests.e2e.helpers import unique_email
 from tests.e2e.isolation import (
     UI_ROUTES,
+    Check,
     RouteCase,
     World,
     checks,
@@ -502,10 +503,10 @@ def test_tools(app_client: httpx.Client, world: World) -> None:
         assert not leaked, f"{case.tool} returned B's data to A: {leaked}"
 
 
-def test_checks(app_client: httpx.Client, world: World) -> None:
+@pytest.mark.parametrize("check", checks(), ids=lambda check: check.__name__.strip("_"))
+def test_check(app_client: httpx.Client, world: World, check: Check) -> None:
     """Every free-form check an area module adds."""
-    for check in checks():
-        check(app_client, world)
+    check(app_client, world)
 
 
 def test_the_world_holds_what_it_claims(app_client: httpx.Client, world: World) -> None:
