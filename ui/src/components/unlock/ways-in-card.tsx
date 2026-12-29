@@ -3,7 +3,7 @@
 /**
  * The one calm card while a person has a single way into their mailbox: a day
  * after set-up at the earliest, and put off for a week with "Later". Also
- * where this browser does its monthly proof, as both follow its state.
+ * where this browser's upkeep runs, as both follow its state.
  */
 
 import { useState } from "react";
@@ -12,14 +12,14 @@ import { usePathname } from "next/navigation";
 import { KeyRound } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { useDrillWhenDue, useUnlockState } from "@/hooks/use-unlock";
+import { useAccessUpkeep, useUnlockState } from "@/hooks/use-unlock";
 import { mayRemind, remindInDays } from "@/lib/unlock/mail-key-shown";
 
 export function WaysInCard() {
   const { ways_in: waysIn, device } = useUnlockState();
   const pathname = usePathname();
   const [later, setLater] = useState(false);
-  useDrillWhenDue();
+  useAccessUpkeep();
 
   if (!waysIn || waysIn.proven >= 2 || device?.visit || later || !mayRemind()) return null;
   // The Security page says the same, with what to do about it.

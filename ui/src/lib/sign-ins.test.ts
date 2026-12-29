@@ -22,6 +22,6 @@ test("a machine client without a name is its subject", () => {
   assert.equal(signInLabel(signIn({ kind: "machine", name: "backup script" })), "backup script");
 });
 
-test("a person's browsers are one entry whatever they are called", () => {
-  assert.equal(signInLabel(signIn({ kind: "browser", name: "ignored" })), "Web browsers");
+test("a browser whose name only its person can read is just a browser", () => {
+  assert.equal(signInLabel(signIn({ kind: "browser" })), "Web browser");
 });

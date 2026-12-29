@@ -4,7 +4,8 @@
  * its way in and its sign-in together. */
 
 import { useRef, useState, type FormEvent } from "react";
-import { Laptop, Loader2, MoreVertical, Smartphone } from "lucide-react";
+import { useAtom } from "jotai";
+import { Hourglass, Laptop, Loader2, MoreVertical, Smartphone } from "lucide-react";
 
 import { CategoryHeader } from "@/components/settings/blocks";
 import { Badge } from "@/components/ui/badge";
@@ -18,10 +19,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { laterAtom, waitingName } from "@/components/unlock/approval-sheet";
 import { Problem } from "@/components/unlock/scene";
 import { useAccessGate } from "@/components/user-gate";
 import { useToast } from "@/hooks/use-toast";
-import { useDevices, useWaysInChange } from "@/hooks/use-unlock";
+import { useDevices, useWaitingDevices, useWaysInChange } from "@/hooks/use-unlock";
 import { api } from "@/lib/api";
 import { formatMoment, formatRelativeAgo } from "@/lib/format";
 import { unlockProblem } from "@/lib/unlock/words";
@@ -45,6 +47,8 @@ function deviceLine(device: OwnDevice): string {
 
 export function DeviceList() {
   const { data: devices, error } = useDevices();
+  const { data: waiting } = useWaitingDevices();
+  const [later, setLater] = useAtom(laterAtom);
   const [removing, setRemoving] = useState<OwnDevice | null>(null);
   const [renaming, setRenaming] = useState<OwnDevice | null>(null);
 
@@ -56,6 +60,25 @@ export function DeviceList() {
       />
       {!devices && !error && <Skeleton className="h-24 w-full" />}
       {!devices && error && <Problem>Your devices could not be loaded.</Problem>}
+      {waiting?.map((device) => (
+        <div
+          key={device.id}
+          data-testid="waiting-device"
+          className="flex items-center gap-3 rounded-lg border border-primary bg-accent/50 px-3 py-2 text-sm"
+        >
+          <Hourglass className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 flex-1">
+            <div className="break-words">{waitingName(device)}</div>
+            <div className="text-xs text-muted-foreground">Asks to be let in</div>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => setLater(new Set([...later].filter((id) => id !== device.id)))}
+          >
+            Answer
+          </Button>
+        </div>
+      ))}
       {devices && (
         <div className="flex flex-col gap-2">
           {devices.map((device) => {

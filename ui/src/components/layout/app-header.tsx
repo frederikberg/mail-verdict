@@ -8,7 +8,7 @@
  * search page with the query already applied, which stays the place for
  * scope, fields and semantic search rather than duplicating any of that
  * here. Enter writes the search page's own query, so on that page it
- * replaces what the page's field holds -- the page reads `?q=` only on
+ * replaces what the page's field holds -- the page reads `#q=` only on
  * mount, and a same-route navigation does not remount it.
  */
 
@@ -50,7 +50,8 @@ export function AppHeader() {
   const submit = () => {
     const q = value.trim();
     if (!q) return;
-    const url = `/search?q=${encodeURIComponent(q)}`;
+    // Behind the #: what is searched for is sent to no server in an address.
+    const url = `/search#q=${encodeURIComponent(q)}`;
     setSearchQuery(q);
     // Already on the page: the atom carries the query, and the URL only has
     // to stay in step for a reload -- a router push there would refetch the
