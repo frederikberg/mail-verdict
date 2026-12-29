@@ -9,10 +9,11 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.database.models import Attachment
 from tests.helpers.documents import barcode_image, make_pdf
+from tests.helpers.mail_rows import insert_row
 
 
 def ticket_pdf(
@@ -35,17 +36,9 @@ async def seed_attachment(
     data: bytes, content_id: str | None = None, attachment_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     attachment_id = attachment_id or uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO attachments "
-            "(id, message_id, filename, content_type, content_id, size_bytes, data) "
-            "VALUES (:id, :message_id, :filename, :content_type, :content_id, :size, :data)"
-        ),
-        {
-            "id": attachment_id, "message_id": message_id, "filename": filename,
-            "content_type": content_type, "content_id": content_id, "size": len(data),
-            "data": data,
-        },
+    await insert_row(
+        session, Attachment, id=attachment_id, message_id=message_id, filename=filename,
+        content_type=content_type, content_id=content_id, size_bytes=len(data), data=data,
     )
     return attachment_id
 

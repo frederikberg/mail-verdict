@@ -23,6 +23,7 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Order, OrderDocument, OrderFact, OrderFile, OrderMail
 from mail_verdict.orders import repository
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -274,12 +275,9 @@ async def _attach_mail_with_pdf(
             },
         )
     ).scalar_one()
-    await session.execute(
-        text(
-            "INSERT INTO order_facts (order_id, kind, label, value, document_id, barcode_index) "
-            "VALUES (:order_id, 'code', 'Ticketcode', '', :document_id, 1)"
-        ),
-        {"order_id": order_id, "document_id": document_id},
+    await insert_row(
+        session, OrderFact, order_id=order_id, kind="code", label="Ticketcode", value="",
+        document_id=document_id, barcode_index=1,
     )
     return uuid.UUID(str(document_id))
 
@@ -387,12 +385,9 @@ async def test_merge_moves_documents_files_and_code_facts_and_drops_display_fact
         target = await repository.create_order(session, user_id=OWNER_USER_ID)
         document_id = await _attach_mail_with_pdf(session, source, account_id, "<mg@x.com>", _NOW)
         file_id = await _file_row(session, source, _NOW)
-        await session.execute(
-            text(
-                "INSERT INTO order_facts (order_id, kind, label, value) "
-                "VALUES (:id, 'place', 'Station', 'Aachen Hbf')"
-            ),
-            {"id": source},
+        await insert_row(
+            session, OrderFact, order_id=source, kind="place", label="Station",
+            value="Aachen Hbf",
         )
 
         await repository.merge_order(session, source_id=source, target_id=target)

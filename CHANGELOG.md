@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `correspondents` and `correspondent_cursors`: the list of people written to is derived from mail and belongs in the person's search file
 - The `vector` and `pg_trgm` extensions, full-text columns and every search index
 
+### Added
+
+- The keeper (`keeper/`): a small separate service that holds people's unlocked keys in memory,
+  as one or three copies that hand their keys to each other, with its own image
+  (`mail-verdict-keeper`), version and release tag. Nothing uses it yet.
+
 ## [10.9.2] - 2026-12-27
 
 ### Security

@@ -9,24 +9,22 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import text
 
 import mail_verdict.auth.ownership as ownership
 from mail_verdict.auth.ownership import ownership_generation, set_account_owner
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account
+from tests.helpers.mail_rows import insert_row
 
 
 async def _account(db: DatabaseConnection) -> uuid.UUID:
     account_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'u@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="u@example.com",
+            imap_password="pw", is_active=False,
         )
     return account_id
 

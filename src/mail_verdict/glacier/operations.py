@@ -30,7 +30,6 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import GlacierAttachment, GlacierMessage, Message
-from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.glacier.restore import require_message_append_support
 from mail_verdict.postimap.actions import expunge_if_matches
 from mail_verdict.seal.errors import ForeignValue, NotSealed, SealBroken
@@ -160,7 +159,7 @@ async def _handle_existing_glacier_row(
     session: AsyncSession,
     *,
     account_id: uuid.UUID,
-    msg_key: str,
+    msg_key: bytes,
     message_id: uuid.UUID,
 ) -> CopyOutcome:
     """
@@ -214,11 +213,9 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
     async with db.session() as session:
         envelope = (
             await session.execute(
-                opened(text(
+                text(
                     f"""
-                    SELECT m.id, m.account_id, m.folder_id, m.message_id, m.from_addr,
-                           m.subject, m.received_at, m.size_bytes, m.imap_uid, f.imap_name,
-                           ap.glacier_folder_id
+                    SELECT m.account_id, m.msg_key, ap.glacier_folder_id
                     FROM messages m
                     JOIN folders f ON f.id = m.folder_id
                     JOIN accounts a ON a.id = m.account_id
@@ -226,7 +223,7 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                            ON ap.account_id = m.account_id AND ap.glacier_enabled = true
                     WHERE m.id = :id AND {_ELIGIBILITY_SQL}
                     """
-                ), Message.message_id, Message.from_addr, Message.subject),
+                ),
                 {"id": message_id},
             )
         ).mappings().one_or_none()
@@ -239,41 +236,35 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                 "glacier is not enabled for this account",
             )
 
-        msg_key = compute_msg_key(
-            account_id=envelope["account_id"],
-            message_id_hdr=envelope["message_id"],
-            from_addr=envelope["from_addr"],
-            subject=envelope["subject"],
-            received_at=envelope["received_at"],
-            size_bytes=envelope["size_bytes"],
-        )
+        msg_key = envelope["msg_key"]
         glacier_id = uuid.uuid4()
         inserted = (
             await session.execute(
                 text(
                     f"""
                     INSERT INTO glacier_messages (
-                        id, account_id, folder_id, imap_uid, thread_id, message_id,
-                        message_id_hash, raw_source_digest, subject,
-                        from_addr, to_addrs, cc_addrs, bcc_addrs, reply_to, in_reply_to,
+                        id, user_id, account_id, folder_id, imap_uid, thread_id, message_id,
+                        message_id_hash, raw_source_digest, envelope, in_reply_to,
                         "references", body_text, body_html, raw_headers, raw_source,
                         is_truncated, received_at, size_bytes, modseq, is_seen, is_flagged,
-                        is_answered, is_draft, is_deleted, keywords, expunged_at, created_at,
+                        is_answered, is_draft, is_deleted, keywords, keywords_hashes,
+                        expunged_at, created_at,
                         updated_at, msg_key, content_sha256, attachment_count,
                         origin_message_id, origin_folder_id, origin_imap_name,
                         origin_imap_uid, state, visible_at
                     )
                     SELECT
-                        :glacier_id, m.account_id, :glacier_folder_id, NULL, m.thread_id,
-                        m.message_id, m.message_id_hash, m.raw_source_digest,
-                        m.subject, m.from_addr, m.to_addrs, m.cc_addrs,
-                        m.bcc_addrs, m.reply_to, m.in_reply_to, m.references, m.body_text,
+                        :glacier_id, o.user_id, m.account_id, :glacier_folder_id, NULL,
+                        m.thread_id, m.message_id, m.message_id_hash, m.raw_source_digest,
+                        m.envelope, m.in_reply_to, m.references, m.body_text,
                         m.body_html, m.raw_headers, m.raw_source, false, m.received_at,
                         m.size_bytes, m.modseq, m.is_seen, m.is_flagged, m.is_answered,
-                        false, false, m.keywords, NULL, m.created_at, now(), :msg_key,
+                        false, false, m.keywords, m.keywords_hashes, NULL, m.created_at, now(),
+                        m.msg_key,
                         sha256(m.raw_source), 0, m.id, m.folder_id, f.imap_name, m.imap_uid,
                         'copied', NULL
                     FROM messages m
+                    JOIN account_owners o ON o.account_id = m.account_id
                     JOIN folders f ON f.id = m.folder_id
                     JOIN accounts a ON a.id = m.account_id
                     WHERE m.id = :id AND {_ELIGIBILITY_SQL}
@@ -282,9 +273,7 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                         thread_id = EXCLUDED.thread_id, message_id = EXCLUDED.message_id,
                         message_id_hash = EXCLUDED.message_id_hash,
                         raw_source_digest = EXCLUDED.raw_source_digest,
-                        subject = EXCLUDED.subject, from_addr = EXCLUDED.from_addr,
-                        to_addrs = EXCLUDED.to_addrs, cc_addrs = EXCLUDED.cc_addrs,
-                        bcc_addrs = EXCLUDED.bcc_addrs, reply_to = EXCLUDED.reply_to,
+                        envelope = EXCLUDED.envelope,
                         in_reply_to = EXCLUDED.in_reply_to,
                         "references" = EXCLUDED."references",
                         body_text = EXCLUDED.body_text, body_html = EXCLUDED.body_html,
@@ -293,7 +282,8 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                         size_bytes = EXCLUDED.size_bytes, modseq = EXCLUDED.modseq,
                         is_seen = EXCLUDED.is_seen, is_flagged = EXCLUDED.is_flagged,
                         is_answered = EXCLUDED.is_answered, is_draft = false,
-                        is_deleted = false, keywords = EXCLUDED.keywords, expunged_at = NULL,
+                        is_deleted = false, keywords = EXCLUDED.keywords,
+                        keywords_hashes = EXCLUDED.keywords_hashes, expunged_at = NULL,
                         updated_at = now(), content_sha256 = EXCLUDED.content_sha256,
                         attachment_count = 0, origin_message_id = EXCLUDED.origin_message_id,
                         origin_folder_id = EXCLUDED.origin_folder_id,
@@ -307,7 +297,7 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                 ),
                 {
                     "id": message_id, "glacier_id": glacier_id,
-                    "glacier_folder_id": envelope["glacier_folder_id"], "msg_key": msg_key,
+                    "glacier_folder_id": envelope["glacier_folder_id"],
                 },
             )
         ).mappings().one_or_none()

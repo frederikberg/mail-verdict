@@ -17,30 +17,24 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.calendar.repository import DavObjectRepository
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import DavAccount, DavCollection, DavObject
 from tests.helpers.auth import owner_scope
+from tests.helpers.mail_rows import insert_row
 
 
 async def _seed_dav_calendar(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     dav_account_id, collection_id = uuid.uuid4(), uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-            "VALUES (:id, :account_id, 'calendar', 'work', 'Work')"
-        ),
-        {"id": collection_id, "account_id": dav_account_id},
+    await insert_row(
+        session, DavCollection, id=collection_id, account_id=dav_account_id, kind="calendar",
+        slug="work", display_name="Work",
     )
     return dav_account_id, collection_id
 
@@ -50,17 +44,10 @@ async def _seed_object(
     dtstart: datetime | None, dtend: datetime | None, is_recurring: bool = False,
 ) -> uuid.UUID:
     object_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_objects "
-            "(id, account_id, collection_id, kind, data, dtstart, dtend, is_recurring) "
-            "VALUES (:id, :account_id, :collection_id, 'calendar', "
-            " 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n', :dtstart, :dtend, :is_recurring)"
-        ),
-        {
-            "id": object_id, "account_id": dav_account_id, "collection_id": collection_id,
-            "dtstart": dtstart, "dtend": dtend, "is_recurring": is_recurring,
-        },
+    await insert_row(
+        session, DavObject, id=object_id, account_id=dav_account_id, collection_id=collection_id,
+        kind="calendar", data=("BEGIN:VCALENDAR\r\n" "END:VCALENDAR\r\n"), dtstart=dtstart,
+        dtend=dtend, is_recurring=is_recurring,
     )
     return object_id
 

@@ -11,14 +11,15 @@ from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select
 
 from mail_verdict.alerts.ownerless import ALERT_KIND, DEDUPE_PREFIX, raise_ownerless_alerts_once
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert
+from mail_verdict.database.models import Account, Alert, DavAccount
 from mail_verdict.database.repository import AlertRepository
 from tests.helpers.auth import owner_scope
+from tests.helpers.mail_rows import insert_row, set_owner
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,13 +38,10 @@ async def _seed_mail_account(db: DatabaseConnection) -> uuid.UUID:
     """An inactive account (PostIMAP leaves those alone) with no owner row."""
     account_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'u@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"stray-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"stray-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="u@example.com",
+            imap_password="pw", is_active=False,
         )
     return account_id
 
@@ -84,10 +82,7 @@ async def test_the_alert_is_dismissed_once_the_account_has_an_owner(
     account_id = await _seed_mail_account(migrated_db)
     await raise_ownerless_alerts_once(migrated_db, None, None)
     async with migrated_db.session() as session:
-        await session.execute(
-            text("INSERT INTO account_owners (account_id, user_id) VALUES (:a, :u)"),
-            {"a": account_id, "u": OWNER_USER_ID},
-        )
+        await set_owner(session, account_id, OWNER_USER_ID)
 
     await raise_ownerless_alerts_once(migrated_db, None, None)
 
@@ -100,13 +95,10 @@ async def test_a_dav_account_without_an_owner_is_named_too(
 ) -> None:
     dav_account_id = uuid.uuid4()
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password, is_active) "
-                "VALUES (:id, :name, 'https://dav.example.com/', 'u@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": dav_account_id, "name": f"stray-dav-{dav_account_id}"},
+        await insert_row(
+            session, DavAccount, id=dav_account_id, name=f"stray-dav-{dav_account_id}",
+            url="https://dav.example.com/", username="u@example.com", password="pw",
+            is_active=False,
         )
 
     await raise_ownerless_alerts_once(migrated_db, None, None)

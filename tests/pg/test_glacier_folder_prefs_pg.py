@@ -12,34 +12,27 @@ import uuid
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.folder_management import update_folder_prefs
 from mail_verdict.api.schemas import FolderPrefsUpdate
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account, AccountPrefs, UnifiedView
 from tests.helpers.auth import owner_owns_everything
+from tests.helpers.mail_rows import insert_row
 
 
 async def _seed_account_with_glacier(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
     glacier_folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-            "VALUES (:account_id, true, :glacier_folder_id)"
-        ),
-        {"account_id": account_id, "glacier_folder_id": glacier_folder_id},
+    await insert_row(
+        session, AccountPrefs, account_id=account_id, glacier_enabled=True,
+        glacier_folder_id=glacier_folder_id,
     )
     return account_id, glacier_folder_id
 
@@ -64,11 +57,8 @@ async def test_unified_view_membership_updates_on_the_glacier_folder(
     async with migrated_db.session() as session:
         _account_id, glacier_folder_id = await _seed_account_with_glacier(session)
         view_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO unified_views (id, name, user_id) VALUES (:id, 'Everything', :owner)"
-            ),
-            {"id": view_id, "owner": OWNER_USER_ID},
+        await insert_row(
+            session, UnifiedView, id=view_id, name="Everything", user_id=OWNER_USER_ID,
         )
         await session.commit()
     await owner_owns_everything()

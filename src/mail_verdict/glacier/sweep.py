@@ -32,7 +32,8 @@ from sqlalchemy import select, text
 from mail_verdict.alerts.dispatch import deliver_alert
 from mail_verdict.auth.scope import Scope
 from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
-from mail_verdict.database.models import Message
+from mail_verdict.database.envelope import Envelope
+from mail_verdict.database.models import AccountPrefs, Message
 from mail_verdict.database.repository import AlertRepository
 from mail_verdict.glacier.operations import (
     _ELIGIBILITY_SQL,
@@ -49,9 +50,7 @@ from mail_verdict.glacier.restore import (
     fail_stale_restores,
     require_message_append_support,
 )
-from mail_verdict.queue.notify import ReconciliationTimer
-from mail_verdict.seal.errors import PersonLocked
-from mail_verdict.seal.keys import unlocked_accounts
+from mail_verdict.seal.keys import sealing_for
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
@@ -64,7 +63,7 @@ logger = logging.getLogger(__name__)
 # test_lock_keys.py asserts every *_LOCK_KEY constant in the package is
 # pairwise distinct -- it, not this comment, is what actually enforces
 # that this value is free.
-_SWEEP_LOCK_KEY = 761_035_100
+SWEEP_LOCK_KEY = 761_035_100
 
 # Bookkeeping (confirm/withdraw, re-resolve, thread repair, progressing
 # anything mid-flight) never destroys a message on its own -- the actual
@@ -293,11 +292,10 @@ async def _raise_glacier_conflict_alert(
     tick the message stays a candidate.
     """
     async with db.session() as session:
-        subject = (
-            await session.execute(
-                select(Message.subject).where(Message.id == message_id)
-            )
-        ).scalar_one_or_none()
+        envelope = await session.scalar(
+            select(Message.envelope).where(Message.id == message_id)
+        )
+    subject = Envelope.of(envelope or {}).subject
     alert = await AlertRepository(db).create_glacier_conflict_alert(
         account_id=account_id, message_id=message_id,
         title=subject or "(no subject)", body=reason,
@@ -393,42 +391,25 @@ async def _sweep_account_once(
         )
 
 
-async def _sweep_once(
-    db: DatabaseConnection, *, event_ring: EventRing | None, cfg: GlacierConfig,
+async def sweep_once(
+    db: DatabaseConnection, scope: Scope, *, event_ring: EventRing | None, cfg: GlacierConfig,
     vapid_repo: VapidKeyRepository | None = None,
 ) -> None:
+    """One pass over one person's accounts: the automatic sweep, and the
+    bookkeeping every archived account needs whether or not the automatic
+    sweep is on for it. Every step resumes from its own state, so one that is
+    cut short goes on in the next pass."""
     if not cfg.sweep_enabled:
         return
     async with db.session() as session:
-        account_ids = (
-            await session.execute(
-                text(
-                    "SELECT account_id FROM account_prefs "
-                    "WHERE glacier_folder_id IS NOT NULL AND account_id = ANY(:unlocked)"
-                ),
-                {"unlocked": unlocked_accounts()},
+        account_ids = (await session.scalars(
+            select(AccountPrefs.account_id).where(
+                AccountPrefs.glacier_folder_id.is_not(None),
+                scope.account_filter(AccountPrefs.account_id),
             )
-        ).scalars().all()
+        )).all()
     for account_id in account_ids:
-        scope = await Scope.for_account_owner(db, account_id)
-        try:
-            with scope.unsealed(account_id):
-                await _sweep_account_once(
-                    db, account_id, event_ring=event_ring, cfg=cfg, vapid_repo=vapid_repo,
-                )
-        except PersonLocked:
-            continue  # locked meanwhile: every step resumes from its own state
-
-
-def build_glacier_sweep_timer(
-    db: DatabaseConnection, event_ring: EventRing | None, cfg: GlacierConfig,
-    vapid_repo: VapidKeyRepository | None = None,
-) -> ReconciliationTimer:
-    """The advisory-locked periodic pass driving both the automatic
-    sweep and the bookkeeping every glaciered account needs regardless
-    of whether the automatic sweep is on for it."""
-
-    async def _callback() -> None:
-        await _sweep_once(db, event_ring=event_ring, cfg=cfg, vapid_repo=vapid_repo)
-
-    return ReconciliationTimer(db, _SWEEP_LOCK_KEY, _callback, cfg.interval_seconds)
+        with sealing_for(account_id):
+            await _sweep_account_once(
+                db, account_id, event_ring=event_ring, cfg=cfg, vapid_repo=vapid_repo,
+            )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -12,6 +13,13 @@ from world import Copies, World, make_secrets
 from mail_verdict_keeper.gate import SharedSecretGate
 from mail_verdict_keeper.keeper import Keeper
 from mail_verdict_keeper.server import Application
+
+
+@pytest.fixture(autouse=True)
+def secret_memory_given_back() -> Iterator[None]:
+    """Free the secret regions of a test's keepers: they count against one limit per user."""
+    yield
+    gc.collect()
 
 
 @pytest.fixture

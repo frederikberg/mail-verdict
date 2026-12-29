@@ -41,6 +41,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.database.models import Account, Folder
+from tests.helpers.mail_rows import insert_row
+
 # The scale below which nothing in this suite needs bulk seeding --
 # test_bulk_actions_and_outbox.py's plain per-row _seed_messages() is
 # simpler and just as fast for a handful of messages.
@@ -84,13 +87,10 @@ async def seed_large_mailbox_account(
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
     special_use = "inbox" if imap_name.upper() == "INBOX" else None
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"large-mailbox-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"large-mailbox-{account_id}",
+        imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+        imap_password="pw",
     )
     await session.execute(
         text(
@@ -99,15 +99,9 @@ async def seed_large_mailbox_account(
         ),
         {"id": account_id},
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, :name, :special_use)"
-        ),
-        {
-            "id": folder_id, "account_id": account_id, "name": imap_name,
-            "special_use": special_use,
-        },
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name,
+        special_use=special_use,
     )
     return account_id, folder_id
 
@@ -119,10 +113,7 @@ async def seed_extra_folder(
     move target for anything that needs to relocate a message out of the
     account's main folder rather than only ever adding to it."""
     folder_id = uuid.uuid4()
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, :name)"),
-        {"id": folder_id, "account_id": account_id, "name": imap_name},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name)
     return folder_id
 
 

@@ -19,6 +19,8 @@ from playwright.sync_api import Page, expect
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from mail_verdict.database.models import Account, Folder, Message
+from tests.helpers.mail_rows import insert_row
 from tests.ui.helpers import unique_email
 
 _MARKER = "sortordertestmarker"
@@ -36,14 +38,9 @@ def _seed_ordering_and_window_fixture(postgres_url: str) -> tuple[str, str]:
         folder_id = uuid.uuid4()
         async with engine.begin() as conn:
             email = unique_email("sortdate")
-            await conn.execute(
-                text(
-                    "INSERT INTO accounts "
-                    "(id, name, imap_host, imap_port, imap_user, imap_password) "
-                    "VALUES (:id, :name, 'imap.example.com', 993, :email, "
-                    "'\\x00' || convert_to('pw', 'UTF8'))"
-                ),
-                {"id": account_id, "name": email, "email": email},
+            await insert_row(
+                conn, Account, id=account_id, name=email, imap_host="imap.example.com",
+                imap_port=993, imap_user=email, imap_password="pw",
             )
             await conn.execute(
                 text(
@@ -52,48 +49,25 @@ def _seed_ordering_and_window_fixture(postgres_url: str) -> tuple[str, str]:
                 ),
                 {"id": account_id},
             )
-            await conn.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name) "
-                    "VALUES (:id, :account_id, 'INBOX')"
-                ),
-                {"id": folder_id, "account_id": account_id},
+            await insert_row(
+                conn, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
             )
 
             older_id = uuid.uuid4()
             newer_id = uuid.uuid4()
-            await conn.execute(
-                text(
-                    "INSERT INTO messages "
-                    "(id, account_id, folder_id, imap_uid, thread_id, message_id, "
-                    "subject, from_addr, to_addrs, body_text, received_at) "
-                    "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, "
-                    ":subject, :from_addr, NULL, :body_text, :received_at)"
-                ),
-                {
-                    "id": older_id, "account_id": account_id, "folder_id": folder_id,
-                    "thread_id": uuid.uuid4(), "msg_id": f"<{older_id}@example.com>",
-                    "subject": f"{_MARKER} report", "from_addr": "sender@example.com",
-                    "body_text": "nothing relevant",
-                    "received_at": datetime(2026, 1, 1, tzinfo=UTC),
-                },
+            await insert_row(
+                conn, Message, id=older_id, account_id=account_id, folder_id=folder_id,
+                imap_uid=1, thread_id=uuid.uuid4(), message_id=f"<{older_id}@example.com>",
+                subject=f"{_MARKER} report", from_addr="sender@example.com", to_addrs=None,
+                body_text="nothing relevant", received_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
-            await conn.execute(
-                text(
-                    "INSERT INTO messages "
-                    "(id, account_id, folder_id, imap_uid, thread_id, message_id, "
-                    "subject, from_addr, to_addrs, body_text, received_at) "
-                    "VALUES (:id, :account_id, :folder_id, 2, :thread_id, :msg_id, "
-                    "'unrelated subject', :from_addr, :to_addrs, :body_text, :received_at)"
-                ),
-                {
-                    "id": newer_id, "account_id": account_id, "folder_id": folder_id,
-                    "thread_id": uuid.uuid4(), "msg_id": f"<{newer_id}@example.com>",
-                    "from_addr": "sender@example.com",
-                    "to_addrs": '["Alice Recipient <alice@example.com>"]',
-                    "body_text": f"the {_MARKER} appears here",
-                    "received_at": datetime(2026, 6, 1, tzinfo=UTC),
-                },
+            await insert_row(
+                conn, Message, id=newer_id, account_id=account_id, folder_id=folder_id,
+                imap_uid=2, thread_id=uuid.uuid4(), message_id=f"<{newer_id}@example.com>",
+                subject="unrelated subject", from_addr="sender@example.com",
+                to_addrs='["Alice Recipient <alice@example.com>"]',
+                body_text=f"the {_MARKER} appears here",
+                received_at=datetime(2026, 6, 1, tzinfo=UTC),
             )
         await engine.dispose()
         return str(older_id), str(newer_id)

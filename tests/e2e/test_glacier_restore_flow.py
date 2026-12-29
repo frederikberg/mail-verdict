@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.policy import SMTP as SMTP_POLICY
 from typing import Any
@@ -27,6 +28,7 @@ from sqlalchemy import text
 from starlette.testclient import TestClient
 
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Folder
 from mail_verdict.database.msg_key import resolve_by_msg_key
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing, glacier_message_now
 from mail_verdict.glacier.restore import confirm_restores, fail_stale_restores, start_restore
@@ -38,6 +40,7 @@ from tests.e2e.helpers import (
     wait_for_async,
     wait_for_folder,
 )
+from tests.helpers.mail_rows import insert_row
 from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
 from tests.setup.imap_helpers import find_message_by_id, imap_session, wait_for_flags
 from tests.setup.mail_delivery import build_eml, deliver_message
@@ -142,8 +145,10 @@ async def test_glacier_round_trip_against_real_dovecot(
     async with db.session() as session:
         await session.execute(
             text(
-                "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-                "VALUES (:account_id, true, :glacier_folder_id) "
+                "INSERT INTO account_prefs "
+                "(user_id, account_id, glacier_enabled, glacier_folder_id) "
+                "VALUES ('00000000-0000-0000-0000-000000000001', "
+                ":account_id, true, :glacier_folder_id) "
                 "ON CONFLICT (account_id) DO UPDATE SET glacier_enabled = true, "
                 "glacier_folder_id = :glacier_folder_id"
             ),
@@ -350,8 +355,10 @@ async def test_glacier_round_trip_preserves_an_attachment(
     async with db.session() as session:
         await session.execute(
             text(
-                "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-                "VALUES (:account_id, true, :glacier_folder_id) "
+                "INSERT INTO account_prefs "
+                "(user_id, account_id, glacier_enabled, glacier_folder_id) "
+                "VALUES ('00000000-0000-0000-0000-000000000001', "
+                ":account_id, true, :glacier_folder_id) "
                 "ON CONFLICT (account_id) DO UPDATE SET glacier_enabled = true, "
                 "glacier_folder_id = :glacier_folder_id"
             ),
@@ -504,8 +511,10 @@ async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
     async with db.session() as session:
         await session.execute(
             text(
-                "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-                "VALUES (:account_id, true, :glacier_folder_id) "
+                "INSERT INTO account_prefs "
+                "(user_id, account_id, glacier_enabled, glacier_folder_id) "
+                "VALUES ('00000000-0000-0000-0000-000000000001', "
+                ":account_id, true, :glacier_folder_id) "
                 "ON CONFLICT (account_id) DO UPDATE SET glacier_enabled = true, "
                 "glacier_folder_id = :glacier_folder_id"
             ),
@@ -531,12 +540,9 @@ async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
     # deleted -- what PostIMAP's own outbound append check refuses on.
     vanished_folder_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, initial_sync_done, deleted_at) "
-                "VALUES (:id, :account_id, 'Vanished', true, now())"
-            ),
-            {"id": vanished_folder_id, "account_id": uuid.UUID(account_id)},
+        await insert_row(
+            session, Folder, id=vanished_folder_id, account_id=uuid.UUID(account_id),
+            imap_name="Vanished", initial_sync_done=True, deleted_at=datetime.now(timezone.utc),
         )
 
     restore_outcome = await start_restore(db, glacier_id, vanished_folder_id)

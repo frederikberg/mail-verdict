@@ -24,7 +24,6 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mails import (
@@ -34,7 +33,9 @@ from mail_verdict.api.mails import (
     account_router,
 )
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Folder
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_threaded_messages import _seed_account_and_inbox, _seed_message
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
@@ -94,12 +95,9 @@ class TestResolveAroundFlat:
             account_id, inbox_id = await _seed_account_and_inbox(session)
             ids = await _seed_flat_run(session, account_id, inbox_id, 1)
             other_folder_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                    "VALUES (:id, :account_id, 'Sent', 'sent')"
-                ),
-                {"id": other_folder_id, "account_id": account_id},
+            await insert_row(
+                session, Folder, id=other_folder_id, account_id=account_id, imap_name="Sent",
+                special_use="sent",
             )
             await session.commit()
 
@@ -234,12 +232,9 @@ class TestListMessagesAround:
         async with migrated_db.session() as session:
             account_id, inbox_id = await _seed_account_and_inbox(session)
             other_folder_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                    "VALUES (:id, :account_id, 'Sent', 'sent')"
-                ),
-                {"id": other_folder_id, "account_id": account_id},
+            await insert_row(
+                session, Folder, id=other_folder_id, account_id=account_id, imap_name="Sent",
+                special_use="sent",
             )
             (target_id,) = await _seed_flat_run(session, account_id, inbox_id, 1)
             await session.commit()

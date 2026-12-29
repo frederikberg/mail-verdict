@@ -17,9 +17,10 @@ from sqlalchemy import select, text
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert
+from mail_verdict.database.models import Account, Alert, Outbox, PendingSend
 from mail_verdict.outbox.stalled import _find_stalled, raise_stalled_outbox_alerts_once
 from tests.helpers.auth import owner_scope
+from tests.helpers.mail_rows import insert_row, set_owner
 
 _THRESHOLD = timedelta(minutes=10)
 
@@ -30,18 +31,12 @@ async def _seed_inactive_account(db: DatabaseConnection) -> uuid.UUID:
     instance owner, whom its alerts reach."""
     account_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, "
-                "imap_password, is_active) VALUES (:id, :name, 'imap.example.com', 993, "
-                "'user@example.com', '\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+            imap_password="pw", is_active=False,
         )
-        await session.execute(
-            text("INSERT INTO account_owners (account_id, user_id) VALUES (:a, :u)"),
-            {"a": account_id, "u": OWNER_USER_ID},
-        )
+        await set_owner(session, account_id, OWNER_USER_ID)
         await session.commit()
     return account_id
 
@@ -52,17 +47,10 @@ async def _seed_outbox_row(
 ) -> uuid.UUID:
     outbox_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO outbox (id, account_id, kind, to_addrs, subject, body_text, "
-                "status, created_at) VALUES (:id, :account_id, :kind, '[\"them@example.com\"]', "
-                ":subject, 'hi', :status, :created_at)"
-            ),
-            {
-                "id": outbox_id, "account_id": account_id, "kind": kind,
-                "subject": subject, "status": status,
-                "created_at": datetime.now(timezone.utc) - age,
-            },
+        await insert_row(
+            session, Outbox, id=outbox_id, account_id=account_id, kind=kind,
+            to_addrs="[\"them@example.com\"]", subject=subject, body_text="hi", status=status,
+            created_at=datetime.now(timezone.utc) - age,
         )
         await session.commit()
     return outbox_id
@@ -74,17 +62,11 @@ async def _seed_pending_send(
 ) -> uuid.UUID:
     pending_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO pending_sends (id, account_id, to_addrs, subject, body_text, "
-                "send_after, cancelled_at) VALUES (:id, :account_id, '[\"them@example.com\"]', "
-                ":subject, 'hi', :send_after, :cancelled_at)"
-            ),
-            {
-                "id": pending_id, "account_id": account_id, "subject": subject,
-                "send_after": datetime.now(timezone.utc) - overdue_by,
-                "cancelled_at": datetime.now(timezone.utc) if cancelled else None,
-            },
+        await insert_row(
+            session, PendingSend, id=pending_id, account_id=account_id,
+            to_addrs="[\"them@example.com\"]", subject=subject, body_text="hi",
+            send_after=datetime.now(timezone.utc) - overdue_by,
+            cancelled_at=datetime.now(timezone.utc) if cancelled else None,
         )
         await session.commit()
     return pending_id

@@ -7,7 +7,6 @@ from __future__ import annotations
 import uuid
 from typing import get_args
 
-import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.api.assistant_schemas import ChatStarter, MailIntent
 from mail_verdict.assistant.loop import starter_instruction
 

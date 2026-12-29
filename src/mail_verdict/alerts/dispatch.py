@@ -51,8 +51,8 @@ from mail_verdict.alerts.audience import alert_audience
 from mail_verdict.alerts.calendar_invitations import Raised, raise_for_mail_alert
 from mail_verdict.alerts.resolve import announce_alerts_dismissed, resolve_alert, resolve_staged
 from mail_verdict.core.folder_roles import EFFECTIVE_ROLE_SQL
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import Alert, Message
-from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.database.repository import AlertRepository
 from mail_verdict.pipeline.enqueue import is_live_pipeline_possible
 from mail_verdict.pipeline.scope import folder_in_pipeline_scope
@@ -95,7 +95,7 @@ _background_push_tasks: set[asyncio.Task[None]] = set()
 
 
 class _ArrivalFacts(NamedTuple):
-    msg_key: str
+    msg_key: bytes
     title: str
     body: str | None
 
@@ -111,23 +111,20 @@ async def _load_arrival_facts(
         row = (
             await session.execute(
                 select(
-                    Message.message_id, Message.from_addr, Message.subject,
-                    Message.received_at, Message.size_bytes,
+                    Message.msg_key, Message.envelope,
                 ).where(Message.id == message_id)
             )
         ).one_or_none()
     if row is None:
         return None
 
-    body = row.from_addr or None
+    envelope = Envelope.of(row.envelope)
+    body = envelope.from_addr or None
     if body and len(body) > _BODY_MAX_LEN:
         body = body[:_BODY_MAX_LEN] + "…"
     return _ArrivalFacts(
-        msg_key=compute_msg_key(
-            account_id=account_id, message_id_hdr=row.message_id, from_addr=row.from_addr,
-            subject=row.subject, received_at=row.received_at, size_bytes=row.size_bytes,
-        ),
-        title=row.subject or "(no subject)",
+        msg_key=row.msg_key,
+        title=envelope.subject or "(no subject)",
         body=body,
     )
 

@@ -83,20 +83,18 @@ class SettingsRepository:
                 session.add(Setting(category=category, data=data))
         logger.info("Settings upserted", extra={"category": category})
 
-    async def get_all_user_settings(self) -> dict[uuid.UUID, dict[str, dict[str, Any]]]:
+    async def get_user_settings(self, user_id: uuid.UUID) -> dict[str, dict[str, Any]]:
         """
-        Load every user's settings, grouped by user and category.
+        Load one user's settings.
 
         Returns:
-            Dict mapping user id to {category name: JSONB data}
+            Dict mapping category name to the user's own values
         """
         async with self._db.session() as session:
-            result = await session.execute(select(UserSetting))
-            rows = list(result.scalars().all())
-        grouped: dict[uuid.UUID, dict[str, dict[str, Any]]] = {}
-        for row in rows:
-            grouped.setdefault(row.user_id, {})[row.category] = row.data
-        return grouped
+            rows = await session.scalars(
+                select(UserSetting).where(UserSetting.user_id == user_id)
+            )
+            return {row.category: row.data for row in rows}
 
     async def upsert_user_category(
         self, user_id: uuid.UUID, category: str, data: dict[str, Any],

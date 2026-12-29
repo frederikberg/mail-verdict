@@ -9,6 +9,8 @@ coroutine, nothing that knows what the table holds.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -35,6 +37,9 @@ logger = logging.getLogger(__name__)
 # timer -- must not collide with a key any other reconciliation timer in
 # the process picks (a sweep controller, say). Fits a bigint comfortably.
 _RECLAIM_LOCK_KEY = 761_034_221
+
+# How soon a queue another process works on follows a changed state.
+_FOLLOW_STATE_SECONDS = 5.0
 
 # Serializes the read-then-write in set_state across processes. Reading every
 # queue's committed concurrency and writing this one's are two round trips, so
@@ -75,7 +80,11 @@ class _RegisteredQueue:
         work_queue: WorkQueue,
         supervisor: WorkerSupervisor,
         circuit_name: str | Callable[[], str],
+        runs_here: bool,
     ) -> None:
+        self.runs_here = runs_here
+        # The stored target last seen, so that one start() clamped stays so.
+        self.seen_target: int | None = None
         self.work_queue = work_queue
         self.supervisor = supervisor
         self._circuit_name = circuit_name
@@ -123,6 +132,7 @@ class QueueManager:
         self._reclaim_timer = ReconciliationTimer(
             db, _RECLAIM_LOCK_KEY, self._reclaim_all, reclaim_interval_seconds,
         )
+        self._follower: asyncio.Task[None] | None = None
 
     async def _reclaim_all(self) -> None:
         """Reclaim expired leases on every registered queue -- the
@@ -138,6 +148,7 @@ class QueueManager:
         *,
         circuit_name: str | Callable[[], str] | None = None,
         reconcile_interval_seconds: float = 1.0,
+        runs_here: bool = True,
     ) -> WorkQueue:
         """
         Register a named queue against a table.
@@ -152,6 +163,8 @@ class QueueManager:
                 queues that should share a provider's breaker must pass
                 the same name explicitly
             reconcile_interval_seconds: Supervisor's periodic safety-net tick
+            runs_here: False where another process of this server runs the
+                workers: the queue is then only shown and controlled here
 
         Returns:
             The WorkQueue created for this registration
@@ -160,7 +173,9 @@ class QueueManager:
         supervisor = WorkerSupervisor(
             name, worker_body, reconcile_interval_seconds=reconcile_interval_seconds,
         )
-        self._registered[name] = _RegisteredQueue(work_queue, supervisor, circuit_name or name)
+        self._registered[name] = _RegisteredQueue(
+            work_queue, supervisor, circuit_name or name, runs_here,
+        )
         return work_queue
 
     def names(self) -> list[str]:
@@ -186,6 +201,8 @@ class QueueManager:
         """
         budget = self._db.pool_capacity - self._reserved_for_requests
         for name, entry in self._registered.items():
+            if not entry.runs_here:
+                continue
             row = await self._get_or_create_state(name)
             target = row.concurrency if row.state == "running" else 0
             if target > budget:
@@ -195,16 +212,41 @@ class QueueManager:
                 )
                 target = max(budget, 0)
             entry.supervisor.set_target(target)
+            entry.seen_target = row.concurrency if row.state == "running" else 0
             budget -= target
             await entry.supervisor.start()
         await self._reclaim_timer.start()
+        self._follower = asyncio.create_task(self._follow_state(), name="queue-state")
 
     async def stop(self, *, drain_timeout: float | None = None) -> None:
         """Stop the reclaim timer and every registered queue's supervisor,
         draining in-flight work."""
+        if self._follower is not None:
+            self._follower.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._follower
+            self._follower = None
         await self._reclaim_timer.stop()
         for entry in self._registered.values():
             await entry.supervisor.stop(drain_timeout=drain_timeout)
+
+    async def _follow_state(self) -> None:
+        """Apply a state another process stored: a queue is paused through the
+        web process whichever process works on it."""
+        while True:
+            await asyncio.sleep(_FOLLOW_STATE_SECONDS)
+            for name, entry in self._registered.items():
+                if not entry.runs_here:
+                    continue
+                try:
+                    row = await self._get_or_create_state(name)
+                except Exception:
+                    logger.exception("Could not read a queue's state", extra={"queue": name})
+                    continue
+                wanted = row.concurrency if row.state == "running" else 0
+                if wanted != entry.seen_target:
+                    entry.seen_target = wanted
+                    entry.supervisor.set_target(wanted)
 
     async def get_state(self, name: str) -> QueueStateRow:
         """The persisted operator state for a registered queue."""
@@ -230,11 +272,13 @@ class QueueManager:
         circuit = await CircuitBreaker(self._db, entry.circuit_name).status()
         committed = await self._committed_concurrency(exclude=name)
         max_allowed = max(self._db.pool_capacity - self._reserved_for_requests - committed, 0)
+        # What another process works with is what was stored for it.
+        stored = row.concurrency if row.state == "running" else 0
         return QueueSummary(
             name=name,
             state=row.state,
-            concurrency_target=entry.supervisor.target,
-            concurrency_actual=entry.supervisor.actual,
+            concurrency_target=entry.supervisor.target if entry.runs_here else stored,
+            concurrency_actual=entry.supervisor.actual if entry.runs_here else stored,
             max_allowed_concurrency=max_allowed,
             depth=depth,
             circuit=circuit,
@@ -386,7 +430,9 @@ class QueueManager:
 
         row = await self._get_or_create_state(name)
         entry = self._registered[name]
-        entry.supervisor.set_target(row.concurrency if row.state == "running" else 0)
+        if entry.runs_here:
+            entry.seen_target = row.concurrency if row.state == "running" else 0
+            entry.supervisor.set_target(entry.seen_target)
         return await self.summary(name)
 
     async def _get_or_create_state(

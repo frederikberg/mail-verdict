@@ -26,10 +26,11 @@ from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.calendars import router as calendars_router
 from mail_verdict.calendar import ical
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity
+from mail_verdict.database.models import Account, CalendarPrefs, DavAccount, DavCollection, Identity
 from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.calendar_events.get_db_connection"
 _CALENDARS_TARGET = "mail_verdict.api.calendars.get_db_connection"
@@ -59,39 +60,25 @@ async def _seed(db: DatabaseConnection, *, identity: bool = True) -> dict[str, A
     dav_account_id, calendar_id, other_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     account_id, identity_id = uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password) "
-                "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+        await insert_row(
+            session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+            url="https://dav.example.com/", username="user@example.com", password="pw",
         )
         for cid, slug in ((calendar_id, "work"), (other_id, "home")):
-            await session.execute(
-                text(
-                    "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-                    "VALUES (:id, :account_id, 'calendar', :slug, :slug)"
-                ),
-                {"id": cid, "account_id": dav_account_id, "slug": slug},
+            await insert_row(
+                session, DavCollection, id=cid, account_id=dav_account_id, kind="calendar",
+                slug=slug, display_name=slug,
             )
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+            imap_password="pw", is_active=False,
         )
         session.add(Identity(id=identity_id, account_id=account_id, email=_ME))
         await session.flush()
         if identity:
-            await session.execute(
-                text(
-                    "INSERT INTO calendar_prefs (collection_id, identity_id) "
-                    "VALUES (:collection_id, :identity_id)"
-                ),
-                {"collection_id": calendar_id, "identity_id": identity_id},
+            await insert_row(
+                session, CalendarPrefs, collection_id=calendar_id, identity_id=identity_id,
             )
         await session.commit()
     return {

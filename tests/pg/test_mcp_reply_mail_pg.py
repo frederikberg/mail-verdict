@@ -6,7 +6,6 @@ in-memory Client -- what an agent actually calls, not the bare function.
 from __future__ import annotations
 
 import base64
-import json
 import uuid
 from collections.abc import AsyncIterator
 from unittest.mock import patch
@@ -14,13 +13,22 @@ from unittest.mock import patch
 import pytest
 import pytest_asyncio
 from fastmcp import Client
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity, Outbox, OutboxAttachment
+from mail_verdict.database.models import (
+    Account,
+    Attachment,
+    Folder,
+    Identity,
+    Message,
+    Outbox,
+    OutboxAttachment,
+)
 from tests.helpers.auth import owner_owns_everything
+from tests.helpers.mail_rows import insert_row
 
 _TARGETS = (
     "mail_verdict.api.mcp_tools.get_db_connection",
@@ -58,46 +66,27 @@ async def _seed_message(
     message_id_header: str | None = None,
     is_truncated: bool = False,
 ) -> tuple[uuid.UUID, uuid.UUID]:
-    """Returns (account_id, message_id). accounts/folders/messages are
-    PostIMAP-owned tables -- raw SQL, the same as every other pg test.
-    The seeded account's own imap_user is me@example.com throughout, so
-    from_addr="me@example.com" is how a test builds a message this
-    account sent itself."""
+    """Returns (account_id, message_id). accounts/folders are PostIMAP-owned
+    tables seeded with raw SQL. The seeded account's own imap_user is
+    me@example.com throughout, so from_addr="me@example.com" is how a test
+    builds a message this account sent itself."""
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'me@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="me@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'INBOX', NULL)"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX", special_use=None,
     )
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            "from_addr, to_addrs, cc_addrs, body_text, body_html, is_truncated) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id, :subject, "
-            ":from_addr, :to_addrs, :cc_addrs, :body_text, :body_html, :is_truncated)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": uuid.uuid4(),
-            "message_id": message_id_header or f"<{message_id}@example.com>",
-            "subject": subject, "from_addr": from_addr,
-            "to_addrs": json.dumps(to_addrs) if to_addrs is not None else None,
-            "cc_addrs": json.dumps(cc_addrs) if cc_addrs is not None else None,
-            "body_text": body_text, "body_html": body_html, "is_truncated": is_truncated,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=uuid.uuid4(),
+        message_id=message_id_header or f"<{message_id}@example.com>",
+        subject=subject, from_addr=from_addr, to_addrs=to_addrs, cc_addrs=cc_addrs,
+        body_text=body_text, body_html=body_html, is_truncated=is_truncated,
     )
     return account_id, message_id
 
@@ -280,13 +269,10 @@ class TestForwardMode:
     ) -> None:
         async with migrated_db.session() as session:
             _account_id, message_id = await _seed_message(session)
-            await session.execute(
-                text(
-                    "INSERT INTO attachments "
-                    "(id, message_id, filename, content_type, size_bytes, data) "
-                    "VALUES (:id, :message_id, 'report.pdf', 'application/pdf', 4, :data)"
-                ),
-                {"id": uuid.uuid4(), "message_id": message_id, "data": b"%PDF"},
+            await insert_row(
+                session, Attachment,
+                id=uuid.uuid4(), message_id=message_id, filename="report.pdf",
+                content_type="application/pdf", size_bytes=4, data=b"%PDF",
             )
             await session.commit()
 

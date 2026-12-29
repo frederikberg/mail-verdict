@@ -19,15 +19,14 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from mail_verdict.api.mails import account_router as messages_router
 from mail_verdict.api.unified import unified_router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Attachment
+from mail_verdict.database.models import Attachment, UnifiedView, UnifiedViewFolder, Verdict
 from tests.helpers.auth import act_as_owner_of_everything
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders, _seed_messages
 
 
@@ -44,17 +43,10 @@ def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
 
 async def _verdict(session: Any, mail_id: uuid.UUID, account_id: uuid.UUID, *, is_spam: bool,
                    source: str, age: timedelta) -> None:
-    await session.execute(
-        text(
-            "INSERT INTO verdicts (id, mail_id, account_id, msg_key, is_spam, source, created_at) "
-            "VALUES (:id, :mail_id, :account_id, :msg_key, :is_spam, :source, "
-            ":created_at)"
-        ),
-        {
-            "id": uuid.uuid4(), "mail_id": mail_id, "account_id": account_id,
-            "msg_key": f"k-{uuid.uuid4()}", "is_spam": is_spam, "source": source,
-            "created_at": datetime.now(timezone.utc) - age,
-        },
+    await insert_row(
+        session, Verdict, id=uuid.uuid4(), mail_id=mail_id, account_id=account_id,
+        msg_key=f"k-{uuid.uuid4()}", is_spam=is_spam, source=source,
+        created_at=datetime.now(timezone.utc) - age,
     )
 
 
@@ -62,7 +54,7 @@ async def _seed(db: DatabaseConnection) -> dict[str, Any]:
     async with db.session() as session:
         account_id, inbox_id, _junk = await _seed_account_two_folders(session)
         attached, now_ham, now_spam, plain = await _seed_messages(session, account_id, inbox_id, 4)
-        await insert_sealed(
+        await insert_row(
             session, Attachment,
             id=uuid.uuid4(), message_id=attached, filename="report.pdf",
             content_type="application/pdf", data=b"%PDF",
@@ -76,17 +68,10 @@ async def _seed(db: DatabaseConnection) -> dict[str, Any]:
         await _verdict(session, now_spam, account_id, is_spam=True, source="user_feedback",
                        age=timedelta(minutes=1))
         view_id, view_name = uuid.uuid4(), f"marks-{uuid.uuid4().hex[:8]}"
-        await session.execute(
-            text(
-                "INSERT INTO unified_views (id, name, position, user_id) "
-                "VALUES (:id, :name, 0, :owner)"
-            ),
-            {"id": view_id, "name": view_name, "owner": OWNER_USER_ID},
+        await insert_row(
+            session, UnifiedView, id=view_id, name=view_name, position=0, user_id=OWNER_USER_ID,
         )
-        await session.execute(
-            text("INSERT INTO unified_view_folders (view_id, folder_id) VALUES (:v, :f)"),
-            {"v": view_id, "f": inbox_id},
-        )
+        await insert_row(session, UnifiedViewFolder, view_id=view_id, folder_id=inbox_id)
         await session.commit()
     return {
         "account_id": account_id, "inbox_id": inbox_id, "view_name": view_name,

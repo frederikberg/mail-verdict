@@ -188,7 +188,7 @@ async def test_keys_are_sealed_only_to_the_key_the_pods_own_address_shows(
     assert await gate.recipient(caller, KEY, 8091) == KEY
     with pytest.raises(RefusedError, match="not the one the pod shows"):
         await gate.recipient(caller, OTHER_KEY, 8091)
-    with pytest.raises(RefusedError, match="port 8092"):
+    with pytest.raises(RefusedError, match="port 8092 is not one the app pod shows its key at"):
         await gate.recipient(caller, KEY, 8092)
 
     cluster.shown = OTHER_KEY

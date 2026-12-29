@@ -52,6 +52,7 @@ from mail_verdict.settings.service import (
     reset_settings_service,
 )
 from tests.helpers.auth import act_as_owner_of_everything, owner_scope
+from tests.helpers.mail_rows import insert_row, set_owner
 from tests.helpers.pipeline_pg import insert_user, own_account
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 from tests.pg.test_sync_notifications import _seed_notification
@@ -554,19 +555,12 @@ class TestBadge:
         )
         async with migrated_db.session() as session:
             inactive = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO accounts "
-                    "(id, name, imap_host, imap_port, imap_user, imap_password, is_active) "
-                    "VALUES (:id, :name, 'imap.example.com', 993, 'u@example.com', "
-                    "'\\x00' || convert_to('pw', 'UTF8'), false)"
-                ),
-                {"id": inactive, "name": f"inactive-{inactive}"},
+            await insert_row(
+                session, Account, id=inactive, name=f"inactive-{inactive}",
+                imap_host="imap.example.com", imap_port=993, imap_user="u@example.com",
+                imap_password="pw", is_active=False,
             )
-            await session.execute(
-                text("INSERT INTO account_owners (account_id, user_id) VALUES (:a, :u)"),
-                {"a": inactive, "u": OWNER_USER_ID},
-            )
+            await set_owner(session, inactive, OWNER_USER_ID)
             await _seed_notification(session, account_id=account_id)
             await _seed_notification(session, account_id=inactive)
             await session.commit()
@@ -884,14 +878,10 @@ class TestAllAccountsNotifications:
                 ids = []
                 for is_active in (True, False):
                     account_id = uuid.uuid4()
-                    await session.execute(
-                        text(
-                            "INSERT INTO accounts "
-                            "(id, name, imap_host, imap_port, imap_user, imap_password, "
-                            "is_active) VALUES (:id, :name, 'imap.example.com', 993, "
-                            "'u@example.com', '\\x00' || convert_to('pw', 'UTF8'), :active)"
-                        ),
-                        {"id": account_id, "name": f"acct-{account_id}", "active": is_active},
+                    await insert_row(
+                        session, Account, id=account_id, name=f"acct-{account_id}",
+                        imap_host="imap.example.com", imap_port=993, imap_user="u@example.com",
+                        imap_password="pw", is_active=is_active,
                     )
                     ids.append(await _seed_notification(session, account_id=account_id))
                 await session.commit()

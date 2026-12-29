@@ -20,14 +20,14 @@ from mail_verdict.api.mails import (
 )
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, Outbox, OutboxAttachment
+from mail_verdict.database.models import Account, Folder, Message, Outbox, OutboxAttachment
 from mail_verdict.postimap.actions import (
     expunge_bulk,
     insert_outbox,
     move_message_bulk,
     set_flags_bulk,
 )
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row, set_owner
 
 # asyncpg refuses a statement with more than 32767 bind parameters -- an
 # IN (...) list binds one per element, so anything padded past this count
@@ -44,28 +44,15 @@ async def _seed_account_two_folders(
     account_id = uuid.uuid4()
     inbox_id = uuid.uuid4()
     junk_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO account_owners (account_id, user_id) VALUES (:a, :u)"),
-        {"a": account_id, "u": OWNER_USER_ID},
-    )
+    await set_owner(session, account_id, OWNER_USER_ID)
     for folder_id, imap_name, special_use in ((inbox_id, "INBOX", None), (junk_id, "Junk", "junk")):
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account_id, :imap_name, :special_use)"
-            ),
-            {
-                "id": folder_id, "account_id": account_id,
-                "imap_name": imap_name, "special_use": special_use,
-            },
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name,
+            special_use=special_use,
         )
     return account_id, inbox_id, junk_id
 
@@ -86,13 +73,14 @@ async def _seed_messages(
     """
     ids = []
     for i in range(count):
-        message_id = uuid.uuid4()
-        await insert_sealed(
+        mail_id = uuid.uuid4()
+        await insert_row(
             session, Message,
-            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid_start + i,
-            thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>", is_seen=is_seen,
+            id=mail_id, account_id=account_id, folder_id=folder_id,
+            imap_uid=uid_start + i, thread_id=uuid.uuid4(),
+            message_id=f"<{mail_id}@example.com>", is_seen=is_seen,
         )
-        ids.append(message_id)
+        ids.append(mail_id)
     return ids
 
 

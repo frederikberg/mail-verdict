@@ -33,6 +33,7 @@ from mail_verdict.orders.ownership import reassign_account
 from mail_verdict.orders.worker import _handle_file_job, _handle_mail_job, _handle_write_job
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.orders_pg import ModelStub, ticket_pdf
 from tests.helpers.pipeline_pg import insert_user
 from tests.pg.test_orders_documents import _stub_tasks
@@ -412,13 +413,10 @@ class TestRoutesActForTheCaller:
 
         async def place() -> None:
             async with migrated_db.session() as session:
-                await session.execute(
-                    text(
-                        "INSERT INTO order_files (id, order_id, filename, content_type, "
-                        "size_bytes, sha256, data, status, user_id) VALUES (:id, :order, "
-                        "'b.pdf', 'application/pdf', 3, 'x', '\\x616263', 'attached', :user)"
-                    ),
-                    {"id": file_id, "order": order_b, "user": user_b},
+                await insert_row(
+                    session, OrderFile, id=file_id, order_id=order_b, filename="b.pdf",
+                    content_type="application/pdf", size_bytes=3, sha256="x", data="\\x616263",
+                    status="attached", user_id=user_b,
                 )
 
         client.portal.call(place)
@@ -444,13 +442,10 @@ async def test_a_file_job_never_places_a_file_into_another_users_order(
     order_b = await _written_order(migrated_db, user_b, account_b)
     file_id = uuid.uuid4()
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO order_files (id, order_id, filename, content_type, size_bytes, "
-                "sha256, data, status, user_id) VALUES (:id, :order, 'n.txt', 'text/plain', 5, "
-                "'x', '\\x68656c6c6f', 'pending', :user)"
-            ),
-            {"id": file_id, "order": order_b, "user": user_a},
+        await insert_row(
+            session, OrderFile, id=file_id, order_id=order_b, filename="n.txt",
+            content_type="text/plain", size_bytes=5, sha256="x", data="\\x68656c6c6f",
+            status="pending", user_id=user_a,
         )
         job = await session.execute(
             pg_insert(OrderJob).values(kind="file", file_id=file_id, origin="upload", priority=5)

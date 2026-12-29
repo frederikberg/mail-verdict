@@ -20,10 +20,19 @@ from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.calendars import router as calendars_router
 from mail_verdict.calendar import ical
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity
+from mail_verdict.database.models import (
+    Account,
+    CalendarPrefs,
+    DavAccount,
+    DavCollection,
+    DavNotification,
+    DavObject,
+    Identity,
+)
 from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.calendar_events.get_db_connection"
 _CALENDARS_TARGET = "mail_verdict.api.calendars.get_db_connection"
@@ -110,21 +119,14 @@ def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
 
 async def _seed_calendar(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     dav_account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
     )
     collection_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-            "VALUES (:id, :account_id, 'calendar', 'work', 'Work')"
-        ),
-        {"id": collection_id, "account_id": dav_account_id},
+    await insert_row(
+        session, DavCollection, id=collection_id, account_id=dav_account_id, kind="calendar",
+        slug="work", display_name="Work",
     )
     return dav_account_id, collection_id
 
@@ -133,13 +135,9 @@ async def _seed_mail_account_and_identity(
     session: AsyncSession, email: str,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     identity_id = uuid.uuid4()
     session.add(Identity(id=identity_id, account_id=account_id, email=email))
@@ -159,12 +157,8 @@ async def _seed_identity_and_link(
 ) -> uuid.UUID:
     async with db.session() as session:
         _account_id, identity_id = await _seed_mail_account_and_identity(session, email)
-        await session.execute(
-            text(
-                "INSERT INTO calendar_prefs (collection_id, identity_id) "
-                "VALUES (:collection_id, :identity_id)"
-            ),
-            {"collection_id": calendar_id, "identity_id": identity_id},
+        await insert_row(
+            session, CalendarPrefs, collection_id=calendar_id, identity_id=identity_id,
         )
         await session.commit()
     return identity_id
@@ -786,20 +780,20 @@ class TestMalformedObjectResilience:
                     )
                 ).scalar_one()
                 object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', "
-                        "'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:two-rrules\r\n"
-                        "DTSTART:20260901T090000Z\r\nDTEND:20260901T100000Z\r\n"
-                        "SUMMARY:Double-ruled\r\nSEQUENCE:0\r\n"
-                        "RRULE:FREQ=DAILY\r\nRRULE:FREQ=WEEKLY\r\n"
-                        "END:VEVENT\r\nEND:VCALENDAR')"
-                    ),
-                    {
-                        "id": object_id, "account_id": dav_account_id,
-                        "collection_id": calendar_id,
-                    },
+                await insert_row(
+                    session, DavObject, id=object_id, account_id=dav_account_id,
+                    collection_id=calendar_id, kind="calendar",
+                    data=("BEGIN:VCALENDAR\r\n"
+                        "BEGIN:VEVENT\r\n"
+                        "UID:two-rrules\r\n"
+                        "DTSTART:20260901T090000Z\r\n"
+                        "DTEND:20260901T100000Z\r\n"
+                        "SUMMARY:Double-ruled\r\n"
+                        "SEQUENCE:0\r\n"
+                        "RRULE:FREQ=DAILY\r\n"
+                        "RRULE:FREQ=WEEKLY\r\n"
+                        "END:VEVENT\r\n"
+                        "END:VCALENDAR"),
                 )
                 await session.commit()
             return object_id
@@ -839,23 +833,22 @@ class TestWriteErrors:
             async with db.session() as session:
                 dav_account_id, collection_id = await _seed_calendar(session)
                 object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', "
-                        "'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:reverted-1\r\n"
-                        "DTSTART:20260910T090000Z\r\nDTEND:20260910T100000Z\r\nSUMMARY:Kickoff\r\n"
-                        "END:VEVENT\r\nEND:VCALENDAR')"
-                    ),
-                    {"id": object_id, "account_id": dav_account_id, "collection_id": collection_id},
+                await insert_row(
+                    session, DavObject, id=object_id, account_id=dav_account_id,
+                    collection_id=collection_id, kind="calendar",
+                    data=("BEGIN:VCALENDAR\r\n"
+                        "BEGIN:VEVENT\r\n"
+                        "UID:reverted-1\r\n"
+                        "DTSTART:20260910T090000Z\r\n"
+                        "DTEND:20260910T100000Z\r\n"
+                        "SUMMARY:Kickoff\r\n"
+                        "END:VEVENT\r\n"
+                        "END:VCALENDAR"),
                 )
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_notifications "
-                        "(account_id, action, object_id, error, reverted_at) "
-                        "VALUES (:account_id, 'put', :object_id, 'stale etag', now())"
-                    ),
-                    {"account_id": dav_account_id, "object_id": object_id},
+                await insert_row(
+                    session, DavNotification, account_id=dav_account_id, action="put",
+                    object_id=object_id, error="stale etag",
+                    reverted_at=datetime.now(timezone.utc),
                 )
                 await session.commit()
             return object_id
@@ -874,23 +867,21 @@ class TestWriteErrors:
             async with db.session() as session:
                 dav_account_id, collection_id = await _seed_calendar(session)
                 object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', "
-                        "'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:unresolved-1\r\n"
-                        "DTSTART:20260910T090000Z\r\nDTEND:20260910T100000Z\r\nSUMMARY:Kickoff\r\n"
-                        "END:VEVENT\r\nEND:VCALENDAR')"
-                    ),
-                    {"id": object_id, "account_id": dav_account_id, "collection_id": collection_id},
+                await insert_row(
+                    session, DavObject, id=object_id, account_id=dav_account_id,
+                    collection_id=collection_id, kind="calendar",
+                    data=("BEGIN:VCALENDAR\r\n"
+                        "BEGIN:VEVENT\r\n"
+                        "UID:unresolved-1\r\n"
+                        "DTSTART:20260910T090000Z\r\n"
+                        "DTEND:20260910T100000Z\r\n"
+                        "SUMMARY:Kickoff\r\n"
+                        "END:VEVENT\r\n"
+                        "END:VCALENDAR"),
                 )
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_notifications "
-                        "(account_id, action, object_id, error) "
-                        "VALUES (:account_id, 'put', :object_id, 'connection refused')"
-                    ),
-                    {"account_id": dav_account_id, "object_id": object_id},
+                await insert_row(
+                    session, DavNotification, account_id=dav_account_id, action="put",
+                    object_id=object_id, error="connection refused",
                 )
                 await session.commit()
             return object_id
@@ -997,19 +988,20 @@ class TestUpdateAndDelete:
                     )
                 ).scalar_one()
                 object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', "
-                        "'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:received-1\r\n"
-                        "DTSTART:20260910T090000Z\r\nDTEND:20260910T100000Z\r\nSUMMARY:Kickoff\r\n"
-                        "SEQUENCE:0\r\nORGANIZER:mailto:anna@example.com\r\n"
-                        "ATTENDEE:mailto:freddy@work.example\r\nEND:VEVENT\r\nEND:VCALENDAR')"
-                    ),
-                    {
-                        "id": object_id, "account_id": dav_account_id,
-                        "collection_id": calendar_id,
-                    },
+                await insert_row(
+                    session, DavObject, id=object_id, account_id=dav_account_id,
+                    collection_id=calendar_id, kind="calendar",
+                    data=("BEGIN:VCALENDAR\r\n"
+                        "BEGIN:VEVENT\r\n"
+                        "UID:received-1\r\n"
+                        "DTSTART:20260910T090000Z\r\n"
+                        "DTEND:20260910T100000Z\r\n"
+                        "SUMMARY:Kickoff\r\n"
+                        "SEQUENCE:0\r\n"
+                        "ORGANIZER:mailto:anna@example.com\r\n"
+                        "ATTENDEE:mailto:freddy@work.example\r\n"
+                        "END:VEVENT\r\n"
+                        "END:VCALENDAR"),
                 )
                 await session.commit()
             return object_id
@@ -1436,15 +1428,9 @@ class TestRespond:
                 "mailto:freddy@work.example\r\n"
                 "END:VEVENT\r\nEND:VCALENDAR\r\n"
             )
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                    "VALUES (:id, :account_id, :collection_id, 'calendar', :data)"
-                ),
-                {
-                    "id": object_id, "account_id": dav_account_id,
-                    "collection_id": collection_id, "data": data,
-                },
+            await insert_row(
+                session, DavObject, id=object_id, account_id=dav_account_id,
+                collection_id=collection_id, kind="calendar", data=data,
             )
             await session.commit()
         return collection_id, object_id, identity_id
@@ -1568,12 +1554,8 @@ class TestRespond:
             # needs to see own_reply at all on a plain GET, not just the
             # respond call's own echo of what it was just given.
             async with db.session() as session:
-                await session.execute(
-                    text(
-                        "INSERT INTO calendar_prefs (collection_id, identity_id) "
-                        "VALUES (:collection_id, :identity_id)"
-                    ),
-                    {"collection_id": _calendar_id, "identity_id": identity_id},
+                await insert_row(
+                    session, CalendarPrefs, collection_id=_calendar_id, identity_id=identity_id,
                 )
                 await session.execute(
                     text("DELETE FROM outbox WHERE id = :id"), {"id": outbox_id},
@@ -1615,15 +1597,9 @@ class TestListOwnRepliesForSeveralInstances:
             f"mailto:{attendee_email}\r\n"
             "END:VEVENT\r\nEND:VCALENDAR\r\n"
         )
-        await session.execute(
-            text(
-                "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                "VALUES (:id, :account_id, :collection_id, 'calendar', :data)"
-            ),
-            {
-                "id": object_id, "account_id": dav_account_id,
-                "collection_id": collection_id, "data": data,
-            },
+        await insert_row(
+            session, DavObject, id=object_id, account_id=dav_account_id,
+            collection_id=collection_id, kind="calendar", data=data,
         )
         return object_id
 
@@ -1635,12 +1611,8 @@ class TestListOwnRepliesForSeveralInstances:
             _account_id, identity_id = await _seed_mail_account_and_identity(
                 session, "freddy@work.example",
             )
-            await session.execute(
-                text(
-                    "INSERT INTO calendar_prefs (collection_id, identity_id) "
-                    "VALUES (:collection_id, :identity_id)"
-                ),
-                {"collection_id": collection_id, "identity_id": identity_id},
+            await insert_row(
+                session, CalendarPrefs, collection_id=collection_id, identity_id=identity_id,
             )
             accepted_id = await self._seed_invited_object(
                 session, dav_account_id=dav_account_id, collection_id=collection_id,
@@ -1738,15 +1710,9 @@ class TestRecurrenceRoundTrip:
         async with db.session() as session:
             dav_account_id, collection_id = await _seed_calendar(session)
             object_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                    "VALUES (:id, :account_id, :collection_id, 'calendar', :data)"
-                ),
-                {
-                    "id": object_id, "account_id": dav_account_id,
-                    "collection_id": collection_id, "data": _EXOTIC_RECURRING_ICS,
-                },
+            await insert_row(
+                session, DavObject, id=object_id, account_id=dav_account_id,
+                collection_id=collection_id, kind="calendar", data=_EXOTIC_RECURRING_ICS,
             )
             await session.commit()
         return collection_id, object_id
@@ -2010,24 +1976,14 @@ class TestReadOnlyCalendar:
         async with db.session() as session:
             dav_account_id, collection_id = await _seed_calendar(session)
             account_id, identity_id = await _seed_mail_account_and_identity(session, email)
-            await session.execute(
-                text(
-                    "INSERT INTO calendar_prefs (collection_id, identity_id) "
-                    "VALUES (:collection_id, :identity_id)"
-                ),
-                {"collection_id": collection_id, "identity_id": identity_id},
+            await insert_row(
+                session, CalendarPrefs, collection_id=collection_id, identity_id=identity_id,
             )
             object_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                    "VALUES (:id, :account_id, :collection_id, 'calendar', :data)"
-                ),
-                {
-                    "id": object_id, "account_id": dav_account_id,
-                    "collection_id": collection_id,
-                    "data": self._INVITED.format(uid=uuid.uuid4().hex, email=email),
-                },
+            await insert_row(
+                session, DavObject, id=object_id, account_id=dav_account_id,
+                collection_id=collection_id, kind="calendar",
+                data=self._INVITED.format(uid=uuid.uuid4().hex, email=email),
             )
             await session.execute(
                 text("UPDATE dav_collections SET read_only = :ro WHERE id = :id"),

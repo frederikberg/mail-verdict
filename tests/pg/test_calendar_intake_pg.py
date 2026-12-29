@@ -21,7 +21,6 @@ against an actual Radicale server rather than seeded columns.
 from __future__ import annotations
 
 import itertools
-import json
 import uuid
 from datetime import datetime, timezone
 
@@ -40,10 +39,23 @@ from mail_verdict.calendar.repository import (
     DavObjectRepository,
 )
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity
+from mail_verdict.database.models import (
+    Account,
+    Attachment,
+    CalendarIntake,
+    CalendarPrefs,
+    DavAccount,
+    DavAccountOwner,
+    DavCollection,
+    DavObject,
+    Folder,
+    Identity,
+    Message,
+)
 from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.postimap.listener import PostimapEvent
+from tests.helpers.mail_rows import insert_row, set_owner
 
 _imap_uid_counter = itertools.count(1)
 
@@ -170,7 +182,7 @@ async def _seed_user(session: AsyncSession) -> uuid.UUID:
     """An ordinary user other than the instance owner."""
     user_id = uuid.uuid4()
     await session.execute(
-        text("INSERT INTO users (id, display_name, role) VALUES (:id, 'Second', 'user')"),
+        text("INSERT INTO users (id, display_name, content_version) VALUES (:id, 'Second', 1)"),
         {"id": user_id},
     )
     return user_id
@@ -180,22 +192,12 @@ async def _seed_mail_account_folder_and_identity(
     session: AsyncSession, *, email: str | None, owner: uuid.UUID = OWNER_USER_ID,
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID | None]:
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO account_owners (account_id, user_id) VALUES (:account_id, :owner)"),
-        {"account_id": account_id, "owner": owner},
-    )
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"),
-        {"id": folder_id, "account_id": account_id},
-    )
+    await set_owner(session, account_id, owner)
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX")
     identity_id = None
     if email is not None:
         identity_id = uuid.uuid4()
@@ -208,27 +210,15 @@ async def _seed_dav_calendar(
     session: AsyncSession, *, is_active: bool = True, owner: uuid.UUID = OWNER_USER_ID,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     dav_account_id, collection_id = uuid.uuid4(), uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password, is_active) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), :is_active)"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}", "is_active": is_active},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
+        is_active=is_active,
     )
-    await session.execute(
-        text(
-            "INSERT INTO dav_account_owners (dav_account_id, user_id) "
-            "VALUES (:dav_account_id, :owner)"
-        ),
-        {"dav_account_id": dav_account_id, "owner": owner},
-    )
-    await session.execute(
-        text(
-            "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-            "VALUES (:id, :account_id, 'calendar', 'work', 'Work')"
-        ),
-        {"id": collection_id, "account_id": dav_account_id},
+    await set_owner(session, dav_account_id, owner, DavAccountOwner)
+    await insert_row(
+        session, DavCollection, id=collection_id, account_id=dav_account_id, kind="calendar",
+        slug="work", display_name="Work",
     )
     return dav_account_id, collection_id
 
@@ -236,12 +226,8 @@ async def _seed_dav_calendar(
 async def _link_intake_calendar(
     session: AsyncSession, *, collection_id: uuid.UUID, identity_id: uuid.UUID,
 ) -> None:
-    await session.execute(
-        text(
-            "INSERT INTO calendar_prefs (collection_id, identity_id, intake) "
-            "VALUES (:collection_id, :identity_id, true)"
-        ),
-        {"collection_id": collection_id, "identity_id": identity_id},
+    await insert_row(
+        session, CalendarPrefs, collection_id=collection_id, identity_id=identity_id, intake=True,
     )
 
 
@@ -253,15 +239,9 @@ async def _seed_existing_object(
     -- see the module docstring for why `uid` has to be set explicitly
     here rather than left for a real sync engine to fill in."""
     object_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, uid) "
-            "VALUES (:id, :account_id, :collection_id, 'calendar', :data, :uid)"
-        ),
-        {
-            "id": object_id, "account_id": dav_account_id,
-            "collection_id": collection_id, "data": data, "uid": uid,
-        },
+    await insert_row(
+        session, DavObject, id=object_id, account_id=dav_account_id, collection_id=collection_id,
+        kind="calendar", data=data, uid=uid,
     )
     return object_id
 
@@ -275,28 +255,18 @@ async def _seed_message_with_ics(
     REQUEST/CANCEL fixtures -- a REPLY's own sender is the attendee it
     replies as, not the organizer, so a REPLY test passes its own."""
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, to_addrs, cc_addrs, received_at, size_bytes) "
-            "VALUES (:id, :account_id, :folder_id, :imap_uid, :thread_id, :msg_id, 'Kickoff', "
-            " :from_addr, :to_addrs, :cc_addrs, now(), 1024)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "imap_uid": next(_imap_uid_counter),
-            "thread_id": message_id, "msg_id": message_id_hdr, "from_addr": from_addr,
-            "to_addrs": json.dumps(to_addrs) if to_addrs is not None else None,
-            "cc_addrs": json.dumps(cc_addrs) if cc_addrs is not None else None,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=message_id,
+        message_id=message_id_hdr, subject="Kickoff", from_addr=from_addr,
+        to_addrs=to_addrs, cc_addrs=cc_addrs,
+        received_at=datetime.now(timezone.utc), size_bytes=1024,
     )
-    await session.execute(
-        text(
-            "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-            "VALUES (:id, :message_id, 'invite.ics', 'text/calendar', :data)"
-        ),
-        {"id": uuid.uuid4(), "message_id": message_id, "data": data.encode("utf-8")},
+    await insert_row(
+        session, Attachment,
+        id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
+        content_type="text/calendar", data=data.encode("utf-8"),
     )
     return message_id
 
@@ -1296,13 +1266,9 @@ class TestPendingRetry:
                 from_addr=None, subject=None, received_at=None, size_bytes=None,
             )
             assert msg_key == message_id_hdr
-            await session.execute(
-                text(
-                    "INSERT INTO calendar_intake "
-                    "(account_id, msg_key, ical_uid, method, sequence, status) "
-                    "VALUES (:account_id, :msg_key, :uid, 'REQUEST', 0, 'pending')"
-                ),
-                {"account_id": account_id, "msg_key": msg_key, "uid": uid},
+            await insert_row(
+                session, CalendarIntake, account_id=account_id, msg_key=msg_key, ical_uid=uid,
+                method="REQUEST", sequence=0, status="pending",
             )
             await session.commit()
 
@@ -1506,15 +1472,11 @@ class TestFindCalendarAttachment:
                 ),
                 {"message_id": mail_id},
             )
-            await session.execute(
-                text(
-                    "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-                    "VALUES (:id, :message_id, NULL, 'text/calendar', :data)"
-                ),
-                {
-                    "id": uuid.uuid4(), "message_id": mail_id,
-                    "data": _request_ics(uid_text).encode("utf-8"),
-                },
+            await insert_row(
+                session, Attachment,
+                id=uuid.uuid4(), message_id=mail_id, filename=None,
+                content_type="text/calendar",
+                data=_request_ics(uid_text).encode("utf-8"),
             )
 
         found = await _handler(migrated_db).find_calendar_attachment(mail_id)

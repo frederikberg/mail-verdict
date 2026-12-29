@@ -87,6 +87,7 @@ from mail_verdict.api.contacts import (
 )
 from mail_verdict.api.deps import current_scope
 from mail_verdict.api.identities import resolve_send_from_addr
+from mail_verdict.api.locked import LockedMiddleware
 from mail_verdict.api.mails import _announce_glacier_change
 from mail_verdict.api.mails import get_message_quote as _get_message_quote
 from mail_verdict.api.mails import list_message_page as _list_message_page
@@ -155,6 +156,7 @@ mcp = FastMCP(
 )
 # A scoped access key sees and calls only the tools its grant holds.
 mcp.add_middleware(ScopedKeyMiddleware(mcp))
+mcp.add_middleware(LockedMiddleware())
 
 
 def _parse_instant(value: str | None) -> _datetime | None:
@@ -537,9 +539,9 @@ async def list_accounts() -> list[dict[str, Any]]:
     db = get_db_connection()
     async with db.session() as session:
         result = await session.execute(
-            select(Account).where(scope.account_filter(Account.id)).order_by(Account.name)
+            select(Account).where(scope.account_filter(Account.id))
         )
-        accounts = list(result.scalars().all())
+        accounts = sorted(result.scalars(), key=lambda a: a.name)
 
     return [
         {
@@ -824,8 +826,8 @@ async def submit_spam_feedback(mail_id: str, account_id: str, is_spam: bool) -> 
     Returns:
         {"success": bool, "message": str}
     """
-    from mail_verdict.server import get_spam_processor
     from mail_verdict.spam.feedback import FolderResolutionError
+    from mail_verdict.spam.processor import get_spam_processor
 
     account_uuid = uuid.UUID(account_id)
     (await current_scope()).require_account(account_uuid)

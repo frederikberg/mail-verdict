@@ -28,8 +28,10 @@ from mail_verdict.api.invitations import router as invitations_router
 from mail_verdict.calendar.intake import CalendarIntakeHandler
 from mail_verdict.calendar.repository import CalendarIntakeRepository
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account, Attachment, DavAccount, Folder, Identity, Message
 from mail_verdict.postimap.actions import create_object
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 
 _ADDRESS = "sam@example.com"
 _STAMP = "%Y%m%dT%H%M%SZ"
@@ -65,40 +67,29 @@ async def _person(db: DatabaseConnection) -> Person:
     )
     async with db.session() as session:
         await session.execute(
-            text("INSERT INTO users (id, display_name, role) VALUES (:id, 'Sam', 'user')"),
+            text("INSERT INTO users (id, display_name, content_version) VALUES (:id, 'Sam', 1)"),
             {"id": person.user_id},
         )
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'sam@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": person.account_id, "name": f"acct-{person.account_id}"},
+        await insert_row(
+            session, Account, id=person.account_id, name=f"acct-{person.account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="sam@example.com",
+            imap_password="pw", is_active=False,
         )
         for folder_id, name, role in (
             (person.inbox_id, "INBOX", None), (person.junk_id, "Junk", "junk"),
         ):
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                    "VALUES (:id, :account_id, :name, :role)"
-                ),
-                {"id": folder_id, "account_id": person.account_id, "name": name, "role": role},
+            await insert_row(
+                session, Folder, id=folder_id, account_id=person.account_id, imap_name=name,
+                special_use=role,
             )
-        await session.execute(
-            text(
-                "INSERT INTO identities (id, account_id, email) VALUES (:id, :account_id, :email)"
-            ),
-            {"id": person.identity_id, "account_id": person.account_id, "email": _ADDRESS},
+        await insert_row(
+            session, Identity, id=person.identity_id, account_id=person.account_id,
+            email=_ADDRESS,
         )
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password, is_active) "
-                "VALUES (:id, :name, 'https://dav.example.com/', 'sam@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": person.dav_account_id, "name": f"dav-{person.dav_account_id}"},
+        await insert_row(
+            session, DavAccount, id=person.dav_account_id, name=f"dav-{person.dav_account_id}",
+            url="https://dav.example.com/", username="sam@example.com", password="pw",
+            is_active=False,
         )
     return person
 
@@ -180,25 +171,18 @@ async def _mail(
     message_id = uuid.uuid4()
     header = f"<{message_id}@example.com>"
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                "message_id, subject, from_addr, received_at, size_bytes) VALUES "
-                "(:id, :account_id, :folder_id, :uid, :id, :header, 'Kickoff', "
-                "'anna@example.com', now(), 1024)"
-            ),
-            {
-                "id": message_id, "account_id": person.account_id, "header": header,
-                "uid": message_id.int % 2_000_000_000,
-                "folder_id": person.junk_id if folder == "junk" else person.inbox_id,
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=person.account_id,
+            folder_id=person.junk_id if folder == "junk" else person.inbox_id,
+            imap_uid=message_id.int % 2_000_000_000, thread_id=message_id,
+            message_id=header, subject="Kickoff", from_addr="anna@example.com",
+            received_at=datetime.now(UTC), size_bytes=1024,
         )
-        await session.execute(
-            text(
-                "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-                "VALUES (:id, :message_id, 'invite.ics', 'text/calendar', :data)"
-            ),
-            {"id": uuid.uuid4(), "message_id": message_id, "data": data.encode()},
+        await insert_row(
+            session, Attachment,
+            id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
+            content_type="text/calendar", data=data.encode(),
         )
     return message_id, header
 

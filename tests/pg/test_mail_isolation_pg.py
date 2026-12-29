@@ -41,7 +41,7 @@ async def _seed_user(migrated_db: DatabaseConnection) -> uuid.UUID:
     user_id = uuid.uuid4()
     async with migrated_db.session() as session:
         await session.execute(
-            text("INSERT INTO users (id, display_name) VALUES (:id, :name)"),
+            text("INSERT INTO users (id, display_name, content_version) VALUES (:id, :name, 1)"),
             {"id": user_id, "name": f"user-{user_id}"},
         )
     return user_id

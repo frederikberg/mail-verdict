@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.assistant.policy import ACTION_KINDS
 from mail_verdict.assistant.tools import accounts, calendar, contacts, mail, notes, orders
 from mail_verdict.assistant.tools.base import ToolSpec

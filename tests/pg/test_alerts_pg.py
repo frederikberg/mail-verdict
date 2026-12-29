@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -28,12 +28,13 @@ from mail_verdict.api.event_ring import EventRing
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert
+from mail_verdict.database.models import Alert, Folder, Message, PipelineRun
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.postimap.actions import move_message
 from mail_verdict.push.vapid import VapidKeyRepository
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import owner_scope, user_scope
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 
@@ -62,32 +63,21 @@ async def _seed_message(
     is_live_pipeline_possible's age-limit check reads NULL as excluded
     rather than as "unknown, assume recent"."""
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, from_addr, "
-            "received_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, :subject, "
-            ":from_addr, now())"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": next(_imap_uid_counter),
-            "thread_id": uuid.uuid4(), "msg_id": f"<{message_id}@example.com>",
-            "subject": subject, "from_addr": from_addr,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
+        message_id=f"<{message_id}@example.com>", subject=subject,
+        from_addr=from_addr, received_at=datetime.now(timezone.utc),
     )
     return message_id
 
 
 async def _seed_archive_folder(session, account_id: uuid.UUID) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'Archive', 'archive')"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="Archive",
+        special_use="archive",
     )
     return folder_id
 
@@ -99,10 +89,7 @@ async def _seed_plain_folder(session, account_id: uuid.UUID, imap_name: str) -> 
     folder itself makes the pipeline dead" as the reason a staged alert
     gets delivered."""
     folder_id = uuid.uuid4()
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, :name)"),
-        {"id": folder_id, "account_id": account_id, "name": imap_name},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name)
     return folder_id
 
 
@@ -163,16 +150,9 @@ async def _seed_pipeline_run(
 ) -> None:
     """A pipeline_runs row in a given status -- 'pending'/'claimed' are
     not terminal, everything else (done/failed/skipped) is."""
-    await session.execute(
-        text(
-            "INSERT INTO pipeline_runs "
-            "(account_id, msg_key, message_id, dedup_key, origin, apply, status) "
-            "VALUES (:account_id, :msg_key, :message_id, 'live', 'live', true, :status)"
-        ),
-        {
-            "account_id": account_id, "msg_key": f"key-{uuid.uuid4()}",
-            "message_id": message_id, "status": status,
-        },
+    await insert_row(
+        session, PipelineRun, account_id=account_id, msg_key=f"key-{uuid.uuid4()}",
+        message_id=message_id, dedup_key="live", origin="live", apply=True, status=status,
     )
 
 

@@ -15,7 +15,7 @@ from typing import Any, NoReturn
 
 from sqlalchemy import Engine, event
 
-from mail_verdict.seal.codec import MAGIC
+from mail_verdict.seal.codec import is_sealed
 from mail_verdict.seal.errors import SealedExpression
 
 
@@ -47,7 +47,7 @@ async def _set_codec(connection: Any) -> None:
 
 
 def _decode(value: bytes) -> bytes:
-    return SealedBytes(value) if value[:len(MAGIC)] == MAGIC else value
+    return SealedBytes(value) if is_sealed(value) else value
 
 
 def _encode(value: Any) -> bytes:

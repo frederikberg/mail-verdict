@@ -14,6 +14,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -37,6 +38,7 @@ from mail_verdict.filing.read_state import mark_read_on_landing, reconcile_read_
 from mail_verdict.postimap.actions import move_message, set_flags
 from mail_verdict.postimap.listener import CHANNEL, PostimapEvent, parse_dsn_from_sqlalchemy_url
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_alerts_pg import _seed_watermark
 from tests.pg.test_mark_read_on_file_pg import _seed_account_with_archive
 
@@ -98,18 +100,12 @@ async def _insert_message(
     imap_uid: int, header: str | None, is_seen: bool = False,
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            "from_addr, received_at, is_seen) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :header, 'Read state', "
-            "'sender@example.com', now(), :is_seen)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": imap_uid, "thread_id": uuid.uuid4(), "header": header, "is_seen": is_seen,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=imap_uid,
+        thread_id=uuid.uuid4(), message_id=header, subject="Read state",
+        from_addr="sender@example.com", received_at=datetime.now(timezone.utc),
+        is_seen=is_seen,
     )
     return message_id
 
@@ -435,7 +431,10 @@ class TestEachOwnersSettingDecides:
         async with migrated_db.session() as session:
             for user in (keeps_unread, marks_read):
                 await session.execute(
-                    text("INSERT INTO users (id, display_name) VALUES (:id, :name)"),
+                    text(
+                        "INSERT INTO users (id, display_name, content_version) "
+                        "VALUES (:id, :name, 1)"
+                    ),
                     {"id": user, "name": f"user-{user}"},
                 )
         settings = await _settings(migrated_db)

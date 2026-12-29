@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 
 from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing
@@ -23,7 +23,6 @@ from mail_verdict.database.models import (
     AccountPrefs,
     AssistantChat,
     AssistantItem,
-    Correspondent,
     DavObject,
     Folder,
     FolderPrefs,
@@ -232,29 +231,18 @@ async def known_recipients(ctx: ToolContext, addresses: list[str]) -> dict[str, 
     if not wanted:
         return {}
     async with ctx.db.session() as session:
-        rows = await session.execute(
-            select(func.lower(Correspondent.address)).where(
-                Correspondent.account_id.in_(ctx.scope.account_ids),
-                func.lower(Correspondent.address).in_(wanted), Correspondent.sent_count > 0,
+        distrusted = await _contacts_the_assistant_wrote(session, ctx.scope.require_user())
+        envelopes = await session.scalars(
+            select(DavObject.envelope).where(
+                *live_contacts(ctx.scope), DavObject.id.not_in(distrusted),
             )
         )
-        known = {row[0] for row in rows}
-        unsure = wanted - known
-        if unsure:
-            distrusted = await _contacts_the_assistant_wrote(session, ctx.scope.require_user())
-            contacts = await session.execute(
-                select(DavObject.emails).where(
-                    *live_contacts(ctx.scope),
-                    DavObject.id.not_in(distrusted),
-                    or_(*(
-                        func.strpos(func.lower(func.array_to_string(DavObject.emails, ",")),
-                                    address) > 0
-                        for address in unsure
-                    )),
-                )
-            )
-            for (emails,) in contacts:
-                known |= {(e or "").strip().lower() for e in emails or []} & unsure
+        # Whom they have written to is kept in the search file, which does not
+        # hold it yet: such an address counts as unknown, so the person is asked.
+        known = {
+            (email or "").strip().lower()
+            for envelope in envelopes for email in (envelope or {}).get("emails") or []
+        } & wanted
     return {a: a.strip().lower() in known for a in addresses}
 
 

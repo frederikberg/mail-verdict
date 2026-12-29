@@ -19,7 +19,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.orders import _load_detail
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import (
+    Account,
+    Attachment,
+    Folder,
+    Message,
+    OrderDocument,
+    OrderFact,
+)
 from mail_verdict.orders import repository
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -29,18 +38,11 @@ _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
 async def _seed_account_and_folder(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"),
-        {"id": folder_id, "account_id": account_id},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX")
     return account_id, folder_id
 
 
@@ -50,20 +52,13 @@ async def _seed_message(
 ) -> tuple[uuid.UUID, str]:
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, is_seen, expunged_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id, :from_addr, "
-            ":subject, 'body', :received_at, 512, false, :expunged_at)"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": abs(hash(mail_id)) % 100000 + 1, "thread_id": uuid.uuid4(),
-            "message_id": header, "from_addr": "shop@example.com", "subject": subject,
-            "received_at": _NOW, "expunged_at": _NOW if expunged else None,
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=abs(hash(mail_id)) % 100000 + 1, thread_id=uuid.uuid4(),
+        message_id=header, from_addr="shop@example.com", subject=subject,
+        body_text="body", received_at=_NOW, size_bytes=512, is_seen=False,
+        expunged_at=_NOW if expunged else None,
     )
     return mail_id, header
 
@@ -138,29 +133,18 @@ async def test_documents_come_from_order_documents_and_link_to_the_attachment_wh
             (pdf_id, "ticket.pdf", "application/pdf", None),
             (uuid.uuid4(), "logo.png", "image/png", "inline-logo-cid"),
         ):
-            await session.execute(
-                text(
-                    "INSERT INTO attachments (id, message_id, filename, content_type, content_id) "
-                    "VALUES (:id, :message_id, :filename, :content_type, :content_id)"
-                ),
-                {
-                    "id": attachment_id, "message_id": mail_id, "filename": filename,
-                    "content_type": content_type, "content_id": content_id,
-                },
+            await insert_row(
+                session, Attachment,
+                id=attachment_id, message_id=mail_id, filename=filename,
+                content_type=content_type, content_id=content_id,
             )
         # Only the PDF was extracted; its stored attachment id is stale, so
         # the link has to find the attachment by name and type.
-        await session.execute(
-            text(
-                "INSERT INTO order_documents (order_id, source, account_id, msg_key, "
-                "attachment_id, filename, content_type, method, page_count, barcodes) "
-                "VALUES (:order_id, 'mail', :account_id, :msg_key, :stale, 'ticket.pdf', "
-                "'application/pdf', 'text_layer', 2, CAST(:barcodes AS jsonb))"
-            ),
-            {
-                "order_id": order_id, "account_id": account_id, "msg_key": msg_key,
-                "stale": uuid.uuid4(), "barcodes": json.dumps([{"index": 1}, {"index": 2}]),
-            },
+        await insert_row(
+            session, OrderDocument, order_id=order_id, source="mail", account_id=account_id,
+            msg_key=msg_key, attachment_id=uuid.uuid4(), filename="ticket.pdf",
+            content_type="application/pdf", method="text_layer", page_count=2,
+            barcodes=json.dumps([{"index": 1}, {"index": 2}]),
         )
 
     async with migrated_db.session() as session:
@@ -193,12 +177,9 @@ async def test_a_file_document_links_to_the_file_download_route(
                 {"order_id": order_id, "user": OWNER_USER_ID},
             )
         ).scalar_one()
-        await session.execute(
-            text(
-                "INSERT INTO order_documents (order_id, source, file_id, filename, method) "
-                "VALUES (:order_id, 'file', :file_id, 'scan.pdf', 'ocr')"
-            ),
-            {"order_id": order_id, "file_id": file_id},
+        await insert_row(
+            session, OrderDocument, order_id=order_id, source="file", file_id=file_id,
+            filename="scan.pdf", method="ocr",
         )
         await repository.recompute_aggregates(session, order_id)
         await repository.write_order_text(
@@ -248,17 +229,10 @@ async def test_facts_come_out_in_order_with_tracking_links_and_codes(
             ("code", "Ticketcode", "", None, 1),
             ("code", "Return", "", None, 2),
         ), start=10):
-            await session.execute(
-                text(
-                    "INSERT INTO order_facts (order_id, kind, label, value, carrier, "
-                    "document_id, barcode_index, position) VALUES (:order_id, :kind, :label, "
-                    ":value, :carrier, :document_id, :barcode_index, :position)"
-                ),
-                {
-                    "order_id": order_id, "kind": kind, "label": label, "value": value,
-                    "carrier": carrier, "position": position, "barcode_index": barcode_index,
-                    "document_id": document_id if kind == "code" else None,
-                },
+            await insert_row(
+                session, OrderFact, order_id=order_id, kind=kind, label=label, value=value,
+                carrier=carrier, document_id=document_id if kind == "code" else None,
+                barcode_index=barcode_index, position=position,
             )
         await repository.recompute_aggregates(session, order_id)
         await repository.write_order_text(
@@ -305,21 +279,13 @@ async def test_an_empty_inline_image_is_not_listed_but_a_readable_one_and_every_
             ("terms.pdf", "application/pdf", "mail", 0, []),
             ("photo.png", "image/png", "file", 0, []),
         ):
-            await session.execute(
-                text(
-                    "INSERT INTO order_documents (order_id, source, account_id, msg_key, "
-                    "attachment_id, filename, content_type, method, text_chars_total, barcodes) "
-                    "VALUES (:order_id, :source, :account_id, :msg_key, :attachment_id, "
-                    ":filename, :content_type, 'image', :chars, CAST(:barcodes AS jsonb))"
-                ),
-                {
-                    "order_id": order_id, "source": source, "filename": filename,
-                    "account_id": account_id if source == "mail" else None,
-                    "msg_key": "k" if source == "mail" else None,
-                    "attachment_id": uuid.uuid4() if source == "mail" else None,
-                    "content_type": content_type, "chars": extracted,
-                    "barcodes": json.dumps(barcodes),
-                },
+            await insert_row(
+                session, OrderDocument, order_id=order_id, source=source,
+                account_id=account_id if source == "mail" else None,
+                msg_key="k" if source == "mail" else None,
+                attachment_id=uuid.uuid4() if source == "mail" else None, filename=filename,
+                content_type=content_type, method="image", text_chars_total=extracted,
+                barcodes=json.dumps(barcodes),
             )
         await repository.recompute_aggregates(session, order_id)
         await repository.write_order_text(

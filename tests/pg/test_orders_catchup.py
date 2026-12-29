@@ -14,15 +14,16 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import OrderJob, OrderMail
+from mail_verdict.database.models import Account, Folder, Message, OrderJob, OrderMail
 from mail_verdict.orders import repository
 from mail_verdict.orders.catch_up import run_catch_up
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -41,18 +42,11 @@ async def _settings_service(db: DatabaseConnection) -> SettingsService:
 async def _seed_account_and_folder(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"),
-        {"id": folder_id, "account_id": account_id},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX")
     return account_id, folder_id
 
 
@@ -62,20 +56,12 @@ async def _seed_message(
 ) -> tuple[uuid.UUID, str]:
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, is_seen) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id, :from_addr, "
-            ":subject, 'body', :received_at, 512, false)"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": next(_imap_uid_counter), "thread_id": uuid.uuid4(),
-            "message_id": header, "from_addr": "shop@example.com", "subject": subject,
-            "received_at": received_at,
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
+        message_id=header, from_addr="shop@example.com", subject=subject,
+        body_text="body", received_at=received_at, size_bytes=512, is_seen=False,
     )
     return mail_id, header
 

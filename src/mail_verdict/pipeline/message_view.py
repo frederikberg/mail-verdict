@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.core.envelope_sender import RETURN_PATH_HEADER, envelope_sender
 from mail_verdict.core.folder_roles import effective_role
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import Attachment, Folder, FolderPrefs, MailTag, Message
 
 # How much of the body a stage ever sees. Long enough for a model to judge
@@ -82,7 +83,7 @@ class MessageView:
     """An immutable snapshot of one message, as of the moment a run executed."""
 
     message_id: uuid.UUID
-    msg_key: str
+    msg_key: bytes
     account_id: uuid.UUID
     folder: FolderView
     subject: str
@@ -285,7 +286,6 @@ async def load_message_view(session: AsyncSession, message_id: uuid.UUID) -> Mes
     the runner treats that as "skipped: message gone", the same outcome a
     guarded effect produces when the message vanishes mid-run.
     """
-    from mail_verdict.database.msg_key import compute_msg_key
 
     result = await session.execute(
         select(
@@ -294,11 +294,8 @@ async def load_message_view(session: AsyncSession, message_id: uuid.UUID) -> Mes
             Message.folder_id,
             Message.thread_id,
             Message.message_id,
-            Message.subject,
-            Message.from_addr,
-            Message.to_addrs,
-            Message.cc_addrs,
-            Message.reply_to,
+            Message.msg_key,
+            Message.envelope,
             Message.raw_headers,
             Message.body_text,
             Message.body_html,
@@ -359,30 +356,22 @@ async def load_message_view(session: AsyncSession, message_id: uuid.UUID) -> Mes
         body, _extract_urls(body_text=row.body_text, body_html=row.body_html),
     )
 
+    envelope = Envelope.of(row.envelope)
     headers = row.raw_headers if isinstance(row.raw_headers, dict) else {}
     headers = {str(k).lower(): str(v) for k, v in headers.items()}
 
-    msg_key = compute_msg_key(
-        account_id=row.account_id,
-        message_id_hdr=row.message_id,
-        from_addr=row.from_addr,
-        subject=row.subject,
-        received_at=row.received_at,
-        size_bytes=row.size_bytes,
-    )
-
     return MessageView(
         message_id=row.id,
-        msg_key=msg_key,
+        msg_key=row.msg_key,
         account_id=row.account_id,
         folder=FolderView(
             id=folder_row.id, imap_name=folder_row.imap_name, special_use=folder_row.special_use,
             pipeline_enabled=folder_row.pipeline_enabled,
         ),
-        subject=row.subject or "",
-        from_addr=row.from_addr or "",
-        to_addrs=_addr_list(row.to_addrs),
-        cc_addrs=_addr_list(row.cc_addrs),
+        subject=envelope.subject or "",
+        from_addr=envelope.from_addr or "",
+        to_addrs=_addr_list(envelope.to_addrs),
+        cc_addrs=_addr_list(envelope.cc_addrs),
         headers=headers,
         body=body,
         body_truncated=truncated,
@@ -396,7 +385,7 @@ async def load_message_view(session: AsyncSession, message_id: uuid.UUID) -> Mes
         tags=tags,
         attachment_types=attachment_types,
         has_attachments=has_attachments,
-        reply_to=row.reply_to,
+        reply_to=envelope.reply_to,
         thread_id=row.thread_id,
         body_text_raw=row.body_text[:_ORDERS_BODY_EXCERPT_CHARS] if row.body_text else None,
         body_html_raw=row.body_html[:_ORDERS_BODY_EXCERPT_CHARS] if row.body_html else None,

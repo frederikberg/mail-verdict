@@ -38,7 +38,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from testcontainers.core.container import DockerContainer
 
 from mail_verdict.alerts.encryption_key import ALERT_KIND, check_encryption_key_once
@@ -59,7 +59,9 @@ from mail_verdict.database.models import (
     AssistantItem,
     AssistantNotes,
     AssistantRun,
+    Folder,
     LlmUsage,
+    Message,
     User,
 )
 from mail_verdict.settings.service import (
@@ -69,6 +71,7 @@ from mail_verdict.settings.service import (
 )
 from tests.helpers.assistant_setup import setup_env
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row, set_owner
 from tests.helpers.pipeline_pg import insert_user
 from tests.pg.test_assistant_loop_pg import _config
 from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
@@ -218,25 +221,18 @@ async def _own_mail(env: Env, body: str) -> uuid.UUID:
     """A mail in an inbox of an inactive account of the test's user."""
     account, inbox, message = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     async with env.db.session() as session:
-        await session.execute(text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-            "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'me@example.org', "
-            "'\\x00' || convert_to('pw', 'UTF8'), false)"
-        ), {"id": account, "name": f"taint-{account}"})
-        await session.execute(
-            text("INSERT INTO account_owners (account_id, user_id) VALUES (:a, :u)"),
-            {"a": account, "u": env.user_id},
+        await insert_row(
+            session, Account, id=account, name=f"taint-{account}", imap_host="imap.example.com",
+            imap_port=993, imap_user="me@example.org", imap_password="pw", is_active=False,
         )
-        await session.execute(
-            text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :a, 'INBOX')"),
-            {"id": inbox, "a": account},
+        await set_owner(session, account, env.user_id)
+        await insert_row(session, Folder, id=inbox, account_id=account, imap_name="INBOX")
+        await insert_row(
+            session, Message,
+            id=message, account_id=account, folder_id=inbox, imap_uid=1, thread_id=message,
+            message_id=f"<{message}@example.net>", subject="Security alert",
+            from_addr="alerts@example.net", body_text=body,
         )
-        await session.execute(text(
-            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "subject, from_addr, body_text) VALUES (:id, :a, :f, 1, :id, :header, "
-            "'Security alert', 'alerts@example.net', :body)"
-        ), {"id": message, "a": account, "f": inbox, "header": f"<{message}@example.net>",
-            "body": body})
     return message
 
 

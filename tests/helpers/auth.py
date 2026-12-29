@@ -24,11 +24,13 @@ from contextlib import contextmanager
 from fastapi import FastAPI
 from sqlalchemy import select, text
 
-from mail_verdict.api.deps import current_scope, require_principal
+from mail_verdict.api.deps import current_scope, require_principal, scope_even_locked
+from mail_verdict.api.locked import answer_locked
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal, bind_principal
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection, get_db_connection
 from mail_verdict.database.models import Account, DavAccount
+from mail_verdict.seal.errors import PersonLocked
 from mail_verdict.seal.keys import bind_keys, ring_for
 
 
@@ -64,10 +66,15 @@ def act_as(app: FastAPI, scope: Scope) -> None:
     )
 
     async def bound() -> Scope:
-        bind_keys(ring_for(scope.require_user(), scope.account_ids))
+        ring = ring_for(scope.require_user(), scope.account_ids | scope.dav_account_ids)
+        if ring is None:
+            raise PersonLocked("the person's keys are locked")
+        bind_keys(ring)
         return scope
 
+    answer_locked(app)
     app.dependency_overrides[current_scope] = bound
+    app.dependency_overrides[scope_even_locked] = bound
     app.dependency_overrides[require_principal] = lambda: principal
 
 
@@ -84,10 +91,12 @@ def act_as_owner_of_everything(app: FastAPI, db: DatabaseConnection) -> None:
             accounts = (await session.execute(select(Account.id))).scalars().all()
             dav_accounts = (await session.execute(select(DavAccount.id))).scalars().all()
         scope = owner_scope(accounts, dav_accounts)
-        bind_keys(ring_for(OWNER_USER_ID, scope.account_ids))
+        bind_keys(ring_for(OWNER_USER_ID, scope.account_ids | scope.dav_account_ids))
         return scope
 
+    answer_locked(app)
     app.dependency_overrides[current_scope] = everything
+    app.dependency_overrides[scope_even_locked] = everything
     app.dependency_overrides[require_principal] = lambda: principal
 
 

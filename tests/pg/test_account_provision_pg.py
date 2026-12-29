@@ -24,7 +24,7 @@ from mail_verdict.database.models import Identity
 async def _user(session: AsyncSession, display_name: str) -> uuid.UUID:
     user_id = uuid.uuid4()
     await session.execute(
-        text("INSERT INTO users (id, display_name, role) VALUES (:id, :name, 'user')"),
+        text("INSERT INTO users (id, display_name, content_version) VALUES (:id, :name, 1)"),
         {"id": user_id, "name": display_name},
     )
     return user_id

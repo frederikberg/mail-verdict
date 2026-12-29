@@ -28,7 +28,9 @@ from mail_verdict.api.contacts import router as contacts_router
 from mail_verdict.auth.scope import Scope
 from mail_verdict.config.loader import reset_config
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account, DavAccount, DavCollection, Identity
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.contacts.get_db_connection"
 
@@ -58,35 +60,23 @@ async def _seed_book(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, uuid
     account_id, dav_account_id, addressbook_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     own = f"me-{uuid.uuid4().hex[:8]}@example.org"
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, :user, "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}", "user": own},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user=own, imap_password="pw",
+            is_active=False,
         )
-        await session.execute(
-            text(
-                "INSERT INTO identities (id, account_id, email, display_name, is_default) "
-                "VALUES (:id, :account_id, :email, 'Me', true)"
-            ),
-            {"id": uuid.uuid4(), "account_id": account_id, "email": f"Alias.{own}"},
+        await insert_row(
+            session, Identity, id=uuid.uuid4(), account_id=account_id, email=f"Alias.{own}",
+            display_name="Me", is_default=True,
         )
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password, is_active) "
-                "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+        await insert_row(
+            session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+            url="https://dav.example.com/", username="user@example.com", password="pw",
+            is_active=False,
         )
-        await session.execute(
-            text(
-                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-                "VALUES (:id, :account_id, 'addressbook', 'contacts', 'Contacts')"
-            ),
-            {"id": addressbook_id, "account_id": dav_account_id},
+        await insert_row(
+            session, DavCollection, id=addressbook_id, account_id=dav_account_id,
+            kind="addressbook", slug="contacts", display_name="Contacts",
         )
         await session.commit()
     return account_id, dav_account_id, addressbook_id, own
@@ -306,12 +296,9 @@ class TestDeletedAddressBook:
         async def seed() -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
             other_book_id = uuid.uuid4()
             async with migrated_db.session() as session:
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-                        "VALUES (:id, :account_id, 'addressbook', 'family', 'Family')"
-                    ),
-                    {"id": other_book_id, "account_id": book.dav_account_id},
+                await insert_row(
+                    session, DavCollection, id=other_book_id, account_id=book.dav_account_id,
+                    kind="addressbook", slug="family", display_name="Family",
                 )
                 await session.commit()
             kept = await _insert_contact(

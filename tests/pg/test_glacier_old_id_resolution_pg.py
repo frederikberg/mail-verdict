@@ -29,10 +29,10 @@ from mail_verdict.api.mails import (
 )
 from mail_verdict.api.mails import get_thread as api_get_thread
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Attachment, Message
+from mail_verdict.database.models import Account, AccountPrefs, Attachment, Folder, Message
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -56,42 +56,31 @@ async def _seed_ready_message(
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password, is_active) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), true)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw", is_active=True,
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use, initial_sync_done) "
-            "VALUES (:id, :account_id, 'Archive', 'archive', true)"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="Archive",
+        special_use="archive", initial_sync_done=True,
     )
-    await insert_sealed(
+    await insert_row(
         session, Message,
         id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
         thread_id=message_id, message_id=f"<{message_id}@example.com>",
-        subject="Findable by its old id", from_addr="sender@example.com", body_text="Body text",
-        raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+        subject="Findable by its old id", from_addr="sender@example.com",
+        body_text="Body text", raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
         received_at=datetime.now(timezone.utc),
     )
     attachment_id = uuid.uuid4()
-    await insert_sealed(
+    await insert_row(
         session, Attachment,
         id=attachment_id, message_id=message_id, filename="report.pdf",
         content_type="application/pdf", size_bytes=4, data=b"%PDF",
     )
-    await session.execute(
-        text(
-            "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-            "VALUES (:account_id, true, :glacier_folder_id)"
-        ),
-        {"account_id": account_id, "glacier_folder_id": uuid.uuid4()},
+    await insert_row(
+        session, AccountPrefs, account_id=account_id, glacier_enabled=True,
+        glacier_folder_id=uuid.uuid4(),
     )
     return account_id, folder_id, message_id
 

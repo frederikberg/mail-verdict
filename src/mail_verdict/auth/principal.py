@@ -32,13 +32,14 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mail_verdict.auth.grants import Grant, grant_from_columns
+from mail_verdict.content import CURRENT_VERSION
 from mail_verdict.database.connection import DatabaseConnection, get_db_connection
 from mail_verdict.database.models import User, UserIdentity
 
 logger = logging.getLogger(__name__)
 
-# The user every account that predates users belongs to, created by the 0050
-# migration; auth.owner_subjects are linked to it on a new instance.
+# The instance owner. auth/bootstrap.py creates the row and links
+# auth.owner_subjects to it.
 OWNER_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 class AuthError(Exception):
@@ -176,7 +177,10 @@ class DatabaseUserDirectory:
         answered with the winner's user; its own user row is rolled back."""
         user_id = uuid.uuid4()
         async with self._db.session() as session:
-            session.add(User(id=user_id, email=email, display_name=display_name, role="user"))
+            session.add(User(
+                id=user_id, email=email, display_name=display_name, role="user",
+                content_version=CURRENT_VERSION,
+            ))
             await session.flush()
             inserted = await session.scalar(
                 pg_insert(UserIdentity)

@@ -10,40 +10,28 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Collection, Sequence
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from sqlalchemy import (
     ColumnElement,
-    Text,
     and_,
     case,
-    cast,
     delete,
     desc,
-    false,
     func,
     not_,
     or_,
     select,
-    true,
-    union,
-    union_all,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, defer
+from sqlalchemy.orm import defer
 
-from mail_verdict.alerts.audience import account_owner_of, alert_visible_to
+from mail_verdict.alerts.audience import alert_visible_to
 from mail_verdict.auth.scope import ADMIN_RING_KEY, Scope, admin_user_ids
-from mail_verdict.core.cursor import after_tier_cursor
-from mail_verdict.database.fuzzy import (
-    fuzzy_token_predicate,
-    ilike_escape,
-    resolve_lexemes,
-    set_word_similarity_threshold,
-)
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
@@ -52,7 +40,6 @@ from mail_verdict.database.models import (
     Folder,
     FolderPrefs,
     GlacierAttachment,
-    GlacierMessage,
     MailTag,
     Message,
     PushSubscription,
@@ -61,9 +48,7 @@ from mail_verdict.database.models import (
     Verdict,
     VerdictSource,
 )
-from mail_verdict.database.msg_key import compute_msg_key
-from mail_verdict.database.projection import DISPLAY_COLUMNS, MessageDisplay
-from mail_verdict.glacier.rows import glacier_as_message_select, touches_glacier
+from mail_verdict.database.owner import owner_of, owner_of_folder
 from mail_verdict.push.channels import channel_for_kind
 
 if TYPE_CHECKING:
@@ -141,7 +126,9 @@ class AccountPrefsRepository:
             if prefs is not None:
                 return prefs
 
-            prefs = AccountPrefs(account_id=account_id)
+            prefs = AccountPrefs(
+                account_id=account_id, user_id=owner_of(account_id),
+            )
             session.add(prefs)
             await session.flush()
             await session.refresh(prefs)
@@ -168,7 +155,7 @@ class AccountPrefsRepository:
             # Upsert: insert defaults then update on conflict
             stmt = (
                 pg_insert(AccountPrefs)
-                .values(account_id=account_id, **kwargs)
+                .values(account_id=account_id, user_id=owner_of(account_id), **kwargs)
                 .on_conflict_do_update(
                     index_elements=["account_id"],
                     set_=kwargs,
@@ -229,7 +216,7 @@ class FolderPrefsRepository:
             if prefs is not None:
                 return prefs
 
-            prefs = FolderPrefs(folder_id=folder_id)
+            prefs = FolderPrefs(folder_id=folder_id, user_id=owner_of_folder(folder_id))
             session.add(prefs)
             await session.flush()
             await session.refresh(prefs)
@@ -256,7 +243,7 @@ class FolderPrefsRepository:
         async with self._db.session() as session:
             stmt = (
                 pg_insert(FolderPrefs)
-                .values(folder_id=folder_id, **kwargs)
+                .values(folder_id=folder_id, user_id=owner_of_folder(folder_id), **kwargs)
                 .on_conflict_do_update(
                     index_elements=["folder_id"],
                     set_=kwargs,
@@ -301,292 +288,6 @@ class FolderPrefsRepository:
                 .where(Folder.account_id == account_id)
             )
             return list(result.scalars().all())
-
-
-# The four scopeable parts of a search-page query. "to" matches to_addrs as
-# a whole -- each element is already a "Name <addr>" string (see from_addr),
-# so casting the JSONB array to text and matching against that finds a hit
-# in either the name or the address of any recipient, without unnesting.
-SEARCH_FIELDS = frozenset({"subject", "from", "to", "body"})
-
-
-def _tsquery_text(tokens: list[str], *, prefix: bool = True) -> str | None:
-    """AND tsquery syntax over already-tokenized lexemes (every token
-    required, `:*` unless prefix=False asks for the lexeme itself).
-    None -- not an empty string -- for no lexemes at all (e.g. a query of
-    pure punctuation), so `to_tsquery('simple', NULL)`, and therefore
-    `search_vector @@ NULL`, is what "no results" resolves to: ordinary
-    SQL NULL propagation rather than a special case a caller has to
-    remember to check for.
-
-    A lexeme carrying a single quote (the 'simple' config does not split
-    a contraction) is escaped the same way tsquery's own quoted-lexeme
-    syntax requires -- doubling it, the same rule SQL string literals
-    use.
-    """
-    if not tokens:
-        return None
-    suffix = ":*" if prefix else ""
-    return " & ".join(f"'{token.replace(chr(39), chr(39) * 2)}'{suffix}" for token in tokens)
-
-
-def _field_predicate(msg: Any, tokens: list[str], fields: frozenset[str]) -> Any:
-    """The exact field-scope restriction (every token must match at least
-    one of the toggled fields), checked per column against the candidate
-    set produced by _build_candidate_query -- never against one
-    concatenated haystack, which would let a token spanning two fields'
-    boundary match wrongly."""
-    conditions = []
-    for token in tokens:
-        pattern = f"%{ilike_escape(token)}%"
-        parts = []
-        if "subject" in fields:
-            parts.append(msg.subject.ilike(pattern))
-        if "from" in fields:
-            parts.append(msg.from_addr.ilike(pattern))
-        if "to" in fields:
-            parts.append(cast(msg.to_addrs, Text).ilike(pattern))
-        if "body" in fields:
-            parts.append(msg.body_text.ilike(pattern))
-        conditions.append(or_(*parts))
-    return and_(*conditions)
-
-
-# How many field tiers _match_tier ranks a whole-word match across, and
-# therefore what a prefix-only match is offset by. The trigram fallback
-# sits one past everything the primary stage can produce.
-_FIELD_TIERS = 4
-FALLBACK_MATCH_TIER = _FIELD_TIERS * 2
-
-
-def _match_tier(msg: Any, tokens: list[str]) -> Any:
-    """How well a candidate matched, ranked on two things: whether the
-    query words are words in this message at all, and then which field
-    they landed in. Computed over the real columns rather than through
-    ts_rank -- PostIMAP's search_vector carries no setweight labels, so
-    ts_rank provably cannot tell a subject hit from a body hit (observed:
-    it ranks a body-only newsletter above a subject match). A tier is
-    also explainable to a person, which is the property the ranking
-    actually needs.
-
-    Recall matches a prefix, which is what makes a partial word find
-    anything and what makes the search fast. Ranking must not inherit
-    that: searching a short word otherwise buries it under every longer
-    word beginning with it, newest first, because both land in the same
-    tier. So a message whose own lexemes include every query word comes
-    first, and one that merely starts a longer word with them follows --
-    within each half, by field:
-
-    0: every token in subject
-    1: every token in subject or from_addr
-    2: every token in subject, from_addr or to_addrs
-    3: otherwise -- at least one token is a body-only match (the
-       candidate set is subject|from|body plus an explicit to_addrs
-       branch, so failing all three of the above can only mean body)
-    4-7: the same four, for a candidate matched only as a prefix
-
-    Whole-word matching reads search_vector, the tsvector PostIMAP
-    already maintains over subject, from_addr and body_text, so it costs
-    a lexeme lookup rather than parsing any text per row. An address is
-    one lexeme in that vector -- `name@example.com` never yields `name`
-    -- so a hit inside from_addr or to_addrs counts as whole on its own
-    terms: an address is an identifier somebody is typing part of, and
-    demoting it would rank a person's own mail below a stranger's.
-    """
-
-    def _hits(*cols: Any) -> Any:
-        return and_(
-            *[or_(*[col.ilike(f"%{ilike_escape(t)}%") for col in cols]) for t in tokens]
-        )
-
-    subject_tier = _hits(msg.subject)
-    from_tier = _hits(msg.subject, msg.from_addr)
-    to_tier = _hits(msg.subject, msg.from_addr, cast(msg.to_addrs, Text))
-    field_tier = case((subject_tier, 0), (from_tier, 1), (to_tier, 2), else_=3)
-
-    exact_text = _tsquery_text(tokens, prefix=False)
-    whole_word = or_(
-        msg.search_vector.op("@@")(func.to_tsquery("simple", exact_text)),
-        _hits(msg.from_addr, cast(msg.to_addrs, Text)),
-    )
-    return field_tier + case((whole_word, 0), else_=_FIELD_TIERS)
-
-
-# What a candidate row carries through the union of arms: the columns a
-# result row shows, plus the two the match predicates and the tier read.
-# Never the raw source, the HTML body or the headers -- a candidate set of
-# hundreds of rows would otherwise drag them through the sort and the dedup.
-_CANDIDATE_COLUMNS: tuple[str, ...] = (*DISPLAY_COLUMNS, "body_text", "search_vector")
-
-
-def _candidate_select(table: Any, *, is_glacier: bool) -> Any:
-    """One arm of the candidate union over messages or glacier_messages."""
-    return select(
-        *[table.__table__.c[name] for name in _CANDIDATE_COLUMNS],
-        (true() if is_glacier else false()).label("is_glacier"),
-    )
-
-
-def _display(row: Any) -> MessageDisplay:
-    """A candidate or result row as the display record."""
-    return MessageDisplay(**{name: getattr(row, name) for name in (*DISPLAY_COLUMNS, "is_glacier")})
-
-
-async def _build_candidate_query(
-    session: AsyncSession,
-    account_ids: Collection[uuid.UUID],
-    tokens: list[str],
-    folder_ids: Sequence[uuid.UUID] | None,
-    fields: frozenset[str],
-    *,
-    received_after: datetime | None = None,
-    received_before: datetime | None = None,
-    is_seen: bool | None = None,
-) -> tuple[Any, Any] | None:
-    """The primary-recall candidate set: tsquery-matched rows (subject,
-    from_addr and body_text -- what search_vector covers) UNIONed with an
-    explicit to_addrs branch when 'to' is requested, and with a glacier
-    branch (design section 4.4) whenever this search's own scope can
-    reach one (glacier/rows.py:touches_glacier) -- glacier_messages.search_vector
-    replicates PostIMAP's own generated-column expression verbatim
-    (migration 0034_glacier), so ranking behaves identically whichever
-    table a row came from. search_vector does not cover to_addrs at all,
-    and folding the to_addrs check in as an OR instead of a UNION
-    measured 44x slower (647ms vs 14.7ms) -- it defeats the GIN index and
-    forces a full detoast of every row.
-
-    Every arm of the union is wrapped in one subquery, whose columns a
-    caller layers the per-field restriction and the tier computation on top
-    of -- the same shape regardless of how many arms actually ran. The arms
-    carry only _CANDIDATE_COLUMNS, not whole message rows.
-
-    🚨 Every arm is collected into a list and unioned exactly once at the
-    end. `Select.union()` returns a `CompoundSelect`, which has no
-    `.union()` method of its own -- so chaining `candidate_stmt =
-    candidate_stmt.union(...)` a second time (the "to" field arm plus a
-    glacier arm, or two glacier arms) raised `AttributeError` the moment
-    more than one extra arm applied, which is the default field set
-    ("to" is on by default) as soon as any glacier exists.
-
-    received_after/received_before narrow the candidate set itself (every
-    arm of the union alike) rather than being applied to the page
-    returned -- a message with no Date header (received_at IS NULL) never
-    matches either bound, the same choice search's NULLS LAST ordering
-    already makes for a dateless message: nothing to compare a range
-    against, so it is excluded rather than assumed in or out of range.
-
-    Returns:
-        (subquery, its column collection), or None when the query has no
-        lexemes at all -- nothing to build a candidate set from.
-    """
-    tsquery_text = _tsquery_text(tokens)
-    if tsquery_text is None:
-        return None
-    primary = Message.search_vector.op("@@")(func.to_tsquery("simple", tsquery_text))
-
-    base = _candidate_select(Message, is_glacier=False).where(
-        Message.expunged_at.is_(None), Message.account_id.in_(account_ids),
-    )
-    if folder_ids is not None:
-        base = base.where(Message.folder_id.in_(folder_ids))
-    if received_after is not None:
-        base = base.where(Message.received_at >= received_after)
-    if received_before is not None:
-        base = base.where(Message.received_at <= received_before)
-    if is_seen is not None:
-        base = base.where(Message.is_seen == is_seen)
-
-    arms: list[Any] = [base.where(primary)]
-    if "to" in fields:
-        to_predicate = and_(
-            *[cast(Message.to_addrs, Text).ilike(f"%{ilike_escape(t)}%") for t in tokens]
-        )
-        arms.append(base.where(to_predicate))
-
-    glacier_folders = await touches_glacier(
-        session, account_ids=account_ids, folder_ids=folder_ids,
-    )
-    if glacier_folders:
-        glacier_primary = GlacierMessage.search_vector.op("@@")(
-            func.to_tsquery("simple", tsquery_text)
-        )
-        glacier_base = _candidate_select(GlacierMessage, is_glacier=True).where(
-            GlacierMessage.visible_at.is_not(None), GlacierMessage.folder_id.in_(glacier_folders),
-        )
-        if received_after is not None:
-            glacier_base = glacier_base.where(GlacierMessage.received_at >= received_after)
-        if received_before is not None:
-            glacier_base = glacier_base.where(GlacierMessage.received_at <= received_before)
-        if is_seen is not None:
-            glacier_base = glacier_base.where(GlacierMessage.is_seen == is_seen)
-        arms.append(glacier_base.where(glacier_primary))
-        if "to" in fields:
-            glacier_to_predicate = and_(
-                *[
-                    cast(GlacierMessage.to_addrs, Text).ilike(f"%{ilike_escape(t)}%")
-                    for t in tokens
-                ]
-            )
-            arms.append(glacier_base.where(glacier_to_predicate))
-
-    candidate_stmt: Any = arms[0] if len(arms) == 1 else union(*arms)
-    sub = candidate_stmt.subquery()
-    return sub, sub.c
-
-
-async def _bodies_of(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, str | None]:
-    """body_text of the live or glaciered messages with these ids -- for the
-    handful of rows on a result page, whose snippets are cut from it."""
-    if not ids:
-        return {}
-    live = select(Message.id, Message.body_text).where(Message.id.in_(ids))
-    glacier = select(GlacierMessage.id, GlacierMessage.body_text).where(
-        GlacierMessage.id.in_(ids), GlacierMessage.visible_at.is_not(None),
-    )
-    rows = (await session.execute(union_all(live, glacier))).all()
-    return {row.id: row.body_text for row in rows}
-
-
-def _row_haystack(m: MessageDisplay, body_text: str | None, fields: frozenset[str]) -> str:
-    """The same fields _field_predicate scoped to, concatenated for
-    _build_snippet -- built from the fetched row and, when the body is
-    searched, the body fetched for the page's rows alone."""
-    parts: list[str] = []
-    if "subject" in fields:
-        parts.append(m.subject or "")
-    if "from" in fields:
-        parts.append(m.from_addr or "")
-    if "to" in fields:
-        parts.append(" ".join(m.to_addrs) if m.to_addrs else "")
-    if "body" in fields:
-        parts.append(body_text or "")
-    return " ".join(parts)
-
-
-def _build_snippet(haystack: str, tokens: list[str], window: int = 60) -> str | None:
-    """A **bold**-marked excerpt centred on the first token found as a
-    literal substring (case-insensitive) -- the same markers the UI's
-    renderSnippet already expects. A row that matched purely on trigram
-    similarity (no literal substring present anywhere) falls back to a
-    plain leading excerpt, still useful context even unmarked."""
-    lower = haystack.lower()
-    for token in tokens:
-        idx = lower.find(token.lower())
-        if idx == -1:
-            continue
-        start = max(0, idx - window)
-        end = min(len(haystack), idx + len(token) + window)
-        prefix = "…" if start > 0 else ""
-        suffix = "…" if end < len(haystack) else ""
-        return (
-            f"{prefix}{haystack[start:idx]}"
-            f"**{haystack[idx : idx + len(token)]}**"
-            f"{haystack[idx + len(token) : end]}{suffix}"
-        )
-    excerpt = haystack.strip()
-    if not excerpt:
-        return None
-    return excerpt[:140] + "…" if len(excerpt) > 140 else excerpt
 
 
 class MessageRepository:
@@ -712,390 +413,6 @@ class MessageRepository:
             )
             return list(result.scalars().all())
 
-    async def search_fulltext_with_snippet(
-        self,
-        account_ids: Collection[uuid.UUID],
-        query: str,
-        *,
-        limit: int = 20,
-    ) -> list[tuple[Message, str]]:
-        """
-        Full-text search returning a highlighted snippet per result.
-
-        The snippet is built from the same coalesced subject/from/body text
-        the generated search_vector column itself indexes on, so a
-        truncated message with no body still gets a snippet from its
-        subject/sender rather than an empty one.
-
-        Args:
-            account_ids: The accounts to search -- the caller's own, narrowed
-                to the one it named (auth/scope.py's Scope.narrow); never
-                "every account"
-            query: Search query string
-            limit: Max results
-
-        Returns:
-            (Message, snippet) pairs ranked by relevance
-        """
-        async with self._db.session() as session:
-            ts_query = func.websearch_to_tsquery("simple", query)
-            searchable_text = (
-                func.coalesce(Message.subject, "")
-                + " "
-                + func.coalesce(Message.from_addr, "")
-                + " "
-                + func.coalesce(Message.body_text, "")
-            )
-            snippet = func.ts_headline(
-                "simple", searchable_text, ts_query,
-                "StartSel=**, StopSel=**, MaxWords=35, MinWords=15",
-            )
-            rank = func.ts_rank(Message.search_vector, ts_query)
-
-            live_stmt = select(Message, snippet.label("snippet"), rank.label("rank")).where(
-                Message.expunged_at.is_(None), Message.search_vector.op("@@")(ts_query),
-                Message.account_id.in_(account_ids),
-            )
-
-            glacier_folders = await touches_glacier(
-                session, account_ids=account_ids, folder_ids=None,
-            )
-            if not glacier_folders:
-                stmt = live_stmt.order_by(desc(rank)).limit(limit)
-                result = await session.execute(stmt)
-                return [(row[0], row[1]) for row in result.all()]
-
-            glacier_searchable_text = (
-                func.coalesce(GlacierMessage.subject, "")
-                + " "
-                + func.coalesce(GlacierMessage.from_addr, "")
-                + " "
-                + func.coalesce(GlacierMessage.body_text, "")
-            )
-            glacier_snippet = func.ts_headline(
-                "simple", glacier_searchable_text, ts_query,
-                "StartSel=**, StopSel=**, MaxWords=35, MinWords=15",
-            )
-            glacier_rank = func.ts_rank(GlacierMessage.search_vector, ts_query)
-            glacier_stmt = (
-                glacier_as_message_select()
-                .add_columns(glacier_snippet.label("snippet"), glacier_rank.label("rank"))
-                .where(
-                    GlacierMessage.search_vector.op("@@")(ts_query),
-                    GlacierMessage.account_id.in_(account_ids),
-                )
-            )
-
-            sub = live_stmt.union_all(glacier_stmt).subquery()
-            entity = aliased(Message, sub)
-            ranked = (
-                select(entity, sub.c.snippet)
-                .order_by(desc(sub.c.rank))
-                .limit(limit)
-            )
-            result = await session.execute(ranked)
-            return [(row[0], row[1]) for row in result.all()]
-
-    async def tokenize(self, query: str) -> list[str]:
-        """The distinct lexemes Postgres's 'simple' parser extracts from a
-        raw search query -- computed once per request and threaded through
-        search_messages, search_messages_fallback, resolve_search_cursor
-        and count_search_candidates so every one of them agrees on what a
-        "token" is. See resolve_lexemes for why this goes through
-        Postgres rather than a Python-side split.
-        """
-        async with self._db.session() as session:
-            return await resolve_lexemes(session, query)
-
-    async def resolve_search_cursor(
-        self, account_ids: Collection[uuid.UUID], message_id: uuid.UUID, tokens: list[str],
-    ) -> tuple[datetime | None, uuid.UUID, int] | None:
-        """
-        (received_at, id, tier) for a keyset cursor row.
-
-        Args:
-            account_ids: The accounts the search covers; a cursor naming a
-                message of any other account is invalid
-            message_id: The cursor row (GET /api/search's `before`)
-            tokens: This search's tokens, from tokenize()
-
-        Returns:
-            None if the message does not exist, or is not in one of the
-            accounts (an invalid cursor)
-        """
-        async with self._db.session() as session:
-            tier = _match_tier(Message, tokens)
-            stmt = select(Message.received_at, Message.id, tier).where(
-                Message.id == message_id, Message.account_id.in_(account_ids),
-            )
-            row = (await session.execute(stmt)).one_or_none()
-            if row is not None:
-                return (row[0], row[1], row[2])
-            # A cursor pointing at a glaciered result -- the message
-            # exists, just not in `messages` (design section 4.4).
-            glacier_tier = _match_tier(GlacierMessage, tokens)
-            glacier_stmt = select(
-                GlacierMessage.received_at, GlacierMessage.id, glacier_tier,
-            ).where(
-                GlacierMessage.id == message_id, GlacierMessage.visible_at.is_not(None),
-                GlacierMessage.account_id.in_(account_ids),
-            )
-            glacier_row = (await session.execute(glacier_stmt)).one_or_none()
-            if glacier_row is None:
-                return None
-            return (glacier_row[0], glacier_row[1], glacier_row[2])
-
-    async def count_search_candidates(
-        self,
-        account_ids: Collection[uuid.UUID],
-        tokens: list[str],
-        *,
-        folder_ids: Sequence[uuid.UUID] | None = None,
-        fields: frozenset[str] = SEARCH_FIELDS,
-        received_after: datetime | None = None,
-        received_before: datetime | None = None,
-        is_seen: bool | None = None,
-    ) -> int:
-        """
-        An exact count over the same candidate predicate search_messages
-        pages through -- computed once, not by summing pages, so the
-        number a person sees does not move as they scroll.
-
-        Args:
-            account_ids, tokens, folder_ids, fields: As in search_messages
-            received_after, received_before, is_seen: As in search_messages
-
-        Returns:
-            0 when tokens has no lexemes at all
-        """
-        async with self._db.session() as session:
-            built = await _build_candidate_query(
-                session, account_ids, tokens, folder_ids, fields,
-                received_after=received_after, received_before=received_before,
-                is_seen=is_seen,
-            )
-            if built is None:
-                return 0
-            _sub, msg = built
-            field_pred = _field_predicate(msg, tokens, fields)
-            stmt = select(func.count(msg.id)).where(field_pred)
-            return (await session.execute(stmt)).scalar_one()
-
-    async def search_messages(
-        self,
-        account_ids: Collection[uuid.UUID],
-        tokens: list[str],
-        *,
-        folder_ids: Sequence[uuid.UUID] | None = None,
-        fields: frozenset[str] = SEARCH_FIELDS,
-        received_after: datetime | None = None,
-        received_before: datetime | None = None,
-        is_seen: bool | None = None,
-        cursor_received_at: datetime | None = None,
-        cursor_id: uuid.UUID | None = None,
-        cursor_tier: int | None = None,
-        limit: int = 50,
-    ) -> list[tuple[MessageDisplay, str | None, int]]:
-        """
-        Field- and folder-scoped search, ranked by field tier then newest
-        first, keyset-paged.
-
-        The recall stage is a prefix-AND tsquery over search_vector
-        (subject, from_addr and body_text -- what PostIMAP's generated
-        column indexes), not trigram similarity: a bare ILIKE over every
-        body is already far cheaper than the trigram path this replaces,
-        and the indexed tsquery path is thousands of times cheaper again.
-        Every token is required, matched as a prefix so a partial word
-        still finds a hit. Ranking is by explicit field tier (see
-        _match_tier) rather than ts_rank, because search_vector carries
-        no per-field weights and ts_rank provably cannot tell a subject
-        hit from a body hit here.
-
-        Unlike search_fulltext_with_snippet above (stemmed tsquery, ranked
-        by relevance -- what the MCP search tool still uses), the 'simple'
-        text search config applies no stemming at all, so a plural does
-        not automatically match its singular -- deliberate, since once
-        results are ranked by tier rather than by ts_rank, "matches" needs
-        a single, predictable meaning.
-
-        folder_ids is enforced here, in the query itself -- a caller
-        filtering the returned page instead would silently turn a scoped
-        search into an unscoped one with a smaller page, and would make
-        keyset pagination lose rows across page boundaries. Same reason
-        received_after/received_before narrow the candidate query rather
-        than filtering the page.
-
-        A query with no lexemes at all (tokens == []) returns no rows --
-        the caller (GET /api/search) is expected to have already checked
-        this via tokenize() before running search_messages_fallback or
-        count_search_candidates, rather than each of them repeating it.
-
-        Args:
-            account_ids: The accounts to search -- the caller's own, narrowed
-                to the one it named (auth/scope.py's Scope.narrow); never
-                "every account"
-            tokens: This search's tokens, from tokenize()
-            folder_ids: Restrict to these folders, or None for no restriction
-            fields: Which of "subject"/"from"/"to"/"body" to search
-            received_after, received_before: Inclusive bounds on
-                received_at; a message with no Date header matches
-                neither and is excluded once either bound is given
-            is_seen: Only read (True) or only unread (False) messages
-            cursor_received_at, cursor_id, cursor_tier: Keyset cursor, from
-                resolve_search_cursor
-            limit: Max rows
-
-        Returns:
-            (display row, snippet, tier) triples ordered (tier ASC,
-            received_at DESC NULLS LAST, id DESC). snippet is None only
-            when the matched text was empty.
-        """
-        async with self._db.session() as session:
-            built = await _build_candidate_query(
-                session, account_ids, tokens, folder_ids, fields,
-                received_after=received_after, received_before=received_before,
-                is_seen=is_seen,
-            )
-            if built is None:
-                return []
-            _sub, msg = built
-
-            field_pred = _field_predicate(msg, tokens, fields)
-            tier = _match_tier(msg, tokens)
-
-            stmt = (
-                select(
-                    *[msg[name] for name in DISPLAY_COLUMNS], msg.is_glacier,
-                    tier.label("tier"),
-                )
-                .where(field_pred)
-                .order_by(tier, desc(msg.received_at).nulls_last(), desc(msg.id))
-            )
-            if cursor_id is not None:
-                stmt = stmt.where(
-                    after_tier_cursor(
-                        tier, msg.received_at, msg.id,
-                        cursor_tier if cursor_tier is not None else 0,
-                        cursor_received_at, cursor_id,
-                    )
-                )
-            stmt = stmt.limit(limit)
-
-            rows = (await session.execute(stmt)).all()
-            bodies = (
-                await _bodies_of(session, [row.id for row in rows]) if "body" in fields else {}
-            )
-            results = []
-            for row in rows:
-                shown = _display(row)
-                haystack = _row_haystack(shown, bodies.get(row.id), fields)
-                results.append((shown, _build_snippet(haystack, tokens), row.tier))
-            return results
-
-    async def search_messages_fallback(
-        self,
-        account_ids: Collection[uuid.UUID],
-        tokens: list[str],
-        *,
-        folder_ids: Sequence[uuid.UUID] | None = None,
-        received_after: datetime | None = None,
-        received_before: datetime | None = None,
-        is_seen: bool | None = None,
-        limit: int = 50,
-    ) -> list[tuple[MessageDisplay, str | None]]:
-        """
-        The trigram fallback tier: subject + from only, fired by the
-        endpoint solely when search_messages' first page came back empty
-        (and only for the first page -- a cursor never reaches this).
-        Body is deliberately never trigram-matched here, which is the
-        18-second-per-query cost the tsquery path above exists to avoid.
-        Already newest-first with no tier of its own.
-
-        Args:
-            account_ids: As in search_messages
-            tokens: This search's tokens, from tokenize()
-            folder_ids: Restrict to these folders, or None for no restriction
-            received_after, received_before, is_seen: As in search_messages
-            limit: Max rows
-
-        Returns:
-            (Message, snippet) pairs, newest first. Empty when tokens is
-            empty.
-        """
-        if not tokens:
-            return []
-        async with self._db.session() as session:
-            # pg_trgm.word_similarity_threshold is a session GUC the %>
-            # operator reads rather than an argument it takes -- SET
-            # LOCAL scopes the 0.6 validated against real typos to this
-            # transaction only. See fuzzy_token_predicate for why the
-            # operator form is required at all. It applies to both arms
-            # of the union below alike -- a session GUC, not a per-table
-            # setting (design section 4.4).
-            await set_word_similarity_threshold(session)
-
-            base = select(
-                *[Message.__table__.c[name] for name in DISPLAY_COLUMNS],
-                false().label("is_glacier"),
-            ).where(Message.expunged_at.is_(None), Message.account_id.in_(account_ids))
-            if folder_ids is not None:
-                base = base.where(Message.folder_id.in_(folder_ids))
-            if received_after is not None:
-                base = base.where(Message.received_at >= received_after)
-            if received_before is not None:
-                base = base.where(Message.received_at <= received_before)
-            if is_seen is not None:
-                base = base.where(Message.is_seen == is_seen)
-            stmt: Any = base.where(
-                *[fuzzy_token_predicate(t, (Message.subject, Message.from_addr)) for t in tokens]
-            )
-
-            glacier_folders = await touches_glacier(
-                session, account_ids=account_ids, folder_ids=folder_ids,
-            )
-            ordered: Any = Message
-            if glacier_folders:
-                glacier_base = select(
-                    *[GlacierMessage.__table__.c[name] for name in DISPLAY_COLUMNS],
-                    true().label("is_glacier"),
-                ).where(
-                    GlacierMessage.visible_at.is_not(None),
-                    GlacierMessage.folder_id.in_(glacier_folders),
-                )
-                if received_after is not None:
-                    glacier_base = glacier_base.where(
-                        GlacierMessage.received_at >= received_after
-                    )
-                if received_before is not None:
-                    glacier_base = glacier_base.where(
-                        GlacierMessage.received_at <= received_before
-                    )
-                if is_seen is not None:
-                    glacier_base = glacier_base.where(GlacierMessage.is_seen == is_seen)
-                glacier_stmt = glacier_base.where(
-                    *[
-                        fuzzy_token_predicate(
-                            t, (GlacierMessage.subject, GlacierMessage.from_addr),
-                        )
-                        for t in tokens
-                    ]
-                )
-                union_sub = stmt.union(glacier_stmt).subquery()
-                ordered = union_sub.c
-                stmt = select(union_sub)
-
-            stmt = stmt.order_by(
-                desc(ordered.received_at).nulls_last(), desc(ordered.id),
-            ).limit(limit)
-            result = await session.execute(stmt)
-            return [
-                (
-                    _display(row),
-                    _build_snippet(f"{row.subject or ''} {row.from_addr or ''}", tokens),
-                )
-                for row in result.all()
-            ]
-
 
 class VerdictRepository:
     """Repository for Verdict CRUD operations."""
@@ -1116,25 +433,21 @@ class VerdictRepository:
         is_spam: bool,
         source: VerdictSource,
         *,
-        message_id_hdr: str | None = None,
         model_used: str | None = None,
         reasoning: str | None = None,
     ) -> Verdict:
         """
         Create a new verdict for a message.
 
-        msg_key and from_addr are derived here from the message row rather
-        than accepted as parameters, so every call site gets the durability
-        gate correctly populated without having to know how it's computed.
+        msg_key and from_addr are copied here from the message row rather
+        than accepted as parameters, and the verdict belongs to the account's
+        owner, so no call site has to know any of it.
 
         Args:
             mail_id: Message this verdict applies to
             account_id: Account the message belongs to
             is_spam: Spam classification result
             source: How this verdict was produced
-            message_id_hdr: RFC Message-ID header, copied at verdict time --
-                the durability gate for source=ai keys on this, not on
-                mail_id, since it must survive retention purge and resync
             model_used: AI model identifier
             reasoning: Explanation text
 
@@ -1142,40 +455,18 @@ class VerdictRepository:
             Created Verdict
         """
         async with self._db.session() as session:
-            result = await session.execute(
-                select(
-                    Message.message_id,
-                    Message.from_addr,
-                    Message.subject,
-                    Message.received_at,
-                    Message.size_bytes,
-                ).where(Message.id == mail_id)
-            )
-            row = result.one_or_none()
-
-            if row is None:
-                # The message is already gone (expunged and purged) by the
-                # time a verdict is recorded for it -- keep the key stable
-                # rather than losing the row to a NOT NULL violation.
-                msg_key = message_id_hdr or f"legacy:{mail_id}"
-                from_addr = None
-            else:
-                msg_key = compute_msg_key(
-                    account_id=account_id,
-                    message_id_hdr=message_id_hdr or row.message_id,
-                    from_addr=row.from_addr,
-                    subject=row.subject,
-                    received_at=row.received_at,
-                    size_bytes=row.size_bytes,
-                )
-                from_addr = row.from_addr
-
+            row = (await session.execute(
+                select(Message.msg_key, Message.envelope).where(Message.id == mail_id)
+            )).one_or_none()
             verdict = Verdict(
+                user_id=owner_of(account_id),
                 mail_id=mail_id,
                 account_id=account_id,
-                message_id_hdr=message_id_hdr,
-                msg_key=msg_key,
-                from_addr=from_addr,
+                # The message can be gone (expunged and purged) by the time a
+                # verdict is recorded for it: a key nothing else has keeps the
+                # row, and judges nothing twice that could come back.
+                msg_key=row.msg_key if row is not None else mail_id.bytes,
+                from_addr=Envelope.of(row.envelope).from_addr if row is not None else None,
                 is_spam=is_spam,
                 source=source,
                 model_used=model_used,
@@ -1205,24 +496,16 @@ class VerdictRepository:
             )
             return result.scalar_one_or_none()
 
-    async def has_ai_verdict_for_msg_key(
-        self,
-        account_id: uuid.UUID,
-        msg_key: str,
-        from_addr: str | None,
-    ) -> bool:
+    async def has_ai_verdict_for_msg_key(self, account_id: uuid.UUID, msg_key: bytes) -> bool:
         """
-        Check whether an AI verdict already exists for this durable
-        message identity -- the never-classify-twice gate. Keyed on
-        msg_key rather than message_id_hdr so a message with no
-        Message-ID header (msg_key's hash fallback) is covered too, and
-        `from_addr` is included so a sender forging the Message-ID of a
-        message already verdicted cannot bypass classification.
+        Check whether an AI verdict already exists for this durable message
+        identity -- the never-classify-twice gate. The sender is part of
+        msg_key, so somebody forging the Message-ID of a message already
+        judged does not get past classification.
 
         Args:
             account_id: Account scope
-            msg_key: The durable key (see database/msg_key.py)
-            from_addr: Envelope sender, or None
+            msg_key: The durable key (`Message.msg_key`)
 
         Returns:
             True if a source=ai verdict already exists for this identity
@@ -1234,7 +517,6 @@ class VerdictRepository:
                     Verdict.account_id == account_id,
                     Verdict.msg_key == msg_key,
                     Verdict.source == VerdictSource.AI,
-                    Verdict.from_addr == from_addr if from_addr else Verdict.from_addr.is_(None),
                 )
                 .limit(1)
             )
@@ -1884,7 +1166,7 @@ class AlertRepository:
                     url=f"/?message={message_id}",
                     dedupe_key=dedupe_key,
                     account_id=account_id,
-                    user_id=account_owner_of(account_id),
+                    user_id=owner_of(account_id),
                     message_id=message_id,
                     folder_id=folder_id,
                 )
@@ -1976,7 +1258,7 @@ class AlertRepository:
                     body=body,
                     dedupe_key=dedupe_key,
                     account_id=account_id,
-                    user_id=account_owner_of(account_id),
+                    user_id=owner_of(account_id),
                 )
                 .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
                 .returning(Alert)
@@ -2079,7 +1361,7 @@ class AlertRepository:
                     url=f"/?message={message_id}",
                     dedupe_key=f"glacier-conflict:{message_id}",
                     account_id=account_id,
-                    user_id=account_owner_of(account_id),
+                    user_id=owner_of(account_id),
                     message_id=message_id,
                 )
                 .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
@@ -2118,7 +1400,7 @@ class AlertRepository:
                     url=f"/?message={message_id}" if message_id is not None else None,
                     dedupe_key=dedupe_key,
                     account_id=account_id,
-                    user_id=account_owner_of(account_id),
+                    user_id=owner_of(account_id),
                     message_id=message_id,
                 )
                 .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")

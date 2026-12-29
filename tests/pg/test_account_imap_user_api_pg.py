@@ -14,13 +14,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import Response
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.accounts import router as accounts_router
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account
 from mail_verdict.postimap.contract import PostimapVersionInfo
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 _DB_TARGET = "mail_verdict.api.accounts.get_db_connection"
 _EVENT_RING_TARGET = "mail_verdict.api.accounts.get_event_ring"
@@ -40,14 +41,9 @@ def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
 async def _seed(session: AsyncSession) -> uuid.UUID:
     """An inactive account, so PostIMAP leaves its state alone."""
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password, is_active) "
-            "VALUES (:id, :name, 'imap.example.com', 993, :user, "
-            "'\\x00' || convert_to('pw', 'UTF8'), false)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}", "user": _SEEDED_USER},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user=_SEEDED_USER, imap_password="pw", is_active=False,
     )
     await session.commit()
     return account_id

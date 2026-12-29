@@ -57,7 +57,6 @@ from mail_verdict.database.models import (
     Verdict,
 )
 from mail_verdict.database.msg_key import (
-    compute_msg_key,
     resolve_by_msg_key,
     resolve_live_by_msg_keys,
 )
@@ -1298,11 +1297,7 @@ class CalendarIntakeRepository:
             ).one_or_none()
         if live is not None:
             account_id = live.account_id
-            msg_key = compute_msg_key(
-                account_id=live.account_id, message_id_hdr=live.message_id,
-                from_addr=live.from_addr, subject=live.subject,
-                received_at=live.received_at, size_bytes=live.size_bytes,
-            )
+            msg_key = live.msg_key
         elif glacier is not None:
             account_id, msg_key = glacier.account_id, glacier.msg_key
         else:

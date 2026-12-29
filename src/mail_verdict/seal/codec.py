@@ -113,13 +113,19 @@ class SealKey:
         return mac.digest()[:length]
 
 
+def is_sealed(stored: bytes) -> bool:
+    """Whether stored bytes have the form of a sealed value. A hash or digest
+    never does: it is shorter than the shortest one."""
+    return len(stored) >= _MIN_LEN and stored.startswith(_PREFIX)
+
+
 def key_id_of(sealed: bytes, domain: str) -> bytes:
     """Which key a stored value names.
 
     Raises:
         NotSealed: It is not a sealed value at all
     """
-    if len(sealed) < _MIN_LEN or not sealed.startswith(_PREFIX):
+    if not is_sealed(sealed):
         raise NotSealed(f"{domain} holds a value that is not sealed")
     return bytes(sealed[len(_PREFIX):_HEADER_LEN])
 
@@ -149,6 +155,13 @@ def msg_key_content(
             "" if size_bytes is None else str(size_bytes),
         ]
     return "\x1f".join(fields).encode()
+
+
+def search_file_key(seal_secret: bytes) -> bytes:
+    """The key of a person's search file. It comes from the secret that is
+    replaced when they change all locks, never from the lookup secret, since
+    the file holds everything in plain."""
+    return _derive(seal_secret, b"search-file")
 
 
 def _derive(secret: bytes, purpose: bytes) -> bytes:

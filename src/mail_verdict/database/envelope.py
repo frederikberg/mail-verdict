@@ -1,0 +1,158 @@
+"""
+The parts of a sealed envelope, under the names the rest of the server uses.
+
+What a list row shows is one sealed value per row, so that a row costs one
+opening. A query selects the column (`Message.envelope`) and reads the parts
+off it: `Envelope.of(row.envelope).subject`. An entity has them as attributes
+(`message.subject`), and so has a calendar entry or contact (`event.summary`)
+and an account (`account.imap_host`). None of them can be named in a query:
+the database holds one value and cannot look inside.
+"""
+
+from __future__ import annotations
+
+from typing import Any, NamedTuple
+
+
+class Envelope(NamedTuple):
+    """What a message says about itself, and the first words of its text."""
+
+    subject: str | None
+    from_addr: str | None
+    to_addrs: list[str]
+    cc_addrs: list[str]
+    bcc_addrs: list[str]
+    reply_to: str | None
+    snippet: str | None
+
+    @classmethod
+    def of(cls, stored: dict[str, Any]) -> Envelope:
+        """Read an opened `envelope` value."""
+        return cls(
+            stored.get("subject"), stored.get("from"), stored.get("to") or [],
+            stored.get("cc") or [], stored.get("bcc") or [], stored.get("reply_to"),
+            stored.get("snippet"),
+        )
+
+
+class HasEnvelope:
+    """The parts of `envelope` as attributes of a message entity."""
+
+    envelope: Any
+
+    @property
+    def subject(self) -> str | None:
+        """The subject line."""
+        return Envelope.of(self.envelope).subject
+
+    @property
+    def from_addr(self) -> str | None:
+        """The sender."""
+        return Envelope.of(self.envelope).from_addr
+
+    @property
+    def to_addrs(self) -> list[str]:
+        """Who it was sent to."""
+        return Envelope.of(self.envelope).to_addrs
+
+    @property
+    def cc_addrs(self) -> list[str]:
+        """Who got a copy."""
+        return Envelope.of(self.envelope).cc_addrs
+
+    @property
+    def bcc_addrs(self) -> list[str]:
+        """Who got a hidden copy, on mail sent from here."""
+        return Envelope.of(self.envelope).bcc_addrs
+
+    @property
+    def reply_to(self) -> str | None:
+        """Where answers go."""
+        return Envelope.of(self.envelope).reply_to
+
+    @property
+    def snippet(self) -> str | None:
+        """The first words of the text."""
+        return Envelope.of(self.envelope).snippet
+
+
+class HasDavEnvelope:
+    """The parts of `envelope` as attributes of a calendar entry or contact."""
+
+    envelope: Any
+
+    def _part(self, name: str) -> Any:
+        return (self.envelope or {}).get(name)
+
+    @property
+    def uid(self) -> str | None:
+        """The UID inside the entry."""
+        uid: str | None = self._part("uid")
+        return uid
+
+    @property
+    def summary(self) -> str | None:
+        """An event's title, a contact's name."""
+        summary: str | None = self._part("summary")
+        return summary
+
+    @property
+    def dtstart_tz(self) -> str | None:
+        """The time zone name of the start."""
+        tz: str | None = self._part("tz")
+        return tz
+
+    @property
+    def organizer(self) -> str | None:
+        """Who organizes the event."""
+        organizer: str | None = self._part("organizer")
+        return organizer
+
+    @property
+    def attendees(self) -> list[dict[str, Any]]:
+        """The guests."""
+        return self._part("attendees") or []
+
+    @property
+    def emails(self) -> list[str]:
+        """A contact's addresses."""
+        return self._part("emails") or []
+
+
+class HasConnection:
+    """The parts of a mail account's `connection` that are not secret."""
+
+    connection: Any
+
+    @property
+    def imap_host(self) -> str:
+        """The server mail is received from."""
+        host: str = self.connection["imap"]["host"]
+        return host
+
+    @property
+    def imap_port(self) -> int:
+        """Its port."""
+        port: int = self.connection["imap"]["port"]
+        return port
+
+    @property
+    def imap_user(self) -> str:
+        """The user name there."""
+        user: str = self.connection["imap"]["user"]
+        return user
+
+    @property
+    def smtp_host(self) -> str | None:
+        """The server mail is sent through, if one is set."""
+        return (self.connection["smtp"] or {}).get("host")
+
+    @property
+    def smtp_port(self) -> int | None:
+        """Its port."""
+        return (self.connection["smtp"] or {}).get("port")
+
+    @property
+    def smtp_user(self) -> str | None:
+        """The user name there."""
+        return (self.connection["smtp"] or {}).get("user")

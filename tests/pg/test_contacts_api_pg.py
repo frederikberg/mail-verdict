@@ -22,7 +22,9 @@ from mail_verdict.api.image_exceptions import router as image_exceptions_router
 from mail_verdict.calendar import vcard
 from mail_verdict.calendar.repository import CollectionRepository
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account, DavAccount, DavCollection, DavObject
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
+from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.contacts.get_db_connection"
 
@@ -44,21 +46,14 @@ def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
 
 async def _seed_addressbook(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     dav_account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
     )
     collection_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-            "VALUES (:id, :account_id, 'addressbook', 'contacts', 'Contacts')"
-        ),
-        {"id": collection_id, "account_id": dav_account_id},
+    await insert_row(
+        session, DavCollection, id=collection_id, account_id=dav_account_id, kind="addressbook",
+        slug="contacts", display_name="Contacts",
     )
     return dav_account_id, collection_id
 
@@ -530,13 +525,10 @@ class TestPhotoIndex:
     async def _seed_account(self, db: DatabaseConnection) -> uuid.UUID:
         account_id = uuid.uuid4()
         async with db.session() as session:
-            await session.execute(
-                text(
-                    "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, "
-                    "imap_password) VALUES (:id, :name, 'imap.example.com', 993, "
-                    "'user@example.com', '\\x00' || convert_to('pw', 'UTF8'))"
-                ),
-                {"id": account_id, "name": f"acct-{account_id}"},
+            await insert_row(
+                session, Account, id=account_id, name=f"acct-{account_id}",
+                imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+                imap_password="pw",
             )
             await session.commit()
         return account_id
@@ -1087,21 +1079,13 @@ class TestDeletedAddressBook:
         async with db.session() as session:
             dav_account_id, collection_id = await _seed_addressbook(session)
             contact_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-                    "VALUES (:id, :account_id, :collection_id, 'addressbook', :data)"
-                ),
-                {
-                    "id": contact_id, "account_id": dav_account_id,
-                    "collection_id": collection_id,
-                    "data": (
-                        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Gone\r\n"
+            await insert_row(
+                session, DavObject, id=contact_id, account_id=dav_account_id,
+                collection_id=collection_id, kind="addressbook",
+                data="BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Gone\r\n"
                         "EMAIL:ada@example.com\r\n"
                         f"PHOTO;ENCODING=b;TYPE=JPEG:{TestDeletedAddressBook._PHOTO}\r\n"
-                        "END:VCARD\r\n"
-                    ),
-                },
+                        "END:VCARD\r\n",
             )
             await session.commit()
         return collection_id, contact_id
