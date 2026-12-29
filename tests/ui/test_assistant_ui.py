@@ -13,8 +13,6 @@ then serve.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -24,14 +22,15 @@ import httpx
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from mail_verdict.config.loader import DatabaseConfig
-from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     AssistantChat,
     AssistantItem,
     AssistantNotes,
     AssistantSecret,
+    Base,
 )
+from tests.setup.stack import Stack
+from tests.ui.helpers import seed
 
 _NOW = datetime(2026, 12, 11, 14, 0, tzinfo=UTC)
 
@@ -131,8 +130,8 @@ def _chat(
     starter: dict[str, Any],
     items: list[tuple[str, dict[str, Any]]],
     secrets: list[tuple[str, str]],
-) -> tuple[str, Any]:
-    """The chat's id and the coroutine function that writes it."""
+) -> tuple[AssistantChat, list[Base]]:
+    """The chat, and the rows inside it."""
     chat = AssistantChat(
         id=uuid.uuid4(),
         user_id=owner_id,
@@ -148,6 +147,7 @@ def _chat(
     rows = [
         AssistantItem(
             id=uuid.uuid4(),
+            user_id=owner_id,
             chat_id=chat.id,
             seq=seq,
             version=seq,
@@ -161,46 +161,25 @@ def _chat(
     keys = [
         AssistantSecret(
             id=uuid.uuid4(),
+            user_id=owner_id,
             chat_id=chat.id,
             name=name,
             state=state,
-            encrypted_value=None,
+            value=None,
             expires_at=datetime.now(UTC) + timedelta(hours=1),
         )
         for name, state in secrets
     ]
 
-    async def _write(postgres_url: str) -> None:
-        connection = DatabaseConnection(
-            DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-        )
-        await connection.init()
-        try:
-            async with connection.session() as session:
-                session.add(chat)
-                await session.flush()
-                session.add_all(rows)
-                session.add_all(keys)
-                await session.commit()
-        finally:
-            await connection.close()
-
-    return str(chat.id), _write
-
-
-def _run(postgres_url: str, *seeds: Any) -> None:
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        for write in seeds:
-            pool.submit(asyncio.run, write(postgres_url)).result()
+    return chat, [*rows, *keys]
 
 
 @pytest.fixture(scope="module")
-def chats(api_client: httpx.Client, postgres_url: str) -> dict[str, str]:
+def chats(api_client: httpx.Client, stack: Stack) -> dict[str, str]:
     """Two chats of the owner's: one filing mail, one setting up an account
     whose password the server turned down; and the notes' two parts."""
     owner_id = uuid.UUID(api_client.get("/api/me").json()["user_id"])
     ids: dict[str, str] = {}
-    writers = []
     for name, title, starter, items, secrets in (
         ("filing", "Filing newsletters", {"kind": "blank"}, _filing_items(), []),
         (
@@ -211,28 +190,14 @@ def chats(api_client: httpx.Client, postgres_url: str) -> dict[str, str]:
             [("password", "refused")],
         ),
     ):
-        ids[name], write = _chat(owner_id, title, starter, items, secrets)
-        writers.append(write)
-
-    async def _notes(url: str) -> None:
-        connection = DatabaseConnection(
-            DatabaseConfig(url=url, pool_size=2, max_overflow=0, reserved_for_requests=0)
-        )
-        await connection.init()
-        try:
-            async with connection.session() as session:
-                session.add(
-                    AssistantNotes(
-                        user_id=owner_id,
-                        body="Answer me in German.",
-                        assistant_body='"Prefers invoices filed under Receipts."',
-                    )
-                )
-                await session.commit()
-        finally:
-            await connection.close()
-
-    _run(postgres_url, *writers, _notes)
+        chat, inside = _chat(owner_id, title, starter, items, secrets)
+        ids[name] = str(chat.id)
+        seed(stack, chat)
+        seed(stack, *inside)
+    seed(stack, AssistantNotes(
+        user_id=owner_id, body="Answer me in German.",
+        assistant_body='"Prefers invoices filed under Receipts."',
+    ))
     return ids
 
 

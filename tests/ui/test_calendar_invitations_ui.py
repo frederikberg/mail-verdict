@@ -9,8 +9,6 @@ notifications, neither of which a seeded row ever reaches.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -21,9 +19,10 @@ from typing import Any
 import httpx
 import pytest
 from playwright.sync_api import Page, expect
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.database.models import CalendarIntake
 from tests.e2e.helpers import (
     unique_email,
     wait_for,
@@ -33,7 +32,14 @@ from tests.e2e.helpers import (
 )
 from tests.setup.dav_helpers import create_calendar, discover
 from tests.setup.mail_delivery import deliver_message
-from tests.ui.helpers import mail_row, select_account, wait_for_account_active, wait_for_folder
+from tests.setup.stack import Stack
+from tests.ui.helpers import (
+    in_database,
+    mail_row,
+    select_account,
+    wait_for_account_active,
+    wait_for_folder,
+)
 
 from tests.setup.containers import (  # isort: skip
     DOVECOT_ALIAS,
@@ -123,20 +129,16 @@ def _find_message_by_subject(
     return next((m for m in resp.json()["messages"] if m["subject"] == subject), None)
 
 
-def _mark_intake_failed(postgres_url: str, account_id: str) -> None:
+def _mark_intake_failed(stack: Stack, account_id: str) -> None:
     """Mark every intake record of this (test-owned) mail account failed."""
 
-    async def _run() -> None:
-        engine = create_async_engine(postgres_url)
-        async with engine.begin() as conn:
-            await conn.execute(
-                text("UPDATE calendar_intake SET status = 'failed' WHERE account_id = :a"),
-                {"a": uuid.UUID(account_id)},
-            )
-        await engine.dispose()
+    async def write(session: AsyncSession) -> None:
+        await session.execute(
+            update(CalendarIntake).where(CalendarIntake.account_id == uuid.UUID(account_id))
+            .values(status="failed")
+        )
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(asyncio.run, _run()).result()
+    in_database(stack, write)
 
 
 @pytest.fixture(scope="module")
@@ -294,7 +296,7 @@ class TestCalendarInvitationsUi:
         api_client: httpx.Client,
         dovecot_endpoint: tuple[str, int, int],
         calendar_collection: dict[str, Any],
-        postgres_url: str,
+        stack: Stack,
     ) -> None:
         """A failed invitation names the calendar it was going into; Retry
         imports into that calendar, so it must be pressable without the
@@ -324,7 +326,7 @@ class TestCalendarInvitationsUi:
             json={"calendar_id": calendar_collection["id"]},
         )
         assert resp.status_code == 200, resp.text
-        _mark_intake_failed(postgres_url, account["id"])
+        _mark_intake_failed(stack, account["id"])
         wait_for(
             lambda: (
                 body if (body := api_client.get(
