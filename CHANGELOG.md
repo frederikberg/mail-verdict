@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Removed
 - `correspondents` and `correspondent_cursors`: the list of people written to is derived from mail and belongs in the person's search file
 - The `vector` and `pg_trgm` extensions, full-text columns and every search index
+- The chart's `serviceAccount.automount`; `networkPolicy.enabled` now means who may reach the pods and is on, and outgoing traffic has its own switch, `networkPolicy.restrictEgress`
 
 ### Added
 
@@ -65,6 +66,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `GET /api/admin/accounts` answers per person how their mail and calendar accounts are doing, never what they are called. Giving an account to another user is gone, on the server and in the web
 - Removing a mail account removes every row this server kept about it
 - A held mail goes out although the draft it was written from was deleted meanwhile, and one that cannot move holds up no other
+- The chart installs the keeper, three copies with a version of their own that a release of the app does not restart, and publishes what each pod looks like for the keeper to check; PostIMAP's chart does the same for its own pod (`KEEPER_SHAPES` takes several ConfigMaps)
+- `compose.yaml` runs two copies of the keeper, makes the secrets the services prove themselves to it with, gives the app a database role of its own, and says how to update without locking anybody
+- The server's port speaks TLS (`server.tls`), with a certificate of the install, taken over when it is renewed, or one it makes at every start. The chart asks for TLS to the database as well (`databaseTls`)
+- The chart's second Ingress serves the paths that must work without a sign-in, `/api/unlock` and `/api/unlock/transport` among them (`ingress.publicPaths`)
+- `docs/operating.md`: running it for other people, from installing to restoring a backup, and what the encryption protects and what it does not
+- Install tests: a fresh install from the compose file and from the charts, releases that lock nobody, and a backup restored into another fresh install and opened by a phone
+- The production image has no health check: the command would run inside the container, where the server reports it as a stranger. Ask `GET /api/health` from outside
 
 ## [10.9.2] - 2026-12-27
 

@@ -23,8 +23,8 @@ kubectl wait -n mail --for=condition=Ready cluster/mail-postgres --timeout=10m
 ```
 
 Any PostgreSQL 18 without extensions does. What it needs is in that file: a database owned by
-PostIMAP's role, the role `postimap_app`, and a role for MailVerdict that is a member of it and may
-create tables in the schema.
+PostIMAP's role, the role `postimap_app`, and a role for MailVerdict that is a member of it, may
+connect to the database and may create tables in its schema.
 
 **2. PostIMAP**, 2.0.0 or newer:
 
