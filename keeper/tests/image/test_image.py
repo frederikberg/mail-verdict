@@ -13,14 +13,14 @@ from pathlib import Path
 
 import httpx
 import pytest
-from world import World, make_secrets
+from world import World, free_ports, make_secrets
 
 from mail_verdict_keeper import sealing
 from mail_verdict_keeper.sealing import unb64
 
 IMAGE = "mail-verdict-keeper:test"
 NAME = "mail-verdict-keeper-test"
-PORT = 55625
+PORT = free_ports(1)[0]
 KEEPER = Path(__file__).resolve().parent.parent.parent
 
 
