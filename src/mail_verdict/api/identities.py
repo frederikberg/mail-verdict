@@ -83,6 +83,20 @@ async def _locked_identities(session: AsyncSession, account_id: uuid.UUID) -> li
     )
 
 
+async def _owned_identity(
+    session: AsyncSession, scope: Scope, identity_id: uuid.UUID,
+) -> Identity:
+    """The identity, 404 if nothing has that id and 403 if it is not the
+    caller's. Whose it is is asked first: another person's does not open."""
+    account_id = await session.scalar(
+        select(Identity.account_id).where(Identity.id == identity_id)
+    )
+    if account_id is None:
+        raise HTTPException(status_code=404, detail="Identity not found")
+    scope.require_account(account_id)
+    return await session.get_one(Identity, identity_id)
+
+
 def _named(identities: list[Identity], email: str) -> Identity | None:
     """The one with this address, whatever its case."""
     return next((i for i in identities if i.email.lower() == email.lower()), None)
@@ -209,11 +223,7 @@ async def update_identity(
 
     db = get_db_connection()
     async with db.session() as session:
-        result = await session.execute(select(Identity).where(Identity.id == identity_id))
-        identity = result.scalar_one_or_none()
-        if identity is None:
-            raise HTTPException(status_code=404, detail="Identity not found")
-        scope.require_account(identity.account_id)
+        identity = await _owned_identity(session, scope, identity_id)
 
         others = [
             i for i in await _locked_identities(session, identity.account_id)
@@ -265,11 +275,7 @@ async def delete_identity(
     """
     db = get_db_connection()
     async with db.session() as session:
-        result = await session.execute(select(Identity).where(Identity.id == identity_id))
-        identity = result.scalar_one_or_none()
-        if identity is None:
-            raise HTTPException(status_code=404, detail="Identity not found")
-        scope.require_account(identity.account_id)
+        identity = await _owned_identity(session, scope, identity_id)
 
         await _locked_identities(session, identity.account_id)
         await session.refresh(identity)
@@ -331,15 +337,17 @@ async def resolve_send_from_addr(
             names one belonging to a different account.
     """
     if identity_id is not None:
-        result = await session.execute(select(Identity).where(Identity.id == identity_id))
-        identity = result.scalar_one_or_none()
-        if identity is None:
+        belongs_to = await session.scalar(
+            select(Identity.account_id).where(Identity.id == identity_id)
+        )
+        if belongs_to is None:
             raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
-        if identity.account_id != account_id:
+        if belongs_to != account_id:
             raise HTTPException(
                 status_code=400,
                 detail=f"Identity {identity_id} belongs to a different account",
             )
+        identity = await session.get_one(Identity, identity_id)
         return from_line(identity.email, identity.display_name)
 
     default = (

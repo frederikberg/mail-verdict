@@ -468,11 +468,6 @@ order, file or account answers `404` (`403` for the account `catch-up` names) �
 goes on the owner's ring key. The first filter patterns and the language are the owner's
 (`SettingsService.get_for_user`, handed to stages by the pipeline runner), and the hourly close
 judges each user's open orders by their own `auto_close_*`. The advisory lock stays one global key.
-Giving an account to another user (`PUT /admin/accounts/{id}/owner`) calls
-`orders/ownership.py`'s `reassign_account`: an order never moves, since what it says is sealed with
-its person's keys. The account's mail and documents are taken out of the previous owner's orders (an
-order left empty is deleted, the rest is rewritten), and the account's finished jobs go so the new
-owner's catch-up can read that mail again.
 
 **What rests sealed.** Everything an order says is sealed with its person's key: what a list row
 shows (`orders.headline`), the summary, each fact, each mail's subject and sender
@@ -1871,12 +1866,10 @@ it and commits its answers; `api/unlock.py` is the routes.
 
 `account_owners` and `dav_account_owners` map every mail and DAV account to its user, without a
 foreign key onto PostIMAP's tables (the section above on owned tables). An account's owner row is
-written in the same transaction as the account. PostIMAP keeps an account's `name` unique across
-the instance, so the stored name is `<owner user id>/<name>` and responses show the part after the
-slash (`auth/ownership.py`); a name stored before there were users has no prefix and is shown as
-is. Rows a user owns that carry no account key — alerts, orders, unified views, push
-subscriptions, pipeline revisions, submissions, usage — carry a `user_id`, and `user_settings`
-holds the settings a user sets for themselves.
+written in the same transaction as the account. What the person calls it is sealed. Rows a user owns
+that carry no account key — alerts, orders, unified views, push subscriptions, pipeline revisions,
+submissions, usage — carry a `user_id`, and `user_settings` holds the settings a user sets for
+themselves.
 
 ### The one access check
 
@@ -1911,10 +1904,9 @@ acts for, whether they are admin, and the accounts they own. A request gets it f
 - An idempotency key is stored under a value derived from the user and the key
   (`mail_actions.submissions.scoped_key`), for message actions and for sends.
 - Admin is not "every account". An admin's scope covers their own accounts like anyone's. Reaching
-  other users is the `/api/admin` routes' job — users, and who owns which account, by display
-  name — and none of them reads mail, events or contacts. They can, however, give any account to
-  the admin calling them (`PUT /admin/accounts/{id}/owner`) and make any user an admin, after which
-  the account's mail is in that admin's scope: an admin is trusted with every account's mail.
+  other users is the `/api/admin` routes' job — users, and per person how many accounts they have and
+  in which state — and none of them reads mail, events or contacts, or what an account is called. An
+  account stays with the person whose keys open it: there is no route that gives it to somebody else.
 
 `tests/e2e/test_multiuser_isolation.py` holds every route and MCP tool to this. It enumerates the
 live application and fails on anything not classified, either by a case in an area module of

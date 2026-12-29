@@ -12,7 +12,6 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 
-from mail_verdict.auth.ownership import account_display_name, owned_account_name
 from mail_verdict.auth.scope import ADMIN_RING_KEY, EVERYONE_RING_KEY, Scope, ScopeDenied
 from mail_verdict.database.models import Message
 
@@ -90,17 +89,3 @@ def test_ring_keys_carry_owned_accounts_the_user_and_admin_only_for_admins() -> 
     assert admin.ring_keys() == {
         str(MINE), str(DAV), str(admin.user_id), ADMIN_RING_KEY, EVERYONE_RING_KEY,
     }
-
-
-def test_a_stored_account_name_is_shown_without_its_owner_prefix() -> None:
-    owner = uuid.uuid4()
-
-    stored = owned_account_name(owner, "Work/Old")
-
-    assert stored == f"{owner}/Work/Old"
-    assert account_display_name(stored) == "Work/Old"
-
-
-@pytest.mark.parametrize("name", ["Posteo", "Work/Old", "not-a-uuid/Inbox"])
-def test_a_name_without_an_owner_prefix_is_shown_as_stored(name: str) -> None:
-    assert account_display_name(name) == name

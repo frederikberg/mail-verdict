@@ -265,13 +265,13 @@ async def announce_views_changed(user_id: uuid.UUID) -> None:
 
 async def _owned_view(session: AsyncSession, scope: Scope, view_id: uuid.UUID) -> UnifiedView:
     """The view, 404 if nothing has that id and 403 if it is not the
-    caller's -- a view with no owner is nobody's."""
-    view = await session.get(UnifiedView, view_id)
-    if view is None:
+    caller's. Whose it is is asked first: another person's does not open."""
+    owner_id = await session.scalar(select(UnifiedView.user_id).where(UnifiedView.id == view_id))
+    if owner_id is None:
         raise HTTPException(status_code=404, detail="Unified view not found")
-    if scope.user_id is None or view.user_id != scope.user_id:
+    if owner_id != scope.user_id:
         raise HTTPException(status_code=403, detail="forbidden")
-    return view
+    return await session.get_one(UnifiedView, view_id)
 
 
 # --- Views ---

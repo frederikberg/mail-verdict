@@ -3,8 +3,7 @@ Who an alert is for.
 
 An alert about an account's mail, a send or a webhook belongs to whoever
 owns that account: its user_id is stamped from account_owners as the row is
-written, and moves with the account when an admin gives it to someone else
-(reassign_account_alerts). An alert about the instance itself -- no account,
+written. An alert about the instance itself -- no account,
 no user -- is the admins'. An alert of an account nobody owns reaches no one.
 
 The audience is named the way the live stream names its keys
@@ -19,13 +18,12 @@ import uuid
 from collections.abc import Collection
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, and_, false, or_, select, update
+from sqlalchemy import ColumnElement, and_, false, or_, select
 
 from mail_verdict.auth.scope import ADMIN_RING_KEY, Scope
 from mail_verdict.database.models import Alert
 
 if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     from mail_verdict.database.connection import DatabaseConnection
 
@@ -76,12 +74,3 @@ async def audiences_of(db: DatabaseConnection, alert_ids: Collection[uuid.UUID])
         audience for audience in (audience_of(row.user_id, row.account_id) for row in rows)
         if audience is not None
     }
-
-
-async def reassign_account_alerts(
-    session: AsyncSession, account_id: uuid.UUID, user_id: uuid.UUID,
-) -> None:
-    """Hand an account's alerts to its new owner, in the caller's transaction."""
-    await session.execute(
-        update(Alert).where(Alert.account_id == account_id).values(user_id=user_id)
-    )
