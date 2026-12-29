@@ -500,11 +500,13 @@ async def _load_message(message_id: uuid.UUID, scope: Scope) -> Message:
     """The message, once it is known to be in one of the caller's mail accounts."""
     db = get_db_connection()
     async with db.session() as session:
-        result = await session.execute(select(Message).where(Message.id == message_id))
-        message = result.scalar_one_or_none()
+        message: Message | None = await session.scalar(
+            select(Message).where(
+                Message.id == message_id, scope.account_filter(Message.account_id),
+            )
+        )
     if message is None:
         raise HTTPException(status_code=404, detail="Message not found")
-    scope.require_account(message.account_id)
     return message
 
 
@@ -737,10 +739,9 @@ async def import_invitation(
             raise HTTPException(
                 status_code=400, detail="calendar_id is required to import a new invitation",
             )
-        collection = await collection_repo.get_by_id(request.calendar_id)
+        collection = await collection_repo.get_owned(request.calendar_id, scope)
         if collection is None or collection.deleted_at is not None or collection.kind != "calendar":
             raise HTTPException(status_code=404, detail="Calendar not found")
-        scope.require_dav_account(collection.account_id)
         require_writable(collection)
         fixed = ical.set_schedule_agent_client_on_organizer(ical.strip_method(data))
         async with db.session() as session:

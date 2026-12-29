@@ -127,10 +127,9 @@ async def get_dav_account(
     """Get one DAV account with its collections."""
     await require_dav_support()
     repo = DavAccountRepository(get_db_connection())
-    account = await repo.get_by_id(dav_account_id)
+    account = await repo.get_owned(dav_account_id, scope)
     if account is None:
         raise HTTPException(status_code=404, detail="DAV account not found")
-    scope.require_dav_account(account.id)
     collections = await repo.list_collections(dav_account_id)
     return _to_response(account, collections)
 
@@ -169,10 +168,9 @@ async def update_dav_account_endpoint(
 
     db = get_db_connection()
     repo = DavAccountRepository(db)
-    existing = await repo.get_by_id(dav_account_id)
+    existing = await repo.get_owned(dav_account_id, scope)
     if existing is None:
         raise HTTPException(status_code=404, detail="DAV account not found")
-    scope.require_dav_account(existing.id)
     credentials_changed = "password" in values
     was_active = existing.is_active
 
@@ -202,9 +200,8 @@ async def delete_dav_account_endpoint(
     await require_dav_support()
     db = get_db_connection()
     repo = DavAccountRepository(db)
-    if await repo.get_by_id(dav_account_id) is None:
+    if await repo.get_owned(dav_account_id, scope) is None:
         raise HTTPException(status_code=404, detail="DAV account not found")
-    scope.require_dav_account(dav_account_id)
     async with db.session() as session:
         await forget_dav_account_owner(session, dav_account_id)
         await delete_dav_account(session, dav_account_id)
@@ -219,8 +216,7 @@ async def trigger_dav_sync(
     owning the id acts."""
     await require_dav_support()
     repo = DavAccountRepository(get_db_connection())
-    if await repo.get_by_id(dav_account_id) is None:
+    if await repo.get_owned(dav_account_id, scope) is None:
         raise HTTPException(status_code=404, detail="DAV account not found")
-    scope.require_dav_account(dav_account_id)
     await request_sync_now(get_db_connection(), dav_account_id)
     return {"status": "sync_requested", "dav_account_id": str(dav_account_id)}

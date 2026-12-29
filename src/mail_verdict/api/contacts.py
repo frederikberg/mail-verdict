@@ -1,10 +1,10 @@
 """
 Contact API endpoints -- dav_objects of kind='addressbook'.
 
-GET    /api/contacts              -- list, paged, optional address-book filter and search
+POST   /api/contacts/list         -- list, paged, optional address-book filter and search
 GET    /api/contacts/changes      -- what changed and what was removed since a sync token
 GET    /api/contacts/recent       -- the contacts mail was last exchanged with
-GET    /api/contacts/search       -- one row per email address, for compose autocomplete;
+POST   /api/contacts/search       -- one row per email address, for compose autocomplete;
                                      `recent` adds people mailed with
 GET    /api/contacts/:id          -- structured detail, parsed from the vCard body
 POST   /api/contacts              -- create
@@ -26,8 +26,9 @@ import concurrent.futures
 import json
 import logging
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
 
 from mail_verdict.api.calendars import require_writable
 from mail_verdict.api.deps import current_scope
@@ -197,13 +198,13 @@ async def _collections_for(
     )
 
 
-@router.get("", response_model=ContactListResponse)
+@router.post("/list", response_model=ContactListResponse)
 async def list_contacts(
-    addressbook_id: uuid.UUID | None = None,
-    q: str | None = None,
-    group: str | None = None,
-    limit: int = Query(default=_DEFAULT_PAGE_SIZE, ge=1, le=200),
-    cursor: str | None = None,
+    addressbook_id: Annotated[uuid.UUID | None, Body()] = None,
+    q: Annotated[str | None, Body()] = None,
+    group: Annotated[str | None, Body()] = None,
+    limit: Annotated[int, Body(ge=1, le=200)] = _DEFAULT_PAGE_SIZE,
+    cursor: Annotated[str | None, Body()] = None,
     scope: Scope = Depends(current_scope),
 ) -> ContactListResponse:
     """List contacts, paged -- never an unpaged fetch, an address book can
@@ -238,10 +239,10 @@ async def list_contacts(
             card_id = uuid.UUID(group.removeprefix("group_card:"))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid group") from exc
-        card = await DavObjectRepository(get_db_connection()).get_live(card_id, "addressbook")
-        if card is None or not scope.owns_dav_account(
-            card.account_id
-        ):
+        card = await DavObjectRepository(get_db_connection()).get_live(
+            card_id, "addressbook", scope,
+        )
+        if card is None:
             return empty
         uid_in = vcard.detect_group_members(card.data)
         if not uid_in:
@@ -359,9 +360,10 @@ async def list_recent_contacts(
     )
 
 
-@router.get("/search", response_model=list[ContactSearchHitOut])
+@router.post("/search", response_model=list[ContactSearchHitOut])
 async def search_contacts(
-    q: str = Query(min_length=1), scope: Scope = Depends(current_scope), recent: bool = False,
+    q: Annotated[str, Body(min_length=1)], scope: Scope = Depends(current_scope),
+    recent: Annotated[bool, Body()] = False,
 ) -> list[ContactSearchHitOut]:
     """One row per email address -- a contact with three addresses is
     three choices in the compose autocomplete. With `recent`, the
@@ -392,9 +394,10 @@ async def search_contacts(
     return results
 
 
-@router.get("/resolve", response_model=ContactResponse | None)
+@router.post("/resolve", response_model=ContactResponse | None)
 async def resolve_contact_by_email(
-    email: str = Query(min_length=1), scope: Scope = Depends(current_scope),
+    email: Annotated[str, Body(embed=True, min_length=1)],
+    scope: Scope = Depends(current_scope),
 ) -> ContactResponse | None:
     """The one contact carrying this address, or none -- what a sender's
     avatar/name lookup resolves against. `None` (204-less null body) is
@@ -550,10 +553,9 @@ async def get_contact_photo(
     and the card then keeps an unusable one indefinitely)."""
     await _require_support()
     repo = DavObjectRepository(get_db_connection())
-    obj = await repo.get_live(contact_id, "addressbook")
+    obj = await repo.get_live(contact_id, "addressbook", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Contact not found")
-    scope.require_dav_account(obj.account_id)
     photo = vcard.detect_photo(obj.data)
     if photo is None or photo.kind != "embedded":
         raise HTTPException(status_code=404, detail="Contact has no embedded photo")
@@ -575,10 +577,9 @@ async def get_contact(
     """Structured detail, parsed server-side from the vCard body."""
     await _require_support()
     repo = DavObjectRepository(get_db_connection())
-    obj = await repo.get_live(contact_id, "addressbook")
+    obj = await repo.get_live(contact_id, "addressbook", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Contact not found")
-    scope.require_dav_account(obj.account_id)
     return await _to_response(obj)
 
 
@@ -600,10 +601,9 @@ async def create_contact(
     await _require_support()
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
-    collection = await collection_repo.get_by_id(request.addressbook_id)
+    collection = await collection_repo.get_owned(request.addressbook_id, scope)
     if collection is None or collection.deleted_at is not None or collection.kind != "addressbook":
         raise HTTPException(status_code=404, detail="Address book not found")
-    scope.require_dav_account(collection.account_id)
     scope.require_addressbook_write(request.addressbook_id)
     require_writable(collection)
 
@@ -641,10 +641,9 @@ async def update_contact(
     await _require_support()
     db = get_db_connection()
     repo = DavObjectRepository(db)
-    obj = await repo.get_live(contact_id, "addressbook")
+    obj = await repo.get_live(contact_id, "addressbook", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Contact not found")
-    scope.require_dav_account(obj.account_id)
     scope.require_addressbook_write(obj.collection_id)
     await _require_writable_book(obj.collection_id)
 
@@ -694,10 +693,9 @@ async def delete_contact(contact_id: uuid.UUID, scope: Scope = Depends(current_s
     await _require_support()
     db = get_db_connection()
     repo = DavObjectRepository(db)
-    obj = await repo.get_live(contact_id, "addressbook")
+    obj = await repo.get_live(contact_id, "addressbook", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Contact not found")
-    scope.require_dav_account(obj.account_id)
     scope.require_addressbook_write(obj.collection_id)
     await _require_writable_book(obj.collection_id)
     async with db.session() as session:

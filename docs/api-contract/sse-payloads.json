@@ -1942,7 +1942,7 @@
       "type": "object"
     },
     "SecretRequestItem": {
-      "description": "The assistant needs a value only the person has. The client shows\n`prompt`, a masked field labelled `field_label` and Save, which is `PUT\n.../secrets/{secret_name}`; the item then turns `filled` by itself and\nthe assistant carries on. Action: `cancel`.",
+      "description": "The assistant needs a value only the person has. The client shows\n`prompt`, a masked field labelled `field_label` and Save, which is `PUT\n.../secrets` with `secret_name`; the item then turns `filled` by itself and\nthe assistant carries on. Action: `cancel`.",
       "properties": {
         "actions": {
           "default": [],

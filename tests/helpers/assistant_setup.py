@@ -227,7 +227,6 @@ async def open_for_repair(sc: SetupChat, account_id: uuid.UUID) -> None:
         await session.execute(
             update(AssistantChat).where(AssistantChat.id == sc.chat_id)
             .values(starter_kind="fix_account", starter=starter)
-            .execution_options(synchronize_session=False)
         )
 
 

@@ -88,11 +88,8 @@ async def test_one_row_per_thread_with_counts(migrated_db: DatabaseConnection) -
         )
 
     assert len(rows) == 1
-    message, thread_count, unread_in_thread = rows[0]
-    assert message.id == newest
-    assert message.id != oldest
-    assert thread_count == 3
-    assert unread_in_thread == 1
+    assert rows[0].id == newest != oldest
+    assert (rows[0].thread_count, rows[0].unread_in_thread) == (3, 1)
 
 
 @pytest.mark.asyncio
@@ -129,7 +126,7 @@ async def test_thread_order_follows_latest_message_not_thread_id(
             session, account_id, inbox_id, None, None, None, None, limit=50,
         )
 
-    assert [r[0].id for r in rows] == [latest_b, latest_a]
+    assert [row.id for row in rows] == [latest_b, latest_a]
 
 
 @pytest.mark.asyncio
@@ -167,8 +164,7 @@ async def test_thread_count_is_scoped_to_the_filtered_folder(
         )
 
     assert len(rows) == 1
-    _message, thread_count, _unread = rows[0]
-    assert thread_count == 1
+    assert rows[0].thread_count == 1
 
 
 @pytest.mark.asyncio
@@ -197,15 +193,15 @@ async def test_cursor_pagination_excludes_already_seen_threads(
             session, account_id, inbox_id, None, None, None, None, limit=1,
         )
     assert len(first_page) == 2  # limit+1 fetched
-    cursor_message = first_page[0][0]
-    assert cursor_message.id == message_ids[2]
+    cursor = first_page[0]
+    assert cursor.id == message_ids[2]
 
     async with migrated_db.session() as session:
         second_page = await _list_messages_threaded(
             session, account_id, inbox_id, None, None,
-            cursor_message.received_at, cursor_message.id, limit=50,
+            cursor.received_at, cursor.id, limit=50,
         )
 
-    returned_ids = {r[0].id for r in second_page}
-    assert cursor_message.id not in returned_ids
+    returned_ids = {row.id for row in second_page}
+    assert cursor.id not in returned_ids
     assert returned_ids == {message_ids[0], message_ids[1]}

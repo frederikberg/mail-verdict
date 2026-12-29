@@ -98,7 +98,6 @@ async def mirrored_again(session: AsyncSession, object_id: uuid.UUID) -> None:
         await session.execute(
             update(DavObject).where(DavObject.id == object_id)
             .values(envelope=envelope, etag=f'"{uuid.uuid4().hex}"', **parts)
-            .execution_options(synchronize_session=False)
         )
 
 

@@ -1779,7 +1779,6 @@ async def _apply_glacier_message_action(
                         update(GlacierMessage)
                         .where(GlacierMessage.id == glacier_id)
                         .values(keywords=sorted(wanted), keywords_hashes=sorted(wanted))
-                        .execution_options(synchronize_session=False)
                     )
         await _announce_glacier_change(row.account_id, glacier_id, row.folder_id)
         return MessageActionResponse(
@@ -1811,7 +1810,6 @@ async def _apply_glacier_message_action(
                     update(GlacierMessage)
                     .where(GlacierMessage.id == glacier_id)
                     .values(state="expunged", **EMPTIED)
-                    .execution_options(synchronize_session=False)
                 )
         return MessageActionResponse(
             success=True, action=action, message_id=glacier_id, message="Permanently deleted",

@@ -435,8 +435,8 @@ async def test_a_mail_account_is_set_up_from_its_address_alone(setup_run: Env) -
         (secret,) = (await client.get(f"/assistant/chats/{chat_id}")).json()["secrets"]
         assert secret["state"] == "refused"
 
-        saved = await client.put(f"/assistant/chats/{chat_id}/secrets/password",
-                                 json={"value": DOVECOT_PASSWORD})
+        saved = await client.put(f"/assistant/chats/{chat_id}/secrets",
+                                 json={"name": "password", "value": DOVECOT_PASSWORD})
         assert saved.status_code == 200, saved.text
         await env.runner.drain()
         card = next(i for i in await env.items(client, chat_id) if _answer_card()(i))

@@ -25,7 +25,7 @@ open is refused with 403 `scope_required`.
 | `POST /api/accounts/{account_id}/folders` | full access only |
 | `GET /api/accounts/{account_id}/image-exceptions` | full access only |
 | `POST /api/accounts/{account_id}/image-exceptions` | full access only |
-| `GET /api/accounts/{account_id}/image-exceptions/check` | full access only |
+| `POST /api/accounts/{account_id}/image-exceptions/check` | full access only |
 | `DELETE /api/accounts/{account_id}/image-exceptions/{exception_id}` | full access only |
 | `GET /api/accounts/{account_id}/messages` | full access only |
 | `POST /api/accounts/{account_id}/messages/bulk-action` | full access only |
@@ -70,8 +70,8 @@ open is refused with 403 `scope_required`.
 | `GET /api/alerts/vapid-public-key` | full access only |
 | `POST /api/alerts/{alert_id}/dismiss` | full access only |
 | `GET /api/assistant` | full access only |
-| `GET /api/assistant/chats` | full access only |
 | `POST /api/assistant/chats` | full access only |
+| `POST /api/assistant/chats/list` | full access only |
 | `DELETE /api/assistant/chats/{chat_id}` | full access only |
 | `GET /api/assistant/chats/{chat_id}` | full access only |
 | `PATCH /api/assistant/chats/{chat_id}` | full access only |
@@ -84,8 +84,8 @@ open is refused with 403 `scope_required`.
 | `POST /api/assistant/chats/{chat_id}/items/{item_id}/undo` | full access only |
 | `POST /api/assistant/chats/{chat_id}/messages` | full access only |
 | `GET /api/assistant/chats/{chat_id}/secrets` | full access only |
-| `DELETE /api/assistant/chats/{chat_id}/secrets/{name}` | full access only |
-| `PUT /api/assistant/chats/{chat_id}/secrets/{name}` | full access only |
+| `PUT /api/assistant/chats/{chat_id}/secrets` | full access only |
+| `POST /api/assistant/chats/{chat_id}/secrets/remove` | full access only |
 | `POST /api/assistant/chats/{chat_id}/stop` | full access only |
 | `GET /api/assistant/notes` | full access only |
 | `PUT /api/assistant/notes` | full access only |
@@ -93,7 +93,7 @@ open is refused with 403 `scope_required`.
 | `GET /api/calendar/events` | `calendar:read`, `calendar:write` |
 | `POST /api/calendar/events` | `calendar:write` |
 | `GET /api/calendar/events/changes` | `calendar:read`, `calendar:write` |
-| `GET /api/calendar/events/search` | `calendar:read`, `calendar:write` |
+| `POST /api/calendar/events/search` | `calendar:read`, `calendar:write` |
 | `DELETE /api/calendar/events/{object_id}` | `calendar:write` |
 | `GET /api/calendar/events/{object_id}` | `calendar:read`, `calendar:write` |
 | `PATCH /api/calendar/events/{object_id}` | `calendar:write` |
@@ -110,14 +110,14 @@ open is refused with 403 `scope_required`.
 | `POST /api/calendars` | full access only |
 | `DELETE /api/calendars/{collection_id}` | full access only |
 | `PATCH /api/calendars/{collection_id}` | full access only |
-| `GET /api/contacts` | `contacts:read`, `contacts:write` |
 | `POST /api/contacts` | `contacts:write` |
 | `GET /api/contacts/changes` | `contacts:read`, `contacts:write` |
 | `GET /api/contacts/groups` | `contacts:read`, `contacts:write` |
+| `POST /api/contacts/list` | `contacts:read`, `contacts:write` |
 | `GET /api/contacts/photo-index` | `contacts:read`, `contacts:write` |
 | `GET /api/contacts/recent` | `contacts:read`, `contacts:write` |
-| `GET /api/contacts/resolve` | `contacts:read`, `contacts:write` |
-| `GET /api/contacts/search` | `contacts:read`, `contacts:write` |
+| `POST /api/contacts/resolve` | `contacts:read`, `contacts:write` |
+| `POST /api/contacts/search` | `contacts:read`, `contacts:write` |
 | `DELETE /api/contacts/{contact_id}` | `contacts:write` |
 | `GET /api/contacts/{contact_id}` | `contacts:read`, `contacts:write` |
 | `PATCH /api/contacts/{contact_id}` | `contacts:write` |
@@ -160,10 +160,10 @@ open is refused with 403 `scope_required`.
 | `GET /api/messages/{message_id}/thread` | full access only |
 | `GET /api/notifications` | full access only |
 | `GET /api/openapi.json` | every scope |
-| `GET /api/orders` | full access only |
 | `POST /api/orders/catch-up` | full access only |
 | `POST /api/orders/files` | full access only |
 | `GET /api/orders/files/{file_id}` | full access only |
+| `POST /api/orders/list` | full access only |
 | `DELETE /api/orders/{order_id}` | full access only |
 | `GET /api/orders/{order_id}` | full access only |
 | `PATCH /api/orders/{order_id}` | full access only |
@@ -211,7 +211,7 @@ open is refused with 403 `scope_required`.
 | `GET /api/unified/folder-order` | full access only |
 | `PUT /api/unified/folder-order` | full access only |
 | `GET /api/unified/folders` | full access only |
-| `GET /api/unified/mails` | full access only |
+| `POST /api/unified/mails` | full access only |
 | `POST /api/unified/views` | full access only |
 | `DELETE /api/unified/views/{view_id}` | full access only |
 | `PATCH /api/unified/views/{view_id}` | full access only |

@@ -439,7 +439,6 @@ class GlacierConfig(BaseModel):
     interval_seconds: float
     batch_size: int
     max_unconfirmed: int
-    confirm_grace_seconds: int
     max_manual_batch: int
     restore_timeout_seconds: int
 

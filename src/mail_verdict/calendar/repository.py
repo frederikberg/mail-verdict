@@ -83,13 +83,15 @@ _INVITED_BUDGET_SECONDS = 10.0
 async def get_identity_in_scope(
     db: DatabaseConnection, scope: Scope, identity_id: uuid.UUID,
 ) -> Identity | None:
-    """An identity by id: None when it does not exist, ScopeDenied (403)
-    when it belongs to a mail account the caller does not own."""
+    """An identity by id, None when it is not one of the caller's: somebody
+    else's is never read, since it does not open."""
     async with db.session() as session:
-        identity = await session.scalar(select(Identity).where(Identity.id == identity_id))
-    if identity is not None:
-        scope.require_account(identity.account_id)
-    return identity
+        identity: Identity | None = await session.scalar(
+            select(Identity).where(
+                Identity.id == identity_id, scope.account_filter(Identity.account_id),
+            )
+        )
+        return identity
 
 
 class DavAccountRepository:
@@ -107,6 +109,13 @@ class DavAccountRepository:
                 .where(scope.dav_account_filter(DavAccount.id))
             )
             return sorted(result.scalars(), key=lambda account: account.name)
+
+    async def get_owned(self, dav_account_id: uuid.UUID, scope: Scope) -> DavAccount | None:
+        """An account a request names: None unless it is the caller's.
+        Somebody else's is never read, since it does not open."""
+        return await self.get_by_id(dav_account_id) if scope.owns_dav_account(
+            dav_account_id
+        ) else None
 
     async def get_by_id(self, dav_account_id: uuid.UUID) -> DavAccount | None:
         async with self._db.session() as session:
@@ -162,7 +171,21 @@ class CollectionRepository:
     def __init__(self, db: DatabaseConnection) -> None:
         self._db = db
 
+    async def get_owned(self, collection_id: uuid.UUID, scope: Scope) -> DavCollection | None:
+        """A collection a request names: None unless it is in one of the
+        caller's DAV accounts. Somebody else's is never read, since it does
+        not open."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(DavCollection).where(
+                    DavCollection.id == collection_id,
+                    scope.dav_account_filter(DavCollection.account_id),
+                )
+            )
+            return result.scalar_one_or_none()
+
     async def get_by_id(self, collection_id: uuid.UUID) -> DavCollection | None:
+        """The collection of a row already known to be in reach."""
         async with self._db.session() as session:
             result = await session.execute(
                 select(DavCollection).where(DavCollection.id == collection_id)
@@ -261,16 +284,19 @@ class DavObjectRepository:
             result = await session.execute(select(DavObject).where(DavObject.id == object_id))
             return result.scalar_one_or_none()
 
-    async def get_live(self, object_id: uuid.UUID, kind: str) -> DavObject | None:
+    async def get_live(
+        self, object_id: uuid.UUID, kind: str, scope: Scope,
+    ) -> DavObject | None:
         """An event (`kind` "calendar") or contact ("addressbook") by id, if
-        neither it nor its calendar or address book is deleted -- what a
-        route naming one by id reads, before it checks the caller owns the
-        row's DAV account (for a contact, live_contacts() in two steps)."""
+        it is in one of the caller's DAV accounts and neither it nor its
+        calendar or address book is deleted. Somebody else's is never read,
+        since it does not open."""
         async with self._db.session() as session:
             result = await session.execute(
                 select(DavObject).where(
                     DavObject.id == object_id, DavObject.kind == kind,
                     DavObject.deleted_at.is_(None), in_live_collection(),
+                    scope.dav_account_filter(DavObject.account_id),
                 )
             )
             return result.scalar_one_or_none()
@@ -598,7 +624,7 @@ class DavObjectRepository:
             return None
         for entry in await ContactRepository(self._db).entries(scope):
             if any(address.strip().lower() == needle for address in entry.emails):
-                return await self.get_live(entry.id, "addressbook")
+                return await self.get_live(entry.id, "addressbook", scope)
         return None
 
     async def get_unresolved_errors(

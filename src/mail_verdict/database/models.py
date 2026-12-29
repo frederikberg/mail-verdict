@@ -353,6 +353,9 @@ class Message(HasEnvelope, Base):
     expunged_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
+    removed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
@@ -974,6 +977,16 @@ def _error_class_check(table: str, column: str = "error_class") -> CheckConstrai
     """An error class is a short code, never a sentence: the text is sealed."""
     return CheckConstraint(
         f"{column} IS NULL OR {column} ~ '^[a-z0-9_]{{1,40}}$'", name=f"ck_{table}_{column}"
+    )
+
+
+def _file_type(table: str) -> CheckConstraint:
+    """A kind of file is a media type without parameters, never a text a
+    sender wrote. PostIMAP keeps the same form in `attachments`."""
+    return CheckConstraint(
+        "content_type = '' OR "
+        "content_type ~ '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'",
+        name=f"ck_{table}_content_type",
     )
 
 
@@ -1786,6 +1799,9 @@ class GlacierMessage(HasEnvelope, Base):
         BigInteger, "The mail server's change counter for the message.", nullable=True
     )
     expunged_at: Mapped[datetime | None] = _when("When the message was removed.")
+    removed_at: Mapped[datetime | None] = _when(
+        "Always empty: here so that both tables of messages have the same columns."
+    )
     attachment_count: Mapped[int] = _col(
         Integer, "How many attachments it has.", nullable=False, default=0
     )
@@ -1886,6 +1902,10 @@ class GlacierAttachment(Base):
     )
     data_digest: Mapped[bytes | None] = mapped_column(
         ContentDigest("attachment.data"), nullable=True, default=blind_of("data")
+    )
+
+    __table_args__ = (
+        _file_type("glacier_attachments"),
     )
 
 
@@ -2358,6 +2378,7 @@ class Alert(Base):
     created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
+        CheckConstraint("recurrence_id ~ '^[0-9TZ]{1,20}$'", name="ck_alerts_recurrence_id"),
         CheckConstraint(
             "user_id IS NOT NULL OR (title IS NULL AND body IS NULL AND url IS NULL)",
             name="ck_alerts_ownerless_has_no_text",
@@ -3029,6 +3050,7 @@ class OrderDocument(Base):
     )
 
     __table_args__ = (
+        _file_type("order_documents"),
         CheckConstraint("source IN ('mail', 'file')", name="ck_order_documents_source"),
         CheckConstraint(
             "method IN ('text_layer', 'ocr', 'pkpass', 'ics', 'xml', 'html', 'image', 'none', "
@@ -3091,6 +3113,7 @@ class OrderFile(Base):
     created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
+        _file_type("order_files"),
         CheckConstraint(
             "status IN ('pending', 'attached', 'failed')", name="ck_order_files_status"
         ),
@@ -3239,6 +3262,10 @@ class AssistantChat(HasChatHeadline, Base):
     updated_at: Mapped[datetime] = _updated()
 
     __table_args__ = (
+        CheckConstraint(
+            "starter_kind IN ('blank', 'mail', 'rule', 'setup_mail', 'setup_dav', 'fix_account')",
+            name="ck_assistant_chats_starter_kind",
+        ),
         CheckConstraint(
             "status IN ('idle', 'running', 'waiting', 'failed')", name="ck_assistant_chats_status"
         ),
@@ -3479,6 +3506,10 @@ class AssistantAttachment(Base):
         _mine("chat_attachment.data", "bytes", compress=False), nullable=False
     )
     created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        _file_type("assistant_attachments"),
+    )
 
 
 class AssistantNotes(Base):

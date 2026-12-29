@@ -4,16 +4,16 @@ Image exception API endpoints.
 GET /api/accounts/:id/image-exceptions — list exceptions
 POST /api/accounts/:id/image-exceptions — create exception
 DELETE /api/accounts/:id/image-exceptions/:exc_id — delete exception
-GET /api/accounts/:id/image-exceptions/check — check if sender is allowed
+POST /api/accounts/:id/image-exceptions/check — check if sender is allowed
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from typing import NamedTuple
+from typing import Annotated, NamedTuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -180,10 +180,10 @@ async def delete_image_exception(
         )
 
 
-@router.get("/check")
+@router.post("/check")
 async def check_image_exception(
     account_id: uuid.UUID,
-    sender: str = Query(description="Sender email address to check"),
+    sender: Annotated[str, Body(embed=True, description="Sender email address to check")],
 ) -> dict[str, bool | str | None]:
     """Check if a sender's images are allowed by exceptions."""
     db = get_db_connection()

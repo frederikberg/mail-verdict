@@ -161,7 +161,7 @@ class TestResolveByEmail:
         client.portal.call(_seed_synced_contact, migrated_db)
 
         with patch(_TARGET, return_value=migrated_db):
-            resolved = client.get("/contacts/resolve", params={"email": "resolve@example.com"})
+            resolved = client.post("/contacts/resolve", json={"email": "resolve@example.com"})
         assert resolved.status_code == 200
         assert resolved.json()["summary"] == "Resolve Me"
 
@@ -169,8 +169,8 @@ class TestResolveByEmail:
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
         with patch(_TARGET, return_value=migrated_db):
-            resolved = client.get(
-                "/contacts/resolve", params={"email": "nobody@example.com"},
+            resolved = client.post(
+                "/contacts/resolve", json={"email": "nobody@example.com"},
             )
         assert resolved.status_code == 200
         assert resolved.json() is None
@@ -194,8 +194,8 @@ class TestListAndSearch:
             # shared across the whole pg session (see test_grant_boundary.py's
             # convention of never assuming a clean table), so an unscoped
             # listing would also see rows from every earlier test.
-            first_page = client.get(
-                "/contacts", params={"addressbook_id": str(addressbook_id), "limit": 2},
+            first_page = client.post(
+                "/contacts/list", json={"addressbook_id": str(addressbook_id), "limit": 2},
             )
         assert first_page.status_code == 200
         assert len(first_page.json()["contacts"]) == 2
@@ -203,9 +203,9 @@ class TestListAndSearch:
         assert first_page.json()["next_cursor"] is not None
 
         with patch(_TARGET, return_value=migrated_db):
-            second_page = client.get(
-                "/contacts",
-                params={
+            second_page = client.post(
+                "/contacts/list",
+                json={
                     "addressbook_id": str(addressbook_id), "limit": 2,
                     "cursor": first_page.json()["next_cursor"],
                 },
@@ -243,7 +243,7 @@ class TestListAndSearch:
         client.portal.call(_seed_synced_contact, migrated_db)
 
         with patch(_TARGET, return_value=migrated_db):
-            results = client.get("/contacts/search", params={"q": "Multi"})
+            results = client.post("/contacts/search", json={"q": "Multi"})
         assert results.status_code == 200
         assert {r["email"] for r in results.json()} == {"work@example.com", "home@example.com"}
 
@@ -604,8 +604,8 @@ class TestListContactsBatchesCollectionLookups:
                 CollectionRepository, "get_by_id", new=AsyncMock(return_value=None),
             ) as mock_get_by_id,
         ):
-            response = client.get(
-                "/contacts", params={"limit": 50, "addressbook_id": str(addressbook_id)},
+            response = client.post(
+                "/contacts/list", json={"limit": 50, "addressbook_id": str(addressbook_id)},
             )
         assert response.status_code == 200
         assert len(response.json()["contacts"]) == 25
@@ -647,7 +647,7 @@ class TestGroupVcardsAreNotListedAsContacts:
                 self._seed_group_contact, migrated_db, addressbook_id, "Family Group",
             )
 
-            listed = client.get("/contacts", params={"addressbook_id": str(addressbook_id)})
+            listed = client.post("/contacts/list", json={"addressbook_id": str(addressbook_id)})
         assert listed.status_code == 200
         summaries = [c["summary"] for c in listed.json()["contacts"]]
         assert "Anna Person" in summaries
@@ -673,7 +673,7 @@ class TestGroupVcardsAreNotListedAsContacts:
                 params = {"addressbook_id": str(addressbook_id), "limit": 5}
                 if cursor is not None:
                     params["cursor"] = cursor
-                page = client.get("/contacts", params=params)
+                page = client.post("/contacts/list", json=params)
                 assert page.status_code == 200, page.text
                 body = page.json()
                 summaries = [c["summary"] for c in body["contacts"]]
@@ -759,9 +759,9 @@ class TestContactGroups:
             assert by_id["category:Friends"]["count"] == 1
             assert by_id["category:Work"]["count"] == 1
 
-            narrowed = client.get(
-                "/contacts",
-                params={"addressbook_id": str(addressbook_id), "group": "category:Family"},
+            narrowed = client.post(
+                "/contacts/list",
+                json={"addressbook_id": str(addressbook_id), "group": "category:Family"},
             )
         assert narrowed.status_code == 200, narrowed.text
         summaries = {c["summary"] for c in narrowed.json()["contacts"]}
@@ -801,9 +801,9 @@ class TestContactGroups:
                 "kind": "group_card", "count": 2,
             }
 
-            narrowed = client.get(
-                "/contacts",
-                params={
+            narrowed = client.post(
+                "/contacts/list",
+                json={
                     "addressbook_id": str(addressbook_id),
                     "group": f"group_card:{group_card_id}",
                 },
@@ -904,8 +904,8 @@ class TestListingContactsDoesNotStarveTheServer:
                 assert response.status_code == 200
 
         async def fetch_page(client: httpx.AsyncClient) -> None:
-            response = await client.get(
-                "/contacts", params={"addressbook_id": str(addressbook_id), "limit": 200},
+            response = await client.post(
+                "/contacts/list", json={"addressbook_id": str(addressbook_id), "limit": 200},
             )
             assert response.status_code == 200
             assert len(response.json()["contacts"]) == 200

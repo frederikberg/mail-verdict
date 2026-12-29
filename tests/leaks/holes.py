@@ -33,7 +33,7 @@ def open_all() -> None:
     guarded_call = UploadsInMemory.__call__
 
     async def leaking(self: Any, scope: Any, receive: Any, send: Any) -> None:
-        if scope.get("path") == "/api/contacts/search":
+        if scope.get("path") == "/api/contacts/changes":
             await _leak(unquote_plus(scope["query_string"].decode()))
             logger.warning("Asked by %s", dict(scope["headers"])[b"x-device-session"])
         await guarded_call(self, scope, receive, send)

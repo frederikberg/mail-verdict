@@ -1141,6 +1141,10 @@
           "form": "readable",
           "reason": "When the message was removed."
         },
+        "removed_at": {
+          "form": "readable",
+          "reason": "Always empty: here so that both tables of messages have the same columns."
+        },
         "attachment_count": {
           "form": "readable",
           "reason": "How many attachments it has."

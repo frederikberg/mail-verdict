@@ -146,5 +146,4 @@ async def _write_key(db: DatabaseConnection, user_id: uuid.UUID, key: str | None
     async with db.session() as session:
         await session.execute(
             update(User).where(User.id == user_id).values(assistant_api_key=key)
-            .execution_options(synchronize_session=False)
         )

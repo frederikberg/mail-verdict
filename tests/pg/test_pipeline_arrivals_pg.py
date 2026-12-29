@@ -131,7 +131,10 @@ class _Box:
         many runs were worked."""
         async with self.db.session() as session:
             await session.execute(
-                text("UPDATE message_embeddings SET status = 'done' WHERE account_id = :a"),
+                text(
+                    "UPDATE message_embeddings SET status = 'done', embedding = '\\x00' "
+                    "WHERE account_id = :a"
+                ),
                 {"a": self.account},
             )
         if TEST_KEYS.vault_of(self.person) is not None:

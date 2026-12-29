@@ -2341,6 +2341,384 @@
         "title": "Body_add_file_orders_files_post",
         "type": "object"
       },
+      "Body_check_image_exception_accounts__account_id__image_exceptions_check_post": {
+        "properties": {
+          "sender": {
+            "description": "Sender email address to check",
+            "title": "Sender",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sender"
+        ],
+        "title": "Body_check_image_exception_accounts__account_id__image_exceptions_check_post",
+        "type": "object"
+      },
+      "Body_list_chats_assistant_chats_list_post": {
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "q": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Q"
+          }
+        },
+        "title": "Body_list_chats_assistant_chats_list_post",
+        "type": "object"
+      },
+      "Body_list_contacts_contacts_list_post": {
+        "properties": {
+          "addressbook_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Addressbook Id"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "q": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Q"
+          }
+        },
+        "title": "Body_list_contacts_contacts_list_post",
+        "type": "object"
+      },
+      "Body_list_orders_orders_list_post": {
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "favorites": {
+            "default": false,
+            "title": "Favorites",
+            "type": "boolean"
+          },
+          "kind": {
+            "default": "all",
+            "pattern": "^(all|ticket|order|other)$",
+            "title": "Kind",
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "q": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Q"
+          },
+          "sort": {
+            "default": "activity",
+            "pattern": "^(activity|event)$",
+            "title": "Sort",
+            "type": "string"
+          },
+          "state": {
+            "default": "all",
+            "pattern": "^(all|open)$",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "title": "Body_list_orders_orders_list_post",
+        "type": "object"
+      },
+      "Body_list_unified_messages_unified_mails_post": {
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor: UUID of first message in previous page -- fetches newer",
+            "title": "After"
+          },
+          "around": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Centre a fresh page on this message -- see the account list",
+            "title": "Around"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor: UUID of last message in previous page -- fetches older",
+            "title": "Before"
+          },
+          "folder_name": {
+            "description": "Name of the unified view to list",
+            "title": "Folder Name",
+            "type": "string"
+          },
+          "is_seen": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only read, or only unread",
+            "title": "Is Seen"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Rows per page. The ceiling is high enough for a client to re-read everything it has loaded in one request rather than page by page.",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "threaded": {
+            "default": false,
+            "description": "One row per conversation",
+            "title": "Threaded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "folder_name"
+        ],
+        "title": "Body_list_unified_messages_unified_mails_post",
+        "type": "object"
+      },
+      "Body_resolve_contact_by_email_contacts_resolve_post": {
+        "properties": {
+          "email": {
+            "minLength": 1,
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "Body_resolve_contact_by_email_contacts_resolve_post",
+        "type": "object"
+      },
+      "Body_search_contacts_contacts_search_post": {
+        "properties": {
+          "q": {
+            "minLength": 1,
+            "title": "Q",
+            "type": "string"
+          },
+          "recent": {
+            "default": false,
+            "title": "Recent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "title": "Body_search_contacts_contacts_search_post",
+        "type": "object"
+      },
+      "Body_search_events_calendar_events_search_post": {
+        "properties": {
+          "attendee": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attendee"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From"
+          },
+          "limit": {
+            "default": 25,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "q": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Q"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To"
+          },
+          "tz": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tz"
+          }
+        },
+        "title": "Body_search_events_calendar_events_search_post",
+        "type": "object"
+      },
       "Body_upload_attachment_assistant_chats__chat_id__attachments_post": {
         "properties": {
           "file": {
@@ -13217,8 +13595,23 @@
         "title": "SecretOut",
         "type": "object"
       },
+      "SecretRemoveRequest": {
+        "description": "Which secret of a chat to forget.",
+        "properties": {
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SecretRemoveRequest",
+        "type": "object"
+      },
       "SecretRequestItem": {
-        "description": "The assistant needs a value only the person has. The client shows\n`prompt`, a masked field labelled `field_label` and Save, which is `PUT\n.../secrets/{secret_name}`; the item then turns `filled` by itself and\nthe assistant carries on. Action: `cancel`.",
+        "description": "The assistant needs a value only the person has. The client shows\n`prompt`, a masked field labelled `field_label` and Save, which is `PUT\n.../secrets` with `secret_name`; the item then turns `filled` by itself and\nthe assistant carries on. Action: `cancel`.",
         "properties": {
           "actions": {
             "default": [],
@@ -13341,6 +13734,11 @@
       "SecretSetRequest": {
         "description": "The value for a named secret of a chat.",
         "properties": {
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Name",
+            "type": "string"
+          },
           "value": {
             "format": "password",
             "maxLength": 4096,
@@ -13351,6 +13749,7 @@
           }
         },
         "required": [
+          "name",
           "value"
         ],
         "title": "SecretSetRequest",
@@ -16402,9 +16801,9 @@
       }
     },
     "/accounts/{account_id}/image-exceptions/check": {
-      "get": {
+      "post": {
         "description": "Check if a sender's images are allowed by exceptions.",
-        "operationId": "check_image_exception_accounts__account_id__image_exceptions_check_get",
+        "operationId": "check_image_exception_accounts__account_id__image_exceptions_check_post",
         "parameters": [
           {
             "in": "path",
@@ -16415,19 +16814,18 @@
               "title": "Account Id",
               "type": "string"
             }
-          },
-          {
-            "description": "Sender email address to check",
-            "in": "query",
-            "name": "sender",
-            "required": true,
-            "schema": {
-              "description": "Sender email address to check",
-              "title": "Sender",
-              "type": "string"
-            }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_check_image_exception_accounts__account_id__image_exceptions_check_post"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -16446,7 +16844,7 @@
                       }
                     ]
                   },
-                  "title": "Response Check Image Exception Accounts  Account Id  Image Exceptions Check Get",
+                  "title": "Response Check Image Exception Accounts  Account Id  Image Exceptions Check Post",
                   "type": "object"
                 }
               }
@@ -18566,84 +18964,6 @@
       }
     },
     "/assistant/chats": {
-      "get": {
-        "description": "The caller's chats, newest activity first. `q` keeps those whose\ntitle contains it.",
-        "operationId": "list_chats_assistant_chats_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maxLength": 200,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Q"
-            }
-          },
-          {
-            "in": "query",
-            "name": "cursor",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maxLength": 200,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Cursor"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChatList"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "List Chats",
-        "tags": [
-          "assistant"
-        ]
-      },
       "post": {
         "description": "Open a chat from a starter. With `text`, the message is stored and\nthe assistant starts on it; a setup chat starts without one, the\nassistant speaking first. The refusals above apply only when the\nassistant starts.",
         "operationId": "create_chat_assistant_chats_post",
@@ -18689,6 +19009,47 @@
           }
         },
         "summary": "Create Chat",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/assistant/chats/list": {
+      "post": {
+        "description": "The caller's chats, newest activity first. `q` keeps those whose\ntitle contains it.",
+        "operationId": "list_chats_assistant_chats_list_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_list_chats_assistant_chats_list_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Chats",
         "tags": [
           "assistant"
         ]
@@ -19473,57 +19834,10 @@
         "tags": [
           "assistant"
         ]
-      }
-    },
-    "/assistant/chats/{chat_id}/secrets/{name}": {
-      "delete": {
-        "description": "Forget a secret's value. An account already using it keeps its own\ncopy.",
-        "operationId": "delete_secret_assistant_chats__chat_id__secrets__name__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "chat_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Chat Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
-              "title": "Name",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Delete Secret",
-        "tags": [
-          "assistant"
-        ]
       },
       "put": {
         "description": "Store a secret's value, replacing an earlier one of that name. A\nsecret request waiting for this name turns `filled` and the assistant\ncarries on.",
-        "operationId": "set_secret_assistant_chats__chat_id__secrets__name__put",
+        "operationId": "set_secret_assistant_chats__chat_id__secrets_put",
         "parameters": [
           {
             "in": "path",
@@ -19532,16 +19846,6 @@
             "schema": {
               "format": "uuid",
               "title": "Chat Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
-              "title": "Name",
               "type": "string"
             }
           }
@@ -19579,6 +19883,53 @@
           }
         },
         "summary": "Set Secret",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/assistant/chats/{chat_id}/secrets/remove": {
+      "post": {
+        "description": "Forget a secret's value. An account already using it keeps its own\ncopy.",
+        "operationId": "delete_secret_assistant_chats__chat_id__secrets_remove_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Chat Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Secret",
         "tags": [
           "assistant"
         ]
@@ -19913,125 +20264,18 @@
       }
     },
     "/calendar/events/search": {
-      "get": {
-        "description": "Events of every calendar the event list covers, hidden ones included\nand marked, in every year: `q` in a title, place, notes, a guest's or\nthe organizer's name or address -- matched on the stored text with its\nfolded lines joined and its escapes undone, case and runs of\nwhitespace ignored -- and, given `attendee` (repeatable), one of those\naddresses as a guest or the organizer; at least one of the two. `from`\nand `to` (days, read in `tz` as the list reads them) bound which\noccurrences count. One hit per event (EventSearchHitOut), ordered as\nEventSearchResponse says; `cursor` is the previous page's\n`next_cursor`.\n\nEach event's searchable text is read once per write and kept\n(calendar/search.py), so a search scans short texts; only the series\namong the matches, and the events of the page shown, are read in full.",
-        "operationId": "search_events_calendar_events_search_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maxLength": 200,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Q"
-            }
-          },
-          {
-            "in": "query",
-            "name": "attendee",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Attendee"
-            }
-          },
-          {
-            "in": "query",
-            "name": "from",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "date",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "From"
-            }
-          },
-          {
-            "in": "query",
-            "name": "to",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "date",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "To"
-            }
-          },
-          {
-            "in": "query",
-            "name": "tz",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Tz"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 25,
-              "maximum": 100,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "cursor",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Cursor"
+      "post": {
+        "description": "Events of every calendar the event list covers, hidden ones included\nand marked, in every year: `q` in a title, place, notes, a guest's or\nthe organizer's name or address -- matched on the stored text with its\nfolded lines joined and its escapes undone, case and runs of\nwhitespace ignored -- and, given `attendee`, one of those\naddresses as a guest or the organizer; at least one of the two. `from`\nand `to` (days, read in `tz` as the list reads them) bound which\noccurrences count. One hit per event (EventSearchHitOut), ordered as\nEventSearchResponse says; `cursor` is the previous page's\n`next_cursor`.\n\nEach event's searchable text is read once per write and kept\n(calendar/search.py), so a search scans short texts; only the series\namong the matches, and the events of the page shown, are read in full.",
+        "operationId": "search_events_calendar_events_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_search_events_calendar_events_search_post"
+              }
             }
           }
-        ],
+        },
         "responses": {
           "200": {
             "content": {
@@ -20791,115 +21035,6 @@
       }
     },
     "/contacts": {
-      "get": {
-        "description": "List contacts, paged -- never an unpaged fetch, an address book can\nhold thousands of rows.\n\nOrdered by name, accents and case set aside, then by id; the cursor names\nthe last row read, so a contact added or deleted between two pages shifts\nnothing on the next one. The first page also carries `total` and `sync_token`\n(ContactListResponse).\n\n`group` is one of the `id`s `GET /contacts/groups` hands back.\n`group_card:<id>` resolves to that card's own members. `category:<name>`\nis in the cards alone, so those are read until the page is full.",
-        "operationId": "list_contacts_contacts_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "addressbook_id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Addressbook Id"
-            }
-          },
-          {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Q"
-            }
-          },
-          {
-            "in": "query",
-            "name": "group",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Group"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "cursor",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Cursor"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ContactListResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "List Contacts",
-        "tags": [
-          "contacts"
-        ]
-      },
       "post": {
         "description": "Create a contact in an address book.",
         "operationId": "create_contact_contacts_post",
@@ -21036,6 +21171,47 @@
         ]
       }
     },
+    "/contacts/list": {
+      "post": {
+        "description": "List contacts, paged -- never an unpaged fetch, an address book can\nhold thousands of rows.\n\nOrdered by name, accents and case set aside, then by id; the cursor names\nthe last row read, so a contact added or deleted between two pages shifts\nnothing on the next one. The first page also carries `total` and `sync_token`\n(ContactListResponse).\n\n`group` is one of the `id`s `GET /contacts/groups` hands back.\n`group_card:<id>` resolves to that card's own members. `category:<name>`\nis in the cards alone, so those are read until the page is full.",
+        "operationId": "list_contacts_contacts_list_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_list_contacts_contacts_list_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Contacts",
+        "tags": [
+          "contacts"
+        ]
+      }
+    },
     "/contacts/photo-index": {
       "get": {
         "description": "The whole address book's sender-avatar photos, by lower-cased email\n-- one request for a mail or search list to cache (a long staleTime,\nread synchronously as rows render) and never repeat per row or per\nsender scrolled into view; a virtualized list over many thousand\nmessages cannot afford a network call tied to a row entering the\nviewport.\n\nNo photo bytes travel here regardless of how large or how numerous\nthe address book's own photos are: an embedded photo's `photo_url`\nis this application's own `GET /contacts/:id/photo`, which a caller\nonly ever fetches for a contact actually rendered on screen, and the\nbrowser caches after that. A `kind=\"url\"` photo is included only\nonce `account_id` is given and `is_sender_image_allowed` says that\naddress is on its allowlist -- the identical rule and the identical\ncheck a message's own remote images are gated by; omitted otherwise,\nthe same as a contact with no photo at all.\n\nRead from the search file, which knows where each contact's photo is\nwithout any card being opened. `partial` says that it does not hold every\ncontact yet, because a caller cannot otherwise tell an address book with\nno photos from one whose photos are not known yet.",
@@ -21134,21 +21310,19 @@
       }
     },
     "/contacts/resolve": {
-      "get": {
+      "post": {
         "description": "The one contact carrying this address, or none -- what a sender's\navatar/name lookup resolves against. `None` (204-less null body) is\nthe ordinary \"no match\" outcome, not an error.",
-        "operationId": "resolve_contact_by_email_contacts_resolve_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "email",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "title": "Email",
-              "type": "string"
+        "operationId": "resolve_contact_by_email_contacts_resolve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_resolve_contact_by_email_contacts_resolve_post"
+              }
             }
-          }
-        ],
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -21162,7 +21336,7 @@
                       "type": "null"
                     }
                   ],
-                  "title": "Response Resolve Contact By Email Contacts Resolve Get"
+                  "title": "Response Resolve Contact By Email Contacts Resolve Post"
                 }
               }
             },
@@ -21186,31 +21360,19 @@
       }
     },
     "/contacts/search": {
-      "get": {
+      "post": {
         "description": "One row per email address -- a contact with three addresses is\nthree choices in the compose autocomplete. With `recent`, the\naddress-book hits are followed by people the caller's mail accounts\nhave exchanged mail with who are not among them (source \"recent\",\nno contact_id); a client asks for those explicitly, since an older\none requires every hit to name a contact.",
-        "operationId": "search_contacts_contacts_search_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "q",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "title": "Q",
-              "type": "string"
+        "operationId": "search_contacts_contacts_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_search_contacts_contacts_search_post"
+              }
             }
           },
-          {
-            "in": "query",
-            "name": "recent",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Recent",
-              "type": "boolean"
-            }
-          }
-        ],
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -21219,7 +21381,7 @@
                   "items": {
                     "$ref": "#/components/schemas/ContactSearchHitOut"
                   },
-                  "title": "Response Search Contacts Contacts Search Get",
+                  "title": "Response Search Contacts Contacts Search Post",
                   "type": "array"
                 }
               }
@@ -22966,129 +23128,6 @@
         ]
       }
     },
-    "/orders": {
-      "get": {
-        "description": "The caller's orders across every one of their accounts that has the\nfeature on, newest first.\n\n`sort=activity` (default) orders by last activity (a mail or a file);\n`sort=event` by `timeline_date` -- the event date of a ticket, else the\ndate of its first activity -- newest date first. `before` is the id of\nthe last entry of the previous page and continues in the same sort.\n`kind` keeps one kind. `favorites` keeps only favorites, in any state.\n`q` keeps orders where every token of it (any order, typo-tolerant)\nmatches the merchant, subject, status or summary -- the same tokenizer\nand per-token predicate as the mail search's fallback tier.",
-        "operationId": "list_orders_orders_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "state",
-            "required": false,
-            "schema": {
-              "default": "all",
-              "pattern": "^(all|open)$",
-              "title": "State",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "before",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Before"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "maximum": 500,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "favorites",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Favorites",
-              "type": "boolean"
-            }
-          },
-          {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maxLength": 200,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Q"
-            }
-          },
-          {
-            "in": "query",
-            "name": "kind",
-            "required": false,
-            "schema": {
-              "default": "all",
-              "pattern": "^(all|ticket|order|other)$",
-              "title": "Kind",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "sort",
-            "required": false,
-            "schema": {
-              "default": "activity",
-              "pattern": "^(activity|event)$",
-              "title": "Sort",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrderListResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "List Orders",
-        "tags": [
-          "orders"
-        ]
-      }
-    },
     "/orders/catch-up": {
       "post": {
         "description": "Sweep recent mail of one of the caller's accounts, under their own\nfilter patterns.",
@@ -23211,6 +23250,47 @@
           }
         },
         "summary": "Get File Status",
+        "tags": [
+          "orders"
+        ]
+      }
+    },
+    "/orders/list": {
+      "post": {
+        "description": "The caller's orders across every one of their accounts that has the\nfeature on, newest first.\n\n`sort=activity` (default) orders by last activity (a mail or a file);\n`sort=event` by `timeline_date` -- the event date of a ticket, else the\ndate of its first activity -- newest date first. `before` is the id of\nthe last entry of the previous page and continues in the same sort.\n`kind` keeps one kind. `favorites` keeps only favorites, in any state.\n`q` keeps orders where every token of it (any order, typo-tolerant)\nmatches the merchant, subject, status or summary -- the same tokenizer\nand per-token predicate as the mail search's fallback tier.",
+        "operationId": "list_orders_orders_list_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_list_orders_orders_list_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Orders",
         "tags": [
           "orders"
         ]
@@ -25197,140 +25277,19 @@
       }
     },
     "/unified/mails": {
-      "get": {
+      "post": {
         "description": "One of the caller's views' messages, newest first, across every member\nfolder and account of theirs. Pages, threads (a conversation spanning\ntwo member folders is one row) and filters exactly as GET\n/accounts/{id}/messages does -- both go through the same list code. 404\nfor a view name the caller does not have.",
-        "operationId": "list_unified_messages_unified_mails_get",
-        "parameters": [
-          {
-            "description": "Name of the unified view to list",
-            "in": "query",
-            "name": "folder_name",
-            "required": true,
-            "schema": {
-              "description": "Name of the unified view to list",
-              "title": "Folder Name",
-              "type": "string"
+        "operationId": "list_unified_messages_unified_mails_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_list_unified_messages_unified_mails_post"
+              }
             }
           },
-          {
-            "description": "Cursor: UUID of last message in previous page -- fetches older",
-            "in": "query",
-            "name": "before",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Cursor: UUID of last message in previous page -- fetches older",
-              "title": "Before"
-            }
-          },
-          {
-            "description": "Rows per page. The ceiling is high enough for a client to re-read everything it has loaded in one request rather than page by page.",
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "description": "Rows per page. The ceiling is high enough for a client to re-read everything it has loaded in one request rather than page by page.",
-              "maximum": 1000,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "description": "One row per conversation",
-            "in": "query",
-            "name": "threaded",
-            "required": false,
-            "schema": {
-              "default": false,
-              "description": "One row per conversation",
-              "title": "Threaded",
-              "type": "boolean"
-            }
-          },
-          {
-            "description": "Only read, or only unread",
-            "in": "query",
-            "name": "is_seen",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "boolean"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Only read, or only unread",
-              "title": "Is Seen"
-            }
-          },
-          {
-            "description": "Cursor: UUID of first message in previous page -- fetches newer",
-            "in": "query",
-            "name": "after",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Cursor: UUID of first message in previous page -- fetches newer",
-              "title": "After"
-            }
-          },
-          {
-            "description": "Centre a fresh page on this message -- see the account list",
-            "in": "query",
-            "name": "around",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Centre a fresh page on this message -- see the account list",
-              "title": "Around"
-            }
-          },
-          {
-            "in": "query",
-            "name": "since",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "date-time",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Since"
-            }
-          }
-        ],
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

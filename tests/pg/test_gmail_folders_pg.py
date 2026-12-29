@@ -459,7 +459,6 @@ async def test_the_glacier_sweep_takes_nothing_from_the_folder_holding_everythin
                     raw_source=b"x", raw_source_digest=b"x",
                     received_at=func.now() - timedelta(days=400),
                 )
-                .execution_options(synchronize_session=False)
             )
         await session.commit()
 

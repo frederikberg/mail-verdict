@@ -21,13 +21,9 @@ def _b(*names: str) -> Callable[[World], dict[str, str]]:
     return build
 
 
-def _secret(world: World) -> dict[str, str]:
-    return {"chat_id": world.b["assistant_chat_id"], "name": "password"}
-
-
 ROUTE_CASES: list[RouteCase] = [
     RouteCase("GET /api/assistant", "own"),
-    RouteCase("GET /api/assistant/chats", "own"),
+    RouteCase("POST /api/assistant/chats/list", "own"),
     RouteCase("POST /api/assistant/chats", "own", body=lambda world: {}),
     RouteCase("GET /api/assistant/notes", "own"),
     RouteCase("PUT /api/assistant/notes", "own", body=lambda world: {"body": ""}),
@@ -71,11 +67,12 @@ ROUTE_CASES: list[RouteCase] = [
         "GET /api/assistant/chats/{chat_id}/secrets", "resource_id", params=_b("chat_id"),
     ),
     RouteCase(
-        "PUT /api/assistant/chats/{chat_id}/secrets/{name}", "resource_id", params=_secret,
-        body=lambda world: {"value": "isolation"},
+        "PUT /api/assistant/chats/{chat_id}/secrets", "resource_id", params=_b("chat_id"),
+        body=lambda world: {"name": "password", "value": "isolation"},
     ),
     RouteCase(
-        "DELETE /api/assistant/chats/{chat_id}/secrets/{name}", "resource_id", params=_secret,
+        "POST /api/assistant/chats/{chat_id}/secrets/remove", "resource_id",
+        params=_b("chat_id"), body=lambda world: {"name": "password"},
     ),
     # A's own key only ever reaches A's own user row. An empty key is refused
     # before Anthropic is asked, so the case needs no network.

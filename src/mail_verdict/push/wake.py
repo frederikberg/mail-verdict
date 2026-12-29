@@ -207,7 +207,6 @@ class WakeLadder:
             await session.execute(
                 update(User).where(User.id == user_id)
                 .values(asked_to_open_at=func.now() if asked else None)
-                .execution_options(synchronize_session=False)
             )
 
     async def _send(

@@ -91,7 +91,7 @@ ROUTE_CASES: list[RouteCase] = [
     ),
     RouteCase("GET /api/calendar/events", "own", query=_event_window),
     RouteCase(
-        "GET /api/calendar/events/search", "own", query=lambda world: {"q": "Isolation secret"},
+        "POST /api/calendar/events/search", "own", body=lambda world: {"q": "Isolation secret"},
     ),
     RouteCase(
         "GET /api/calendar/events/changes", "own",
@@ -130,7 +130,7 @@ ROUTE_CASES: list[RouteCase] = [
         "POST /api/calendar/invitations/{message_id}/import", "resource_id",
         params=_message, body=lambda world: {"calendar_id": world.b["calendar_id"]},
     ),
-    RouteCase("GET /api/contacts", "own"),
+    RouteCase("POST /api/contacts/list", "own"),
     RouteCase(
         "POST /api/contacts", "resource_id",
         body=lambda world: {
@@ -149,10 +149,10 @@ ROUTE_CASES: list[RouteCase] = [
     RouteCase("GET /api/contacts/recent", "own"),
     RouteCase("GET /api/contacts/photo-index", "own"),
     RouteCase(
-        "GET /api/contacts/resolve", "own", query=lambda world: {"email": world.b["contact_email"]},
+        "POST /api/contacts/resolve", "own", body=lambda world: {"email": world.b["contact_email"]},
     ),
     RouteCase(
-        "GET /api/contacts/search", "own", query=lambda world: {"q": world.b["contact_email"]},
+        "POST /api/contacts/search", "own", body=lambda world: {"q": world.b["contact_email"]},
     ),
     RouteCase("GET /api/contacts/{contact_id}", "resource_id", params=_contact),
     RouteCase(
@@ -241,10 +241,10 @@ def check_contact_changes_stay_inside_the_callers_books(
     client: httpx.Client, world: World,
 ) -> None:
     """B editing a contact after A's sync reaches B's changes feed and not A's."""
-    first_page = client.get("/api/contacts", headers=_as(world.a_token), params={"limit": 1})
+    first_page = client.post("/api/contacts/list", headers=_as(world.a_token), json={"limit": 1})
     assert first_page.status_code == 200, first_page.text
     a_token = first_page.json()["sync_token"]
-    b_page = client.get("/api/contacts", headers=_as(world.b_token), params={"limit": 1})
+    b_page = client.post("/api/contacts/list", headers=_as(world.b_token), json={"limit": 1})
     b_token = b_page.json()["sync_token"]
 
     edited = client.patch(
@@ -347,15 +347,15 @@ def check_event_search_and_changes_stay_inside_the_callers_calendars(
     b_token = client.get(
         "/api/calendar/events", headers=_as(world.b_token), params={"month": SAMPLE_EVENT_MONTH},
     ).json()["sync_token"]
-    own = client.get(
+    own = client.post(
         "/api/calendar/events/search", headers=_as(world.b_token),
-        params={"q": "isolation SECRET"},
+        json={"q": "isolation SECRET"},
     )
     assert own.status_code == 200, own.text
     assert [h["object_id"] for h in own.json()["hits"]] == [world.b["event_id"]]
-    theirs = client.get(
+    theirs = client.post(
         "/api/calendar/events/search", headers=_as(world.a_token),
-        params={"q": "isolation secret"},
+        json={"q": "isolation secret"},
     )
     assert theirs.status_code == 200 and theirs.json()["hits"] == []
 
@@ -382,25 +382,25 @@ def check_contact_lookups_stay_inside_the_callers_books(
 ) -> None:
     """Listing, searching and resolving by B's address book or address finds
     nothing for A, and B's contact is still there."""
-    listed = client.get(
-        "/api/contacts", headers=_as(world.a_token),
-        params={"addressbook_id": world.b["addressbook_id"]},
+    listed = client.post(
+        "/api/contacts/list", headers=_as(world.a_token),
+        json={"addressbook_id": world.b["addressbook_id"]},
     )
     assert listed.status_code == 200, listed.text
     assert listed.json()["contacts"] == []
-    resolved = client.get(
+    resolved = client.post(
         "/api/contacts/resolve", headers=_as(world.a_token),
-        params={"email": world.b["contact_email"]},
+        json={"email": world.b["contact_email"]},
     )
     assert resolved.status_code == 200 and resolved.json() is None
-    hits = client.get(
-        "/api/contacts/search", headers=_as(world.a_token), params={"q": "b-contact"},
+    hits = client.post(
+        "/api/contacts/search", headers=_as(world.a_token), json={"q": "b-contact"},
     )
     assert hits.status_code == 200 and hits.json() == []
 
-    own = client.get(
-        "/api/contacts", headers=_as(world.b_token),
-        params={"addressbook_id": world.b["addressbook_id"]},
+    own = client.post(
+        "/api/contacts/list", headers=_as(world.b_token),
+        json={"addressbook_id": world.b["addressbook_id"]},
     )
     assert [c["id"] for c in own.json()["contacts"]] == [world.b["contact_id"]]
 

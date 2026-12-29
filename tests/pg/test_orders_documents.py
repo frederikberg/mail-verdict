@@ -437,7 +437,6 @@ class TestARewriteRepairsAnOldOrder:
             await session.execute(
                 update(OrderDocument).where(OrderDocument.id == first.id)
                 .values(extractor_version=EXTRACTOR_VERSION - 1, text="read badly")
-                .execution_options(synchronize_session=False)
             )
 
         await _run_write(migrated_db, service, order_id)
@@ -463,7 +462,6 @@ class TestARewriteRepairsAnOldOrder:
             await session.execute(
                 update(OrderDocument).where(OrderDocument.id == first.id)
                 .values(text="kept as it was")
-                .execution_options(synchronize_session=False)
             )
 
         await _run_write(migrated_db, service, order_id)
@@ -563,7 +561,6 @@ class TestARewriteRepairsAnOldOrder:
             await session.execute(
                 update(OrderDocument).where(OrderDocument.id == first.id)
                 .values(method="failed", text="", barcodes=[], text_chars_total=0)
-                .execution_options(synchronize_session=False)
             )
 
         await _run_write(migrated_db, service, order_id)
@@ -576,7 +573,6 @@ class TestARewriteRepairsAnOldOrder:
             await session.execute(
                 update(OrderDocument).where(OrderDocument.id == first.id)
                 .values(method="failed", text="", size_bytes=limit + 1)
-                .execution_options(synchronize_session=False)
             )
 
         await _run_write(migrated_db, service, order_id)

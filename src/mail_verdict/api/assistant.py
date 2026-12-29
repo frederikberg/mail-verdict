@@ -3,7 +3,7 @@ The assistant's routes.
 
 GET /api/assistant
     whether it can answer, the caller's allowance
-GET /api/assistant/chats
+POST /api/assistant/chats/list
     the caller's chats, newest activity first
 POST /api/assistant/chats
     open a chat, optionally with a first message
@@ -54,7 +54,7 @@ not a client stays connected; what the run produces arrives as items, over
 the event stream (`assistant.item`) and from the items route.
 
 The only requests that ever carry a secret's value are `POST
-/assistant/chats` (`secrets`), `PUT .../secrets/{name}`
+/assistant/chats` (`secrets`), `PUT .../secrets`
 (api/assistant_secrets.py) and `PUT /me/assistant-key` (the person's own
 Anthropic key). No response, item or event carries one, and a request
 failing validation is answered without the values it sent
@@ -66,10 +66,10 @@ from __future__ import annotations
 import dataclasses
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, NoReturn
+from typing import Annotated, Any, NoReturn
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import defer
@@ -376,11 +376,11 @@ def _cursor(chat: AssistantChat) -> str:
     return f"{chat.updated_at.isoformat()}|{chat.id}"
 
 
-@router.get("/chats", response_model=ChatList)
+@router.post("/chats/list", response_model=ChatList)
 async def list_chats(
-    q: str | None = Query(default=None, max_length=200),
-    cursor: str | None = Query(default=None, max_length=200),
-    limit: int = Query(default=50, ge=1, le=200),
+    q: Annotated[str | None, Body(max_length=200)] = None,
+    cursor: Annotated[str | None, Body(max_length=200)] = None,
+    limit: Annotated[int, Body(ge=1, le=200)] = 50,
     scope: Scope = Depends(current_scope),
 ) -> ChatList:
     """The caller's chats, newest activity first. `q` keeps those whose

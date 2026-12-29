@@ -48,7 +48,7 @@ from mail_verdict.database.models import (
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_scope
-from tests.helpers.mail_rows import insert_row, read_row
+from tests.helpers.mail_rows import insert_row, read_row, server_removed
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -391,11 +391,10 @@ async def test_restoring_through_the_move_action(migrated_db: DatabaseConnection
     # Restore only works once the message has actually left "removing"
     # for "glaciered" -- confirm_or_withdraw_removing is what promotes
     # it, the same bookkeeping step the automatic sweep runs on its own
-    # tick. grace_seconds=0 skips the ordinary wait, the same shape the
-    # pg operations tests already use for this.
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        migrated_db, account_id, grace_seconds=0,
-    )
+    # tick.
+    async with migrated_db.session() as session:
+        await server_removed(session, account_id)
+    confirmed, withdrawn = await confirm_or_withdraw_removing(migrated_db, account_id)
     assert (confirmed, withdrawn) == (1, 0)
 
     response = await api_message_action(
@@ -433,9 +432,9 @@ async def _seed_and_glacier(migrated_db: DatabaseConnection) -> tuple[uuid.UUID,
                 {"id": message_id},
             )
         ).scalar_one()
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        migrated_db, account_id, grace_seconds=0,
-    )
+    async with migrated_db.session() as session:
+        await server_removed(session, account_id)
+    confirmed, withdrawn = await confirm_or_withdraw_removing(migrated_db, account_id)
     assert (confirmed, withdrawn) == (1, 0)
     return account_id, glacier_id
 
@@ -473,7 +472,9 @@ async def test_duplicate_identity_refusal_answers_applied_false(
     await api_message_action(
         message_id, MessageActionRequest(action="move", target_folder_id=glacier_folder_id),
     )
-    await confirm_or_withdraw_removing(migrated_db, account_id, grace_seconds=0)
+    async with migrated_db.session() as session:
+        await server_removed(session, account_id)
+    await confirm_or_withdraw_removing(migrated_db, account_id)
 
     async with migrated_db.session() as session:
         archive_folder_id = (
@@ -545,12 +546,12 @@ async def test_mark_keyword_and_restore_answers_name_the_glacier_folder(
 
 
 @pytest.mark.asyncio
-async def test_restore_not_ready_message_names_the_remaining_seconds(
+async def test_restoring_what_is_still_being_removed_says_so(
     migrated_db: DatabaseConnection,
 ) -> None:
     """A row still mid-flight (state='removing', not yet 'glaciered')
-    gets a reason naming roughly how much longer that will take, rather
-    than the same opaque string every other not-ready case shares."""
+    gets a reason of its own, rather than the same opaque string every
+    other not-ready case shares."""
     await _skip_unless_append_capable(migrated_db)
     account_id, _folder_id, message_id = await _seed_ready_message(migrated_db)
     async with migrated_db.session() as session:
@@ -583,8 +584,7 @@ async def test_restore_not_ready_message_names_the_remaining_seconds(
     )
     assert response.success is False
     assert response.message is not None
-    assert "second" in response.message
-    assert any(char.isdigit() for char in response.message)
+    assert "still being removed" in response.message
 
 
 @pytest.mark.asyncio

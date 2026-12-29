@@ -6,8 +6,8 @@ independently of the compose files' own image pins.
 
 from __future__ import annotations
 
-# renovate: datasource=docker depName=pgvector/pgvector versioning=docker
-POSTGRES_IMAGE = "pgvector/pgvector:pg18"
+# renovate: datasource=docker depName=postgres versioning=docker
+POSTGRES_IMAGE = "postgres:18"
 
 # PostIMAP. No published image carries contract version 2, so the tests build one from
 # POSTIMAP_REF of its repository (tests/setup/built_images.py). With a release, POSTIMAP_IMAGE

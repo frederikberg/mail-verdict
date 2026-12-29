@@ -120,7 +120,6 @@ async def _drop_value(
             .where(AssistantSecret.chat_id == chat_id, AssistantSecret.name == name)
             .values(value=None, state=state, used_for=used_for)
             .returning(AssistantSecret.id)
-            .execution_options(synchronize_session=False)
         )
     if changed is None:
         raise SecretMissing(name)
@@ -185,7 +184,6 @@ async def expire_secrets_once(db: DatabaseConnection) -> None:
                     )
                     .values(value=None, state="expired")
                     .returning(AssistantSecret.user_id, AssistantSecret.chat_id)
-                    .execution_options(synchronize_session=False)
                 )
             ).tuples().all()
         )

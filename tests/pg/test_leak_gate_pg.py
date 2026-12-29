@@ -210,6 +210,7 @@ def _readable_memory(pid: int) -> bool:
 async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
     tmp_path: Path, database: tuple[str, DatabaseConnection], keeper: RunningKeeper,
     auth_issuer: TestIssuer, postgres_container: PostgresContainer,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     run = _Run(tmp_path, database, keeper, auth_issuer, postgres_container)
     async with run.planted() as planted:
@@ -246,6 +247,9 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
     not_the_person = {name for name, status in opened.items() if status in (401, 423)}
     assert not not_the_person, f"the calls were not the unlocked person's: {not_the_person}"
     answered = Counter(status // 100 for status in opened.values())
+    with capsys.disabled():
+        print(f"\ncalls by answer: {sorted(answered.items())}")
+        print("not carried out:", sorted((s, n) for n, s in opened.items() if s >= 300))
     assert answered[2] > 80, f"hardly a call worked: {answered}"
     assert Counter(locked.values())[423] > 80, "the calls were not a locked person's"
 
@@ -277,10 +281,10 @@ async def test_a_leak_of_each_kind_is_reported_with_its_place(
 
     run = _Run(tmp_path, database, keeper, auth_issuer, postgres_container, holes=True)
     async with run.planted() as planted:
-        await asyncio.to_thread(planted.caller.every_route, ("get",), "/contacts/search")
+        await asyncio.to_thread(planted.caller.every_route, ("get",), "/contacts/changes")
         found = await run.findings()
     places_found = {finding.place for finding in found}
-    asked = "GET /api/contacts/search q"
+    asked = "GET /api/contacts/changes since"
     for kind, place, content in (
         ("a plain column", r"column verdicts\.reasoning \(text\)", "verdicts.reasoning"),
         ("one only compressed", r"column orders\.summary \(zstd, text\)", "orders.summary"),

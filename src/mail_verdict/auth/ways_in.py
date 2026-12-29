@@ -383,7 +383,6 @@ class WaysIn:
             async with self._db.session() as session:
                 await session.execute(
                     update(User).where(User.id.in_(people)).values(last_open_at=_now())
-                    .execution_options(synchronize_session=False)
                 )
 
     async def recall_locked_since(self) -> None:
@@ -552,7 +551,6 @@ class WaysIn:
             async with self._db.session() as session:
                 await session.execute(
                     update(Opener).where(Opener.id == opener_id).values(label=label[:200])
-                    .execution_options(synchronize_session=False)
                 )
 
     # --- unlocking -------------------------------------------------------------------------

@@ -151,7 +151,7 @@ async def _seed_written(
 
 def _list(client: TestClient, migrated_db: DatabaseConnection, **params: object) -> dict:  # type: ignore[type-arg]
     with patch("mail_verdict.api.orders.get_db_connection", return_value=migrated_db):
-        resp = client.get("/orders", params=params)
+        resp = client.post("/orders/list", json=params)
     assert resp.status_code == 200, resp.text
     return resp.json()  # type: ignore[no-any-return]
 
@@ -184,8 +184,8 @@ class TestListByKindAndSort:
             assert [i["id"] for i in only["items"]] == [str(wanted)]
 
         with patch("mail_verdict.api.orders.get_db_connection", return_value=migrated_db):
-            assert client.get("/orders", params={"kind": "bogus"}).status_code == 422
-            assert client.get("/orders", params={"sort": "bogus"}).status_code == 422
+            assert client.post("/orders/list", json={"kind": "bogus"}).status_code == 422
+            assert client.post("/orders/list", json={"sort": "bogus"}).status_code == 422
 
     def test_sort_event_orders_by_the_timeline_date_and_pages_on_it(
         self, client: TestClient, migrated_db: DatabaseConnection,
