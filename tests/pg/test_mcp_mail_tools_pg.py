@@ -19,7 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Attachment, Message
 from tests.helpers.auth import as_principal, owner_owns_everything
+from tests.helpers.mail_rows import insert_row
 
 _TARGETS = (
     "mail_verdict.api.mcp_tools.get_db_connection",
@@ -64,23 +66,16 @@ async def _seed_message_with_attachment(session: AsyncSession) -> uuid.UUID:
         ),
         {"id": inbox_id, "account_id": account_id},
     )
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, 'Test message')"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": inbox_id,
-            "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=inbox_id, imap_uid=1,
+        thread_id=message_id, message_id=f"<{message_id}@example.com>",
+        subject="Test message",
     )
-    await session.execute(
-        text(
-            "INSERT INTO attachments (id, message_id, filename, content_type, size_bytes, data) "
-            "VALUES (:id, :message_id, 'report.pdf', 'application/pdf', 4, :data)"
-        ),
-        {"id": uuid.uuid4(), "message_id": message_id, "data": b"%PDF"},
+    await insert_row(
+        session, Attachment,
+        id=uuid.uuid4(), message_id=message_id, filename="report.pdf",
+        content_type="application/pdf", size_bytes=4, data=b"%PDF",
     )
     return message_id
 
@@ -128,17 +123,11 @@ class TestGetMailTool:
                 ),
                 {"id": inbox_id, "account_id": account_id},
             )
-            await session.execute(
-                text(
-                    "INSERT INTO messages "
-                    "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject) "
-                    "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, "
-                    "'No attachments')"
-                ),
-                {
-                    "id": message_id, "account_id": account_id, "folder_id": inbox_id,
-                    "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-                },
+            await insert_row(
+                session, Message,
+                id=message_id, account_id=account_id, folder_id=inbox_id, imap_uid=1,
+                thread_id=message_id, message_id=f"<{message_id}@example.com>",
+                subject="No attachments",
             )
             await session.commit()
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import patch
 
@@ -29,6 +29,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message, MessageActionSubmission
 from mail_verdict.mail_actions.submissions import prune_submissions_once, scoped_key
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 _MAILS_TARGET = "mail_verdict.api.mails.get_db_connection"
 
@@ -66,16 +67,11 @@ async def _seed(session: AsyncSession) -> dict[str, uuid.UUID]:
             ),
             {"id": ids[key], "account_id": ids["account"], "name": name},
         )
-    await session.execute(
-        text(
-            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "subject, received_at) VALUES (:id, :account_id, :folder_id, 1, :thread_id, "
-            ":msg_id, 'Once', now())"
-        ),
-        {
-            "id": ids["message"], "account_id": ids["account"], "folder_id": ids["source"],
-            "thread_id": uuid.uuid4(), "msg_id": f"<{ids['message']}@example.com>",
-        },
+    await insert_row(
+        session, Message,
+        id=ids["message"], account_id=ids["account"], folder_id=ids["source"], imap_uid=1,
+        thread_id=uuid.uuid4(), message_id=f"<{ids['message']}@example.com>",
+        subject="Once", received_at=datetime.now(timezone.utc),
     )
     return ids
 

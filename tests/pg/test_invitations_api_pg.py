@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -21,8 +22,9 @@ from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.invitations import router as invitations_router
 from mail_verdict.calendar import ical
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity
+from mail_verdict.database.models import Attachment, Identity, Message
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
+from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.invitations.get_db_connection"
 _EVENTS_TARGET = "mail_verdict.api.calendar_events.get_db_connection"
@@ -129,25 +131,17 @@ async def _seed_message_with_ics(
     session: AsyncSession, *, account_id: uuid.UUID, folder_id: uuid.UUID, data: str,
 ) -> uuid.UUID:
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-            " from_addr, received_at, size_bytes) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, 'Kickoff', "
-            " 'anna@example.com', now(), 1024)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=message_id, message_id=f"<{message_id}@example.com>", subject="Kickoff",
+        from_addr="anna@example.com", received_at=datetime.now(timezone.utc),
+        size_bytes=1024,
     )
-    await session.execute(
-        text(
-            "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-            "VALUES (:id, :message_id, 'invite.ics', 'text/calendar', :data)"
-        ),
-        {"id": uuid.uuid4(), "message_id": message_id, "data": data.encode("utf-8")},
+    await insert_row(
+        session, Attachment,
+        id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
+        content_type="text/calendar", data=data.encode("utf-8"),
     )
     return message_id
 
@@ -203,16 +197,11 @@ class TestGetInvitation:
                     await _seed_mail_account_folder_and_identity(session, email=None)
                 )
                 message_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO messages "
-                        "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject) "
-                        "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, 'Hi')"
-                    ),
-                    {
-                        "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                        "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-                    },
+                await insert_row(
+                    session, Message,
+                    id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+                    thread_id=message_id, message_id=f"<{message_id}@example.com>",
+                    subject="Hi",
                 )
                 await session.commit()
             return message_id

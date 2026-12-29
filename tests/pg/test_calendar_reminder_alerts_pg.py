@@ -27,10 +27,11 @@ from mail_verdict.api.invitations import import_invitation
 from mail_verdict.api.schemas import EventInstanceOut, ImportInvitationRequest
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert, DavObject, Identity
+from mail_verdict.database.models import Alert, Attachment, DavObject, Identity, Message
 from mail_verdict.database.repository import PushSubscriptionRepository
 from mail_verdict.postimap.actions import delete_object, replace_object_data
 from mail_verdict.push.send import PushContent
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 
 _LEAD_DAYS = 14
@@ -562,25 +563,18 @@ async def _organizer_mail(
     message_id = uuid.uuid4()
     header = f"<{message_id}@example.com>"
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                "message_id, subject, from_addr, received_at, size_bytes) VALUES "
-                "(:id, :account_id, :folder_id, :imap_uid, :id, :header, 'Dentist', "
-                "'anna@example.com', now(), 1024)"
-            ),
-            {
-                "id": message_id, "account_id": box.account_id, "header": header,
-                "imap_uid": message_id.int % 2_000_000_000,
-                "folder_id": box.junk_id if folder == "junk" else box.inbox_id,
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=box.account_id,
+            folder_id=box.junk_id if folder == "junk" else box.inbox_id,
+            imap_uid=message_id.int % 2_000_000_000, thread_id=message_id,
+            message_id=header, subject="Dentist", from_addr="anna@example.com",
+            received_at=datetime.now(UTC), size_bytes=1024,
         )
-        await session.execute(
-            text(
-                "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-                "VALUES (:id, :message_id, 'invite.ics', 'text/calendar', :data)"
-            ),
-            {"id": uuid.uuid4(), "message_id": message_id, "data": data.encode()},
+        await insert_row(
+            session, Attachment,
+            id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
+            content_type="text/calendar", data=data.encode(),
         )
         await session.execute(
             text(

@@ -29,6 +29,7 @@ from mail_verdict.api.folder_management import folder_prefs_router
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Folder, Message
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 
 @pytest.fixture()
@@ -73,16 +74,10 @@ async def _seed_messages(
 ) -> None:
     for i in range(count):
         message_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "uid": i + 1, "thread_id": uuid.uuid4(), "msg_id": f"<{message_id}@example.com>",
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=i + 1,
+            thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
         )
 
 
