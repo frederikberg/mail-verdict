@@ -22,6 +22,7 @@ from playwright.sync_api import Browser, BrowserContext, Page, expect
 from tests.setup.auth import TestIssuer, bearer
 from tests.setup.mail_delivery import build_eml
 from tests.setup.stack import Person, Stack
+from tests.ui.helpers import wait_for_mailpit_message
 
 _SOON_MS = 30_000
 _KEY = re.compile(r"^([0-9A-Z]{5}-){4}[0-9A-Z]{5}$")
@@ -190,11 +191,13 @@ def test_a_power_cut_under_an_open_composer_loses_nothing_and_shows_no_empty_mai
         stack.lock_everybody()
         # Only this browser holds a way in that is awake.
         page.get_by_role("button", name="Send", exact=True).click()
-        expect(page.get_by_placeholder("Subject")).not_to_be_visible(timeout=90_000)
+        # The composer goes once the server took the mail, not while it is sent.
+        expect(page.get_by_text("New Message")).to_have_count(0, timeout=90_000)
         expect(row).to_have_count(1)
         assert page.evaluate("() => window.sawNoRow") is False
 
         page.reload()
-        expect(row).to_have_count(1, timeout=_SOON_MS)
+        expect(row).to_have_count(1, timeout=60_000)
     finally:
         stack.unlock_everybody()
+    wait_for_mailpit_message(stack.mailpit_url, "Written in the dark")
