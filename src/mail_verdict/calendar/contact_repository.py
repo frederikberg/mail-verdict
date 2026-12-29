@@ -35,6 +35,7 @@ from mail_verdict.calendar.expansion_cache import LruCache
 from mail_verdict.database.models import DavCollection, DavObject
 from mail_verdict.seal.keys import when_locked
 from mail_verdict.seal.types import BlindProbe, open_stored, stored
+from mail_verdict.search.contacts import recent_contacts
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -304,6 +305,8 @@ class ContactRepository:
         Returns:
             Up to `limit` contacts with their last exchange, group cards left out
         """
-        # With whom and when is kept in the search file (correspondents/index.py),
-        # which does not hold it yet.
-        return []
+        entries = {entry.id: entry for entry in await self.entries(scope)}
+        books = {entry.collection_id for entry in entries.values()}
+        last = dict(await recent_contacts(self._db, scope, books, limit=limit))
+        rows = await self.rows([entries[i] for i in last if i in entries])
+        return [RecentRow(contact=row, last_exchanged_at=last[row.id]) for row in rows]
