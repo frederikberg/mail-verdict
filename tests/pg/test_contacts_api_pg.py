@@ -24,6 +24,7 @@ from mail_verdict.calendar.repository import CollectionRepository
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, DavAccount, DavCollection, DavObject
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
+from tests.helpers.dav_rows import dav_bodies, mirror
 from tests.helpers.mail_rows import insert_row
 
 _TARGET = "mail_verdict.api.contacts.get_db_connection"
@@ -70,39 +71,17 @@ async def _seed_many_contacts(
 ) -> None:
     """`count` contacts in one address book, each carrying an embedded
     photo -- the shape a real synced address book has, not an
-    adversarial one -- inserted in a single bulk statement rather than
-    one round trip per row."""
+    adversarial one."""
     async with db.session() as session:
-        dav_account_id = await session.scalar(
-            text("SELECT account_id FROM dav_collections WHERE id = :id"),
-            {"id": addressbook_id},
-        )
-        rows = [
-            {
-                "id": uuid.uuid4(),
-                "account_id": dav_account_id,
-                "collection_id": addressbook_id,
-                "data": (
-                    "BEGIN:VCARD\r\nVERSION:3.0\r\n"
-                    f"FN:Contact {i}\r\n"
-                    f"EMAIL:contact{i}@example.com\r\n"
-                    f"PHOTO;ENCODING=b;TYPE=JPEG:{photo_payload}\r\n"
-                    "END:VCARD\r\n"
-                ),
-                "summary": f"Contact {i}",
-                "email": f"contact{i}@example.com",
-            }
-            for i in range(count)
-        ]
-        await session.execute(
-            text(
-                "INSERT INTO dav_objects "
-                "(id, account_id, collection_id, kind, data, summary, emails) "
-                "VALUES (:id, :account_id, :collection_id, 'addressbook', :data, "
-                ":summary, ARRAY[:email])"
-            ),
-            rows,
-        )
+        for i in range(count):
+            await mirror(
+                session, addressbook_id,
+                "BEGIN:VCARD\r\nVERSION:3.0\r\n"
+                f"FN:Contact {i}\r\n"
+                f"EMAIL:contact{i}@example.com\r\n"
+                f"PHOTO;ENCODING=b;TYPE=JPEG:{photo_payload}\r\n"
+                "END:VCARD\r\n",
+            )
         await session.commit()
 
 
@@ -171,23 +150,11 @@ class TestResolveByEmail:
 
         async def _seed_synced_contact(db: DatabaseConnection) -> None:
             async with db.session() as session:
-                dav_account_id = await session.scalar(
-                    text("SELECT account_id FROM dav_collections WHERE id = :id"),
-                    {"id": addressbook_id},
-                )
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects "
-                        "(id, account_id, collection_id, kind, data, summary, emails) "
-                        "VALUES (:id, :account_id, :collection_id, 'addressbook', "
-                        "'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Resolve Me\r\n"
-                        "EMAIL:Resolve@Example.com\r\nEND:VCARD\r\n', "
-                        "'Resolve Me', ARRAY['Resolve@Example.com'])"
-                    ),
-                    {
-                        "id": object_id, "account_id": dav_account_id,
-                        "collection_id": addressbook_id,
-                    },
+                await mirror(
+                    session, addressbook_id,
+                    "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Resolve Me\r\n"
+                    "EMAIL:Resolve@Example.com\r\nEND:VCARD\r\n",
+                    id=object_id,
                 )
                 await session.commit()
 
@@ -264,24 +231,12 @@ class TestListAndSearch:
 
         async def _seed_synced_contact(db: DatabaseConnection) -> None:
             async with db.session() as session:
-                dav_account_id = await session.scalar(
-                    text("SELECT account_id FROM dav_collections WHERE id = :id"),
-                    {"id": addressbook_id},
-                )
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects "
-                        "(id, account_id, collection_id, kind, data, summary, emails) "
-                        "VALUES (:id, :account_id, :collection_id, 'addressbook', "
-                        "'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Multi Email\r\n"
-                        "EMAIL;TYPE=work:work@example.com\r\n"
-                        "EMAIL;TYPE=home:home@example.com\r\nEND:VCARD\r\n', "
-                        "'Multi Email', ARRAY['work@example.com', 'home@example.com'])"
-                    ),
-                    {
-                        "id": object_id, "account_id": dav_account_id,
-                        "collection_id": addressbook_id,
-                    },
+                await mirror(
+                    session, addressbook_id,
+                    "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Multi Email\r\n"
+                    "EMAIL;TYPE=work:work@example.com\r\n"
+                    "EMAIL;TYPE=home:home@example.com\r\nEND:VCARD\r\n",
+                    id=object_id,
                 )
                 await session.commit()
 
@@ -347,23 +302,11 @@ class TestReadOnlyAddressbook:
     @staticmethod
     async def _seed_read_only_with_contact(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID]:
         async with db.session() as session:
-            dav_account_id, collection_id = await _seed_addressbook(session)
-            contact_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects "
-                    "(id, account_id, collection_id, kind, data, summary, emails) "
-                    "VALUES (:id, :account_id, :collection_id, 'addressbook', :data, "
-                    "'Ada Shared', ARRAY['ada@example.com'])"
-                ),
-                {
-                    "id": contact_id, "account_id": dav_account_id,
-                    "collection_id": collection_id,
-                    "data": (
-                        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Shared\r\n"
-                        "EMAIL:ada@example.com\r\nEND:VCARD\r\n"
-                    ),
-                },
+            _dav_account_id, collection_id = await _seed_addressbook(session)
+            contact_id = await mirror(
+                session, collection_id,
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Shared\r\n"
+                "EMAIL:ada@example.com\r\nEND:VCARD\r\n",
             )
             await session.execute(
                 text("UPDATE dav_collections SET read_only = true WHERE id = :id"),
@@ -377,14 +320,7 @@ class TestReadOnlyAddressbook:
         db: DatabaseConnection, collection_id: uuid.UUID,
     ) -> list[tuple[uuid.UUID, str, bool]]:
         async with db.session() as session:
-            rows = await session.execute(
-                text(
-                    "SELECT id, data, deleted_at IS NOT NULL FROM dav_objects "
-                    "WHERE collection_id = :c ORDER BY id"
-                ),
-                {"c": collection_id},
-            )
-            return [tuple(r) for r in rows.all()]
+            return await dav_bodies(session, collection_id)
 
     def _assert_refused(self, resp: httpx.Response) -> None:
         assert resp.status_code == 400, resp.text
@@ -463,24 +399,12 @@ class TestPhotoIndex:
     ) -> uuid.UUID:
         object_id = uuid.uuid4()
         async with db.session() as session:
-            dav_account_id = await session.scalar(
-                text("SELECT account_id FROM dav_collections WHERE id = :id"),
-                {"id": addressbook_id},
-            )
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects "
-                    "(id, account_id, collection_id, kind, data, summary, emails) "
-                    "VALUES (:id, :account_id, :collection_id, 'addressbook', "
-                    "'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Url Photo\r\n"
-                    "EMAIL:' || :email || '\r\n"
-                    "PHOTO;VALUE=URI:https://example.com/photo.jpg\r\nEND:VCARD\r\n', "
-                    "'Url Photo', ARRAY[:email])"
-                ),
-                {
-                    "id": object_id, "account_id": dav_account_id,
-                    "collection_id": addressbook_id, "email": email,
-                },
+            await mirror(
+                session, addressbook_id,
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Url Photo\r\n"
+                f"EMAIL:{email}\r\n"
+                "PHOTO;VALUE=URI:https://example.com/photo.jpg\r\nEND:VCARD\r\n",
+                id=object_id,
             )
             await session.commit()
         return object_id
@@ -698,22 +622,10 @@ class TestGroupVcardsAreNotListedAsContacts:
     ) -> uuid.UUID:
         object_id = uuid.uuid4()
         async with db.session() as session:
-            dav_account_id = await session.scalar(
-                text("SELECT account_id FROM dav_collections WHERE id = :id"),
-                {"id": addressbook_id},
-            )
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects "
-                    "(id, account_id, collection_id, kind, data, summary, emails) "
-                    "VALUES (:id, :account_id, :collection_id, 'addressbook', "
-                    "'BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:group\r\nFN:' || :summary || "
-                    "'\r\nEND:VCARD\r\n', :summary, ARRAY[]::text[])"
-                ),
-                {
-                    "id": object_id, "account_id": dav_account_id,
-                    "collection_id": addressbook_id, "summary": summary,
-                },
+            await mirror(
+                session, addressbook_id,
+                f"BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:group\r\nFN:{summary}\r\nEND:VCARD\r\n",
+                id=object_id,
             )
             await session.commit()
         return object_id
@@ -793,27 +705,11 @@ class TestContactGroups:
         categories_line = f"CATEGORIES:{','.join(categories)}\r\n" if categories else ""
         uid_line = f"UID:{uid}\r\n" if uid else ""
         async with db.session() as session:
-            dav_account_id = await session.scalar(
-                text("SELECT account_id FROM dav_collections WHERE id = :id"),
-                {"id": addressbook_id},
-            )
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects "
-                    "(id, account_id, collection_id, kind, data, summary, emails, uid) "
-                    "VALUES (:id, :account_id, :collection_id, 'addressbook', :data, "
-                    ":summary, ARRAY[:email], :uid)"
-                ),
-                {
-                    "id": object_id, "account_id": dav_account_id,
-                    "collection_id": addressbook_id,
-                    "data": (
-                        "BEGIN:VCARD\r\nVERSION:4.0\r\n"
-                        f"FN:{summary}\r\nEMAIL:{email}\r\n{categories_line}{uid_line}"
-                        "END:VCARD\r\n"
-                    ),
-                    "summary": summary, "email": email, "uid": uid,
-                },
+            await mirror(
+                session, addressbook_id,
+                "BEGIN:VCARD\r\nVERSION:4.0\r\n"
+                f"FN:{summary}\r\nEMAIL:{email}\r\n{categories_line}{uid_line}END:VCARD\r\n",
+                id=object_id,
             )
             await session.commit()
         return object_id
@@ -827,26 +723,11 @@ class TestContactGroups:
             f"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:{u}\r\n" for u in member_uids
         )
         async with db.session() as session:
-            dav_account_id = await session.scalar(
-                text("SELECT account_id FROM dav_collections WHERE id = :id"),
-                {"id": addressbook_id},
-            )
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects "
-                    "(id, account_id, collection_id, kind, data, summary, emails) "
-                    "VALUES (:id, :account_id, :collection_id, 'addressbook', :data, "
-                    ":summary, ARRAY[]::text[])"
-                ),
-                {
-                    "id": object_id, "account_id": dav_account_id,
-                    "collection_id": addressbook_id,
-                    "data": (
-                        "BEGIN:VCARD\r\nVERSION:3.0\r\nKIND:group\r\n"
-                        f"FN:{summary}\r\n{member_lines}END:VCARD\r\n"
-                    ),
-                    "summary": summary,
-                },
+            await mirror(
+                session, addressbook_id,
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nKIND:group\r\n"
+                f"FN:{summary}\r\n{member_lines}END:VCARD\r\n",
+                id=object_id,
             )
             await session.commit()
         return object_id
@@ -1103,14 +984,7 @@ class TestDeletedAddressBook:
         db: DatabaseConnection, collection_id: uuid.UUID,
     ) -> list[tuple[uuid.UUID, str, bool]]:
         async with db.session() as session:
-            rows = await session.execute(
-                text(
-                    "SELECT id, data, deleted_at IS NOT NULL FROM dav_objects "
-                    "WHERE collection_id = :c ORDER BY id"
-                ),
-                {"c": collection_id},
-            )
-            return [tuple(r) for r in rows.all()]
+            return await dav_bodies(session, collection_id)
 
     def test_its_contacts_are_not_found_and_nothing_is_written(
         self, client: TestClient, migrated_db: DatabaseConnection,

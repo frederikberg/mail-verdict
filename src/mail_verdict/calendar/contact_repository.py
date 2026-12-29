@@ -4,38 +4,74 @@ the page by a stable key, its total, what changed since a moment, and the
 contacts last mailed with. SELECT-only on PostIMAP's tables; writes go
 through postimap/actions.py.
 
-The list is ordered by (summary, id). `summary` repeats and is NULL on a
-row PostIMAP has not parsed yet, so it is read as "" and the id breaks
-ties: a page starts after the last key the previous one read, and a
-contact added or removed meanwhile moves nothing else.
+Names and addresses are sealed, so the database can neither sort nor search
+them. `ContactRepository.entries` is the caller's whole list in order, read
+off the envelopes, and everything else here filters, counts and pages over it;
+only the cards of the page shown are opened. An entry is kept for the write it
+was read from and dropped when somebody is locked, so a list costs opening
+what changed since the last one.
+
+The list is ordered by name the way a person reads it (accents and case set
+aside), then by id. A page starts after the last key the previous one read,
+so a contact added or removed meanwhile moves nothing else.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import threading
+import unicodedata
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select, tuple_
+from sqlalchemy import ARRAY, ColumnElement, Uuid, and_, any_, bindparam, exists, func, select
 
 from mail_verdict.calendar import vcard
+from mail_verdict.calendar.expansion_cache import LruCache
 from mail_verdict.database.models import DavCollection, DavObject
+from mail_verdict.seal.keys import when_locked
+from mail_verdict.seal.types import BlindProbe, open_stored, stored
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from mail_verdict.auth.scope import Scope
     from mail_verdict.database.connection import DatabaseConnection
 
-_SORT_NAME = func.coalesce(DavObject.summary, "")
+# Entries kept in this process: a name and a few addresses each.
+_MAX_ENTRIES = 65536
+
+
+@dataclass(frozen=True, slots=True)
+class ContactEntry:
+    """What the list knows of a contact without opening its card."""
+
+    id: uuid.UUID
+    collection_id: uuid.UUID
+    name: str
+    emails: tuple[str, ...]
+    is_group: bool
+    order: tuple[str, str, str]
+
+    def matches(self, needle: str) -> bool:
+        """Whether `needle` (casefolded) is in the name or an address."""
+        return needle in self.name.casefold() or any(
+            needle in email.casefold() for email in self.emails
+        )
 
 
 @dataclass(frozen=True)
 class ContactRow:
-    """One contact as the list reads it."""
+    """A contact with its card."""
 
     id: uuid.UUID
     collection_id: uuid.UUID
-    summary: str
+    name: str
+    emails: tuple[str, ...]
     data: str
 
 
@@ -75,25 +111,76 @@ def live_contacts(scope: Scope) -> list[ColumnElement[bool]]:
     ]
 
 
-def _filters(
-    addressbook_ids: list[uuid.UUID] | None, query: str | None, uid_in: list[str] | None,
-) -> list[ColumnElement[bool]]:
-    """The list's filters: address books, a group card's members, and a
-    substring of the name or an address."""
-    where: list[ColumnElement[bool]] = []
-    if addressbook_ids is not None:
-        where.append(DavObject.collection_id.in_(addressbook_ids))
-    if uid_in is not None:
-        where.append(DavObject.uid.in_(uid_in))
-    if query:
-        pattern = f"%{query}%"
-        where.append(
-            or_(
-                DavObject.summary.ilike(pattern),
-                func.array_to_string(DavObject.emails, ",").ilike(pattern),
-            )
+def has_uid(*uids: str) -> ColumnElement[bool]:
+    """Whether a dav_objects row's resource holds one of these UIDs, by
+    PostIMAP's hash of it. A row it has not parsed yet has none."""
+    probe = bindparam(None, list(uids), unique=True, type_=BlindProbe("dav_object.uid", "account"))
+    return DavObject.uid_hash == any_(probe)
+
+
+def with_ids(ids: Collection[uuid.UUID]) -> ColumnElement[bool]:
+    """Whether a dav_objects row is one of these, as one parameter: a whole
+    calendar has more ids than a statement takes one by one."""
+    return DavObject.id == any_(bindparam(None, list(ids), unique=True, type_=ARRAY(Uuid)))
+
+
+def order_key(name: str, contact_id: uuid.UUID) -> tuple[str, str, str]:
+    """A contact's place in the list."""
+    letters = unicodedata.normalize("NFKD", name)
+    plain = "".join(c for c in letters if not unicodedata.combining(c))
+    return plain.casefold(), name, str(contact_id)
+
+
+_entries: LruCache[tuple[uuid.UUID, datetime], ContactEntry] = LruCache(_MAX_ENTRIES)
+_entries_lock = threading.Lock()
+
+
+def _forget() -> None:
+    with _entries_lock:
+        _entries.forget()
+
+
+when_locked(_forget)
+
+
+def _read_entries(rows: list[Any], unparsed: dict[uuid.UUID, str]) -> list[ContactEntry]:
+    """The entries of rows carrying their stored envelope, or read from their
+    card where PostIMAP has not parsed it yet."""
+    read = []
+    for row in rows:
+        name, emails, is_group = "", [], row.is_group
+        if row.envelope is not None:
+            envelope = open_stored(DavObject.envelope, row.envelope)
+            name, emails = envelope.get("summary") or "", envelope.get("emails") or []
+        elif row.id in unparsed:
+            # A card nobody can read is listed without a name, not missing.
+            with contextlib.suppress(Exception):
+                is_group = vcard.is_group(unparsed[row.id])
+                parsed = vcard.parse_contact(unparsed[row.id], decode_photo=False)
+                name, emails = parsed.summary, [e.email for e in parsed.emails]
+        entry = ContactEntry(
+            id=row.id, collection_id=row.collection_id, name=name, emails=tuple(emails),
+            is_group=is_group, order=order_key(name, row.id),
         )
-    return where
+        with _entries_lock:
+            _entries.put((row.id, row.updated_at), entry)
+        read.append(entry)
+    return read
+
+
+async def cards(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """id -> the whole body, for these events or contacts: opened on a thread,
+    since a card may be mostly photo and a calendar thousands of events."""
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(DavObject.id, stored(DavObject.data).label("data")).where(with_ids(ids))
+        )
+    ).all()
+    return await asyncio.to_thread(
+        lambda: {row.id: open_stored(DavObject.data, row.data) for row in rows}
+    )
 
 
 class ContactRepository:
@@ -107,47 +194,65 @@ class ContactRepository:
         async with self._db.session() as session:
             return (await session.execute(select(func.now()))).scalar_one()
 
-    async def page(
-        self, addressbook_ids: list[uuid.UUID] | None, query: str | None, scope: Scope, *,
-        limit: int, after: tuple[str, uuid.UUID] | None = None, offset: int = 0,
-        uid_in: list[str] | None = None,
-    ) -> tuple[list[ContactRow], bool]:
+    async def entries(
+        self, scope: Scope, *, addressbook_ids: list[uuid.UUID] | None = None,
+        uid_in: list[str] | None = None, groups: bool = False,
+    ) -> list[ContactEntry]:
         """
-        Up to `limit` contacts in list order, after the key `after` (or
-        `offset` rows in, for a cursor from before keys existed).
+        The caller's live contacts in list order.
 
-        Returns:
-            The rows, and whether more follow
+        Args:
+            scope: The caller
+            addressbook_ids: Only these address books
+            uid_in: Only the contacts with these UIDs (a group card's members)
+            groups: Return the group cards instead, which are no contacts
         """
-        stmt = select(
-            DavObject.id, DavObject.collection_id, _SORT_NAME.label("summary"), DavObject.data,
-        ).where(*live_contacts(scope), *_filters(addressbook_ids, query, uid_in))
-        if after is not None:
-            stmt = stmt.where(tuple_(_SORT_NAME, DavObject.id) > tuple_(*after))
-        stmt = stmt.order_by(_SORT_NAME, DavObject.id).limit(limit + 1).offset(offset)
+        where = live_contacts(scope)
+        if addressbook_ids is not None:
+            where.append(DavObject.collection_id.in_(addressbook_ids))
+        if uid_in is not None:
+            where.append(has_uid(*uid_in))
         async with self._db.session() as session:
-            rows = [
-                ContactRow(id=r.id, collection_id=r.collection_id, summary=r.summary, data=r.data)
-                for r in (await session.execute(stmt)).all()
-            ]
-        return rows[:limit], len(rows) > limit
+            rows = (
+                await session.execute(
+                    select(DavObject.id, DavObject.updated_at).where(*where)
+                )
+            ).tuples().all()
+            with _entries_lock:
+                found = [_entries.get_hit((row_id, at)) for row_id, at in rows]
+            unread = [row_id for (row_id, _), hit in zip(rows, found, strict=True) if hit is None]
+            stale = (
+                await session.execute(
+                    select(
+                        DavObject.id, DavObject.collection_id, DavObject.updated_at,
+                        DavObject.is_group, stored(DavObject.envelope).label("envelope"),
+                    ).where(with_ids(unread))
+                )
+            ).all() if unread else []
+            unparsed = await cards(session, [row.id for row in stale if row.envelope is None])
+        read = await asyncio.to_thread(_read_entries, list(stale), unparsed) if stale else []
+        return sorted(
+            (e for e in (*found, *read) if e is not None and e.is_group == groups),
+            key=lambda e: e.order,
+        )
 
-    async def count(
-        self, addressbook_ids: list[uuid.UUID] | None, query: str | None, scope: Scope, *,
-        uid_in: list[str] | None = None,
-    ) -> int:
-        """How many contacts the list holds under these filters, group
-        cards (which it never shows) left out. A group card is told by
-        its own text, so only the rows naming KIND:group are read back."""
-        where = [*live_contacts(scope), *_filters(addressbook_ids, query, uid_in)]
-        total = select(func.count()).select_from(DavObject).where(*where)
-        candidates = select(DavObject.data).where(*where, DavObject.data.ilike("%kind:group%"))
+    async def search(self, query: str, scope: Scope) -> list[ContactEntry]:
+        """The caller's contacts with `query` in the name or an address."""
+        needle = query.casefold()
+        return [entry for entry in await self.entries(scope) if entry.matches(needle)]
+
+    async def rows(self, entries: list[ContactEntry]) -> list[ContactRow]:
+        """These contacts with their cards, in the order given; one removed
+        meanwhile is left out."""
         async with self._db.session() as session:
-            count = int((await session.execute(total)).scalar_one())
-            groups = sum(
-                1 for data in (await session.execute(candidates)).scalars() if vcard.is_group(data)
+            bodies = await cards(session, [entry.id for entry in entries])
+        return [
+            ContactRow(
+                id=e.id, collection_id=e.collection_id, name=e.name, emails=e.emails,
+                data=bodies[e.id],
             )
-        return count - groups
+            for e in entries if e.id in bodies
+        ]
 
     async def changed_since(
         self, since: datetime, scope: Scope, *, limit: int,
@@ -167,7 +272,7 @@ class ContactRepository:
         async with self._db.session() as session:
             rows = (
                 await session.execute(
-                    # No body here: a tombstone's is never needed, and a body may be mostly photo.
+                    # No body here: a tombstone's is never needed.
                     select(DavObject.id, DavObject.collection_id, live.label("live"))
                     .where(
                         DavObject.kind == "addressbook",
@@ -181,12 +286,7 @@ class ContactRepository:
             if len(rows) > limit:
                 return None
             live_ids = [row.id for row in rows if row.live]
-            bodies: dict[uuid.UUID, str] = {
-                row.id: row.data
-                for row in await session.execute(
-                    select(DavObject.id, DavObject.data).where(DavObject.id.in_(live_ids))
-                )
-            } if live_ids else {}
+            bodies = await cards(session, live_ids)
         return [
             ChangedRow(id=row.id, collection_id=row.collection_id, data=bodies.get(row.id))
             for row in rows

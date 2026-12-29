@@ -506,7 +506,9 @@ async def update_calendar_links(
                 )
                 link_prefs = result.scalar_one_or_none()
                 if link_prefs is None:
-                    link_prefs = CalendarPrefs(collection_id=calendar_id)
+                    link_prefs = CalendarPrefs(
+                        collection_id=calendar_id, user_id=scope.require_user(),
+                    )
                     session.add(link_prefs)
                 link_prefs.identity_id = row.identity_id
                 link_prefs.intake = calendar_id == row.receives_invitations_calendar_id

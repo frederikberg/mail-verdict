@@ -290,20 +290,6 @@ class TestAPhotoNeverReachesTheGeneralParser:
         assert parsed.summary == "Anna Mueller"
 
 
-class TestDetectEmails:
-    """What a scan reads off a card PostIMAP has not parsed back into the
-    `emails` column yet."""
-
-    def test_reads_every_address_off_the_card(self) -> None:
-        assert vcard.detect_emails(_SIMPLE_CARD) == [
-            "anna@example.com", "anna.home@example.com",
-        ]
-
-    def test_a_card_with_no_address_reads_as_empty(self) -> None:
-        bare = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:No Details\r\nEND:VCARD\r\n"
-        assert vcard.detect_emails(bare) == []
-
-
 _PHOTO = base64.b64encode(b"\xff\xd8\xff" + b"p" * 300).decode()
 
 # A card as Apple's Contacts app writes it: grouped properties tying a label

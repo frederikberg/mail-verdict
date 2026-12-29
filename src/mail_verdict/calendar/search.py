@@ -41,6 +41,7 @@ from typing import Literal
 
 from mail_verdict.calendar import ical
 from mail_verdict.calendar.expansion_cache import LruCache
+from mail_verdict.seal.keys import when_locked
 
 MatchField = Literal["title", "place", "notes", "guest", "organizer"]
 
@@ -220,6 +221,16 @@ _SeriesKey = tuple[
 _series: LruCache[_SeriesKey, tuple[tuple[ical.ParsedEvent, bool] | None]] = LruCache(
     _MAX_TEXT_ENTRIES,
 )
+
+
+def _forget() -> None:
+    with _texts_lock:
+        _texts.forget()
+        _series.forget()
+
+
+# What was read is opened content: nobody's outlives their keys.
+when_locked(_forget)
 
 
 def _person(email: str, cn: str | None) -> str:

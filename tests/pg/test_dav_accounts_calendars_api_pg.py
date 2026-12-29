@@ -71,7 +71,7 @@ async def _seed_mail_account_and_identity(
         imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     identity_id = uuid.uuid4()
-    session.add(Identity(id=identity_id, account_id=account_id, email=email))
+    await insert_row(session, Identity, id=identity_id, account_id=account_id, email=email)
     await session.flush()
     return account_id, identity_id
 
@@ -317,7 +317,7 @@ class TestCalendars:
             await insert_row(
                 session, DavCollection, id=collection_id, account_id=dav_account_id,
                 kind="calendar", slug="tasks", display_name="Tasks",
-                supported_components="{VTODO}",
+                supported_components=["VTODO"],
             )
             await session.commit()
         return collection_id

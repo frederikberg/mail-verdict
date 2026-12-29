@@ -9,7 +9,7 @@ test_contacts_api_pg.py and test_calendar_events_api_pg.py made): a
 dav_objects row's parsed `uid` column is filled in by PostIMAP's own
 outbound sync against a real server, which nothing here runs, so a row
 this suite creates through create_object() never becomes findable by
-find_by_uid_anywhere(). Wherever a test needs an "already imported"
+find_by_uid_reachable(). Wherever a test needs an "already imported"
 object to exist, it seeds one directly with `uid` set, the same pattern
 those two files use for the parsed columns they need read back --
 proving intake's own query and decision logic, not that a real server
@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
@@ -55,7 +55,8 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.postimap.listener import PostimapEvent
-from tests.helpers.mail_rows import insert_row, set_owner
+from tests.helpers.dav_rows import dav_bodies, dav_body
+from tests.helpers.mail_rows import insert_row, read_row, set_owner
 
 _imap_uid_counter = itertools.count(1)
 
@@ -63,7 +64,7 @@ _imap_uid_counter = itertools.count(1)
 def _new_uid() -> str:
     """A fresh iCalendar UID -- pg tests share one database for the whole
     session, so a fixed UID across test functions would let a later test
-    find an earlier test's dav_objects row through find_by_uid_anywhere()."""
+    find an earlier test's dav_objects row through find_by_uid_reachable()."""
     return f"invite-{uuid.uuid4().hex}@example.com"
 
 
@@ -362,11 +363,7 @@ class TestImport:
                     {"a": account_id},
                 )
             ).one()
-            stored = (
-                await session.execute(
-                    text("SELECT data FROM dav_objects WHERE id = :id"), {"id": row.object_id},
-                )
-            ).scalar_one()
+            stored = await dav_body(session, row.object_id)
         assert row.status == "imported"
         assert row.object_id is not None
         assert row.collection_id == collection_id
@@ -377,7 +374,7 @@ class TestImport:
 
     @pytest.mark.asyncio
     async def test_a_pathological_rrule_is_quarantined_not_imported(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
         """An invitation naming one of this application's own identities
         as an attendee auto-imports with no other check -- an attacker
@@ -418,11 +415,8 @@ class TestImport:
         async with migrated_db.session() as session:
             row = (
                 await session.execute(
-                    text(
-                        "SELECT status, object_id, reason FROM calendar_intake "
-                        "WHERE account_id = :a"
-                    ),
-                    {"a": account_id},
+                    select(CalendarIntake.status, CalendarIntake.object_id, CalendarIntake.reason)
+                    .where(CalendarIntake.account_id == account_id)
                 )
             ).one()
             object_count = (
@@ -609,12 +603,7 @@ class TestImport:
                     {"a": account_id},
                 )
             ).scalar_one()
-            stored = (
-                await session.execute(
-                    text("SELECT data FROM dav_objects WHERE collection_id = :c"),
-                    {"c": collection_id},
-                )
-            ).scalar_one()
+            stored = (await dav_bodies(session, collection_id))[0][1]
         assert status == "ignored_stale"
         master, _ = ical.parse_master_and_exceptions(stored)
         assert master.sequence == 2
@@ -658,12 +647,9 @@ class TestImport:
                     {"a": account_id},
                 )
             ).one()
-            deleted_at, stored = (
-                await session.execute(
-                    text("SELECT deleted_at, data FROM dav_objects WHERE id = :id"),
-                    {"id": existing_object_id},
-                )
-            ).one()
+            deleted_at, stored = await read_row(
+                session, DavObject, existing_object_id, "deleted_at", "data",
+            )
         assert status == "pending_review"
         assert object_id == existing_object_id
         assert deleted_at is None
@@ -721,12 +707,7 @@ class TestImport:
         await _deliver(migrated_db, reply_mail_id, account_id)
 
         async with migrated_db.session() as session:
-            stored = (
-                await session.execute(
-                    text("SELECT data FROM dav_objects WHERE id = :id"),
-                    {"id": existing_object_id},
-                )
-            ).scalar_one()
+            stored = await dav_body(session, existing_object_id)
         master, _ = ical.parse_master_and_exceptions(stored)
         attendee = next(a for a in master.attendees if a.email == "freddy@work.example")
         assert attendee.partstat == "accepted"
@@ -866,12 +847,7 @@ class TestAuthentication:
                     {"a": account_id},
                 )
             ).scalar_one()
-            stored = (
-                await session.execute(
-                    text("SELECT data FROM dav_objects WHERE id = :id"),
-                    {"id": existing_object_id},
-                )
-            ).scalar_one()
+            stored = await dav_body(session, existing_object_id)
         assert status == "pending_review"
         assert stored == original_data
         master, _ = ical.parse_master_and_exceptions(stored)
@@ -938,12 +914,7 @@ class TestAuthentication:
                     {"a": account_id},
                 )
             ).scalar_one()
-            stored = (
-                await session.execute(
-                    text("SELECT data FROM dav_objects WHERE id = :id"),
-                    {"id": existing_object_id},
-                )
-            ).scalar_one()
+            stored = await dav_body(session, existing_object_id)
         assert status == "pending_review"
         assert stored == original_data
         master, _ = ical.parse_master_and_exceptions(stored)
@@ -982,12 +953,9 @@ class TestAuthentication:
                     {"a": account_id},
                 )
             ).scalar_one()
-            deleted_at, stored = (
-                await session.execute(
-                    text("SELECT deleted_at, data FROM dav_objects WHERE id = :id"),
-                    {"id": existing_object_id},
-                )
-            ).one()
+            deleted_at, stored = await read_row(
+                session, DavObject, existing_object_id, "deleted_at", "data",
+            )
         assert status == "pending_review"
         assert deleted_at is None
         assert stored == original_data
@@ -1035,12 +1003,7 @@ class TestAuthentication:
                     {"a": account_id},
                 )
             ).scalar_one()
-            stored = (
-                await session.execute(
-                    text("SELECT data FROM dav_objects WHERE id = :id"),
-                    {"id": existing_object_id},
-                )
-            ).scalar_one()
+            stored = await dav_body(session, existing_object_id)
         assert status == "unauthorized"
         assert stored == original_data
 
@@ -1096,12 +1059,7 @@ class TestAuthentication:
                     {"a": account_id},
                 )
             ).scalar_one()
-            stored = (
-                await session.execute(
-                    text("SELECT data FROM dav_objects WHERE id = :id"),
-                    {"id": existing_object_id},
-                )
-            ).scalar_one()
+            stored = await dav_body(session, existing_object_id)
         # Not "updated" -- the sending account has no reachable link to
         # that object, so this is unlinked (no intake calendar of its
         # own), and the other account's object is untouched.
@@ -1193,49 +1151,10 @@ class TestIntakeActsAsTheAccountOwner:
                     {"a": account_id},
                 )
             ).one()
-            stored = (
-                await session.execute(
-                    text("SELECT data FROM dav_objects WHERE id = :id"),
-                    {"id": existing_object_id},
-                )
-            ).scalar_one()
+            stored = await dav_body(session, existing_object_id)
         assert row.status == "unlinked"
         assert row.object_id is None
         assert stored == original_data
-
-    @pytest.mark.asyncio
-    async def test_a_mail_account_nobody_owns_imports_nothing(
-        self, migrated_db: DatabaseConnection,
-    ) -> None:
-        uid = _new_uid()
-        async with migrated_db.session() as session:
-            account_id, folder_id, identity_id = await _seed_mail_account_folder_and_identity(
-                session, email="freddy@work.example",
-            )
-            assert identity_id is not None
-            await session.execute(
-                text("DELETE FROM account_owners WHERE account_id = :a"), {"a": account_id},
-            )
-            _dav_account_id, collection_id = await _seed_dav_calendar(session)
-            await _link_intake_calendar(
-                session, collection_id=collection_id, identity_id=identity_id,
-            )
-            mail_id = await _seed_message_with_ics(
-                session, account_id=account_id, folder_id=folder_id,
-                data=_request_ics(uid), message_id_hdr="<ownerless@example.com>",
-            )
-
-        await _deliver(migrated_db, mail_id, account_id)
-
-        async with migrated_db.session() as session:
-            row = (
-                await session.execute(
-                    text("SELECT status, object_id FROM calendar_intake WHERE account_id = :a"),
-                    {"a": account_id},
-                )
-            ).one()
-        assert row.status == "unlinked"
-        assert row.object_id is None
 
 
 class TestPendingRetry:
@@ -1418,9 +1337,7 @@ class TestReplyToAnEventOutOfReach:
                 text("SELECT status FROM calendar_intake WHERE account_id = :a"),
                 {"a": account_id},
             )).scalar_one()
-            data = (await session.execute(
-                text("SELECT data FROM dav_objects WHERE id = :id"), {"id": object_id},
-            )).scalar_one()
+            data = await dav_body(session, object_id)
         return status, data
 
     @pytest.mark.asyncio

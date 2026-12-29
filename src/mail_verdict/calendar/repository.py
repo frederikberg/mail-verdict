@@ -12,6 +12,8 @@ calendar_event_sources, calendar_replies, invitation_set_aside).
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -20,7 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     ColumnElement,
-    Text,
     and_,
     delete,
     desc,
@@ -34,10 +35,18 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
-from mail_verdict.calendar import ical, reminders
-from mail_verdict.calendar.contact_repository import in_live_collection, live_contacts
+from mail_verdict.calendar import ical, reminders, search
+from mail_verdict.calendar.contact_repository import (
+    ContactRepository,
+    cards,
+    has_uid,
+    in_live_collection,
+    with_ids,
+)
 from mail_verdict.core.folder_roles import effective_role
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     CalendarEventSource,
     CalendarIntake,
@@ -60,10 +69,15 @@ from mail_verdict.database.msg_key import (
     resolve_by_msg_key,
     resolve_live_by_msg_keys,
 )
+from mail_verdict.database.owner import owner_of, owner_of_collection, owner_of_object
 
 if TYPE_CHECKING:
     from mail_verdict.auth.scope import Scope
     from mail_verdict.database.connection import DatabaseConnection
+
+# How long the bodies written since the last look may take to read for the
+# answers a person owes; what is not reached waits for the next look.
+_INVITED_BUDGET_SECONDS = 10.0
 
 
 async def get_identity_in_scope(
@@ -91,9 +105,8 @@ class DavAccountRepository:
             result = await session.execute(
                 select(DavAccount)
                 .where(scope.dav_account_filter(DavAccount.id))
-                .order_by(DavAccount.name)
             )
-            return list(result.scalars().all())
+            return sorted(result.scalars(), key=lambda account: account.name)
 
     async def get_by_id(self, dav_account_id: uuid.UUID) -> DavAccount | None:
         async with self._db.session() as session:
@@ -106,18 +119,16 @@ class DavAccountRepository:
         self, dav_account_id: uuid.UUID, *, kind: str | None = None,
     ) -> list[DavCollection]:
         async with self._db.session() as session:
-            stmt = (
-                select(DavCollection)
-                .where(
-                    DavCollection.account_id == dav_account_id,
-                    DavCollection.deleted_at.is_(None),
-                )
-                .order_by(DavCollection.display_name, DavCollection.slug)
+            stmt = select(DavCollection).where(
+                DavCollection.account_id == dav_account_id,
+                DavCollection.deleted_at.is_(None),
             )
             if kind is not None:
                 stmt = stmt.where(DavCollection.kind == kind)
             result = await session.execute(stmt)
-            return list(result.scalars().all())
+            return sorted(
+                result.scalars(), key=lambda c: (c.display_name or c.slug, c.slug),
+            )
 
     async def list_notifications(
         self, dav_account_id: uuid.UUID, *, unacknowledged_only: bool = False, limit: int = 100,
@@ -173,9 +184,11 @@ class CollectionRepository:
                     DavCollection.deleted_at.is_(None),
                     scope.dav_account_filter(DavCollection.account_id),
                 )
-                .order_by(DavAccount.name, DavCollection.display_name)
             )
-            return [(c, a) for c, a in result.all()]
+            return sorted(
+                ((c, a) for c, a in result.all()),
+                key=lambda pair: (pair[1].name, pair[0].display_name or pair[0].slug),
+            )
 
     async def get_by_ids(self, collection_ids: list[uuid.UUID]) -> dict[uuid.UUID, DavCollection]:
         """Every one of these collections, keyed by id, in a single
@@ -206,13 +219,6 @@ def _may_fall_in(
         DavObject.dtstart.is_(None),
         and_(before_end, after_start),
     )
-
-
-def _unfolded_data() -> ColumnElement[str]:
-    """A row's text with its folded lines joined (RFC 5545 3.1): a writer
-    folds a line past 75 octets, so a long UID or address can break
-    anywhere inside it, and a text match on the stored form misses it."""
-    return func.regexp_replace(DavObject.data, "\r?\n[ \t]", "", "g", type_=Text)
 
 
 @dataclass(frozen=True)
@@ -269,24 +275,6 @@ class DavObjectRepository:
             )
             return result.scalar_one_or_none()
 
-    async def find_by_account_and_uid(
-        self, account_id: uuid.UUID, uid: str,
-    ) -> DavObject | None:
-        """A UID already held somewhere in one DAV account -- see the
-        contract's "(account_id, uid)" index. Scoped to a single DAV
-        account; find_by_uid_anywhere() is what intake actually needs,
-        since a hand-imported event may live under a different DAV
-        account than the one an identity's intake calendar points at."""
-        async with self._db.session() as session:
-            result = await session.execute(
-                select(DavObject).where(
-                    DavObject.account_id == account_id,
-                    DavObject.uid == uid,
-                    DavObject.deleted_at.is_(None),
-                )
-            )
-            return result.scalar_one_or_none()
-
     async def find_in_collection_by_uid(
         self, session: AsyncSession, collection_id: uuid.UUID, uid: str,
     ) -> DavObject | None:
@@ -308,27 +296,21 @@ class DavObjectRepository:
     ) -> DavObject | None:
         """A live event with this UID among the rows `where` selects.
 
-        A row just inserted has no parsed `uid` until PostIMAP's outbound
-        processor has read it, so a row without one is matched by its own
-        text, and kept only if its UID property really is `uid`."""
+        A row just inserted has no `uid_hash` until PostIMAP's outbound
+        processor has read it, so the UID of a row without one is read from
+        its own text."""
         rows = (
             await session.execute(
                 select(DavObject).where(
                     where,
                     DavObject.kind == "calendar",
                     DavObject.deleted_at.is_(None),
-                    or_(
-                        DavObject.uid == uid,
-                        and_(
-                            DavObject.uid.is_(None),
-                            _unfolded_data().contains(uid, autoescape=True),
-                        ),
-                    ),
+                    or_(has_uid(uid), DavObject.uid_hash.is_(None)),
                 )
             )
         ).scalars().all()
         for row in rows:
-            if row.uid == uid:
+            if row.uid_hash is not None:
                 return row
             try:
                 if ical.get_uid(row.data) == uid:
@@ -353,7 +335,7 @@ class DavObjectRepository:
             result = await session.execute(
                 select(DavObject)
                 .where(
-                    DavObject.uid == uid,
+                    has_uid(uid),
                     DavObject.deleted_at.is_(None),
                     scope.dav_account_filter(DavObject.account_id),
                 )
@@ -378,7 +360,7 @@ class DavObjectRepository:
         mail account's identities must never resolve to that object.
         Without this, any DAV account in the whole database was in scope,
         so an invitation to mail account A could rewrite an object under
-        an unrelated mail account's calendar. find_by_uid_anywhere() above
+        an unrelated mail account's calendar. find_by_uid_in_scope() above
         is what a person explicitly choosing to import one message still
         uses -- that scoping only matters where nothing but the UID is
         under this application's control. `scope` is the mail account's
@@ -395,7 +377,7 @@ class DavObjectRepository:
             result = await session.execute(
                 select(DavObject)
                 .where(
-                    DavObject.uid == uid,
+                    has_uid(uid),
                     DavObject.deleted_at.is_(None),
                     DavObject.collection_id.in_(
                         select(DavCollection.id).where(DavCollection.deleted_at.is_(None))
@@ -446,7 +428,10 @@ class DavObjectRepository:
         if not collection_ids:
             return []
         async with self._db.session_or(session) as session:
-            stmt = select(DavObject).where(
+            # What an occurrence shows is read from the body alone.
+            stmt = select(DavObject).options(
+                defer(DavObject.envelope), defer(DavObject.href),
+            ).where(
                 DavObject.collection_id.in_(collection_ids),
                 DavObject.deleted_at.is_(None),
                 scope.dav_account_filter(DavObject.account_id),
@@ -500,12 +485,35 @@ class DavObjectRepository:
         self, session: AsyncSession, object_ids: list[uuid.UUID],
     ) -> dict[uuid.UUID, str]:
         """object id -> body for these rows."""
-        if not object_ids:
-            return {}
-        result = await session.execute(
-            select(DavObject.id, DavObject.data).where(DavObject.id.in_(object_ids))
-        )
-        return {row.id: row.data for row in result}
+        return await cards(session, object_ids)
+
+    async def search_texts(
+        self, session: AsyncSession, rows: list[SearchRow], deadline: float,
+    ) -> tuple[dict[uuid.UUID, search.SearchText], bool]:
+        """
+        The searchable text of each of these events: what is kept from an
+        earlier search, and the bodies written since, read off the event loop
+        until `deadline` (time.monotonic()).
+
+        Returns:
+            object id -> its text, and True when the time ran out
+        """
+        texts = search.cached_texts((row.id, row.written_at) for row in rows)
+        stale = [row for row in rows if row.id not in texts]
+        if not stale:
+            return texts, False
+        bodies = await cards(session, [row.id for row in stale])
+        work = [(row, bodies[row.id]) for row in stale if row.id in bodies]
+
+        def read() -> bool:
+            for row, data in work:
+                if time.monotonic() > deadline:
+                    return True
+                texts[row.id] = search.search_text(data)
+                search.remember(row.id, row.written_at, texts[row.id])
+            return False
+
+        return texts, await asyncio.to_thread(read)
 
     async def events_written_since(
         self, session: AsyncSession, scope: Scope, since: datetime, *, limit: int,
@@ -522,8 +530,9 @@ class DavObjectRepository:
         rows = (
             await session.execute(
                 select(
-                    DavObject.id, DavObject.collection_id, DavObject.uid, DavObject.deleted_at,
-                    DavObject.dtstart, DavObject.dtend, DavObject.all_day, DavObject.is_recurring,
+                    DavObject.id, DavObject.collection_id, DavObject.envelope,
+                    DavObject.deleted_at, DavObject.dtstart, DavObject.dtend, DavObject.all_day,
+                    DavObject.is_recurring,
                 )
                 .where(
                     DavObject.kind == "calendar",
@@ -539,7 +548,7 @@ class DavObjectRepository:
             return None
         return [
             WrittenEvent(
-                id=row.id, collection_id=row.collection_id, uid=row.uid,
+                id=row.id, collection_id=row.collection_id, uid=(row.envelope or {}).get("uid"),
                 deleted=row.deleted_at is not None, dtstart=row.dtstart, dtend=row.dtend,
                 all_day=row.all_day, is_recurring=row.is_recurring,
             )
@@ -550,12 +559,13 @@ class DavObjectRepository:
         self, session: AsyncSession, scope: Scope, addresses: Mapping[uuid.UUID, str],
         since: datetime, until: datetime,
     ) -> list[DavObject]:
-        """Live events that name a calendar's own address somewhere in their
-        text and could have an occurrence between `since` and `until` -- the
-        raw material for the answers a person owes, which the caller reads
-        from each occurrence. The text match is on `data`, not PostIMAP's
-        parsed `attendees`, because those hold the master's guests only and
-        stay empty on a row whose write has not landed yet.
+        """Live events that name a calendar's own address among the guests
+        (or as the organizer) of any of their components and could have an
+        occurrence between `since` and `until` -- the raw material for the
+        answers a person owes, which the caller reads from each occurrence.
+        Read from the bodies, kept as a search keeps them, not from
+        PostIMAP's envelope, which holds the master's guests only and is
+        missing on a row whose write has not landed yet.
 
         Args:
             session: Active AsyncSession
@@ -564,122 +574,32 @@ class DavObjectRepository:
             since: The earliest end an occurrence may have
             until: The latest start an occurrence may have
         """
-        if not addresses:
-            return []
-        unfolded = _unfolded_data()
-        effective_dtend = func.coalesce(DavObject.dtend, DavObject.dtstart)
-        result = await session.execute(
-            select(DavObject).where(
-                or_(*(
-                    and_(
-                        DavObject.collection_id == calendar_id,
-                        unfolded.icontains(address, autoescape=True),
-                    )
-                    for calendar_id, address in addresses.items()
-                )),
-                DavObject.kind == "calendar",
-                DavObject.deleted_at.is_(None),
-                scope.dav_account_filter(DavObject.account_id),
-                or_(
-                    DavObject.dtstart.is_(None),
-                    and_(DavObject.is_recurring.is_(True), DavObject.dtstart < until),
-                    and_(DavObject.dtstart < until, effective_dtend > since),
-                ),
-            )
+        rows = await self.search_rows(
+            session, scope, list(addresses), window_start=since, window_end=until,
         )
+        texts, _ = await self.search_texts(
+            session, rows, time.monotonic() + _INVITED_BUDGET_SECONDS,
+        )
+        invited = [
+            row.id for row in rows
+            if row.id in texts
+            and addresses[row.collection_id].lower() in texts[row.id].addresses
+        ]
+        if not invited:
+            return []
+        result = await session.execute(select(DavObject).where(with_ids(invited)))
         return list(result.scalars().all())
-
-    async def search_email_hits(
-        self, query: str, scope: Scope, *, limit: int,
-    ) -> list[DavObject]:
-        """Contacts whose summary or any email matches -- the raw rows the
-        compose autocomplete flattens to one row per address."""
-        pattern = f"%{query}%"
-        async with self._db.session() as session:
-            result = await session.execute(
-                select(DavObject)
-                .where(
-                    *live_contacts(scope),
-                    or_(
-                        DavObject.summary.ilike(pattern),
-                        func.array_to_string(DavObject.emails, ",").ilike(pattern),
-                    ),
-                )
-                .order_by(DavObject.summary)
-                .limit(limit)
-            )
-            return list(result.scalars().all())
 
     async def find_by_email(self, email: str, scope: Scope) -> DavObject | None:
         """The first contact carrying this address, case-insensitively --
-        what a sender's avatar/name lookup resolves against. Several
-        contacts sharing one address is possible; the caller only needs
-        one match, so this isn't the paged `search_email_hits` above.
-
-        Prefiltered in SQL the same way `search_email_hits` does (ILIKE on
-        the emails array flattened to text), then matched exactly in
-        Python -- an address book is small enough that pulling the few
-        ILIKE hits into Python for an exact, case-insensitive compare is
-        simpler and less fragile than composing a per-element `lower()`
-        comparison against a Postgres array in SQLAlchemy."""
+        what a sender's avatar/name lookup resolves against."""
         needle = email.strip().lower()
         if not needle:
             return None
-        async with self._db.session() as session:
-            result = await session.execute(
-                select(DavObject)
-                .where(
-                    *live_contacts(scope),
-                    func.array_to_string(DavObject.emails, ",").ilike(f"%{needle}%"),
-                )
-                .order_by(DavObject.summary)
-            )
-            for obj in result.scalars().all():
-                if any((addr or "").strip().lower() == needle for addr in obj.emails or []):
-                    return obj
+        for entry in await ContactRepository(self._db).entries(scope):
+            if any(address.strip().lower() == needle for address in entry.emails):
+                return await self.get_live(entry.id, "addressbook")
         return None
-
-    async def list_photo_scan_rows(
-        self, scope: Scope,
-    ) -> list[tuple[uuid.UUID, str, list[str] | None]]:
-        """Every non-deleted contact of the caller's own -- id, raw vCard body and addresses --
-        not paged. The one caller (the
-        sender-avatar photo index) has to match against the whole address
-        book regardless of where alphabetically a contact sits. The
-        addresses come from the column PostIMAP parses EMAIL into, so the
-        scan never parses a card for them; the body is still needed,
-        since whether a card carries a photo and whether it is a group
-        are both properties only the body holds."""
-        async with self._db.session() as session:
-            result = await session.execute(
-                select(DavObject.id, DavObject.data, DavObject.emails).where(
-                    *live_contacts(scope),
-                )
-            )
-            return [(row.id, row.data, row.emails) for row in result.all()]
-
-    async def list_group_scan_rows(
-        self, addressbook_ids: list[uuid.UUID] | None, scope: Scope,
-    ) -> list[tuple[uuid.UUID, uuid.UUID, str, str]]:
-        """Every non-deleted contact of the caller's own -- id, address book, already-parsed
-        summary and raw vCard body -- what the groups index scans to find
-        every CATEGORIES value and every group card, the same "read the
-        whole book, scan off the loop with a budget" shape
-        `list_photo_scan_rows` already uses for the same reason: neither
-        question is answered by a column PostIMAP parses, so both need
-        the card's own text, and an address book can hold thousands of
-        them. The summary is the group card's display name -- already
-        parsed from FN, so the scan need not re-read it out of `data`."""
-        async with self._db.session() as session:
-            stmt = select(
-                DavObject.id, DavObject.collection_id, DavObject.summary, DavObject.data,
-            ).where(*live_contacts(scope))
-            if addressbook_ids is not None:
-                stmt = stmt.where(DavObject.collection_id.in_(addressbook_ids))
-            result = await session.execute(stmt)
-            return [
-                (row.id, row.collection_id, row.summary or "", row.data) for row in result.all()
-            ]
 
     async def get_unresolved_errors(
         self, object_ids: list[uuid.UUID],
@@ -798,6 +718,7 @@ class CalendarPrefsRepository:
         the partial unique index only allows one true row at a time, the
         same discipline Identity.is_default uses.
         """
+        owner = owner_of_collection(collection_id)
         async with self._db.session() as session:
             if fields.get("intake") is True:
                 identity_id = fields.get("identity_id")
@@ -811,7 +732,7 @@ class CalendarPrefsRepository:
                 if identity_id is not None:
                     await session.execute(
                         pg_insert(CalendarPrefs)
-                        .values(collection_id=collection_id)
+                        .values(collection_id=collection_id, user_id=owner)
                         .on_conflict_do_nothing(index_elements=["collection_id"])
                     )
                     result = await session.execute(
@@ -827,7 +748,7 @@ class CalendarPrefsRepository:
 
             stmt = (
                 pg_insert(CalendarPrefs)
-                .values(collection_id=collection_id, **fields)
+                .values(collection_id=collection_id, user_id=owner, **fields)
                 .on_conflict_do_update(index_elements=["collection_id"], set_=fields)
                 .returning(CalendarPrefs)
             )
@@ -882,7 +803,19 @@ class OpenMail:
     error: str | None
 
 
-MailRef = tuple[uuid.UUID, str, uuid.UUID | None]
+MailRef = tuple[uuid.UUID, bytes, uuid.UUID | None]
+
+
+async def senders_of(
+    session: AsyncSession, message_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, str | None]:
+    """message id -> the message's own sender address, for live messages."""
+    if not message_ids:
+        return {}
+    rows = await session.execute(
+        select(Message.id, Message.envelope).where(Message.id.in_(message_ids))
+    )
+    return {row.id: Envelope.of(row.envelope).from_addr for row in rows}
 
 
 async def _spam_mails(session: AsyncSession, mails: list[MailRef]) -> set[MailRef]:
@@ -932,13 +865,13 @@ def event_item(object_id: uuid.UUID) -> str:
     return f"event:{object_id}"
 
 
-def mail_item(account_id: uuid.UUID, msg_key: str) -> str:
+def mail_item(account_id: uuid.UUID, msg_key: bytes) -> str:
     """The set-aside key of an invitation mail (a change, a cancellation,
     or one that reached no calendar)."""
-    return f"mail:{account_id}:{msg_key}"
+    return f"mail:{account_id}:{msg_key.hex()}"
 
 
-def parse_item(item: str) -> tuple[str, uuid.UUID, str | None]:
+def parse_item(item: str) -> tuple[str, uuid.UUID, bytes | None]:
     """An item key as ("event", object id, None) or ("mail", account id,
     msg_key).
 
@@ -951,7 +884,7 @@ def parse_item(item: str) -> tuple[str, uuid.UUID, str | None]:
     if kind == "mail":
         account, _, msg_key = rest.partition(":")
         if msg_key:
-            return "mail", uuid.UUID(account), msg_key
+            return "mail", uuid.UUID(account), bytes.fromhex(msg_key)
     raise ValueError(f"not an invitation item: {item!r}")
 
 
@@ -1003,7 +936,7 @@ class CalendarIntakeRepository:
         self._db = db
 
     async def get_by_account_msg_key(
-        self, account_id: uuid.UUID, msg_key: str,
+        self, account_id: uuid.UUID, msg_key: bytes,
     ) -> CalendarIntake | None:
         async with self._db.session() as session:
             result = await session.execute(
@@ -1023,7 +956,7 @@ class CalendarIntakeRepository:
         async with self._db.session() as session:
             stmt = (
                 pg_insert(CalendarIntake)
-                .values(**fields)
+                .values(user_id=owner_of(fields["account_id"]), **fields)
                 .on_conflict_do_nothing(constraint="uq_calendar_intake_account_msg_key")
                 .returning(CalendarIntake)
             )
@@ -1103,7 +1036,7 @@ class CalendarIntakeRepository:
                 .order_by(desc(candidates.c.created_at))
             )
         ).all()
-        resolved: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID, str, uuid.UUID]] = {}
+        resolved: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID, bytes, uuid.UUID]] = {}
         for object_id, account_id, msg_key in rows:
             if object_id is None or object_id in resolved:
                 continue
@@ -1205,15 +1138,7 @@ class CalendarIntakeRepository:
                 found.append((intake, error, message.id, message.folder_id))
         if not found:
             return []
-        senders = dict(
-            (
-                await session.execute(
-                    select(Message.id, Message.from_addr).where(
-                        Message.id.in_([message_id for _, _, message_id, _ in found]),
-                    )
-                )
-            ).tuples().all()
-        )
+        senders = await senders_of(session, [message_id for _, _, message_id, _ in found])
         spam = await _spam_mails(
             session, [(i.account_id, i.msg_key, folder_id) for i, _, _, folder_id in found],
         )
@@ -1262,7 +1187,7 @@ class CalendarIntakeRepository:
 
     async def mail_key(
         self, scope: Scope, message_id: uuid.UUID,
-    ) -> tuple[uuid.UUID, str]:
+    ) -> tuple[uuid.UUID, bytes]:
         """
         The durable (account_id, msg_key) of a mail the caller may name as
         an event's source.
@@ -1282,10 +1207,9 @@ class CalendarIntakeRepository:
         async with self._db.session() as session:
             live = (
                 await session.execute(
-                    select(
-                        Message.account_id, Message.message_id, Message.from_addr,
-                        Message.subject, Message.received_at, Message.size_bytes,
-                    ).where(Message.id == message_id, Message.expunged_at.is_(None))
+                    select(Message.account_id, Message.msg_key).where(
+                        Message.id == message_id, Message.expunged_at.is_(None),
+                    )
                 )
             ).one_or_none()
             glacier = None if live is not None else (
@@ -1295,23 +1219,23 @@ class CalendarIntakeRepository:
                     )
                 )
             ).one_or_none()
-        if live is not None:
-            account_id = live.account_id
-            msg_key = live.msg_key
-        elif glacier is not None:
-            account_id, msg_key = glacier.account_id, glacier.msg_key
-        else:
+        found = live or glacier
+        if found is None:
             raise LookupError(f"message {message_id} not found")
+        account_id, msg_key = found.account_id, found.msg_key
         scope.require_account(account_id)
         return account_id, msg_key
 
     async def link_source(
-        self, session: AsyncSession, object_id: uuid.UUID, account_id: uuid.UUID, msg_key: str,
+        self, session: AsyncSession, object_id: uuid.UUID, account_id: uuid.UUID, msg_key: bytes,
     ) -> None:
         """Record that an event was made from a mail (mail_key()'s answer),
         in the session of the create that made the event."""
         session.add(
-            CalendarEventSource(object_id=object_id, account_id=account_id, msg_key=msg_key),
+            CalendarEventSource(
+                object_id=object_id, account_id=account_id, msg_key=msg_key,
+                user_id=owner_of(account_id),
+            ),
         )
         await session.flush()
 
@@ -1328,7 +1252,8 @@ class CalendarReplyRepository:
     ) -> CalendarReply:
         async with self._db.session() as session:
             reply = CalendarReply(
-                object_id=object_id, recurrence_id=recurrence_id,
+                user_id=owner_of_object(object_id), object_id=object_id,
+                recurrence_id=recurrence_id,
                 identity_id=identity_id, partstat=partstat, outbox_id=outbox_id,
             )
             session.add(reply)

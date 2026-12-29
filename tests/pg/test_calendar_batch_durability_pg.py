@@ -163,7 +163,7 @@ class TestConcurrentBatch:
 
     @pytest.mark.asyncio
     async def test_concurrent_creates_all_land_with_distinct_uids(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
         dav_account_id, collection_id = await _seed(migrated_db)
 

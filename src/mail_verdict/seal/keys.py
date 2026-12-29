@@ -22,7 +22,7 @@ import asyncio
 import contextlib
 import uuid
 import weakref
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -222,6 +222,15 @@ class Arrivals:
         return arrived
 
 
+_forgetters: list[Callable[[], None]] = []
+
+
+def when_locked(forget: Callable[[], None]) -> None:
+    """Have `forget` called whenever somebody is locked: for a module that
+    keeps something it read from opened content between requests."""
+    _forgetters.append(forget)
+
+
 class Unlocked:
     """Everybody whose keys this process holds: where rings come from.
 
@@ -273,6 +282,8 @@ class Unlocked:
         self._ready.discard(user_id)
         if (vault := self._vaults.pop(user_id, None)) is not None:
             vault.lock()
+            for forget in _forgetters:
+                forget()
 
 
 _unlocked = Unlocked()
