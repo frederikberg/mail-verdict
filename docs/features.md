@@ -540,6 +540,32 @@ subset of the REST API ([api.md](api.md)) as typed tools. Every tool acts for th
 caller: it lists, searches and changes only that user's own accounts, and a message or account of
 someone else's answers `forbidden`.
 
+## Getting into your mailbox
+
+Your mail on the server is encrypted with keys that only your devices and your Mail Key open.
+[unlock.md](unlock.md) is the contract behind this; what the server's operator can still see is a
+page of its own under *Settings → Security*.
+
+- **The first sign-in** shows one new screen: your Mail Key. Save it in your password manager with
+  one button, or as a PDF with a QR code; a copy alone does not open *Continue*. It is needed only
+  to set up a new device when no other device is at hand. Closing the tab too early is no harm: the
+  next start shows a new key. You can fill the key in once to be sure it was saved; otherwise a
+  card asks for it a day later, *Later* puts it off for a week, and it is gone once you have two
+  ways in.
+- **After that, nothing.** When everything on the server restarted at once, the browser unlocks it
+  by itself: a request that finds the server locked waits and is sent again, so an open mail stays
+  open and a mail being sent is sent. The header says "Catching up since 03:02" while mail of the
+  gap comes in. A browser with notifications unlocks even with no window open.
+- **A new browser** is let in by typing the two digits it shows on a device that is set up, which
+  asks by itself wherever you are in the app, or with the Mail Key.
+- **On a borrowed computer** choose *just this visit*. Everything stays in the tab, the header has
+  *End visit*, and the server ends it after 12 hours.
+- **Security** says how many ways in you have, checks or replaces the Mail Key, and lists your
+  devices once: rename or remove one, and for a lost or stolen one change all locks with it.
+- **With no way in left** you can start over: the screen says what comes back from your mail
+  provider and what existed only here. The old mailbox is set aside, not deleted, and opens again
+  with its Mail Key or a device that still holds it.
+
 ## Installable
 
 A browser that supports it offers to install the site, which then runs in its own window with its
@@ -558,11 +584,12 @@ mail client: a `mailto:` link opens the composer filled in from the link.
 - Anyone else is refused the machinery outright.
 - Settings shows one category at a time, each at an address of its own: Appearance, Mail (filing,
   undo send, how orders are summarised and closed), Unified views, Notifications, Calendar,
-  Accounts, Signed-in devices and Keyboard shortcuts. On a phone the list of categories is a
+  Accounts, Security and Keyboard shortcuts. On a phone the list of categories is a
   screen of its own.
-- Devices lists every phone and every browser of the person, set up or merely signed in, with when
-  each was last used. Removing one ends its sign-in and its way to unlock together. Below it, Access keys lists the keys that act as the
-  person, each with what it may do in words (for example "Calendars: can read and change, only in
+- *Security* has the ways back into the mailbox, the devices, the access keys, what whoever runs the
+  server can see, and when the server had to be unlocked
+  ([Getting into your mailbox](#getting-into-your-mailbox)). Its Access keys lists the keys that act as the
+  person, each with the agent key it needs beside its sign-in, which the person makes, replaces and removes here and which is shown once, each with what it may do in words (for example "Calendars: can read and change, only in
   Work"), a red badge when it has full access, when it was last used and when it was last turned
   away. The person can sign a key out but not change it. Signing out takes effect on its next
   request and ends notifications at once: a phone stays out until it signs in again, an access key
@@ -571,10 +598,9 @@ mail client: a `mailto:` link opens the composer filled in from the link.
   notification: a filter, a switch hiding system folders (Drafts, Sent, Trash, Junk and folders
   the sidebar hides), and a collapsible group per account whose checkbox ticks everything it lists.
 - *Admin* is a sidebar entry for administrators only. It holds the people and the machinery: Users
-  (role, accounts by name, last seen, sign-ins and sign-in subjects; make or remove admin, disable
+  (role, how their accounts are doing, last seen, a mailbox they set aside, sign-ins and sign-in subjects; make or remove admin, disable
   or enable sign-in, rename, pre-create a user, add or remove a sign-in subject, sign someone out
-  everywhere, sign out one of their phones, browsers or access keys, reassign a mail or calendar
-  account to another user, remove a user completely with their accounts, orders, rules and
+  everywhere, sign out one of their phones, browsers or access keys, remove a user completely with their accounts, orders, rules and
   settings -- no screen for anyone's mail; an account nobody owns raises an alert for the admins),
   Access keys (every key, whoever it belongs to, with what it may do: attach a machine user as a
   limited key, or as a full one, which is a separate choice marked in red and never what an empty

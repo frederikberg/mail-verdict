@@ -1124,6 +1124,7 @@ class WaysIn:
                 gone = [o for o in rows.openers if o.id == opener_id] if rows else []
                 await self._drop_rows(Opener, [opener_id])
                 await self._end_sign_ins(user_id, gone)
+            await self._changed(user_id)
 
     async def change(
         self, user_id: uuid.UUID, *, remove: set[uuid.UUID] | frozenset[uuid.UUID] = frozenset(),
