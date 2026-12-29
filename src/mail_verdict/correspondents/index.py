@@ -68,16 +68,19 @@ async def suggest(
         limit: Most suggestions returned
 
     Returns:
-        The suggestions, best first
+        The suggestions, best first; none when no search process answers
     """
     if not scope.account_ids:
         return []
     async with db.session() as session:
         own = await own_addresses(session, scope)
-    found = await ask_about_people(
-        db, scope, "correspondents", query=query, limit=limit,
-        exclude=sorted(own | {address.lower() for address in exclude}),
-    )
+    try:
+        found = await ask_about_people(
+            db, scope, "correspondents", query=query, limit=limit,
+            exclude=sorted(own | {address.lower() for address in exclude}),
+        )
+    except SearchUnavailable:
+        return []
     return [
         Suggestion(address, name, sent, received, at and datetime.fromtimestamp(at, UTC))
         for address, name, sent, received, at in (found.answer["people"] if found.answer else [])

@@ -171,7 +171,7 @@ async def test_a_webhook_follows_the_owners_role(setup: _Setup) -> None:
     assert _PROPOSE.plan is not None
     args = _add(
         accounts=[str(setup.account)],
-        effects=[{"webhook": {"name": "n", "url": "https://example.com/hook"}}],
+        effects=[{"webhook": {"name": "n", "url": "http://10.0.0.5/hook"}}],
     )
     with pytest.raises(RuleProposalRefused, match="only an administrator"):
         await _PROPOSE.plan(setup.ctx(admin=False), args)

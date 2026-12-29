@@ -65,7 +65,7 @@ ROUTE_CASES: list[RouteCase] = [
 
 def a_rule_of_b_stays_b(client: httpx.Client, world: World) -> None:
     """B's rules cannot be read, changed or restored by A, A cannot aim a
-    rule at B's account or write a webhook, and the admin overview carries
+    rule at B's account or a webhook at the server's own network, and the admin overview carries
     none of B's rule content."""
     name = f"B private rule {world.b_user_id[:8]}"
     stage_id = f"b-private-{world.b_user_id[:8]}"
@@ -93,11 +93,11 @@ def a_rule_of_b_stays_b(client: httpx.Client, world: World) -> None:
         _match("aimed", accounts=[world.b_account_id]),
     ]})
     assert aimed.status_code == 400 and "foreign_account" in aimed.text
-    webhook = {"webhook": {"name": "leak", "url": "https://hooks.example/in"}}
+    webhook = {"webhook": {"name": "leak", "url": "http://127.0.0.1:8000/in"}}
     forwarded = client.put("/api/pipeline", headers=mine, json={"enabled": True, "stages": [{
         **_match("forward"), "config": {"when": {"subject_contains": "x"}, "effects": [webhook]},
     }]})
-    assert forwarded.status_code == 400 and "effect_not_allowed" in forwarded.text
+    assert forwarded.status_code == 400 and "internal_address" in forwarded.text
 
     still = client.get("/api/pipeline", headers=theirs).json()
     assert [s["stage_id"] for s in still["stages"]] == [stage_id]

@@ -12,8 +12,8 @@ The plan's `card` carries the item fields the tool owns: `title`, `rules`,
 `accounts` and `test`. Its `warnings` are the plan's.
 
 A proposal the person could not have written by hand (a document that does
-not validate, a folder that does not exist, an effect only an admin may
-write) raises `RuleProposalRefused` from `plan`: the model is told why and
+not validate, a folder that does not exist, a webhook only an admin may
+aim there) raises `RuleProposalRefused` from `plan`: the model is told why and
 proposes again; no card is drawn.
 """
 
@@ -86,9 +86,9 @@ Read the current rules with list_rules first, and look at similar mail so the co
 
 A rule runs on each incoming mail whose condition holds, and applies its effects; with `halt`
 true no later rule is applied to that mail. Every effect a rule written by hand may carry is
-allowed, including permanent deletion, a notification and (for an administrator) a webhook:
-the person is warned about these on the proposal, so propose what they asked for and name
-those effects in your own words too.
+allowed, including permanent deletion, a notification and a webhook (to an address on the
+public internet; an administrator's may also be internal): the person is warned about these on
+the proposal, so propose what they asked for and name those effects in your own words too.
 
 Edits: `add` needs name, when, effects and accounts (a list of account ids, or "all"); it
 goes at the end unless `position` or `after_stage_id` says otherwise. `update` names a rule

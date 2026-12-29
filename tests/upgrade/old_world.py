@@ -390,7 +390,7 @@ def seed_what_needs_a_provider(old: OldWorld, account: uuid.UUID, owner: uuid.UU
         ("INSERT INTO order_facts (id, order_id, kind, label, value, value_norm) VALUES "
          "($1,$2,'order_number','Order','AB-123','AB123')", (uuid.uuid4(), order)),
         ("INSERT INTO assistant_chats (id, user_id, title, preview, starter_kind, starter) "
-         "VALUES ($1,$2,'About a mail','Sure','blank','{}')", (chat, owner)),
+         "VALUES ($1,$2,'About a mail','Sure','menu','{}')", (chat, owner)),
         ("INSERT INTO assistant_items (id, chat_id, seq, version, kind, payload, internal, "
          "fallback_text) VALUES ($1,$2,1,1,'message',$3,'{}','Hello')",
          (uuid.uuid4(), chat, json.dumps({"role": "user", "text": "Hello"}))),
@@ -407,11 +407,23 @@ def seed_what_needs_a_provider(old: OldWorld, account: uuid.UUID, owner: uuid.UU
           encrypt(("ab" * 32), SERVER_KEY))),
         ("INSERT INTO provider_credentials (provider, encrypted_key) VALUES ('anthropic', $1)",
          (encrypt("provider-key-1", SERVER_KEY),)),
+        # Values of forms version 10 accepted and version 11 refuses.
+        ("UPDATE attachments SET content_type = 'Application/PDF; name=\"x.pdf\"' WHERE id = "
+         "(SELECT id FROM attachments ORDER BY id LIMIT 1)", ()),
+        ("UPDATE glacier_attachments SET content_type = 'Anna''s holiday pictures' WHERE id = "
+         "(SELECT id FROM glacier_attachments ORDER BY id LIMIT 1)", ()),
+        ("UPDATE dav_collections SET color = 'red', supported_components = '{VEVENT,VOTHER}' "
+         "WHERE kind = 'calendar'", ()),
+        ("INSERT INTO alerts (id, user_id, kind, deliver_at, title, dedupe_key, recurrence_id, "
+         "delivered_at) VALUES ($1,$2,'reminder',now(),'Soon','reminder:odd',"
+         "'2026-01-05T10:00:00Z',now())", (uuid.uuid4(), owner)),
     ]
 
     async def write() -> None:
         connection = await asyncpg.connect(old.dsn)
         try:
+            # Rows written beside the services: nothing is queued for a server.
+            await connection.execute("SET session_replication_role = replica")
             for statement, args in statements:
                 await connection.execute(statement, *args)
         finally:

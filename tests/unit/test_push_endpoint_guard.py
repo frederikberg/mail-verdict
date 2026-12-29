@@ -29,7 +29,8 @@ from mail_verdict.push.endpoint_guard import (
     "address",
     [
         "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1",
-        "0.0.0.0", "224.0.0.1", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "not-an-ip",
+        "0.0.0.0", "224.0.0.1", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "64:ff9b::a00:5",
+        "2002:7f00:1::", "not-an-ip",
     ],
 )
 def test_internal_and_special_addresses_are_not_public(address: str) -> None:

@@ -7,8 +7,8 @@ applied to the current stage list. The result is checked, measured and
 described:
 
 - **Refused**, as a hand-written rule would be: anything `validate_document`
-  rejects (shape, unknown vocabulary, foreign accounts, a webhook by someone
-  who is not an admin) and a target folder that does not exist. The reason is
+  rejects (shape, unknown vocabulary, foreign accounts, a webhook of somebody
+  who is not an admin to an internal address) and a target folder that does not exist. The reason is
   written for the model, which proposes again.
 - **Warned about**, never refused: permanent deletion, a webhook, a
   notification, the pipeline's own bookkeeping effects, a rule that would have

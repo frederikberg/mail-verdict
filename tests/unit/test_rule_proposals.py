@@ -219,7 +219,7 @@ class TestWhatStaysRefused:
             )
 
     async def test_a_webhook_is_refused_for_someone_who_could_not_write_it_by_hand(self) -> None:
-        hook = [{"webhook": {"name": "n", "url": "https://example.com/hook"}}]
+        hook = [{"webhook": {"name": "n", "url": "http://10.0.0.5/hook"}}]
         with pytest.raises(RuleProposalRefused, match="only an administrator"):
             await _propose(_scene([], admin=False), _add(effects=hook))
         assert _codes(await _propose(_scene([], admin=True), _add(effects=hook))) == ["webhook"]

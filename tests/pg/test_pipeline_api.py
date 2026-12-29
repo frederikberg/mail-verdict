@@ -784,10 +784,10 @@ def test_health_never_resolves_a_foreign_account(
     assert {w["account_id"] for w in warned} == {str(mine)}
 
 
-def test_only_an_admin_may_write_a_webhook(
+def test_only_an_admin_may_aim_a_webhook_at_an_internal_address(
     client: TestClient, migrated_db: DatabaseConnection,
 ) -> None:
-    webhook = {"webhook": {"name": "canteen", "url": "https://hooks.example/in"}}
+    webhook = {"webhook": {"name": "canteen", "url": "http://10.0.0.5/in"}}
     document = {"enabled": True, "stages": [{
         "stage_id": "send", "type": "match",
         "config": {"when": {"subject_contains": "x"}, "effects": [webhook]},
@@ -798,7 +798,7 @@ def test_only_an_admin_may_write_a_webhook(
         _act_as(client, user_scope(user))
         refused = client.put("/pipeline", json=document)
         assert refused.status_code == 400
-        assert "effect_not_allowed" in refused.json()["detail"][0]
+        assert "internal_address" in refused.json()["detail"][0]
         assert all(s["stage_id"] != "send" for s in client.get("/pipeline").json()["stages"])
 
         _act_as(client, owner_scope())
