@@ -12,7 +12,7 @@ few seconds, and at once when something about keys changed,
 - fetches the keys of everybody who is unlocked there and not here, or whose
   keys changed, and hands them to `seal/keys.py`'s `Unlocked`,
 - drops the keys of everybody whose key changed and is not unlocked under the
-  new version, and of people who are gone.
+  new version, and of people who are gone, whose keys the keeper drops too.
 
 So a restarted process has everybody's keys again before its first request,
 without a device taking part. Keys are kept when the keeper loses them (all
@@ -71,6 +71,8 @@ _UNLOCKED = "mail_verdict_keys"
 # The kinds the keeper is told. `account` is the one the sync service may ask for.
 _ACCOUNT, _PERSON = "account", "person"
 _SEAL, _LOOKUP = "seal", "lookup"
+# In place of a key id: the person was removed.
+_REMOVED = "removed"
 
 _ARENA_SLOTS = 512
 _FETCHES_AT_ONCE = 8
@@ -185,6 +187,8 @@ class KeyService:
         self._listening: asyncpg.Connection | None = None
         self._task: asyncio.Task[None] | None = None
         self.missing_in_keeper: frozenset[uuid.UUID] = frozenset()
+        # People who were removed, each with a version above their last one.
+        self._removed: dict[uuid.UUID, Version] = {}
 
     @property
     def client(self) -> KeeperClient:
@@ -217,8 +221,12 @@ class KeyService:
         async with self._round:
             people = await self._read()
             for gone in self._built.keys() - people.keys():
+                self._overtake(gone, self._built[gone][0])
                 await self._lock(gone)
-            answers = await self._client.tell({str(p): s.version for p, s in people.items()})
+            answers = await self._client.tell({
+                **{str(p): s.version for p, s in people.items()},
+                **{str(p): v for p, v in self._removed.items() if p not in people},
+            })
             states = [reply["persons"] for reply in answers.values()]
             open_ids = {p for p in people if any(s.get(str(p)) == "open" for s in states)}
             if any(reply["filled"] for reply in answers.values()):
@@ -241,6 +249,21 @@ class KeyService:
             ))
             for person in self._built.keys() & people.keys():
                 self._note_ready(person, people[person].content_version)
+
+    async def forget(self, people: dict[uuid.UUID, Version]) -> None:
+        """Have every copy of the keeper drop the keys of people whose rows were
+        just deleted, under the versions those rows had. A copy that cannot be
+        reached hears it from the others, or in a later round."""
+        for person, version in people.items():
+            self._overtake(person, version)
+        await self.announce()
+        await self.refresh()
+
+    def _overtake(self, person: uuid.UUID, version: Version) -> None:
+        """Tell the keeper from now on of a version above the last one, which
+        goes with no key: it drops the key it holds and refuses every older
+        version, one from a backup included."""
+        self._removed[person] = Version(version.generation + 1, _REMOVED)
 
     async def announce(self) -> None:
         """Somebody was unlocked: have every process look at once."""

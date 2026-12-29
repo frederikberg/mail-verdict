@@ -469,10 +469,17 @@ goes on the owner's ring key. The first filter patterns and the language are the
 (`SettingsService.get_for_user`, handed to stages by the pipeline runner), and the hourly close
 judges each user's open orders by their own `auto_close_*`. The advisory lock stays one global key.
 Giving an account to another user (`PUT /admin/accounts/{id}/owner`) calls
-`orders/ownership.py`'s `reassign_account`: an order made of nothing but that account's mail, with
-no file, moves to the new owner whole; in any other order only that account's mail and its
-documents are removed (an order left empty is deleted, the rest is rewritten), and the account's
-finished jobs go so the new owner's catch-up can read that mail again.
+`orders/ownership.py`'s `reassign_account`: an order never moves, since what it says is sealed with
+its person's keys. The account's mail and documents are taken out of the previous owner's orders (an
+order left empty is deleted, the rest is rewritten), and the account's finished jobs go so the new
+owner's catch-up can read that mail again.
+
+**What rests sealed.** Everything an order says is sealed with its person's key: what a list row
+shows (`orders.headline`), the summary, each fact, each mail's subject and sender
+(`order_mails.snapshot`), document names, text and barcodes, and added files. Ids, dates, counts,
+kind and state stay readable, so lists are filtered, sorted and paged in SQL. An order number is
+found by equality through its hash (`order_facts.value_hash`); finding one inside a mail's text
+opens that person's facts and compares them in memory.
 
 **Kind, event date and activity.** `orders.kind` is `ticket` (somewhere to be on a date), `order`
 (goods or a one-off service handed over) or `other` (subscriptions, claims, service cases), written
@@ -508,7 +515,9 @@ registers the `orders` queue at concurrency 1, and every job additionally opens 
 pg_advisory_xact_lock` before its reads, its model call and its writes — held for the whole job,
 not merely the write. That is what keeps two mails of one purchase from ever landing in two
 different orders even if concurrency is later raised or a second replica runs; concurrency 1 alone
-would not survive either of those.
+would not survive either of those. That transaction writes nothing until the last model call has
+answered, because a transaction that has written holds up every journal reader; what a write job
+reads out of attachments beforehand is committed on a session of its own.
 
 **Decide, then write, as two separate model calls.** A single call that both filed a mail and
 rewrote the order's text let the summary decay: a later mail's answer routinely dropped a fact
@@ -557,7 +566,7 @@ never auto-closed until the next mail.
 
 **Automatic close.** The write call also gives `expected_until`, its best estimate of when the order
 is naturally over (an event, a trip's last day, a pickup deadline, about a week after a parcel
-shipped). An hourly sweep (`orders/auto_close.py`, advisory-locked, taking the worker's own lock
+shipped). An hourly pass for each unlocked person (`orders/auto_close.py`, advisory-locked, taking the worker's own lock
 while it updates) closes an open, model-owned, written, non-stale order `settings.orders.auto_close_grace_days`
 after the later of that date and its last mail, or, when the model gave no date,
 `settings.orders.auto_close_days` after its last mail, and announces it like any other order change.
@@ -568,10 +577,10 @@ source and an order left empty by a detach) removes the order's write jobs and c
 pointer on the mail jobs that bundled its mails. The mail job rows stay — they are the never-twice
 gate — so a deleted order's mails are not re-bundled.
 
-**The list filter reuses the mail search's fallback matcher.** `GET /api/orders?q=` tokenises with
-`database/fuzzy.py` (Postgres's own parser) and requires every token to match the merchant, subject,
-status or summary literally or by trigram word similarity — the same per-token predicate and
-threshold the mail search's typo-tolerant fallback uses.
+**The list filter runs over opened rows.** `GET /api/orders?q=` opens the person's own orders and
+keeps those where every token of the query (`orders/matching.py`) is found in the merchant, subject,
+status or summary, literally or by trigram word similarity as `pg_trgm` measures it. The query
+never reaches the database.
 
 **Membership is `(account_id, msg_key)`, never `messages.id`** — the same durable identity
 `verdicts` and `message_embeddings` use, for the same reason: a UIDVALIDITY resync or a move made

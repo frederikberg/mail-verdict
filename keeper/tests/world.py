@@ -8,8 +8,10 @@ every key it was ever handed, to compare later answers with.
 from __future__ import annotations
 
 import os
+import random
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -143,14 +145,30 @@ class World:
         return True
 
 
+def free_ports(count: int) -> list[int]:
+    """Ports nobody listens on, below the range the system hands to outgoing connections: a copy
+    that is restarted finds its own still free."""
+    found: list[int] = []
+    while len(found) < count:
+        port = random.randrange(20_000, 32_000)
+        with socket.socket() as probe:
+            try:
+                probe.bind(("0.0.0.0", port))
+            except OSError:
+                continue
+        if port not in found:
+            found.append(port)
+    return found
+
+
 class Copies:
     """Keeper processes on this machine, each its own interpreter."""
 
-    def __init__(self, folder: Path, ports: list[int], command: list[str] = SERVER) -> None:
+    def __init__(self, folder: Path, count: int = 1, command: list[str] = SERVER) -> None:
         """Nothing runs yet."""
         self.secrets = make_secrets(folder / "secrets")
-        self.ports, self._command = ports, command
-        self.names = [f"127.0.0.1:{port}" for port in ports]
+        self.ports, self._command = free_ports(count), command
+        self.names = [f"127.0.0.1:{port}" for port in self.ports]
         self._running: dict[int, subprocess.Popen[bytes]] = {}
 
     def start(self, *indexes: int, wait: bool = True, **environment: str | None) -> None:

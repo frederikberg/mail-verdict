@@ -21,6 +21,9 @@ A secret arrives sealed to the keeper (phones), or readable and is sealed here
 made with the person's key, so one written into the database from outside is
 refused; `change` drops such a row instead of failing on it for ever.
 
+A device's way in names the sign-in it is used with (`openers.sign_in_id`):
+removing the device ends that sign-in with it.
+
 docs/unlock.md is the contract the routes in api/unlock.py keep.
 """
 
@@ -53,6 +56,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from mail_verdict.auth import mail_key
+from mail_verdict.auth.sign_ins import revoke_sign_ins
 from mail_verdict.core.encryption import decrypt, encrypt
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -64,6 +68,8 @@ from mail_verdict.database.models import (
     KeyHolder,
     Opener,
     PersonKey,
+    PushSubscription,
+    SignIn,
     UnlockEvent,
     UserIdentity,
 )
@@ -369,7 +375,7 @@ class WaysIn:
 
     async def set_up(
         self, user_id: uuid.UUID, kind: str, label: str | None, opener_id: uuid.UUID,
-        secret: Secret | None,
+        secret: Secret | None, sign_in_id: uuid.UUID | None = None,
     ) -> Issued:
         """
         Make a person's keys with this device as the first way in, and the
@@ -382,6 +388,7 @@ class WaysIn:
             opener_id: Id of the new way in
             secret: A phone's sealed secret; None for a browser, whose secret
                 is made here and returned for its cookie
+            sign_in_id: The sign-in the device asks with
 
         Raises:
             AlreadySetUp: The person has keys that were used
@@ -392,6 +399,7 @@ class WaysIn:
             if custody is not None:
                 issued = await self.add_device(
                     user_id, custody.id, self._held(custody), kind, label, opener_id, secret,
+                    sign_in_id=sign_in_id,
                 )
                 text = await self._make_mail_key(user_id, custody.id, self._held(custody))
                 return Issued(**{**vars(issued), "mail_key": text})
@@ -443,7 +451,9 @@ class WaysIn:
                     PersonKey(user_id=user_id, **row)
                     for row in key_rows(names, wrapped["wrapped"])
                 )
-                session.add(_opener(opener_id, user_id, kind, entry, proven_at=_now()))
+                session.add(_opener(
+                    opener_id, user_id, kind, entry, proven_at=_now(), sign_in_id=sign_in_id,
+                ))
                 session.add(_opener(mail_id, user_id, "mail_key", added["opener"]))
                 await session.flush()
                 session.add(DeviceSession(
@@ -638,6 +648,7 @@ class WaysIn:
     async def add_device(
         self, user_id: uuid.UUID, approver_id: uuid.UUID, approver_secret: Secret, kind: str,
         label: str | None, opener_id: uuid.UUID, secret: Secret | None, *, visit: bool = False,
+        sign_in_id: uuid.UUID | None = None,
     ) -> Issued:
         """
         Let a device in with the secret of a way in that exists, and give it
@@ -665,6 +676,7 @@ class WaysIn:
             async with self._db.session() as session:
                 session.add(_opener(
                     opener_id, user_id, kind, entry, proven_at=_now(), expires_at=expires,
+                    sign_in_id=sign_in_id,
                 ))
                 await session.flush()
                 session.add(DeviceSession(
@@ -777,6 +789,7 @@ class WaysIn:
                 raise WrongDigits(max(left, 0))
             asked = SealedSecret(waiting.copy, b64(waiting.secret), waiting.is_classic)
             kind, visit, raw_label = waiting.kind, waiting.is_visit, waiting.label
+            sign_in_id = waiting.sign_in_id
         rows = await self.rows(user_id)
         approver = None if rows is None else next(
             (o for o in rows.openers if o.id == approver_id and o.kind in DEVICE_KINDS), None,
@@ -795,7 +808,7 @@ class WaysIn:
         async with self._db.session() as session:
             session.add(_opener(
                 approval_id, user_id, kind, entry, proven_at=_now(), expires_at=expires,
-                label=label,
+                label=label, sign_in_id=sign_in_id,
             ))
             await session.execute(
                 update(DeviceApproval).where(DeviceApproval.id == approval_id)
@@ -968,20 +981,73 @@ class WaysIn:
 
     # --- removing, and changing the locks ----------------------------------------------------
 
-    async def remove_device(self, user_id: uuid.UUID, opener_id: uuid.UUID) -> None:
-        """Remove a set-up device; the person's key changes with it.
+    async def remove_devices(self, user_id: uuid.UUID, opener_ids: set[uuid.UUID]) -> None:
+        """Remove set-up devices with their sign-ins; the person's key changes
+        with it.
 
         Raises:
-            NotFound: No such device of this person
-            LastWayIn: It is the only way in
+            NotFound: One is no device of this person
+            LastWayIn: No way in would be left
         """
         rows = await self.rows(user_id)
-        if rows is None or not any(
-            o.id == opener_id and o.kind in DEVICE_KINDS for o in rows.openers
-        ):
+        if rows is None or not opener_ids <= {
+            o.id for o in rows.openers if o.kind in DEVICE_KINDS
+        }:
             raise NotFound
-        await self.change(user_id, remove={opener_id})
+        await self.change(user_id, remove=opener_ids)
         await self._changed(user_id)
+
+    async def signed_in_as(
+        self, user_id: uuid.UUID, opener_id: uuid.UUID, sign_in_id: uuid.UUID,
+    ) -> None:
+        """A device came with another sign-in than the one known for it: its
+        person signed in on it again. The earlier one is over, and what the
+        device registered for notifications goes on under the new one."""
+        columns = SignIn.kind, SignIn.first_seen_at, SignIn.revoked_at
+        async with self._db.session() as session:
+            way = (await session.execute(
+                select(Opener.sign_in_id).where(Opener.id == opener_id).with_for_update()
+            )).one_or_none()
+            now = (await session.execute(select(*columns).where(SignIn.id == sign_in_id))).one()
+            if way is None or way.sign_in_id == sign_in_id or now.revoked_at is not None:
+                return
+            before = None if way.sign_in_id is None else (await session.execute(
+                select(*columns).where(SignIn.id == way.sign_in_id)
+            )).one()
+            # A request sent just before does not bring the earlier one back.
+            if before is not None and before.revoked_at is None and (
+                before.first_seen_at >= now.first_seen_at
+            ):
+                return
+            await session.execute(
+                update(Opener).where(Opener.id == opener_id).values(sign_in_id=sign_in_id)
+            )
+            left = await self._unused_sign_ins(session, user_id, {way.sign_in_id})
+            if left:
+                await session.execute(
+                    update(PushSubscription).where(PushSubscription.sign_in_id.in_(left))
+                    .values(sign_in_id=sign_in_id).execution_options(synchronize_session=False)
+                )
+        if left:
+            await revoke_sign_ins(SignIn.id.in_(left))
+
+    async def _unused_sign_ins(
+        self, session: AsyncSession, user_id: uuid.UUID, sign_in_ids: set[uuid.UUID | None],
+    ) -> set[uuid.UUID]:
+        """Those of a person's sign-ins no device of theirs is left for. An
+        access key's is never one: it belongs to no device."""
+        used = select(Opener.sign_in_id).where(Opener.sign_in_id.is_not(None))
+        return set(await session.scalars(select(SignIn.id).where(
+            SignIn.id.in_(sign_in_ids - {None}), SignIn.user_id == user_id,
+            SignIn.kind != "machine", SignIn.id.not_in(used),
+        )))
+
+    async def _end_sign_ins(self, user_id: uuid.UUID, gone: Sequence[Opener]) -> None:
+        """End the sign-ins of devices that were removed."""
+        async with self._db.session() as session:
+            ended = await self._unused_sign_ins(session, user_id, {o.sign_in_id for o in gone})
+        if ended:
+            await revoke_sign_ins(SignIn.id.in_(ended))
 
     async def end_session(self, user_id: uuid.UUID, session_id: uuid.UUID) -> None:
         """Sign a device out. A device let in for one visit goes altogether;
@@ -994,10 +1060,13 @@ class WaysIn:
             opener_id = row.opener_id
             await session.delete(row)
         if visit and opener_id is not None:
+            rows = await self.rows(user_id)
             try:
                 await self.change(user_id, remove={opener_id})
             except (LastWayIn, PersonLocked):
+                gone = [o for o in rows.openers if o.id == opener_id] if rows else []
                 await self._drop_rows(Opener, [opener_id])
+                await self._end_sign_ins(user_id, gone)
 
     async def change(
         self, user_id: uuid.UUID, *, remove: set[uuid.UUID] | frozenset[uuid.UUID] = frozenset(),
@@ -1054,6 +1123,7 @@ class WaysIn:
                 raise
             if await self._commit(rows, remove, fresh, reply):
                 await self._in_step(user_id)
+                await self._end_sign_ins(user_id, [o for o in rows.openers if o.id in remove])
                 if renew and self.on_renewed is not None:
                     self.on_renewed(user_id)
                 return

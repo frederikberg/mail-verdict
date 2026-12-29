@@ -6,6 +6,7 @@ import asyncio
 import logging
 import uuid
 
+from mail_verdict.alerts.access_key_refused import tell_what_was_kept
 from mail_verdict.auth.scope import Scope
 from mail_verdict.auth.ways_in import get_ways_in
 from mail_verdict.background.registry import Background
@@ -21,9 +22,10 @@ _RESEAL_LOCK_KEY = 761_038_002
 
 def register(background: Background) -> None:
     """People in custody are unlocked by this server whenever their keys are
-    gone; a visit that is over and a custody that may end are settled; and
-    content is sealed again after somebody changed all their locks, at once
-    and then until no retired key is left."""
+    gone; a visit that is over and a custody that may end are settled, and what
+    an access key was refused while its person was locked is told; and content
+    is sealed again after somebody changed all their locks, at once and then
+    until no retired key is left."""
     db = background.services.db
     running: set[asyncio.Task[None]] = set()
 
@@ -32,6 +34,7 @@ def register(background: Background) -> None:
 
     async def settle(scope: Scope) -> None:
         await get_ways_in().settle(scope.require_user())
+        await tell_what_was_kept(scope.require_user())
 
     async def seal_again(scope: Scope) -> None:
         await reseal(db, scope)
