@@ -25,7 +25,6 @@ from pydantic import SecretStr
 from sqlalchemy import func, select, update
 from testcontainers.core.container import DockerContainer
 
-from mail_verdict.api.admin import list_dav_accounts
 from mail_verdict.assistant import secrets
 from mail_verdict.assistant.policy import must_confirm
 from mail_verdict.assistant.setup import apply, progress
@@ -403,7 +402,7 @@ async def test_calendar_and_contacts_sign_in_works_or_leaves_nothing(
             select(DavAccountOwner.user_id).where(DavAccountOwner.dav_account_id == dav_id)
         )
     assert owner == sc.user_id
-    assert dav_id in {a.id for a in await list_dav_accounts()}
+    assert dav_id in (await Scope.for_user(sc.db, sc.user_id)).dav_account_ids
 
     await _store(sc, "password", "anything")
     sc.writer.updated.clear()
