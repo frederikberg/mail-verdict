@@ -92,6 +92,10 @@ class ClientTokenCache:
         self._tokens: dict[tuple[str, str], tuple[str, float]] = {}
         self._lock = asyncio.Lock()
 
+    def forget(self) -> None:
+        """Drop every token, as when somebody whose secret one came from is locked."""
+        self._tokens = {}
+
     async def token(self, name: str, document: str) -> str:
         """The access token of the client the secret `name` describes.
 
