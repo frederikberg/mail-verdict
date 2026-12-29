@@ -27,6 +27,9 @@ from mail_verdict.settings.service import init_settings_service, reset_settings_
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _OUTBOX_TARGET = "mail_verdict.api.outbox.get_db_connection"
 _OUTBOX_EVENT_RING_TARGET = "mail_verdict.api.outbox.get_event_ring"
 

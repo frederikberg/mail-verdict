@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.database.models import Account, DavAccount, SyncState
 
 if TYPE_CHECKING:
@@ -68,7 +67,7 @@ async def mail_health(db: DatabaseConnection, account_id: uuid.UUID) -> AccountH
     if row is None:
         return None
     return AccountHealth(
-        name=account_display_name(row.name), kind="mail", host=row.imap_host,
+        name=row.name, kind="mail", host=row.imap_host,
         user=row.imap_user, state=row.state, error=row.state_error or row.last_error,
         ever_connected=row.last_full_sync is not None, port=row.imap_port,
         smtp_host=row.smtp_host, smtp_port=row.smtp_port, smtp_user=row.smtp_user,
@@ -89,6 +88,6 @@ async def dav_health(db: DatabaseConnection, dav_account_id: uuid.UUID) -> Accou
     if row is None:
         return None
     return AccountHealth(
-        name=account_display_name(row.name), kind="dav", host=row.url, user=row.username,
+        name=row.name, kind="dav", host=row.url, user=row.username,
         state=row.state, error=row.state_error, ever_connected=row.last_polled_at is not None,
     )

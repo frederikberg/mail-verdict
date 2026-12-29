@@ -782,7 +782,8 @@ class SpamReviewListResponse(BaseModel):
 
 
 class NotificationResponse(BaseModel):
-    """One sync_notifications row -- a write that never reached the server."""
+    """One sync_notifications row -- a write that never reached the server,
+    or a mail that did not reach everybody."""
 
     id: int
     account_id: uuid.UUID
@@ -791,6 +792,13 @@ class NotificationResponse(BaseModel):
     folder_id: uuid.UUID | None
     outbox_id: uuid.UUID | None
     error: str | None
+    error_class: str | None = None
+    headline: str | None = Field(
+        default=None,
+        description="What to call it where 'failed' would be wrong: 'Sent, but not to "
+        "x@example.com', 'May have been sent', 'Sent, but not filed in Sent'. Null for a "
+        "write that did fail.",
+    )
     detail: dict[str, Any] | None
     acknowledged_at: datetime | None
     reverted_at: datetime | None
@@ -1322,6 +1330,17 @@ class OutboxResponse(BaseModel):
     bcc: list[str] | None = None
     subject: str | None = None
     error: str | None = None
+    error_class: str | None = Field(
+        default=None,
+        description="What kind of failure `error` is. `unconfirmed` on a dead row: the "
+        "connection was lost at the moment the mail server took the message, so it may have "
+        "been sent, and it is not sent again by itself.",
+    )
+    headline: str | None = Field(
+        default=None,
+        description="What to call the outcome where 'failed' would be wrong: 'May have been "
+        "sent'. Null otherwise.",
+    )
     attachments: list[OutboxAttachmentSummary] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime

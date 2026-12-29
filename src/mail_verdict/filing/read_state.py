@@ -37,14 +37,15 @@ import logging
 import uuid
 from typing import TYPE_CHECKING
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from mail_verdict.alerts.resolve import announce_alerts_dismissed, resolve_all
 from mail_verdict.auth.ownership import owner_of_account
+from mail_verdict.auth.scope import Scope
+from mail_verdict.database.models import Account
 from mail_verdict.database.repository import FolderRepository
 from mail_verdict.filing.landing import landing_from_event, landing_role
 from mail_verdict.postimap.actions import mark_seen_if_live
-from mail_verdict.queue.notify import ReconciliationTimer
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,12 +60,12 @@ logger = logging.getLogger(__name__)
 # Distinct from every other ReconciliationTimer's lock key in the process
 # (pipeline/enqueue.py's 761_034_331, outbox/pending.py's 761_034_500,
 # alerts/dispatch.py's 761_034_600, retention/sweep.py's 761_034_700).
-_RECONCILE_LOCK_KEY = 761_034_800
+RECONCILE_LOCK_KEY = 761_034_800
 
 # A safety net under the event path, not the path itself -- a straggler
 # waiting a minute is fine, and a caught-up tick costs a handful of
 # primary-key reads.
-_RECONCILE_INTERVAL_SECONDS = 60.0
+RECONCILE_INTERVAL_SECONDS = 60.0
 
 # Rows examined per window, so per folder a tick reads at most twice this.
 _WINDOW = 500
@@ -189,16 +190,19 @@ async def _reconcile_folder(db: DatabaseConnection, folder_id: uuid.UUID, cursor
 
 async def reconcile_read_state_once(
     db: DatabaseConnection,
+    scope: Scope,
     event_ring: EventRing | None,
     settings_service: SettingsService,
     cursors: Cursors | None = None,
 ) -> tuple[int, int]:
     """
-    One tick: every active account's Archive and Trash, then the mail
-    alert sweep.
+    One tick for one person: the Archive and Trash of each of their active
+    accounts, then the mail alert sweep.
 
     Args:
         db: Database connection
+        scope: The person, with their content open: a folder without a role
+            is found by its name
         event_ring: Where open pages hear about resolved alerts
         settings_service: Current settings
         cursors: The deep walk's positions, kept across ticks by the timer;
@@ -210,18 +214,17 @@ async def reconcile_read_state_once(
     cursors = {} if cursors is None else cursors
     async with db.session() as session:
         accounts = (
-            await session.execute(
-                text(
-                    "SELECT a.id, o.user_id FROM accounts a "
-                    "LEFT JOIN account_owners o ON o.account_id = a.id WHERE a.is_active"
+            await session.scalars(
+                select(Account.id).where(
+                    Account.is_active.is_(True), scope.account_filter(Account.id),
                 )
             )
         ).all()
 
     repo = FolderRepository(db)
     marked = 0
-    for account_id, owner in accounts:
-        for role in always_read_roles(settings_service, owner):
+    for account_id in accounts:
+        for role in always_read_roles(settings_service, scope.user_id):
             folder_id = await repo.resolve_special_folder(account_id, role)
             if folder_id is not None:
                 marked += await _reconcile_folder(db, folder_id, cursors)
@@ -234,16 +237,3 @@ async def reconcile_read_state_once(
     if marked or resolved:
         logger.info("Read state reconcile", extra={"marked": marked, "resolved": len(resolved)})
     return marked, len(resolved)
-
-
-def build_read_state_timer(
-    db: DatabaseConnection, event_ring: EventRing | None, settings_service: SettingsService,
-) -> ReconciliationTimer:
-    """The advisory-locked periodic reconcile -- one per process, safe
-    with more than one replica."""
-    cursors: Cursors = {}
-
-    async def _callback() -> None:
-        await reconcile_read_state_once(db, event_ring, settings_service, cursors)
-
-    return ReconciliationTimer(db, _RECONCILE_LOCK_KEY, _callback, _RECONCILE_INTERVAL_SECONDS)

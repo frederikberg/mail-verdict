@@ -131,12 +131,12 @@ async def test_a_fully_glaciered_message_survives_a_uidvalidity_resync(
     async with migrated_db.session() as session:
         row = await read_row(
             session, GlacierMessage, glacier_id,
-            "state", "visible_at", "raw_source", "subject", "folder_id",
+            "state", "visible_at", "raw_source", "envelope", "folder_id",
         )
     assert row.state == "glaciered"
     assert row.visible_at is not None
     assert row.raw_source == _RAW_SOURCE
-    assert row.subject == "Survives resync"
+    assert row.envelope["subject"] == "Survives resync"
     assert row.folder_id == glacier_folder_id
 
     # Still listed in the glacier folder.

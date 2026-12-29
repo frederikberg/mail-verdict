@@ -28,8 +28,10 @@ from mail_verdict.database.models import (
     DavCollection,
     DavObject,
     Folder,
+    GlacierMessage,
     Message,
     Outbox,
+    PendingSend,
 )
 from mail_verdict.postimap.actions import (
     acknowledge_all_dav_notifications,
@@ -61,12 +63,12 @@ from mail_verdict.postimap.actions import (
     move_messages_from,
     move_object,
     move_to_trash,
+    release_pending_send,
     replace_object_data,
     set_flags,
     set_flags_bulk,
     set_flags_guarded,
     set_folder_idle,
-    set_keywords,
     set_keywords_delta_guarded,
     update_account,
     update_collection,
@@ -397,6 +399,14 @@ async def test_every_contract_write_survives_the_restricted_grant(
             session, Folder, id=trash_folder_id, account_id=account_id, imap_name="Trash",
             special_use="trash",
         )
+        pending_send_id = await insert_row(
+            session, PendingSend, account_id=account_id, to_addrs=["them@example.com"],
+            send_after=datetime.now(timezone.utc),
+        )
+        staged_source = (
+            select(GlacierMessage.raw_source).where(GlacierMessage.id == uuid.uuid4())
+            .scalar_subquery()
+        )
         notification_id = (
             await session.execute(
                 text(
@@ -449,7 +459,6 @@ async def test_every_contract_write_survives_the_restricted_grant(
             attachments=[("a.txt", "text/plain", b"hello")],
         )),
         ("set_flags", lambda s: set_flags(s, message_id, is_seen=True)),
-        ("set_keywords", lambda s: set_keywords(s, message_id, ["sweep"])),
         ("set_flags_bulk", lambda s: set_flags_bulk(s, [message_id], is_flagged=True)),
         ("set_flags_bulk_in_folder", lambda s: set_flags_bulk(
             s, [message_id], expected_folder_id=folder_id, is_flagged=False,
@@ -476,11 +485,12 @@ async def test_every_contract_write_survives_the_restricted_grant(
         ("update_account", lambda s: update_account(s, account_id, is_active=True)),
         ("expunge_guarded", lambda s: expunge_guarded(s, message_id)),
         ("expunge_if_matches", lambda s: expunge_if_matches(
-            s, message_id, account_id=account_id, message_id_hdr=None,
-            size_bytes=None, received_at=None,
+            s, message_id, account_id=account_id, message_id_hash=None,
+            raw_source_digest=b"\0" * 32, size_bytes=None, received_at=None,
         )),
+        ("release_pending_send", lambda s: release_pending_send(s, pending_send_id)),
         ("insert_outbox_append", lambda s: insert_outbox_append(
-            s, account_id=account_id, raw_source=b"sweep", target_folder_id=folder_id,
+            s, account_id=account_id, raw_source=staged_source, target_folder_id=folder_id,
             flags=["\\Seen"], internal_date=datetime.now(timezone.utc),
         )),
         ("create_account", lambda s: create_account(
@@ -554,15 +564,6 @@ async def test_every_contract_write_survives_the_restricted_grant(
         except ProgrammingError as exc:
             if "permission denied" in str(exc):
                 denied.append(f"{name}: {str(exc).splitlines()[0][:90]}")
-            elif name == "insert_outbox_append" and "does not exist" in str(exc):
-                # outbox.raw_source/target_folder_id/flags/internal_date --
-                # and kind="append" itself -- are granted from a PostIMAP
-                # service version this test stack does not yet run. A grant
-                # cannot be proven against a column that does not exist at
-                # all; once the pinned PostIMAP image carries it, this
-                # branch stops matching and the write is verified for real
-                # like every other one in this sweep.
-                pass
             else:
                 raise
 
@@ -591,7 +592,7 @@ def _probe_into(probes: list[uuid.UUID]) -> Any:
 # Helpers in postimap/actions.py that issue no write of their own, so a grant
 # has nothing to refuse. Everything else has to appear in the sweep above.
 _NON_WRITING_HELPERS = frozenset(
-    {"format_credential", "force_reconnect", "force_reconnect_dav_account"},
+    {"format_credential", "draft_content", "force_reconnect", "force_reconnect_dav_account"},
 )
 
 

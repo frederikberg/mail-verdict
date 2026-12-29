@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from mail_verdict.auth.ownership import owned_account_name, set_account_owner
+from mail_verdict.auth.ownership import set_account_owner
 from mail_verdict.database.models import Account, AccountOwner, AccountPrefs, Identity, User
 from mail_verdict.postimap.actions import create_account
 from mail_verdict.seal.keeper import get_key_service
@@ -137,7 +137,7 @@ async def create_mail_account(
     with keys.unsealed():
         account = await create_account(
             session, keys, owner=owner,
-            name=owned_account_name(owner, name),
+            name=name,
             imap_host=imap_host, imap_port=imap_port, imap_user=imap_user,
             imap_password=imap_password, smtp_host=smtp_host, smtp_port=smtp_port,
             smtp_user=smtp_user, smtp_password=smtp_password, is_active=is_active,

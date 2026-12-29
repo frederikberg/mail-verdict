@@ -14,11 +14,10 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, desc, or_, select
-from sqlalchemy.orm import aliased, undefer
+from sqlalchemy.orm import aliased, load_only
 
 from mail_verdict.api.access import owned_account
 from mail_verdict.api.deps import current_scope, get_message_repo, get_verdict_repo
-from mail_verdict.api.mails import _LIST_DEFERRED_COLUMNS
 from mail_verdict.api.schemas import (
     FeedbackRequest,
     FeedbackResponse,
@@ -28,7 +27,6 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.core.envelope_sender import header_envelope_sender
-from mail_verdict.core.snippet import build_snippet
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import Folder, Message, Verdict, VerdictSource
 
@@ -128,7 +126,12 @@ async def list_spam_review(
 
         stmt = (
             select(Message, latest, Folder.special_use)
-            .options(*_LIST_DEFERRED_COLUMNS, undefer(Message.raw_headers))
+            .options(
+                load_only(
+                    Message.id, Message.account_id, Message.folder_id, Message.envelope,
+                    Message.received_at, Message.raw_headers,
+                )
+            )
             .join(latest, latest.mail_id == Message.id)
             .join(Folder, Folder.id == Message.folder_id)
             .where(
@@ -162,7 +165,7 @@ async def list_spam_review(
             from_addr=m.from_addr,
             envelope_sender=header_envelope_sender(m.raw_headers),
             received_at=m.received_at,
-            snippet=build_snippet(m.body_text),
+            snippet=m.snippet,
             verdict_id=v.id,
             model_used=v.model_used,
             reasoning=v.reasoning,

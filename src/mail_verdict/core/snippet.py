@@ -40,6 +40,47 @@ _VIEW_ONLINE_RE = re.compile(
 _BARE_URL_LINE_RE = re.compile(r"^\(?https?://\S+\)?$", re.IGNORECASE)
 
 
+# The same noise at the start of a preview the sync service made, which has no
+# line breaks left to go by.
+_LEADING_NOISE_RE = re.compile(
+    r"^(?:[_\-=]{3,}\s*"
+    r"|view (?:this|it)?\s*(?:email|post|message)?\s*(?:in|on)\s*(?:your |the )?(?:browser|web)\s*"
+    r"|im\s+browser\s+(?:lesen|ansehen|öffnen)\s*"
+    r"|\(https?://\S+\)\s*)",
+    re.IGNORECASE,
+)
+_SUBJECT_HEADER_RE = re.compile(r"\b(?:Betreff|Subject)\s*:\s*", re.IGNORECASE)
+_PREFIX_RE = re.compile(r"^(?:(?:re|aw|fwd?|wg)\s*:\s*)+", re.IGNORECASE)
+
+
+def clean_snippet(snippet: str | None, subject: str | None) -> str | None:
+    """
+    The preview a list row shows, from the first 200 characters the sync
+    service keeps of a message's text with every run of white space turned
+    into one space: separators, "view in your browser" lines and the header
+    block of a forwarded message are taken off its start.
+
+    A header block ends where the forwarded subject does, which is the
+    message's own without its "Fwd:". One that cannot be told from the text
+    stays, since a header says more than nothing.
+
+    Args:
+        snippet: What the envelope holds
+        subject: The message's subject
+    """
+    text = (snippet or "").strip()
+    while (noise := _LEADING_NOISE_RE.match(text)) is not None:
+        text = text[noise.end():]
+    if _QUOTED_HEADER_RE.match(text) and (label := _SUBJECT_HEADER_RE.search(text)):
+        forwarded = " ".join(_PREFIX_RE.sub("", (subject or "").strip()).split())
+        rest = _PREFIX_RE.sub("", text[label.end():])
+        if forwarded and rest.startswith(forwarded):
+            after = rest[len(forwarded):].strip()
+            if after and not _QUOTED_HEADER_RE.match(after):
+                text = after
+    return text[:_SNIPPET_LIMIT] or None
+
+
 def _is_noise_line(line: str) -> bool:
     stripped = line.strip()
     if not stripped:

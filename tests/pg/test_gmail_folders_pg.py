@@ -45,6 +45,9 @@ from tests.pg.test_embedding_gate import (
     _unique_model,
 )
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 async def _add_folder(
     session: AsyncSession, account_id: uuid.UUID, name: str, *,

@@ -16,13 +16,25 @@ from sqlalchemy import select, text
 
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Alert, Outbox, PendingSend
 from mail_verdict.outbox.stalled import _find_stalled, raise_stalled_outbox_alerts_once
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row, set_owner
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _THRESHOLD = timedelta(minutes=10)
+
+
+async def _pass(db: DatabaseConnection, event_ring: EventRing | None = None) -> None:
+    """One pass over the owner's mail."""
+    await raise_stalled_outbox_alerts_once(
+        db, await Scope.for_user(db, OWNER_USER_ID), event_ring, None, threshold=_THRESHOLD,
+    )
+
 
 
 async def _seed_inactive_account(db: DatabaseConnection) -> uuid.UUID:
@@ -49,7 +61,7 @@ async def _seed_outbox_row(
     async with db.session() as session:
         await insert_row(
             session, Outbox, id=outbox_id, account_id=account_id, kind=kind,
-            to_addrs="[\"them@example.com\"]", subject=subject, body_text="hi", status=status,
+            to_addrs=["them@example.com"], subject=subject, body_text="hi", status=status,
             created_at=datetime.now(timezone.utc) - age,
         )
         await session.commit()
@@ -64,7 +76,7 @@ async def _seed_pending_send(
     async with db.session() as session:
         await insert_row(
             session, PendingSend, id=pending_id, account_id=account_id,
-            to_addrs="[\"them@example.com\"]", subject=subject, body_text="hi",
+            to_addrs=["them@example.com"], subject=subject, body_text="hi",
             send_after=datetime.now(timezone.utc) - overdue_by,
             cancelled_at=datetime.now(timezone.utc) if cancelled else None,
         )
@@ -91,7 +103,7 @@ class TestStalledOutbox:
             age=timedelta(hours=1), subject="Stuck send",
         )
 
-        await raise_stalled_outbox_alerts_once(migrated_db, None, None, threshold=_THRESHOLD)
+        await _pass(migrated_db)
 
         alerts = await _alerts_for(migrated_db, account_id)
         assert len(alerts) == 1
@@ -111,15 +123,15 @@ class TestStalledOutbox:
             age=timedelta(hours=1), subject="Stuck draft",
         )
 
-        await raise_stalled_outbox_alerts_once(migrated_db, None, None, threshold=_THRESHOLD)
+        await _pass(migrated_db)
         async with migrated_db.session() as session:
             await session.execute(
                 text("UPDATE alerts SET dismissed_at = now() WHERE account_id = :a"),
                 {"a": account_id},
             )
             await session.commit()
-        await raise_stalled_outbox_alerts_once(migrated_db, None, None, threshold=_THRESHOLD)
-        await raise_stalled_outbox_alerts_once(migrated_db, None, None, threshold=_THRESHOLD)
+        await _pass(migrated_db)
+        await _pass(migrated_db)
 
         assert len(await _alerts_for(migrated_db, account_id)) == 1
 
@@ -140,7 +152,7 @@ class TestStalledOutbox:
                 age=timedelta(hours=1), subject=f"Old {status} send",
             )
 
-        await raise_stalled_outbox_alerts_once(migrated_db, None, None, threshold=_THRESHOLD)
+        await _pass(migrated_db)
 
         assert await _alerts_for(migrated_db, account_id) == []
 
@@ -164,8 +176,8 @@ class TestStalledOutbox:
             cancelled=True,
         )
 
-        await raise_stalled_outbox_alerts_once(migrated_db, None, None, threshold=_THRESHOLD)
-        await raise_stalled_outbox_alerts_once(migrated_db, None, None, threshold=_THRESHOLD)
+        await _pass(migrated_db)
+        await _pass(migrated_db)
 
         alerts = await _alerts_for(migrated_db, account_id)
         assert len(alerts) == 1
@@ -182,9 +194,7 @@ class TestStalledOutbox:
         )
         event_ring = EventRing()
 
-        await raise_stalled_outbox_alerts_once(
-            migrated_db, event_ring, None, threshold=_THRESHOLD,
-        )
+        await _pass(migrated_db, event_ring)
 
         # On the owner's stream: an alert is announced to whoever owns it.
         events = [
@@ -227,7 +237,7 @@ async def _alert_body_for_a_stuck_send(
         db, account_id, kind="send", status="pending", age=timedelta(hours=1),
         subject="Held send",
     )
-    await raise_stalled_outbox_alerts_once(db, None, None, threshold=_THRESHOLD)
+    await _pass(db, None)
     alerts = await _alerts_for(db, account_id)
     assert len(alerts) == 1
     assert alerts[0].body is not None and "Held send" in alerts[0].body
@@ -260,7 +270,8 @@ class TestStalledAlertNamesTheAccountState:
         )
 
         rows = [
-            r for r in await _find_stalled(migrated_db, _THRESHOLD)
+            r for r in await _find_stalled(
+            migrated_db, await Scope.for_user(migrated_db, OWNER_USER_ID), _THRESHOLD)
             if r.account_id == account_id
         ]
 

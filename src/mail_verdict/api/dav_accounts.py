@@ -26,10 +26,7 @@ from mail_verdict.api.schemas import (
     DavStateProblem,
 )
 from mail_verdict.auth.ownership import (
-    account_display_name,
     forget_dav_account_owner,
-    owned_account_name,
-    owner_of_dav_account,
     set_dav_account_owner,
 )
 from mail_verdict.auth.scope import Scope
@@ -88,7 +85,7 @@ def state_problem(state: str, error_class: str | None) -> DavStateProblem | None
 def _to_response(account: DavAccount, collections: list[DavCollection]) -> DavAccountResponse:
     return DavAccountResponse(
         id=account.id,
-        name=account_display_name(account.name),
+        name=account.name,
         discovery_url=account.url,
         username=account.username,
         is_active=account.is_active,
@@ -152,7 +149,7 @@ async def create_dav_account_endpoint(
     async with db.session() as session:
         with keys.unsealed():
             account = await create_dav_account(
-                session, keys, owner=owner, name=owned_account_name(owner, request.name),
+                session, keys, owner=owner, name=request.name,
                 url=request.discovery_url, username=request.username, password=request.password,
             )
         await set_dav_account_owner(session, account.id, owner)
@@ -180,11 +177,6 @@ async def update_dav_account_endpoint(
     was_active = existing.is_active
 
     async with db.session() as session:
-        if "name" in values:
-            # Renamed inside the owner's own namespace (auth/ownership.py).
-            owner = await owner_of_dav_account(session, dav_account_id)
-            if owner is not None:
-                values["name"] = owned_account_name(owner, values["name"])
         await update_dav_account(session, dav_account_id, **values)
 
     if credentials_changed and was_active:

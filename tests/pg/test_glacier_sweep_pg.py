@@ -674,15 +674,10 @@ async def test_sweep_refusal_is_surfaced_on_the_account_and_self_clears(
     await _skip_unless_append_capable(migrated_db)
     async with migrated_db.session() as session:
         account_id, _archive_folder_id = await _seed_sweepable_account(session)
-        notification_id = (
-            await session.execute(
-                text(
-                    "INSERT INTO sync_notifications (account_id, action, error) "
-                    "VALUES (:account_id, 'delete', 'server refused') RETURNING id"
-                ),
-                {"account_id": account_id},
-            )
-        ).scalar_one()
+        notification_id = await insert_row(
+            session, SyncNotification, account_id=account_id, action="delete",
+            error="server refused",
+        )
         await session.commit()
 
     async def _tick_and_check_refused() -> None:
@@ -712,14 +707,14 @@ async def _seed_duplicate_conflict(
     session: AsyncSession, *, account_id: uuid.UUID, archive_folder_id: uuid.UUID,
 ) -> tuple[uuid.UUID, str]:
     """A live archived message old enough to be claimed, whose Message-ID
-    header is already claimed by an unrelated glacier row holding
+    header and sender are already claimed by an unrelated glacier row holding
     different content -- operations.py's own duplicate_conflict shape
     (two genuinely different messages sharing one header, the
     course-notification case the defect was found against), not a
     resync duplicate of the same message. Returns (live_message_id,
     shared_message_id_header)."""
     shared_header = f"<{uuid.uuid4()}@example.com>"
-    conflicting_raw_source = b"From: other@example.com\r\nSubject: Conflicting\r\n\r\nOld body\r\n"
+    conflicting_raw_source = b"From: sender@example.com\r\nSubject: Conflicting\r\n\r\nOld body\r\n"
 
     glacier_folder_id = (
         await session.execute(
@@ -732,9 +727,8 @@ async def _seed_duplicate_conflict(
         session, GlacierMessage,
         id=existing_glacier_id, account_id=account_id, folder_id=glacier_folder_id,
         thread_id=existing_glacier_id, message_id=shared_header, subject="Conflicting",
-        from_addr="other@example.com", raw_source=conflicting_raw_source,
+        from_addr="sender@example.com", raw_source=conflicting_raw_source,
         size_bytes=len(conflicting_raw_source), received_at=datetime.now(timezone.utc),
-        msg_key=shared_header,
         state="glaciered",
     )
 

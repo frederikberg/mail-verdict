@@ -19,6 +19,7 @@ All Mail), which nothing else treats as the archive.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,7 @@ from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mail_verdict.database.models import Folder, FolderPrefs
+from mail_verdict.database.owner import owner_of
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -121,21 +123,22 @@ async def role_folder(session: AsyncSession, account_id: uuid.UUID, role: str) -
     # labels a role reaching it would mark read or sweep mail that also
     # sits in the inbox. The tuple's order decides between two matches
     # (Junk before Spam), then age.
-    top_level = func.regexp_replace(func.lower(Folder.imap_name), r"^inbox[./]", "")
-    priority = case(*[(top_level == name, i) for i, name in enumerate(names)], else_=len(names))
-    return await session.scalar(
-        select(Folder.id)
+    without_role = await session.execute(
+        select(Folder.id, Folder.imap_name)
         .outerjoin(FolderPrefs, Folder.id == FolderPrefs.folder_id)
         .where(
             Folder.account_id == account_id,
             Folder.deleted_at.is_(None),
             Folder.special_use.is_(None),
             FolderPrefs.special_use_override.is_(None),
-            top_level.in_(names),
         )
-        .order_by(priority, Folder.created_at, Folder.id)
-        .limit(1)
+        .order_by(Folder.created_at, Folder.id)
     )
+    matches = [
+        (names.index(top_level), folder_id) for folder_id, imap_name in without_role.all()
+        if (top_level := re.sub(r"^inbox[./]", "", imap_name.lower())) in names
+    ]
+    return min(matches, key=lambda match: match[0])[1] if matches else None
 
 
 async def archive_target(session: AsyncSession, account_id: uuid.UUID) -> uuid.UUID | None:
@@ -276,15 +279,20 @@ async def _settle(
     for row in rows:
         before, after = current[row.id], overrides[row.id]
         if before != after:
-            await _write_override(session, row.id, after)
+            await _write_override(session, account_id, row.id, after)
             changes.append(RoleChange(row.id, before, after))
     changes.sort(key=lambda c: c.folder_id != keep)
     return changes
 
 
-async def _write_override(session: AsyncSession, folder_id: uuid.UUID, value: str | None) -> None:
+async def _write_override(
+    session: AsyncSession, account_id: uuid.UUID, folder_id: uuid.UUID, value: str | None,
+) -> None:
     await session.execute(
         pg_insert(FolderPrefs)
-        .values(folder_id=folder_id, special_use_override=value)
+        .values(
+            folder_id=folder_id, account_id=account_id, user_id=owner_of(account_id),
+            special_use_override=value,
+        )
         .on_conflict_do_update(index_elements=["folder_id"], set_={"special_use_override": value})
     )

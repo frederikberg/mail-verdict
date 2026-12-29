@@ -29,6 +29,9 @@ from mail_verdict.postimap.actions import (
 )
 from tests.helpers.mail_rows import insert_row, set_owner
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 # asyncpg refuses a statement with more than 32767 bind parameters -- an
 # IN (...) list binds one per element, so anything padded past this count
 # proves the fix (ANY(:array), one bind parameter total) rather than

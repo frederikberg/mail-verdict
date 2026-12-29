@@ -29,21 +29,28 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text, update
 
 from mail_verdict.config import get_config
 from mail_verdict.database.models import GlacierMessage
 from mail_verdict.postimap.actions import insert_outbox_append
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
-from mail_verdict.seal.types import opened
+from mail_verdict.seal.keys import sealing_for
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
     from mail_verdict.database.connection import DatabaseConnection
 
 logger = logging.getLogger(__name__)
+
+# What an archive row keeps nothing of once its message is elsewhere or
+# deleted for good: it stays only to say what became of the message.
+EMPTIED: dict[str, Any] = {
+    "visible_at": None, "raw_source": None, "body_text": None, "body_html": None,
+    "raw_headers": None, "envelope": {},
+}
 
 
 @dataclass(frozen=True)
@@ -107,16 +114,18 @@ async def start_restore(
         return RestoreOutcome(False, capability_error)
 
     async with db.session() as session:
+        # Locked, so that a second request waits and then finds it restoring.
         row = (
             await session.execute(
-                opened(text(
-                    """
-                    SELECT account_id, raw_source, is_seen, is_flagged, is_answered, keywords,
-                           received_at, state, expunge_requested_at
-                    FROM glacier_messages WHERE id = :id
-                    """
-                ), GlacierMessage.raw_source),
-                {"id": glacier_id},
+                select(
+                    GlacierMessage.account_id, GlacierMessage.is_seen, GlacierMessage.is_flagged,
+                    GlacierMessage.is_answered, GlacierMessage.keywords,
+                    GlacierMessage.received_at, GlacierMessage.state,
+                    GlacierMessage.expunge_requested_at,
+                    GlacierMessage.raw_source.is_not(None).label("has_source"),
+                )
+                .where(GlacierMessage.id == glacier_id)
+                .with_for_update()
             )
         ).mappings().one_or_none()
         if row is None:
@@ -136,7 +145,7 @@ async def start_restore(
                     f"restore in about {remaining} second(s)",
                 )
             return RestoreOutcome(False, "message is not ready to restore")
-        if row["raw_source"] is None:
+        if not row["has_source"]:
             return RestoreOutcome(False, "this message has already been restored once")
 
         flags: list[str] = []
@@ -148,8 +157,11 @@ async def start_restore(
             flags.append("\\Answered")
         flags.extend(row["keywords"] or [])
 
-        outbox = await insert_outbox_append(
-            session, account_id=row["account_id"], raw_source=row["raw_source"],
+        outbox_id = await insert_outbox_append(
+            session, account_id=row["account_id"],
+            raw_source=select(GlacierMessage.raw_source)
+            .where(GlacierMessage.id == glacier_id)
+            .scalar_subquery(),
             target_folder_id=target_folder_id, flags=flags,
             internal_date=row["received_at"] or datetime.now(timezone.utc),
         )
@@ -158,9 +170,9 @@ async def start_restore(
                 "UPDATE glacier_messages SET state = 'restoring', restore_outbox_id = :oid, "
                 "restore_started_at = now() WHERE id = :id"
             ),
-            {"oid": outbox.id, "id": glacier_id},
+            {"oid": outbox_id, "id": glacier_id},
         )
-    return RestoreOutcome(True, None, outbox.id)
+    return RestoreOutcome(True, None, outbox_id)
 
 
 async def confirm_restores(
@@ -256,18 +268,13 @@ async def confirm_restores(
                 text("DELETE FROM glacier_attachments WHERE glacier_message_id = :gid"),
                 {"gid": gid},
             )
-            await session.execute(
-                text(
-                    """
-                    UPDATE glacier_messages
-                    SET state = 'restored', restored_at = now(), visible_at = NULL,
-                        raw_source = NULL, body_text = NULL, body_html = NULL,
-                        raw_headers = NULL
-                    WHERE id = :gid
-                    """
-                ),
-                {"gid": gid},
-            )
+            with sealing_for(account_id):
+                await session.execute(
+                    update(GlacierMessage)
+                    .where(GlacierMessage.id == gid)
+                    .values(state="restored", restored_at=func.now(), **EMPTIED)
+                    .execution_options(synchronize_session=False)
+                )
             confirmed += 1
             if event_ring is not None:
                 await event_ring.add(
@@ -288,10 +295,13 @@ async def fail_stale_restores(
     db: DatabaseConnection, account_id: uuid.UUID, *, timeout_seconds: int,
 ) -> int:
     """
-    Section 7 step 5: a restore whose outbox row dead-lettered, or that
-    has simply run past its timeout with no live row appearing, goes
+    Section 7 step 5: a restore whose outbox row dead-lettered, or one that
+    was sent and has run past its timeout with no live row appearing, goes
     back to "glaciered" for a retry -- the glacier copy was never
-    deleted, so nothing here is destructive.
+    deleted, so nothing here is destructive. While the outbox row is still
+    to be sent (the account is disconnected or locked) the restore is on
+    its way, however long that takes: a retry would put the message there
+    twice.
 
     🚨 `restored_at IS NULL` is checked in addition to `state =
     'restoring'`, not merely instead of it -- confirm_restores setting
@@ -322,7 +332,10 @@ async def fail_stale_restores(
                       AND g.restored_at IS NULL
                       AND (
                         o.status = 'dead'
-                        OR g.restore_started_at < now() - make_interval(secs => :timeout)
+                        OR (
+                          g.restore_started_at < now() - make_interval(secs => :timeout)
+                          AND (o.id IS NULL OR o.status = 'sent')
+                        )
                       )
                     """
                 ),
@@ -333,11 +346,10 @@ async def fail_stale_restores(
             reason = "the restore's outbox entry failed permanently" if row["status"] == "dead" \
                 else "the restore did not complete within the timeout"
             await session.execute(
-                text(
-                    "UPDATE glacier_messages SET state = 'glaciered', last_error = :reason "
-                    "WHERE id = :gid"
-                ),
-                {"reason": reason, "gid": row["id"]},
+                update(GlacierMessage)
+                .where(GlacierMessage.id == row["id"])
+                .values(state="glaciered", last_error=reason)
+                .execution_options(synchronize_session=False)
             )
             failed += 1
             logger.warning(

@@ -23,6 +23,9 @@ from mail_verdict.database.models import Account, Attachment, Folder, Message
 from tests.helpers.auth import as_principal, owner_owns_everything
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _TARGETS = (
     "mail_verdict.api.mcp_tools.get_db_connection",
     "mail_verdict.api.deps.get_db_connection",

@@ -7,7 +7,6 @@ import type { AdminUserCreateRequest, AdminUserUpdateRequest } from "@/types/api
 export const adminKeys = {
   users: ["admin", "users"] as const,
   accounts: ["admin", "accounts"] as const,
-  davAccounts: ["admin", "dav-accounts"] as const,
   ruleSets: ["admin", "rule-sets"] as const,
 };
 
@@ -24,14 +23,6 @@ export function useAdminAccounts() {
   return useQuery({
     queryKey: adminKeys.accounts,
     queryFn: () => api.admin.accounts(),
-    staleTime: 15_000,
-  });
-}
-
-export function useAdminDavAccounts() {
-  return useQuery({
-    queryKey: adminKeys.davAccounts,
-    queryFn: () => api.admin.davAccounts(),
     staleTime: 15_000,
   });
 }
@@ -72,24 +63,4 @@ export function useUpdateAdminUser() {
 export function useRemoveAdminUser() {
   const invalidate = useInvalidateAdmin();
   return useMutation({ mutationFn: (id: string) => api.admin.removeUser(id), onSuccess: invalidate });
-}
-
-/** Reassigning an account moves it between users; `kind` picks mail or DAV. */
-export function useSetAccountOwner() {
-  const invalidate = useInvalidateAdmin();
-  return useMutation({
-    mutationFn: ({
-      kind,
-      accountId,
-      userId,
-    }: {
-      kind: "mail" | "dav";
-      accountId: string;
-      userId: string;
-    }) =>
-      kind === "mail"
-        ? api.admin.setAccountOwner(accountId, userId)
-        : api.admin.setDavAccountOwner(accountId, userId),
-    onSuccess: invalidate,
-  });
 }

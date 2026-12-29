@@ -22,6 +22,9 @@ from mail_verdict.outbox.pending import (
 )
 from tests.helpers.mail_rows import insert_row
 
+# Functions of the server are called with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
 

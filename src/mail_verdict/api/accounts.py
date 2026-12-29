@@ -22,7 +22,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import case, select, text
+from sqlalchemy import Table, case, delete, select, text
 from sqlalchemy import func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,9 +40,7 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.api.unified import view_ids_by_folder
 from mail_verdict.auth.ownership import (
-    account_display_name,
     forget_account_owner,
-    owned_account_name,
     owner_of_account,
 )
 from mail_verdict.auth.scope import Scope
@@ -50,7 +48,9 @@ from mail_verdict.core.folder_roles import effective_role_of
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     Account,
+    AccountOwner,
     AccountPrefs,
+    Base,
     Folder,
     FolderPrefs,
     Message,
@@ -60,7 +60,6 @@ from mail_verdict.orders.announce import announce as announce_order
 from mail_verdict.orders.repository import delete_for_account as orders_delete_for_account
 from mail_verdict.pipeline.scope import folder_in_pipeline_scope
 from mail_verdict.postimap.actions import delete_account as postimap_delete_account
-from mail_verdict.postimap.actions import force_reconnect
 from mail_verdict.postimap.actions import update_account as postimap_update_account
 from mail_verdict.postimap.commands import request_sync_now
 from mail_verdict.postimap.contract import (
@@ -91,7 +90,7 @@ def _build_account_response(
     """
     return AccountResponse(
         id=account.id,
-        name=account_display_name(account.name),
+        name=account.name,
         imap_host=account.imap_host,
         imap_port=account.imap_port,
         imap_user=account.imap_user,
@@ -147,10 +146,8 @@ async def create_account(
 ) -> AccountResponse:
     """Create a new IMAP account, owned by the caller.
 
-    Credentials are written in the contract's consumer format (plaintext,
-    0x00-prefixed) via postimap/actions.py; PostIMAP re-encrypts them
-    itself once it picks the account up. The owner row is written in the
-    same transaction, so the account is never visible without one.
+    Its keys and its owner row are written in the same transaction, so the
+    account is never visible without them.
     """
     owner = scope.require_user()
     db = get_db_connection()
@@ -206,7 +203,7 @@ async def update_account(
     account_id: uuid.UUID,
     request: AccountUpdateRequest,
 ) -> AccountResponse:
-    """Update an existing account. Passwords are re-formatted if provided."""
+    """Update an existing account. PostIMAP reconnects it when its connection changes."""
     db = get_db_connection()
     all_values = request.model_dump(exclude_unset=True)
     if not all_values:
@@ -281,7 +278,6 @@ async def update_account(
         account = result.scalar_one_or_none()
         if account is None:
             raise HTTPException(status_code=404, detail="Account not found")
-        was_active = account.is_active
 
         # Naming the login the account already has is no change, so a client
         # sending its whole form is not refused on a PostIMAP that cannot
@@ -290,27 +286,8 @@ async def update_account(
             await require_imap_user_update_support(session)
             account_values["imap_user"] = new_imap_user
 
-        credentials_changed = any(
-            key in account_values for key in ("imap_user", "imap_password", "smtp_password")
-        )
-
-        if "name" in account_values:
-            # Renamed inside the owner's own namespace (auth/ownership.py).
-            owner = await owner_of_account(session, account_id)
-            if owner is not None:
-                account_values["name"] = owned_account_name(owner, account_values["name"])
         if account_values:
             await postimap_update_account(session, account_id, **account_values)
-
-    if credentials_changed and was_active:
-        # A credential rewritten on an already-running account is not
-        # re-encrypted or used to reconnect until that account restarts --
-        # without this, a corrected password or login shows no error and
-        # nothing changes, which reads as the app ignoring the user.
-        # PostIMAP from 1.12.0 restarts the sync itself for imap_user and
-        # imap_password; the bounce is harmless there and the only restart
-        # on an older one.
-        await force_reconnect(db, account_id)
 
     # Update prefs if any prefs fields were provided. AccountPrefs is
     # MailVerdict's own table, with no PostIMAP trigger of its own -- a
@@ -392,12 +369,23 @@ async def require_account_delete_support(session: AsyncSession) -> None:
         )
 
 
+def _tables_about_accounts() -> list[Table]:
+    """This server's own tables whose rows name a mail account. None has a
+    foreign key onto it (docs/architecture.md), so nothing goes by itself."""
+    return [
+        table for table in reversed(Base.metadata.sorted_tables)
+        if "user_id" in table.c and "account_id" in table.c
+        and table.name != AccountOwner.__tablename__
+    ]
+
+
 async def remove_mail_account(
     session: AsyncSession, account_id: uuid.UUID,
 ) -> list[tuple[uuid.UUID, str]]:
     """
-    Delete an existing account in `session`: its orders, its owner row, and
-    the account with its whole mirrored mailbox (PostIMAP cascades the rest).
+    Delete an existing account in `session`: its orders, every other row this
+    server keeps about it, and the account with its whole mirrored mailbox
+    (PostIMAP cascades the rest).
 
     Returns:
         The order changes to announce to its former owner.
@@ -426,6 +414,8 @@ async def remove_mail_account(
             ),
         )
     order_changes = await orders_delete_for_account(session, account_id)
+    for table in _tables_about_accounts():
+        await session.execute(delete(table).where(table.c.account_id == account_id))
     await forget_account_owner(session, account_id)
     await postimap_delete_account(session, account_id)
     return order_changes
@@ -456,10 +446,9 @@ async def list_folders(account_id: uuid.UUID) -> list[FolderResponse]:
             )
             .where(Folder.account_id == account_id, Folder.deleted_at.is_(None))
             .group_by(Folder.id, FolderPrefs.folder_id)
-            .order_by(Folder.imap_name)
         )
         result = await session.execute(stmt)
-        rows = list(result.all())
+        rows = sorted(result.all(), key=lambda row: row[0].imap_name)
         folder_ids = [f.id for f, _, _, _ in rows]
 
         glacier_row = None

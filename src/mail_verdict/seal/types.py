@@ -24,13 +24,13 @@ import json
 from collections.abc import Sequence
 from typing import Any, Literal
 
-from sqlalchemy import ARRAY, Column, LargeBinary, any_, bindparam, type_coerce
+from sqlalchemy import ARRAY, Column, LargeBinary, any_, bindparam, func, type_coerce
 from sqlalchemy.engine import Dialect
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import ColumnElement, Null, TextClause
 from sqlalchemy.types import TypeDecorator
 
-from mail_verdict.seal.codec import BLIND_HASH_LEN, DIGEST_LEN, key_id_of
+from mail_verdict.seal.codec import BLIND_HASH_LEN, DIGEST_LEN, SEALED_OVERHEAD, key_id_of
 from mail_verdict.seal.errors import SealedExpression
 from mail_verdict.seal.keys import KeyedBy, current_ring, lookup_keys, writing_key
 
@@ -271,6 +271,13 @@ def open_stored(column: Any, sealed: Any) -> Any:
     """Open stored bytes of `column`, for a thread that takes the opening of
     many rows off the event loop."""
     return column.type.process_result_value(sealed, None)
+
+
+def content_size(column: Any) -> ColumnElement[int]:
+    """SQL: how many bytes the content of a column sealed with
+    `compress=False` has, without opening it."""
+    assert not column.type.compress
+    return func.octet_length(stored(column)) - SEALED_OVERHEAD
 
 
 def digest_of_stored(column: Any, sealed: bytes) -> bytes:

@@ -490,7 +490,7 @@ async def test_duplicate_identity_refusal_answers_applied_false(
             session, Message,
             id=forged_id, account_id=account_id, folder_id=archive_folder_id, imap_uid=2,
             thread_id=forged_id, message_id=message_id_hdr, subject="Forged",
-            from_addr="attacker@example.com", raw_source=b"different content entirely",
+            from_addr="sender@example.com", raw_source=b"different content entirely",
             size_bytes=len(b"different content entirely"),
             received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )

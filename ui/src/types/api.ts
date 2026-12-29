@@ -731,6 +731,9 @@ export interface OutboxResponse {
   bcc: string[] | null;
   subject: string | null;
   error: string | null;
+  error_class: string | null;
+  /** What to call the outcome where "failed" would be wrong ("May have been sent"). */
+  headline: string | null;
   attachments: OutboxAttachmentSummary[];
   created_at: string;
   updated_at: string;
@@ -777,6 +780,9 @@ export interface NotificationResponse {
   folder_id: string | null;
   outbox_id: string | null;
   error: string | null;
+  error_class: string | null;
+  /** What to call it where "failed" would be wrong ("Sent, but not to ..."). */
+  headline: string | null;
   detail: Record<string, unknown> | null;
   acknowledged_at: string | null;
   reverted_at: string | null;
@@ -1909,12 +1915,21 @@ export interface AdminUserUpdateRequest {
 }
 
 /** A mail or DAV account as an admin sees it: name, owner and state only. */
-export interface AdminAccount {
+export interface AdminAccountState {
   id: string;
-  name: string;
-  owner_user_id: string | null;
+  kind: "mail" | "dav";
   is_active: boolean;
   state: string;
+  /** The kind of failure (sign_in_refused, host_unreachable, ...); never the server's own words. */
+  error_class: string | null;
+}
+
+/** How one person's accounts are doing: what they are called stays with the person. */
+export interface AdminPersonAccounts {
+  user_id: string | null;
+  /** Their mail waits for one of their devices to unlock it. */
+  locked: boolean;
+  accounts: AdminAccountState[];
 }
 
 /** One user's rule document as counts; never its content. */

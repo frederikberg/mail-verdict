@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
+from mail_verdict.core.snippet import clean_snippet
+
 
 class Envelope(NamedTuple):
     """What a message says about itself, and the first words of its text."""
@@ -72,8 +74,9 @@ class HasEnvelope:
 
     @property
     def snippet(self) -> str | None:
-        """The first words of the text."""
-        return Envelope.of(self.envelope).snippet
+        """The first words of the text, as a list shows them."""
+        envelope = Envelope.of(self.envelope)
+        return clean_snippet(envelope.snippet, envelope.subject)
 
 
 class HasDavEnvelope:
@@ -211,6 +214,29 @@ class HasDraft:
         """The subject line."""
         subject: str | None = self._part("subject")
         return subject
+
+    @property
+    def body_text(self) -> str | None:
+        """The text."""
+        text: str | None = self._part("body_text")
+        return text
+
+    @property
+    def body_html(self) -> str | None:
+        """The formatted text."""
+        html: str | None = self._part("body_html")
+        return html
+
+    @property
+    def in_reply_to(self) -> str | None:
+        """The Message-ID it answers."""
+        answered: str | None = self._part("in_reply_to")
+        return answered
+
+    @property
+    def msg_references(self) -> list[str]:
+        """The Message-IDs of the conversation so far."""
+        return self._part("references") or []
 
 
 class HasFileMeta:

@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * Admin > Users: who is on this instance, their role, which accounts they
- * own, by name, and their sign-ins and sign-in subjects. No screen here
- * shows what is inside anyone's accounts.
+ * Admin > Users: who is on this instance, their role, how their accounts are
+ * doing, and their sign-ins and sign-in subjects. What an account is called
+ * and what is inside it stay with the person.
  */
 
 import { useMemo, useState } from "react";
@@ -34,11 +34,9 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   useAdminAccounts,
-  useAdminDavAccounts,
   useAdminUsers,
   useCreateAdminUser,
   useRemoveAdminUser,
-  useSetAccountOwner,
   useUpdateAdminUser,
 } from "@/hooks/use-admin";
 import { useMe } from "@/hooks/use-me";
@@ -53,11 +51,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/api";
 import { formatRelativeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { AdminAccount, AdminUser } from "@/types/api";
-
-type KindedAccount = AdminAccount & { kind: "mail" | "dav" };
-
-const UNOWNED = "unowned";
+import type { AdminAccountState, AdminUser } from "@/types/api";
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback;
@@ -74,20 +68,19 @@ function StateDot({ state }: { state: string }) {
   );
 }
 
-/** "Posteo, RWTH, +2" with a red dot when any of them is in error. */
-function AccountSummary({ accounts }: { accounts: KindedAccount[] }) {
-  if (accounts.length === 0) return <span>No accounts</span>;
-  const shown = accounts.slice(0, 3).map((a) => a.name);
-  const rest = accounts.length - shown.length;
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      {accounts.some((a) => a.state === "error") && <StateDot state="error" />}
-      <span className="break-words">
-        {shown.join(", ")}
-        {rest > 0 ? `, +${rest}` : ""}
-      </span>
-    </span>
-  );
+const ERROR_WORDS: Record<string, string> = {
+  sign_in_refused: "Sign-in refused",
+  host_unreachable: "Server unreachable",
+  tls_failed: "No secure connection",
+  timeout: "Server does not answer",
+};
+
+/** How an account is doing, in words. */
+function stateWords(account: AdminAccountState): string {
+  if (!account.is_active) return "Off";
+  if (account.state === "error") return ERROR_WORDS[account.error_class ?? ""] ?? "Has an error";
+  if (account.state === "locked") return "Waiting to be unlocked";
+  return account.state === "active" ? "Working" : "Syncing";
 }
 
 // --- Dialogs ------------------------------------------------------------
@@ -241,103 +234,6 @@ function RenameDialog({ user, onClose }: { user: AdminUser; onClose: () => void 
   );
 }
 
-/** Move one account to another user. Opened from an account row (account
- * known) or from a user's menu (pick one of their accounts first). */
-function ReassignDialog({
-  accounts,
-  account,
-  users,
-  onClose,
-}: {
-  /** The accounts to choose from when none is preselected. */
-  accounts: KindedAccount[];
-  account: KindedAccount | null;
-  users: AdminUser[];
-  onClose: () => void;
-}) {
-  const setOwner = useSetAccountOwner();
-  const { push } = useToast();
-  const [pickedId, setPickedId] = useState<string>(account?.id ?? accounts[0]?.id ?? "");
-  const chosen = account ?? accounts.find((a) => a.id === pickedId) ?? null;
-  const owner = users.find((u) => u.id === chosen?.owner_user_id);
-  const targets = users.filter((u) => u.id !== chosen?.owner_user_id);
-  const [targetId, setTargetId] = useState<string>("");
-  const target = targets.find((u) => u.id === targetId);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = () => {
-    if (!chosen || !target || setOwner.isPending) return;
-    setOwner.mutate(
-      { kind: chosen.kind, accountId: chosen.id, userId: target.id },
-      {
-        onSuccess: () => {
-          push(`“${chosen.name}” now belongs to ${target.display_name}`, "success");
-          onClose();
-        },
-        onError: (err) => setError(errorText(err, "Could not move the account")),
-      },
-    );
-  };
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent size="md">
-        <DialogHeader>
-          <DialogTitle>Reassign an account</DialogTitle>
-        </DialogHeader>
-        <div className="grid gap-3">
-          {!account && (
-            <div className="grid gap-1.5">
-              <Label>Account</Label>
-              <OptionSelect
-                aria-label="Account"
-                value={pickedId}
-                options={accounts.map((a) => ({
-                  value: a.id,
-                  label: `${a.name}${a.kind === "dav" ? " (calendar and contacts)" : ""}`,
-                }))}
-                className="w-full"
-                onChange={(v) => setPickedId(String(v))}
-              />
-            </div>
-          )}
-          <div className="grid gap-1.5">
-            <Label>Give it to</Label>
-            <OptionSelect
-              aria-label="New owner"
-              value={targetId}
-              options={targets.map((u) => ({ value: u.id, label: u.display_name }))}
-              placeholder="Choose a user"
-              className="w-full"
-              onChange={(v) => setTargetId(String(v))}
-            />
-          </div>
-        </div>
-        {chosen && target && (
-          <p className="text-sm text-muted-foreground">
-            “{chosen.name}” moves from {owner ? owner.display_name : "nobody"} to{" "}
-            {target.display_name}: they see it in their accounts and the previous owner no longer
-            does. Nothing changes on the mail server.
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button disabled={!chosen || !target || setOwner.isPending} onClick={submit}>
-            Reassign
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function AddSubjectDialog({ user, onClose }: { user: AdminUser; onClose: () => void }) {
   const add = useAddSubject();
   const [subject, setSubject] = useState("");
@@ -456,33 +352,14 @@ function UserAccess({ user }: { user: AdminUser }) {
 
 // --- Rows ---------------------------------------------------------------
 
-function AccountLine({
-  account,
-  onReassign,
-}: {
-  account: KindedAccount;
-  onReassign: () => void;
-}) {
+function AccountLine({ account }: { account: AdminAccountState }) {
   return (
     <div className="flex items-center gap-2 py-1.5">
       <StateDot state={account.state} />
       <span className="min-w-0 flex-1 break-words text-sm">
-        {account.name}
-        {account.kind === "dav" && (
-          <span className="ml-1.5 text-xs text-muted-foreground">calendar and contacts</span>
-        )}
+        {account.kind === "dav" ? "Calendar and contacts account" : "Mail account"}
+        <span className="ml-1.5 text-xs text-muted-foreground">{stateWords(account)}</span>
       </span>
-      {!account.is_active && <Badge variant="outline">off</Badge>}
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${account.name}`} />}
-        >
-          <MoreVertical className="h-4 w-4" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={onReassign}>Reassign to…</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
     </div>
   );
 }
@@ -496,18 +373,19 @@ type Pending =
 function UserRow({
   user,
   accounts,
+  waiting,
   isSelf,
   onRename,
-  onReassign,
   onPending,
   onEnable,
   onAddSubject,
 }: {
   user: AdminUser;
-  accounts: KindedAccount[];
+  accounts: AdminAccountState[];
+  /** Their mail waits for one of their devices to unlock it. */
+  waiting: boolean;
   isSelf: boolean;
   onRename: () => void;
-  onReassign: (account: KindedAccount | null) => void;
   onPending: (p: Pending) => void;
   onEnable: () => void;
   onAddSubject: () => void;
@@ -540,10 +418,9 @@ function UserRow({
             {(user.email || !user.is_owner) && (
               <span className="break-all">{user.email ?? "machine user"}</span>
             )}
-            <span>
-              <AccountSummary accounts={accounts} />
-            </span>
-            <span>
+            {waiting && <span>Waiting for one of their devices</span>}
+            <span className="inline-flex items-center gap-1.5">
+              {accounts.some((a) => a.state === "error") && <StateDot state="error" />}
               {user.account_count} mail · {user.dav_account_count} calendar · last seen{" "}
               {isSelf ? "now" : user.last_seen_at ? formatRelativeAgo(user.last_seen_at) : "never"}
             </span>
@@ -564,9 +441,6 @@ function UserRow({
               </DropdownMenuItem>
             )}
             <DropdownMenuItem onClick={onRename}>Rename…</DropdownMenuItem>
-            <DropdownMenuItem disabled={accounts.length === 0} onClick={() => onReassign(null)}>
-              Reassign an account…
-            </DropdownMenuItem>
             <DropdownMenuItem onClick={onAddSubject}>Add a sign-in subject…</DropdownMenuItem>
             {!isSelf && (
               <DropdownMenuItem variant="destructive" onClick={() => onPending({ kind: "sign-out", user })}>
@@ -595,7 +469,7 @@ function UserRow({
         <div className="border-t bg-muted/20 px-4 py-2 pl-10">
           {accounts.length === 0 && <p className="py-1 text-xs text-muted-foreground">No accounts.</p>}
           {accounts.map((a) => (
-            <AccountLine key={`${a.kind}-${a.id}`} account={a} onReassign={() => onReassign(a)} />
+            <AccountLine key={a.id} account={a} />
           ))}
           <UserAccess user={user} />
         </div>
@@ -608,8 +482,7 @@ export function AdminUsers() {
   const me = useMe();
   const { push } = useToast();
   const { data: users, isLoading, error } = useAdminUsers();
-  const { data: mailAccounts } = useAdminAccounts();
-  const { data: davAccounts } = useAdminDavAccounts();
+  const { data: people } = useAdminAccounts();
   const update = useUpdateAdminUser();
   const signOut = useSignOutUser();
   const remove = useRemoveAdminUser();
@@ -617,23 +490,10 @@ export function AdminUsers() {
   const [createOpen, setCreateOpen] = useState(false);
   const [renaming, setRenaming] = useState<AdminUser | null>(null);
   const [addingSubject, setAddingSubject] = useState<AdminUser | null>(null);
-  const [reassign, setReassign] = useState<{ owner: string; account: KindedAccount | null } | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
 
-  const byOwner = useMemo(() => {
-    const map = new Map<string, KindedAccount[]>();
-    const all: KindedAccount[] = [
-      ...(mailAccounts ?? []).map((a) => ({ ...a, kind: "mail" as const })),
-      ...(davAccounts ?? []).map((a) => ({ ...a, kind: "dav" as const })),
-    ];
-    for (const account of all) {
-      const key = account.owner_user_id ?? UNOWNED;
-      map.set(key, [...(map.get(key) ?? []), account]);
-    }
-    return map;
-  }, [mailAccounts, davAccounts]);
-
-  const unowned = byOwner.get(UNOWNED) ?? [];
+  const byUser = useMemo(() => new Map((people ?? []).map((p) => [p.user_id, p])), [people]);
+  const unowned = byUser.get(null)?.accounts ?? [];
 
   const mutate = (user: AdminUser, data: { role?: "admin" | "user"; disabled?: boolean }, done: () => void) =>
     update.mutate(
@@ -651,7 +511,7 @@ export function AdminUsers() {
     <div className="flex flex-col gap-4">
       <CategoryHeader
         title="Users"
-        description="Sign-in is through your identity provider; a person appears here after their first sign-in. You manage who exists, how they sign in and who owns which account. No screen here shows anyone's mail, though like any server-side mail client this is not end-to-end encrypted: whoever runs the server can technically reach the mail it stores."
+        description="Sign-in is through your identity provider; a person appears here after their first sign-in. You manage who exists and how they sign in. What someone's accounts are called and what is in them stays locked with their own key."
         actions={
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <UserPlus className="mr-1 h-3.5 w-3.5" />
@@ -682,9 +542,9 @@ export function AdminUsers() {
               key={user.id}
               user={user}
               isSelf={user.id === me.user_id}
-              accounts={byOwner.get(user.id) ?? []}
+              accounts={byUser.get(user.id)?.accounts ?? []}
+              waiting={byUser.get(user.id)?.locked ?? false}
               onRename={() => setRenaming(user)}
-              onReassign={(account) => setReassign({ owner: user.id, account })}
               onPending={setPending}
               onEnable={() => mutate(user, { disabled: false }, () => undefined)}
               onAddSubject={() => setAddingSubject(user)}
@@ -699,14 +559,10 @@ export function AdminUsers() {
         <div className="rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
           <h2 className="text-sm font-medium">Unowned accounts</h2>
           <p className="mb-1 text-xs text-muted-foreground">
-            Nobody can see these until they are given to someone.
+            Nobody can open what is in these.
           </p>
           {unowned.map((a) => (
-            <AccountLine
-              key={`${a.kind}-${a.id}`}
-              account={a}
-              onReassign={() => setReassign({ owner: UNOWNED, account: a })}
-            />
+            <AccountLine key={a.id} account={a} />
           ))}
         </div>
       )}
@@ -715,14 +571,6 @@ export function AdminUsers() {
       {renaming && <RenameDialog user={renaming} onClose={() => setRenaming(null)} />}
       {addingSubject && (
         <AddSubjectDialog user={addingSubject} onClose={() => setAddingSubject(null)} />
-      )}
-      {reassign && users && (
-        <ReassignDialog
-          users={users}
-          account={reassign.account}
-          accounts={byOwner.get(reassign.owner) ?? []}
-          onClose={() => setReassign(null)}
-        />
       )}
       {pending?.kind === "role" && (
         <ConfirmDialog
@@ -736,7 +584,7 @@ export function AdminUsers() {
           description={
             pending.user.role === "admin"
               ? "They keep their own mail and rules but lose access to Administration."
-              : "They gain access to Administration: models, provider keys, queues, and other people's accounts by name, which they can give to anyone, themselves included."
+              : "They gain access to Administration: models, provider keys, queues, and how other people's accounts are doing."
           }
           confirmLabel={pending.user.role === "admin" ? "Remove admin" : "Make admin"}
           confirmVariant="default"

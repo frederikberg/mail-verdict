@@ -603,7 +603,6 @@ class RunWorker:
 
     async def opening(self, *, include_starter: bool) -> str:
         """The facts a conversation starts from, as one text for the model."""
-        from mail_verdict.auth.ownership import account_display_name
 
         async with self.db.session() as session:
             accounts = (await session.execute(
@@ -631,7 +630,7 @@ class RunWorker:
         if accounts:
             lines.append("Their mail accounts (name, then sign-in, each quoted as stored):")
             lines += [
-                f"- {quoted(account_display_name(a.name))} {quoted(a.imap_user)} "
+                f"- {quoted(a.name)} {quoted(a.imap_user)} "
                 f"(account id {a.id})"
                 for a in accounts
             ]
@@ -640,7 +639,7 @@ class RunWorker:
         if dav_accounts:
             lines.append("Their calendar and contacts accounts (name quoted as stored):")
             lines += [
-                f"- {quoted(account_display_name(d.name))} (account id {d.id})"
+                f"- {quoted(d.name)} (account id {d.id})"
                 for d in dav_accounts
             ]
         lines.append(notes_for_model(notes.body, notes.assistant_body) if notes else

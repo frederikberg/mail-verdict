@@ -22,7 +22,6 @@ from mail_verdict.accounts.provision import NewAccount, create_mail_account
 from mail_verdict.assistant.secrets import SecretMissing, reveal
 from mail_verdict.assistant.setup.providers import password_for_server
 from mail_verdict.auth.ownership import (
-    owned_account_name,
     set_dav_account_owner,
 )
 from mail_verdict.postimap.actions import (
@@ -198,7 +197,7 @@ async def add_dav_account(
         async with db.session() as session:
             with keys.unsealed():
                 account = await create_dav_account(
-                    session, keys, owner=owner, name=owned_account_name(owner, display_name),
+                    session, keys, owner=owner, name=display_name,
                     url=url, username=username, password=password,
                 )
             account_id = account.id
