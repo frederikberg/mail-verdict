@@ -12,6 +12,7 @@ import { usePathname } from "next/navigation";
 import { KeyRound } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useOpenAiProviders } from "@/hooks/use-ai-providers";
 import { useAccessUpkeep, useUnlockState } from "@/hooks/use-unlock";
 import { mayRemind, remindInDays } from "@/lib/unlock/mail-key-shown";
 
@@ -19,8 +20,11 @@ export function WaysInCard() {
   const { ways_in: waysIn, device } = useUnlockState();
   const pathname = usePathname();
   const [later, setLater] = useState(false);
+  const askedFirst = useOpenAiProviders().length > 0;
   useAccessUpkeep();
 
+  // One thing at a time: the question about AI providers goes first.
+  if (askedFirst) return null;
   if (!waysIn || waysIn.proven >= 2 || device?.visit || later || !mayRemind()) return null;
   // The Security page says the same, with what to do about it.
   if (pathname.startsWith("/settings/security")) return null;

@@ -371,7 +371,7 @@ function PeopleAsked({ draft }: { draft: SettingsDraft }) {
   const added = then.filter((usage) => !known.has(usage.address) && usage.unanswered > 0);
   if (added.length === 0) return null;
   return (
-    <div role="status" data-testid="people-asked" className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-4 py-3 text-sm">
+    <div role="status" data-testid="people-asked" className="flex w-full flex-col gap-1 text-sm">
       {added.map((usage) => (
         <p key={usage.address}>{peopleAskedText(usage)}</p>
       ))}
@@ -414,8 +414,8 @@ export function ModelsSettings() {
           <TaskRow key={spec.id} spec={spec} draft={draft} modelsInUse={modelsInUse} />
         ))}
       </div>
-      <PeopleAsked draft={draft} />
       <SaveBar
+        note={<PeopleAsked draft={draft} />}
         dirtyCount={draft.count(CATEGORIES)}
         saving={draft.saving}
         onSave={() => draft.save(CATEGORIES)}

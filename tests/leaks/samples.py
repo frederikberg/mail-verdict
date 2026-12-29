@@ -51,6 +51,10 @@ SAMPLES: dict[str, Sample] = {
     "POST /api/alerts/subscriptions/native content_key": lambda _ids, _mark: (
         base64.b64encode(os.urandom(32)).decode()
     ),
+    "PUT /api/me/ai-providers answers": lambda _ids, mark: {"api.openai.com": True, mark: True},
+    "POST /api/admin/ai-providers/preview changes": lambda _ids, _mark: {
+        "ai": {"provider": "custom", "base_url": "https://ai.example.org/v1"},
+    },
     "POST /api/unlock/approvals/{approval_id}/approve digits": _word("47"),
     "tool create_event dtstart": _word(_START.isoformat()),
     "tool create_event dtend": _word((_START + timedelta(hours=1)).isoformat()),
