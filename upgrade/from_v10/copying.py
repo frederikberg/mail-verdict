@@ -24,14 +24,16 @@ from typing import Any
 from sqlalchemy import Table as SqlTable
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.content import CURRENT_VERSION
+from mail_verdict.core.encryption import EncryptionError, decrypt
 from mail_verdict.database import models as m
 from mail_verdict.postimap.contract import SUPPORTED_CONTRACT_VERSION
 from mail_verdict.seal.keys import unsealed
+from upgrade.from_v10.agreements import agree
 from upgrade.from_v10.people import KeysFile, People
 from upgrade.from_v10.plan import (
     BY_NAME,
@@ -39,6 +41,7 @@ from upgrade.from_v10.plan import (
     Context,
     MessageKeys,
     Table,
+    Values,
     display_name,
     secret_owners,
 )
@@ -63,6 +66,18 @@ Say = Callable[[str], None]
 
 class Refused(Exception):
     """The run cannot start, or cannot go on. Says why in words."""
+
+
+def rule_of(error: Exception) -> str:
+    """Which rule of the new database a row broke. Names a constraint, a
+    column or a kind of error, never the value."""
+    cause = getattr(getattr(error, "orig", None), "__cause__", None)
+    rule = getattr(cause, "constraint_name", None)
+    column = getattr(cause, "column_name", None)
+    if rule:
+        return f"the rule {rule}"
+    kind = type(cause or error).__name__
+    return f"{kind} in column {column}" if column else kind
 
 
 @dataclass
@@ -105,18 +120,27 @@ class Copy:
                 f"{others} other sessions are open on the old database: stop the old "
                 "MailVerdict and PostIMAP first, so that nothing changes while it is read"
             )
+        # 'failed' is a change that is tried again later; one given up is 'dead'.
+        unfinished = "('pending', 'processing', 'failed')"
         waiting = (
             ("changes are waiting for the mail server (sync_queue)",
-             "SELECT count(*) FROM sync_queue WHERE status IN ('pending', 'processing')"),
+             "sync_queue", "accounts", unfinished),
             ("changes are waiting for the calendar server (dav_sync_queue)",
-             "SELECT count(*) FROM dav_sync_queue WHERE status IN ('pending', 'processing')"),
+             "dav_sync_queue", "dav_accounts", unfinished),
             ("messages are in the middle of being sent (outbox)",
-             "SELECT count(*) FROM outbox WHERE status = 'processing'"),
+             "outbox", "accounts", "('processing')"),
         )
-        for what, query in waiting:
-            if count := await self.source.value(query):
+        for what, table, accounts, states in waiting:
+            for row in await self.source.all(
+                f"SELECT a.id, a.is_active, count(*) AS n FROM {table} q "
+                f"JOIN {accounts} a ON a.id = q.account_id WHERE q.status IN {states} "
+                "GROUP BY 1, 2 ORDER BY 1"
+            ):
                 found.append(
-                    f"{count} {what}: start the old PostIMAP once more without the old "
+                    f"{row['n']} {what} for the account {row['id']}: "
+                    + ("" if row["is_active"] else "it is switched off, so switch it on in the "
+                       "old version first; ")
+                    + "start the old PostIMAP once more without the old "
                     "MailVerdict, wait until it has carried them out, and stop it again"
                 )
         for kind, owners in (("accounts", "account_owners o WHERE o.account_id"),
@@ -131,6 +155,9 @@ class Copy:
                 f"{self.people.others_at_start} other sessions are open on the new database: "
                 "stop the new MailVerdict and PostIMAP while the upgrade runs"
             )
+        if not await self.has_new_tables():
+            return [*found, "the new database lacks the tables of the new services: start "
+                    "PostIMAP 2 and MailVerdict 11 once each, then stop them"]
         async with self.people.db.session() as session:
             contract = await session.scalar(text("SELECT contract_version FROM postimap_info"))
             if contract != SUPPORTED_CONTRACT_VERSION:
@@ -138,6 +165,8 @@ class Copy:
                     "the new database has not been set up by PostIMAP 2 yet: start it once "
                     "against the empty database, then stop it"
                 )
+        if problem := await self._instance_key_problem():
+            found.append(problem)
         # PostIMAP's queues are its own: only the role that owns them reads them.
         async with self.owner_engine.connect() as connection:
             for table in ("journal", "sync_queue", "dav_sync_queue"):
@@ -147,6 +176,35 @@ class Copy:
                         "worked on it. Start with a database they only created"
                     )
         return found
+
+    async def has_new_tables(self) -> bool:
+        """Whether both new services made their tables in the new database."""
+        async with self.people.db.session() as session:
+            return bool(await session.scalar(text(
+                "SELECT to_regclass('public.postimap_info') IS NOT NULL "
+                "AND to_regclass('public.vapid_keypair') IS NOT NULL"
+            )))
+
+    async def _instance_key_problem(self) -> str | None:
+        """Whether the new server runs with another ENCRYPTION_KEY than the one
+        named here: told from the key pair it made and encrypted at its first
+        start (push/vapid.py). A way in the server holds for somebody would
+        open for nobody."""
+        async with self.people.db.session() as session:
+            made = await session.scalar(text("SELECT encrypted_private_key FROM vapid_keypair"))
+        if made is None:
+            return (
+                "the new MailVerdict has not started on the new database with an "
+                "ENCRYPTION_KEY yet: start it once, then stop it"
+            )
+        try:
+            decrypt(bytes(made), self.new.instance_key)
+        except (EncryptionError, ValueError):
+            return (
+                "UPGRADE_TO_INSTANCE_KEY is not the ENCRYPTION_KEY the new MailVerdict "
+                "started with: give both the same"
+            )
+        return None
 
     async def _old_columns(self) -> dict[str, dict[str, str]]:
         if not self._columns:
@@ -159,16 +217,29 @@ class Copy:
                 )
         return self._columns
 
-    async def _select(self, table: Table) -> str:
-        """A table's query with its own columns written out. A column the
+    async def select(self, table: Table, *, hashed: bool = False) -> str:
+        """
+        A table's query with its own columns written out. A column the
         database computed for its own search is not read; a vector is read as
-        a list of numbers."""
+        a list of numbers.
+
+        Args:
+            table: Which
+            hashed: Read a hash of each file and each message's source in
+                their place: as different from each other, and small
+        """
         columns = (await self._old_columns())[table.name]
-        written = ", ".join(
-            f't."{name}"::real[] AS "{name}"' if kind == "halfvec" else f't."{name}"'
-            for name, kind in columns.items() if kind != "tsvector"
-        )
-        return table.query.format(cols=written, table=table.name)
+
+        def written(name: str, kind: str) -> str:
+            if kind == "halfvec":
+                return f't."{name}"::real[] AS "{name}"'
+            if hashed and name in ("raw_source", "data") and kind == "bytea":
+                return f'sha256(t."{name}") AS "{name}"'
+            return f't."{name}"'
+
+        return table.query.format(table=table.name, cols=", ".join(
+            written(name, kind) for name, kind in columns.items() if kind != "tsvector"
+        ))
 
     async def context(self) -> Context:
         """What the shaping functions need, read once."""
@@ -209,10 +280,7 @@ class Copy:
             set_={name: statement.excluded[name] for name in _USER_COLUMNS if name != "id"},
         )
         async with self.people.db.engine.begin() as connection:
-            await connection.execute(statement, [
-                {**{name: row[name] for name in _USER_COLUMNS}, "content_version": CURRENT_VERSION}
-                for row in rows
-            ])
+            await connection.execute(statement, [user_values(row) for row in rows])
         return [row["id"] for row in rows]
 
     async def make_keys(self, file: KeysFile, agent_subject: str | None) -> None:
@@ -279,7 +347,7 @@ class Copy:
             if row["id"] in there:
                 continue
             made = await self.people.keys.new_account(row["_user"], row["id"], dav=dav)
-            values = self._dav_account(row) if dav else self._account(row)
+            values = self.account_values(row, dav=dav)
             async with self.owner_engine.begin() as connection:
                 await connection.execute(text(f"ALTER TABLE {name} DISABLE TRIGGER USER"))
                 with made.unsealed():
@@ -307,6 +375,10 @@ class Copy:
             "state_error": None, "state_error_class": None,
             "created_at": row["created_at"], "updated_at": row["updated_at"],
         }
+
+    def account_values(self, row: Row, *, dav: bool) -> Values:
+        """A row of `accounts` or `dav_accounts` in the new form."""
+        return self._dav_account(row) if dav else self._account(row)
 
     def _account(self, row: Row) -> dict[str, Any]:
         smtp = None if row["smtp_host"] is None else {
@@ -366,7 +438,7 @@ class Copy:
                     tuple(row[name] for name in table.key): row
                     for row in (await connection.execute(select(target))).mappings()
                 }
-        query, args = await self._select(table), await self._arguments(table, ctx)
+        query, args = await self.select(table), await self.arguments(table, ctx)
         # Rows that are there are not read again where the database can tell.
         in_old = table.key[0] in (await self._old_columns())[table.name]
         if only is not None:
@@ -379,21 +451,15 @@ class Copy:
                 f"ANY(${len(args)}::text[]))"
             )
         query = f"SELECT * FROM ({query}) q ORDER BY q._user, q._account"
-        names = set(target.c.keys())
         batch: list[tuple[uuid.UUID | None, uuid.UUID | None, dict[str, Any]]] = []
         size, seen = 0, 0
         async for row in self.source.stream(query, args, large=table.large):
             seen += 1
-            values = {name: row[name] for name in row.keys() if name in names}
-            if "user_id" in names and row["_user"] is not None:
-                values["user_id"] = row["_user"]
-            if table.shape is not None:
-                ctx.current = current.get(tuple(row[n] for n in table.key)) if current else None
-                shaped = table.shape(ctx, row, values)
-                if shaped is None:
-                    counted.left_out += 1
-                    continue
-                values = shaped
+            ctx.current = current.get(tuple(row[n] for n in table.key)) if current else None
+            values = shaped(ctx, table, row)
+            if values is None:
+                counted.left_out += 1
+                continue
             key = tuple(values[name] for name in table.key)
             if key in there and not table.replace:
                 continue
@@ -422,7 +488,8 @@ class Copy:
                 + (f", {counted.uncertain} whose mail is gone" if counted.uncertain else "")
             )
 
-    async def _arguments(self, table: Table, ctx: Context) -> list[Any]:
+    async def arguments(self, table: Table, ctx: Context) -> list[Any]:
+        """What a table's query is asked with."""
         if table.name != "secrets":
             return []
         return list(await secret_owners(self.source, ctx.owner_id))
@@ -453,14 +520,13 @@ class Copy:
                 with unsealed(ring, account):
                     try:
                         await connection.execute(statement, [values for _, _, values in rows])
-                    except IntegrityError as error:
-                        rule = getattr(
-                            getattr(error.orig, "__cause__", None), "constraint_name", None,
-                        )
+                    except DBAPIError as error:
+                        if error.connection_invalidated:
+                            raise
                         raise Refused(
-                            f"{table.name}: a row of the old database breaks the rule {rule} "
-                            "of the new one. Nothing of this batch was written; the rows "
-                            "before it are there"
+                            f"{table.name}: the new database refuses a row of the old one: "
+                            f"{rule_of(error)}. Nothing of this batch was written; the rows "
+                            "before it are there. `plan` names the row"
                         ) from None
             if generated:
                 await connection.execute(text(
@@ -494,6 +560,7 @@ class Copy:
                 await self.accounts(dav=table.name == "dav_accounts")
             else:
                 await self.table(table)
+        await agree(self.source, self.people, self.new, self.say)
         await self.finish()
 
     async def finish(self) -> None:
@@ -540,6 +607,21 @@ class Copy:
                 "the new services"
             )
         self.say("finished: counts set, journal empty, nothing queued, every trigger on")
+
+
+def user_values(row: Row) -> Values:
+    """A person's `users` row without what is sealed."""
+    return {**{name: row[name] for name in _USER_COLUMNS}, "content_version": CURRENT_VERSION}
+
+
+def shaped(ctx: Context, table: Table, row: Row) -> Values | None:
+    """One row of the old database as the new one takes it, or None for a row
+    that is left out."""
+    names = _table(table.model).c.keys()
+    values = {name: row[name] for name in row.keys() if name in names}
+    if "user_id" in names and row["_user"] is not None:
+        values["user_id"] = row["_user"]
+    return values if table.shape is None else table.shape(ctx, row, values)
 
 
 def _table(model: Any) -> SqlTable:

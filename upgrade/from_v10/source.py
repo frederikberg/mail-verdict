@@ -32,6 +32,10 @@ class NotTheOldVersion(Exception):
     """The database is not one of the versions this tool reads."""
 
 
+class DoesNotOpen(ValueError):
+    """A stored password or key does not open. Never quotes the value."""
+
+
 class Source:
     """The old database, read-only."""
 
@@ -123,7 +127,7 @@ class Source:
         text or AES-256-GCM of it.
 
         Raises:
-            ValueError: Another format, or not this key. Never quotes the value
+            DoesNotOpen: Another format, or not this key
         """
         if stored is None:
             return None
@@ -131,13 +135,13 @@ class Source:
         if kind == 0:
             return payload.decode()
         if kind != 1:
-            raise ValueError("a stored mailbox password has an unknown format")
+            raise DoesNotOpen("a stored mailbox password has an unknown format")
         try:
             return AESGCM(bytes.fromhex(self._postimap_key)).decrypt(
                 payload[:12], payload[12:], None,
             ).decode()
         except Exception:
-            raise ValueError(
+            raise DoesNotOpen(
                 "a stored mailbox password does not open with the old PostIMAP key"
             ) from None
 
@@ -146,13 +150,13 @@ class Source:
         A value the old server encrypted with its own key.
 
         Raises:
-            ValueError: Not this key. Never quotes the value
+            DoesNotOpen: Not this key
         """
         if stored is None:
             return None
         try:
             return decrypt(bytes(stored), self._server_key)
         except Exception:
-            raise ValueError(
+            raise DoesNotOpen(
                 "a stored value does not open with the old MailVerdict key"
             ) from None

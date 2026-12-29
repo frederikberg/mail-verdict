@@ -6,12 +6,14 @@ filled through the old API and its own sync.
 Everything a person does goes through the API. What version 10 writes only
 with an AI provider at hand (verdicts, orders, chats, vectors, alerts about
 mail) is inserted beside it by `seed_what_needs_a_provider`, about mail the
-sync brought in.
+sync brought in. Mail halfway into the archive or out of it is left there by
+version 10's own steps, run in its image (`OldWorld.stop`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import imaplib
 import json
 import time
 import uuid
@@ -49,19 +51,52 @@ from tests.setup.dav_helpers import (
     sample_contact,
     sample_event,
 )
+from tests.setup.imap_helpers import imap_session
 from tests.setup.mail_delivery import deliver_message
 from tests.setup.runtime import free_port, last_words, owner_labels
+from tests.upgrade.images import POSTGRES_IMAGE, POSTIMAP_IMAGE, SERVER_IMAGE
+from tests.upgrade.provider import Provider
 
-SERVER_IMAGE = "ghcr.io/frederikberg/mail-verdict:10.9.2"
-POSTIMAP_IMAGE = "ghcr.io/frederikberg/postimap:1.13.7"
-# Version 10 searched inside PostgreSQL and needs its vector extension.
-POSTGRES_IMAGE = "pgvector/pgvector:pg18"
 OLD_ALIAS = "postgres-old"
 PASSWORD = "old-world"  # noqa: S105 -- throwaway, container-local only
 POSTIMAP_KEY, SERVER_KEY = "11" * 32, "22" * 32
 AGENT_SUBJECT, OTHER_SUBJECT = "agent-subject", "bea-subject"
 OWNER_ADDRESS, OTHER_ADDRESS = "owner@test.local", "bea@test.local"
 _WAIT_S = 120
+
+# Mail that version 10 was stopped on in the middle of a move into the archive
+# or out of it, by subject.
+COPIED, VERIFIED, REMOVING = "Halfway copied", "Halfway verified", "Halfway removing"
+# On its way back: still to be put on the server, and there but not seen yet.
+TO_BE_RESTORED, JUST_RESTORED = "Old mail 0", "Old mail 1"
+# The other person's: the mail server refused to remove it.
+REFUSED = "Bea mail 0"
+
+# Run in version 10's image: its own steps, each stopping where it is told to.
+_ARCHIVE_STEPS = """
+import asyncio, json, os, uuid
+from mail_verdict.config import get_config
+from mail_verdict.database.connection import close_database, init_database
+from mail_verdict.glacier.operations import copy_message, expunge_message, verify_message
+from mail_verdict.glacier.restore import start_restore
+
+async def main():
+    db = await init_database(get_config().database)
+    for until, one, folder in json.loads(os.environ["STEPS"]):
+        if until == "restoring":
+            started = await start_restore(db, uuid.UUID(one), uuid.UUID(folder))
+            assert started.ok, started
+            continue
+        copy = await copy_message(db, uuid.UUID(one))
+        assert copy.status == "copied", copy
+        if until in ("verified", "removing"):
+            assert await verify_message(db, copy.glacier_id)
+        if until == "removing":
+            assert await expunge_message(db, copy.glacier_id) == "expunged"
+    await close_database()
+
+asyncio.run(main())
+"""
 
 
 def wait_for[T](look: Callable[[], T], what: str, within: float = _WAIT_S) -> T:
@@ -105,6 +140,7 @@ class OldWorld:
     radicale: DockerContainer
     url: str
     issuer: TestIssuer
+    environment: dict[str, str]
     owner: httpx.Client = field(init=False)
     other: httpx.Client = field(init=False)
 
@@ -149,12 +185,89 @@ class OldWorld:
         """Stop the old services the way an upgrade does: the server first,
         then PostIMAP once nothing waits for the mail server any more."""
         self.server.get_wrapped_container().stop()
+        self._archive_steps(*(
+            (until, self._live(subject), "")
+            for until, subject in (
+                ("copied", COPIED), ("verified", VERIFIED), ("removing", REMOVING),
+            )
+        ))
+        waiting = "status IN ('pending', 'processing', 'failed')"
         wait_for(lambda: not self.one(
-            "SELECT (SELECT count(*) FROM sync_queue WHERE status IN ('pending','processing'))"
-            " + (SELECT count(*) FROM dav_sync_queue WHERE status IN ('pending','processing'))"
+            f"SELECT (SELECT count(*) FROM sync_queue WHERE {waiting})"
+            f" + (SELECT count(*) FROM dav_sync_queue WHERE {waiting})"
             " + (SELECT count(*) FROM outbox WHERE status = 'processing')"
         ), "the old PostIMAP to carry out what waited")
         self.postimap.get_wrapped_container().stop()
+        self._stopped_in_the_middle()
+
+    def _live(self, subject: str) -> str:
+        return str(self.one("SELECT id FROM messages WHERE subject = $1", subject))
+
+    def _archive_steps(self, *steps: tuple[str, str, str]) -> None:
+        """Have version 10 do these steps of its archive and nothing after."""
+        with (
+            DockerContainer(SERVER_IMAGE)
+            .with_kwargs(
+                network_mode="host", labels=owner_labels(), entrypoint=["python", "-c"],
+            )
+            .with_command([_ARCHIVE_STEPS])
+            .with_envs(**self.environment, STEPS=json.dumps(steps))
+        ) as container:
+            status = container.get_wrapped_container().wait(timeout=_WAIT_S)["StatusCode"]
+            assert status == 0, last_words(container)
+
+    def _stopped_in_the_middle(self) -> None:
+        """What only stands still while PostIMAP does not run: two mails on
+        their way back for hours, and a removal the mail server refused."""
+        inbox = self.one(
+            "SELECT folder_id FROM messages WHERE subject = 'Owner mail 0'"
+        )
+        archived = {
+            subject: self.one("SELECT id FROM glacier_messages WHERE subject = $1", subject)
+            for subject in (TO_BE_RESTORED, JUST_RESTORED)
+        }
+        refused = uuid.UUID(self._live(REFUSED))
+        self._archive_steps(
+            *(("restoring", str(one), str(inbox)) for one in archived.values()),
+            ("removing", str(refused), ""),
+        )
+        host = self.dovecot.get_container_host_ip()
+        port = int(self.dovecot.get_exposed_port(DOVECOT_IMAP_PORT))
+        [stored] = self.sql(
+            "SELECT raw_source, received_at FROM glacier_messages WHERE id = $1",
+            archived[JUST_RESTORED],
+        )
+        with imap_session(host, port, OWNER_ADDRESS, DOVECOT_PASSWORD) as connection:
+            assert connection.append(
+                "INBOX", None, imaplib.Time2Internaldate(stored["received_at"]),
+                stored["raw_source"],
+            )[0] == "OK"
+        self.beside_the_services(
+            ("UPDATE outbox SET status = 'sent', updated_at = now() - interval '2 hours' "
+             "WHERE id = (SELECT restore_outbox_id FROM glacier_messages WHERE id = $1)",
+             (archived[JUST_RESTORED],)),
+            ("UPDATE glacier_messages SET restore_started_at = now() - interval '2 hours' "
+             "WHERE state = 'restoring'", ()),
+            # How PostIMAP 1.13 records a removal it gave up (its outbound.ts).
+            ("UPDATE sync_queue SET status = 'dead', attempts = 5, error = 'refused', "
+             "processed_at = now() WHERE message_id = $1", (refused,)),
+            ("UPDATE messages SET expunged_at = NULL WHERE id = $1", (refused,)),
+            ("INSERT INTO sync_notifications (account_id, action, message_id, folder_id, error, "
+             "reverted_at) SELECT account_id, 'delete', id, folder_id, 'refused', now() "
+             "FROM messages WHERE id = $1", (refused,)),
+        )
+
+    def beside_the_services(self, *statements: tuple[str, tuple[Any, ...]]) -> None:
+        """Write rows without anything being queued for a server."""
+        async def write() -> None:
+            connection = await asyncpg.connect(self.dsn)
+            try:
+                await connection.execute("SET session_replication_role = replica")
+                for statement, args in statements:
+                    await connection.execute(statement, *args)
+            finally:
+                await connection.close()
+        asyncio.run(write())
 
     def report(self) -> str:
         """What the old services say."""
@@ -196,16 +309,17 @@ def old_world(
         wait_for(
             lambda: "PostIMAP started" in last_words(postimap, 400), "the old PostIMAP to start",
         )
+        environment = {
+            **issuer.environment(), "MAIL_VERDICT_DATABASE_URL": database,
+            "ENCRYPTION_KEY": SERVER_KEY, "MAIL_VERDICT_SERVER_PORT": str(port),
+            "MAIL_VERDICT_SERVER_HOST": "127.0.0.1",
+            "MAIL_VERDICT_GLACIER_INTERVAL_SECONDS": "3",
+            "MAIL_VERDICT_GLACIER_CONFIRM_GRACE_SECONDS": "1",
+        }
         server = (
             DockerContainer(SERVER_IMAGE)
             .with_kwargs(network_mode="host", labels=owner_labels())
-            .with_envs(
-                **issuer.environment(), MAIL_VERDICT_DATABASE_URL=database,
-                ENCRYPTION_KEY=SERVER_KEY, MAIL_VERDICT_SERVER_PORT=str(port),
-                MAIL_VERDICT_SERVER_HOST="127.0.0.1",
-                MAIL_VERDICT_GLACIER_INTERVAL_SECONDS="3",
-                MAIL_VERDICT_GLACIER_CONFIRM_GRACE_SECONDS="1",
-            )
+            .with_envs(**environment)
         )
         with server:
             url = f"http://127.0.0.1:{port}"
@@ -220,7 +334,9 @@ def old_world(
                 wait_for(healthy, "the old server to answer")
             except AssertionError as error:
                 raise AssertionError(f"{error}\n{last_words(server)}") from None
-            yield OldWorld(postgres, postimap, server, dovecot, radicale, url, issuer)
+            yield OldWorld(
+                postgres, postimap, server, dovecot, radicale, url, issuer, environment,
+            )
 
 
 def _ok(reply: httpx.Response) -> Any:
@@ -239,7 +355,7 @@ def _mailbox(client: httpx.Client, address: str) -> str:
     return account_id
 
 
-def fill(old: OldWorld) -> dict[str, Any]:
+def fill(old: OldWorld, provider: Provider) -> dict[str, Any]:
     """Use version 10 as two people would. Returns ids the tests look at."""
     owner, other = old.owner, old.other
     me = _ok(owner.get("/api/me"))["user_id"]
@@ -262,11 +378,16 @@ def fill(old: OldWorld) -> dict[str, Any]:
                  attachment=b"archived file " + bytes([number]) * 2000),
             OWNER_ADDRESS,
         )
+    for subject in (COPIED, VERIFIED, REMOVING):
+        old.deliver(
+            mail(subject, to=OWNER_ADDRESS, age_days=40, attachment=subject.encode() * 200),
+            OWNER_ADDRESS,
+        )
     for number in range(4):
         old.deliver(mail(f"Bea mail {number}", to=OTHER_ADDRESS), OTHER_ADDRESS)
     account = _mailbox(owner, OWNER_ADDRESS)
     theirs = _mailbox(other, OTHER_ADDRESS)
-    wait_for(lambda: old.one("SELECT count(*) FROM messages") >= 16, "the mail to be copied")
+    wait_for(lambda: old.one("SELECT count(*) FROM messages") >= 19, "the mail to be copied")
 
     # Calendar and contacts: made on the server, mirrored by the sync.
     host = old.radicale.get_container_host_ip()
@@ -286,6 +407,9 @@ def fill(old: OldWorld) -> dict[str, Any]:
         "username": "owner", "password": "any",
     }))
     wait_for(lambda: old.one("SELECT count(*) FROM dav_objects") >= 5, "events and contacts")
+    # Version 10 took any text for a calendar's colour, version 11 does not.
+    [shown, *_] = old.sql("SELECT id FROM dav_collections WHERE kind = 'calendar'")
+    _ok(owner.patch(f"/api/calendars/{shown['id']}", json={"color_override": "tomato"}))
 
     # What people set up.
     _ok(owner.post("/api/identities", json={
@@ -347,11 +471,15 @@ def fill(old: OldWorld) -> dict[str, Any]:
         lambda: old.one("SELECT count(*) FROM glacier_messages WHERE state = 'glaciered'") >= 3,
         "old mail to be moved off the mail server", within=240,
     )
-    seed_what_needs_a_provider(old, uuid.UUID(account), uuid.UUID(me))
-    return {"account": account, "theirs": theirs, "owner": me}
+    # The other person keeps an archive too, with nothing moved there by itself.
+    _ok(other.patch(f"/api/accounts/{theirs}", json={"glacier_enabled": True}))
+    seed_what_needs_a_provider(old, uuid.UUID(account), uuid.UUID(me), provider)
+    return {"account": account, "theirs": theirs, "owner": me, "calendar": shown["id"]}
 
 
-def seed_what_needs_a_provider(old: OldWorld, account: uuid.UUID, owner: uuid.UUID) -> None:
+def seed_what_needs_a_provider(
+    old: OldWorld, account: uuid.UUID, owner: uuid.UUID, provider: Provider,
+) -> None:
     """Rows version 10 writes only after asking an AI provider, about mail
     that is really there, and a device registered for notifications."""
     rows = old.sql(
@@ -407,6 +535,14 @@ def seed_what_needs_a_provider(old: OldWorld, account: uuid.UUID, owner: uuid.UU
           encrypt(("ab" * 32), SERVER_KEY))),
         ("INSERT INTO provider_credentials (provider, encrypted_key) VALUES ('anthropic', $1)",
          (encrypt("provider-key-1", SERVER_KEY),)),
+        # Every mailbox is checked for spam by a provider with an address of its own.
+        ("INSERT INTO provider_credentials (provider, encrypted_key) VALUES ('custom', $1)",
+         (encrypt("provider-key-2", SERVER_KEY),)),
+        ("INSERT INTO settings (category, data) VALUES ('ai', $1::jsonb) ON CONFLICT (category) "
+         "DO UPDATE SET data = settings.data || EXCLUDED.data", (json.dumps({
+             "provider": "custom", "base_url": provider.base_url, "model": "m",
+         }),)),
+        ("UPDATE account_prefs SET spam_enabled = true", ()),
         # Values of forms version 10 accepted and version 11 refuses.
         ("UPDATE attachments SET content_type = 'Application/PDF; name=\"x.pdf\"' WHERE id = "
          "(SELECT id FROM attachments ORDER BY id LIMIT 1)", ()),
@@ -418,15 +554,4 @@ def seed_what_needs_a_provider(old: OldWorld, account: uuid.UUID, owner: uuid.UU
          "delivered_at) VALUES ($1,$2,'reminder',now(),'Soon','reminder:odd',"
          "'2026-01-05T10:00:00Z',now())", (uuid.uuid4(), owner)),
     ]
-
-    async def write() -> None:
-        connection = await asyncpg.connect(old.dsn)
-        try:
-            # Rows written beside the services: nothing is queued for a server.
-            await connection.execute("SET session_replication_role = replica")
-            for statement, args in statements:
-                await connection.execute(statement, *args)
-        finally:
-            await connection.close()
-
-    asyncio.run(write())
+    old.beside_the_services(*statements)
