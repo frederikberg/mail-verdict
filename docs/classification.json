@@ -1,0 +1,3004 @@
+{
+  "service": "mail-verdict",
+  "tables": {
+    "access_key_events": {
+      "holds": "One entry of an access key's audit trail: it was created, changed, revoked, or refused something. `subject` names no foreign key, so the history of a removed key stays; the row goes with its user.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "subject": {
+          "form": "readable",
+          "reason": "Which access key, by its id."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "Whether the key was created, changed, revoked or refused something."
+        },
+        "actor_user_id": {
+          "form": "readable",
+          "reason": "Who did it."
+        },
+        "detail": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "access_key_event.detail",
+          "holds": "json"
+        },
+        "at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "account_owners": {
+      "holds": "Which user owns a mail account. Written in the same transaction as the account itself.",
+      "columns": {
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        }
+      }
+    },
+    "account_prefs": {
+      "holds": "Per-account MailVerdict preferences (not in PostIMAP).",
+      "columns": {
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "emoji": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "account_prefs.emoji",
+          "holds": "text"
+        },
+        "spam_enabled": {
+          "form": "readable",
+          "reason": "Whether new mail is checked for spam."
+        },
+        "folder_order": {
+          "form": "readable",
+          "reason": "The order the folders are shown in, as a list of folder ids."
+        },
+        "trash_retention_days": {
+          "form": "readable",
+          "reason": "After how many days the trash is emptied."
+        },
+        "junk_retention_days": {
+          "form": "readable",
+          "reason": "After how many days junk is removed."
+        },
+        "orders_enabled": {
+          "form": "readable",
+          "reason": "Whether orders and tickets are collected."
+        },
+        "glacier_enabled": {
+          "form": "readable",
+          "reason": "Whether old mail may be moved off the mail server."
+        },
+        "glacier_folder_id": {
+          "form": "readable",
+          "reason": "Which folder shows the mail moved off the server."
+        },
+        "glacier_auto_days": {
+          "form": "readable",
+          "reason": "After how many days mail is moved off the server."
+        },
+        "glacier_sweep_last_refusal": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "account_prefs.glacier_sweep_last_refusal",
+          "holds": "text"
+        }
+      }
+    },
+    "alerts": {
+      "holds": "Something meant to reach a person on their device -- new mail, a reminder, a message stuck on its way out -- and, once delivered, the record that it did. An alert for whoever runs the server belongs to nobody and carries no text: its `code` says what it is about.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "What it is about: new mail, a reminder, an invitation, a failed send."
+        },
+        "code": {
+          "form": "readable",
+          "reason": "For an alert to whoever runs the server: what it concerns, as a short code such as the provider's name."
+        },
+        "deliver_at": {
+          "form": "readable",
+          "reason": "When it is due."
+        },
+        "title": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "alert.title",
+          "holds": "text"
+        },
+        "body": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "alert.body",
+          "holds": "text"
+        },
+        "url": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "alert.url",
+          "holds": "text"
+        },
+        "dedupe_key": {
+          "form": "readable",
+          "reason": "Makes an alert fire once; built from ids and the message's fingerprint."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "message_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "folder_id": {
+          "form": "readable",
+          "reason": "Which folder it is about. The id names a row, nothing in it."
+        },
+        "object_id": {
+          "form": "readable",
+          "reason": "Which event it is about."
+        },
+        "recurrence_id": {
+          "form": "readable",
+          "reason": "Which date of a repeating event."
+        },
+        "delivered_at": {
+          "form": "readable",
+          "reason": "When it was sent to the person's devices."
+        },
+        "dismissed_at": {
+          "form": "readable",
+          "reason": "When it was read or dismissed."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "assistant_attachments": {
+      "holds": "An image or document a person attached to a chat message. `data` is read only by the download route and by the code that builds the model's input; a list query never names it.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "chat_id": {
+          "form": "readable",
+          "reason": "Which chat."
+        },
+        "filename": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_attachment.filename",
+          "holds": "text"
+        },
+        "content_type": {
+          "form": "readable",
+          "reason": "The kind of file: picture, PDF."
+        },
+        "size_bytes": {
+          "form": "readable",
+          "reason": "How large the file is."
+        },
+        "data": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_attachment.data",
+          "holds": "bytes"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "assistant_chats": {
+      "holds": "One conversation with the assistant. `headline` is what the list of chats shows: title and the latest words.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "headline": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat.headline",
+          "holds": "json"
+        },
+        "title_source": {
+          "form": "readable",
+          "reason": "Whether the title was made up or typed by the person."
+        },
+        "starter_kind": {
+          "form": "readable",
+          "reason": "Where the chat was opened from: a mail, an event, the menu."
+        },
+        "starter": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat.starter",
+          "holds": "json"
+        },
+        "status": {
+          "form": "readable",
+          "reason": "Whether the assistant is idle, working, waiting for the person, or failed."
+        },
+        "version": {
+          "form": "readable",
+          "reason": "A counter devices use to fetch only what is new."
+        },
+        "next_seq": {
+          "form": "readable",
+          "reason": "The number the next entry of the chat gets."
+        },
+        "context_epoch": {
+          "form": "readable",
+          "reason": "How often the conversation was shortened for the model."
+        },
+        "context_tokens": {
+          "form": "readable",
+          "reason": "How long the conversation is for the model."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "assistant_items": {
+      "holds": "One thing in a chat's transcript, as every client draws it.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "chat_id": {
+          "form": "readable",
+          "reason": "Which chat."
+        },
+        "seq": {
+          "form": "readable",
+          "reason": "Its place in the chat."
+        },
+        "version": {
+          "form": "readable",
+          "reason": "A counter devices use to fetch only what is new."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "What it is: a message, a card to confirm, a result."
+        },
+        "run_id": {
+          "form": "readable",
+          "reason": "Which piece of work made it."
+        },
+        "state": {
+          "form": "readable",
+          "reason": "For a card: whether it is open, confirmed, declined or expired."
+        },
+        "fallback_text": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_item.fallback_text",
+          "holds": "text"
+        },
+        "payload": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_item.payload",
+          "holds": "json"
+        },
+        "internal": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_item.internal",
+          "holds": "json"
+        },
+        "client_id": {
+          "form": "readable",
+          "reason": "A random id the sending device made up, so that a repeated request adds one message."
+        },
+        "expires_at": {
+          "form": "readable",
+          "reason": "Until when a card can be confirmed."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "assistant_model_messages": {
+      "holds": "The conversation as the model reads it: one provider message per row, its content stored exactly as sent or received. Append-only, and never returned by the API.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A running number."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "chat_id": {
+          "form": "readable",
+          "reason": "Which chat."
+        },
+        "epoch": {
+          "form": "readable",
+          "reason": "Which shortened version of the conversation it belongs to."
+        },
+        "seq": {
+          "form": "readable",
+          "reason": "Its place in the conversation."
+        },
+        "role": {
+          "form": "readable",
+          "reason": "Whether the person or the model said it."
+        },
+        "content": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_model_message.content",
+          "holds": "json"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "assistant_notes": {
+      "holds": "What the assistant keeps in mind about one person, as a page they can read and edit: `body` is what the person wrote, `assistant_body` the lines the assistant added itself.",
+      "columns": {
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "body": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "assistant_notes.body",
+          "holds": "text"
+        },
+        "assistant_body": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "assistant_notes.assistant_body",
+          "holds": "text"
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "assistant_runs": {
+      "holds": "One piece of work the assistant does in a chat, from a message of the person's until the model is done. Also the queue entry a worker claims, with a lease so that a run cut short by a restart is picked up again.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "chat_id": {
+          "form": "readable",
+          "reason": "Which chat."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "An answer to a message, or shortening the conversation."
+        },
+        "status": {
+          "form": "readable",
+          "reason": "Whether it waits, runs, waits for the person, is done, was stopped or failed."
+        },
+        "steps": {
+          "form": "readable",
+          "reason": "How many steps it has taken."
+        },
+        "step_budget": {
+          "form": "readable",
+          "reason": "How many steps it may take."
+        },
+        "stop_requested": {
+          "form": "readable",
+          "reason": "Whether the person asked it to stop."
+        },
+        "exempt": {
+          "form": "readable",
+          "reason": "Whether it counts against the person's monthly allowance."
+        },
+        "timezone": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_run.timezone",
+          "holds": "text"
+        },
+        "pending": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_run.pending",
+          "holds": "json"
+        },
+        "error": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_run.error",
+          "holds": "text"
+        },
+        "error_class": {
+          "form": "readable",
+          "reason": "The kind of failure, as a short code."
+        },
+        "claimed_by": {
+          "form": "readable",
+          "reason": "Which worker process has it: a name the server makes up at start."
+        },
+        "lease_until": {
+          "form": "readable",
+          "reason": "Until when that worker may keep it before another takes over."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "started_at": {
+          "form": "readable",
+          "reason": "When it started."
+        },
+        "finished_at": {
+          "form": "readable",
+          "reason": "When it finished."
+        }
+      }
+    },
+    "assistant_secrets": {
+      "holds": "A value a person typed into a key field of a chat. Read only by the code that creates or tests an account with it. `value` is NULL once the secret is used up, expired or removed.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "chat_id": {
+          "form": "readable",
+          "reason": "Which chat."
+        },
+        "name": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_secret.name",
+          "holds": "text"
+        },
+        "name_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "chat_secret.name"
+        },
+        "value": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_secret.value",
+          "holds": "text"
+        },
+        "state": {
+          "form": "readable",
+          "reason": "Whether it is set, was used, expired, was removed or refused."
+        },
+        "used_for": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "chat_secret.used_for",
+          "holds": "text"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "expires_at": {
+          "form": "readable",
+          "reason": "Until when it may be used."
+        }
+      }
+    },
+    "calendar_event_sources": {
+      "holds": "The mail an event was made from by hand, one per event.",
+      "columns": {
+        "object_id": {
+          "form": "readable",
+          "reason": "Which event."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "calendar_intake": {
+      "holds": "The record of one invitation mail processed: what keeps a mail that is delivered or synced again from being imported twice.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "ical_uid": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "calendar.uid",
+          "holds": "text"
+        },
+        "ical_uid_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "calendar.uid"
+        },
+        "method": {
+          "form": "readable",
+          "reason": "Whether the mail invites, changes, cancels or answers."
+        },
+        "sequence": {
+          "form": "readable",
+          "reason": "How often the organizer has changed the event."
+        },
+        "recurrence_id": {
+          "form": "readable",
+          "reason": "Which date of a repeating event it is about."
+        },
+        "dav_account_id": {
+          "form": "readable",
+          "reason": "Which calendar account the event went to."
+        },
+        "collection_id": {
+          "form": "readable",
+          "reason": "Which calendar the event went to."
+        },
+        "object_id": {
+          "form": "readable",
+          "reason": "Which event it became."
+        },
+        "status": {
+          "form": "readable",
+          "reason": "What came of it: imported, waiting for the person, ignored."
+        },
+        "reason": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "calendar_intake.reason",
+          "holds": "text"
+        },
+        "ends_at": {
+          "form": "readable",
+          "reason": "When the event is over."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "calendar_links_revision": {
+      "holds": "Per person: a counter that keeps two devices from overwriting each other's calendar settings.",
+      "columns": {
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "revision": {
+          "form": "readable",
+          "reason": "How often the calendar settings were saved."
+        }
+      }
+    },
+    "calendar_prefs": {
+      "holds": "One row per calendar: the identity its invitations are answered from, whether it receives new invitations, visibility, a colour of the person's own, and its reminders.",
+      "columns": {
+        "collection_id": {
+          "form": "readable",
+          "reason": "Which calendar."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "identity_id": {
+          "form": "readable",
+          "reason": "Which of the person's addresses answers its invitations."
+        },
+        "intake": {
+          "form": "readable",
+          "reason": "Whether new invitations are put into this calendar."
+        },
+        "is_visible": {
+          "form": "readable",
+          "reason": "Whether the calendar is shown."
+        },
+        "is_enabled": {
+          "form": "readable",
+          "reason": "Whether the calendar is used at all."
+        },
+        "color_override": {
+          "form": "readable",
+          "reason": "A colour the person chose for it."
+        },
+        "default_reminder_minutes": {
+          "form": "readable",
+          "reason": "How long before an event the person is reminded."
+        },
+        "reminders_enabled": {
+          "form": "readable",
+          "reason": "Whether its events remind at all."
+        },
+        "notify_reminders": {
+          "form": "readable",
+          "reason": "Whether its reminders are sent to the person's devices."
+        }
+      }
+    },
+    "calendar_replies": {
+      "holds": "One answer to an invitation. Insert-only: answering again adds a row, and the latest one counts.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "object_id": {
+          "form": "readable",
+          "reason": "Which event."
+        },
+        "recurrence_id": {
+          "form": "readable",
+          "reason": "Which date of a repeating event."
+        },
+        "identity_id": {
+          "form": "readable",
+          "reason": "Which of the person's addresses answered."
+        },
+        "partstat": {
+          "form": "readable",
+          "reason": "The answer: accepted, declined or maybe."
+        },
+        "outbox_id": {
+          "form": "readable",
+          "reason": "Which outgoing entry carries the answer."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "circuit_breakers": {
+      "holds": "A named health gate, such as one AI provider's, shared by every queue that depends on it.",
+      "columns": {
+        "name": {
+          "form": "readable",
+          "reason": "Which provider or service."
+        },
+        "state": {
+          "form": "readable",
+          "reason": "Whether it is in use or paused after failures."
+        },
+        "reason": {
+          "form": "readable",
+          "reason": "Why it was paused, as a short code such as the HTTP status."
+        },
+        "since": {
+          "form": "readable",
+          "reason": "Since when."
+        },
+        "retry_after": {
+          "form": "readable",
+          "reason": "When it is tried again."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "dav_account_owners": {
+      "holds": "Which user owns a CalDAV/CardDAV account -- AccountOwner's twin.",
+      "columns": {
+        "dav_account_id": {
+          "form": "readable",
+          "reason": "Which calendar and contacts account."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        }
+      }
+    },
+    "device_sessions": {
+      "holds": "What a device presents with every request beside its sign-in, issued when it unlocked or was approved. It ends with its opener.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "opener_id": {
+          "form": "readable",
+          "reason": "Which way in it belongs to."
+        },
+        "token_hash": {
+          "form": "readable",
+          "reason": "A fingerprint of the random token the device holds. The token cannot be worked out from it."
+        },
+        "mac": {
+          "form": "readable",
+          "reason": "A check value made with the person's key, so that a session inserted in the database is refused."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "last_seen_at": {
+          "form": "readable",
+          "reason": "When it was last used."
+        },
+        "expires_at": {
+          "form": "readable",
+          "reason": "When a visit on a borrowed computer ends."
+        },
+        "ended_at": {
+          "form": "readable",
+          "reason": "When it was signed out."
+        }
+      }
+    },
+    "folder_prefs": {
+      "holds": "Per-folder MailVerdict UI preferences (not in PostIMAP).",
+      "columns": {
+        "folder_id": {
+          "form": "readable",
+          "reason": "Which folder it is about. The id names a row, nothing in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "is_visible": {
+          "form": "readable",
+          "reason": "Whether the folder is shown."
+        },
+        "display_name": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "folder_prefs.display_name",
+          "holds": "text"
+        },
+        "special_use_override": {
+          "form": "readable",
+          "reason": "A role the person gave the folder (inbox, archive, ...), where the mail server names none or another. Filing asks the database for it."
+        },
+        "pipeline_enabled": {
+          "form": "readable",
+          "reason": "Whether mail in this folder is checked and filed automatically."
+        }
+      }
+    },
+    "glacier_attachments": {
+      "holds": "An attachment of an archived message: `attachments`' columns, plus the row it was copied from.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "glacier_message_id": {
+          "form": "readable",
+          "reason": "Which archived message it belongs to."
+        },
+        "source_attachment_id": {
+          "form": "readable",
+          "reason": "Which row it was copied from."
+        },
+        "filename": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "attachment.filename",
+          "holds": "text"
+        },
+        "content_type": {
+          "form": "readable",
+          "reason": "The kind of file (PDF, picture, calendar invitation), so that invitations and pictures are found without opening every attachment."
+        },
+        "content_id": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "attachment.content_id",
+          "holds": "text"
+        },
+        "is_inline": {
+          "form": "readable",
+          "reason": "Whether the file is a picture inside the text rather than an attachment to save."
+        },
+        "size_bytes": {
+          "form": "readable",
+          "reason": "How large the file is."
+        },
+        "data": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "attachment.data",
+          "holds": "bytes"
+        },
+        "data_digest": {
+          "form": "digest",
+          "key": "account",
+          "domain": "attachment.data"
+        }
+      }
+    },
+    "glacier_messages": {
+      "holds": "A message that has left the mail server for good and lives on only here. It has every column of `messages`, the sealed ones under the same domains and the account's key, so a copy is made in SQL without opening anything and both tables can be listed as one; before the original is removed, the copy is opened and its digest computed again.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "folder_id": {
+          "form": "readable",
+          "reason": "Which folder shows it."
+        },
+        "imap_uid": {
+          "form": "readable",
+          "reason": "The number the mail server gave the message in its folder."
+        },
+        "thread_id": {
+          "form": "readable",
+          "reason": "A random id shared by the messages of one conversation."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "message_id": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.message_id",
+          "holds": "text"
+        },
+        "message_id_hash": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.message_id"
+        },
+        "in_reply_to": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.in_reply_to",
+          "holds": "text"
+        },
+        "references": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.references",
+          "holds": "json"
+        },
+        "envelope": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.envelope",
+          "holds": "json"
+        },
+        "body_text": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.body_text",
+          "holds": "text"
+        },
+        "body_html": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.body_html",
+          "holds": "text"
+        },
+        "raw_headers": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.raw_headers",
+          "holds": "json"
+        },
+        "raw_source": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.raw_source",
+          "holds": "bytes"
+        },
+        "raw_source_digest": {
+          "form": "digest",
+          "key": "account",
+          "domain": "message.raw_source"
+        },
+        "keywords": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "message.keywords",
+          "holds": "json"
+        },
+        "keywords_hashes": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.keyword",
+          "array": true
+        },
+        "received_at": {
+          "form": "readable",
+          "reason": "When the message arrived. Lists are sorted by it."
+        },
+        "size_bytes": {
+          "form": "readable",
+          "reason": "How large the message is."
+        },
+        "is_truncated": {
+          "form": "readable",
+          "reason": "Whether the message was too large to be kept in full."
+        },
+        "is_seen": {
+          "form": "readable",
+          "reason": "Read or unread."
+        },
+        "is_flagged": {
+          "form": "readable",
+          "reason": "Starred or not."
+        },
+        "is_answered": {
+          "form": "readable",
+          "reason": "Whether it was replied to."
+        },
+        "is_draft": {
+          "form": "readable",
+          "reason": "Whether it is a draft."
+        },
+        "is_deleted": {
+          "form": "readable",
+          "reason": "Whether it is marked for deletion."
+        },
+        "modseq": {
+          "form": "readable",
+          "reason": "The mail server's change counter for the message."
+        },
+        "expunged_at": {
+          "form": "readable",
+          "reason": "When the message was removed."
+        },
+        "content_sha256": {
+          "form": "readable",
+          "reason": "A checksum of the encrypted bytes as stored, to notice a damaged copy. It says nothing about the message."
+        },
+        "attachment_count": {
+          "form": "readable",
+          "reason": "How many attachments it has."
+        },
+        "origin_message_id": {
+          "form": "readable",
+          "reason": "Which row it was copied from."
+        },
+        "origin_folder_id": {
+          "form": "readable",
+          "reason": "Which folder it was in on the mail server."
+        },
+        "origin_imap_name": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "folder.imap_name",
+          "holds": "text"
+        },
+        "origin_imap_uid": {
+          "form": "readable",
+          "reason": "The number the mail server had given it."
+        },
+        "state": {
+          "form": "readable",
+          "reason": "How far the move off the server has come: copied, verified, removed there, being put back."
+        },
+        "visible_at": {
+          "form": "readable",
+          "reason": "Since when it is shown from here."
+        },
+        "glaciered_at": {
+          "form": "readable",
+          "reason": "When it was removed from the mail server."
+        },
+        "expunge_requested_at": {
+          "form": "readable",
+          "reason": "When its removal there was asked for."
+        },
+        "restore_outbox_id": {
+          "form": "readable",
+          "reason": "Which outgoing entry puts it back onto the server."
+        },
+        "restore_started_at": {
+          "form": "readable",
+          "reason": "When putting it back started."
+        },
+        "restored_at": {
+          "form": "readable",
+          "reason": "When it was back on the server."
+        },
+        "last_error": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "glacier.last_error",
+          "holds": "text"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "identities": {
+      "holds": "An address a mail account may send as -- an alias.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "email": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "identity.email",
+          "holds": "text"
+        },
+        "display_name": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "identity.display_name",
+          "holds": "text"
+        },
+        "is_default": {
+          "form": "readable",
+          "reason": "Whether new mail is written from this address."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "image_exceptions": {
+      "holds": "A sender or domain whose remote images an account loads.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "exception_type": {
+          "form": "readable",
+          "reason": "Whether it names one sender or a whole domain."
+        },
+        "value": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "image_exception.value",
+          "holds": "text"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "invitation_set_aside": {
+      "holds": "One open invitation a person set aside (\"Not now\"): it leaves their count of what waits and stays answerable. `item` is `event:<object id>` or `mail:<account id>:<msg_key in hex>`.",
+      "columns": {
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "item": {
+          "form": "readable",
+          "reason": "Which invitation: the id of an event, or of a mail account with the fingerprint of a message."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "journal_cursors": {
+      "holds": "How far one reader of PostIMAP's journal has come for one account (mail or DAV): the position of the last line handled, and that line's tag.",
+      "columns": {
+        "consumer": {
+          "form": "readable",
+          "reason": "Which part of the server reads: alerts, invitations, embeddings, pipeline, orders."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which account's changes."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "xid": {
+          "form": "readable",
+          "reason": "Position of the last change handled."
+        },
+        "seq": {
+          "form": "readable",
+          "reason": "Position of the last change handled."
+        },
+        "tag": {
+          "form": "readable",
+          "reason": "A random number of that line, by which the position is recognised after the database was restored."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "key_lists": {
+      "holds": "A person's ways in, as the key service made them: one entry per opener with the public half of its key pair and the person's key encrypted to it. The list is stored and handed back unchanged, and the key service refuses one that was altered. Which version of the person's key it goes with is PostIMAP's `key_holders` row of the same id.",
+      "columns": {
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "devices": {
+          "form": "readable",
+          "reason": "For each of the person's ways in: its id, the public half of its key pair and the person's key encrypted to it. It opens nothing without the secret a device, the Mail Key or an agent holds."
+        },
+        "mac": {
+          "form": "readable",
+          "reason": "A check value over that list, made with the person's key, so that a list changed in the database is refused."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "llm_usage": {
+      "holds": "One paid model response and the tokens it was billed for. The count stays when its person is removed.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A running number."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "purpose": {
+          "form": "readable",
+          "reason": "What the model was asked for: spam check, orders, assistant."
+        },
+        "provider": {
+          "form": "readable",
+          "reason": "Which AI provider."
+        },
+        "model": {
+          "form": "readable",
+          "reason": "Which AI model was used."
+        },
+        "input_tokens": {
+          "form": "readable",
+          "reason": "How much went in."
+        },
+        "cache_read_tokens": {
+          "form": "readable",
+          "reason": "How much of that was reused."
+        },
+        "cache_write_tokens": {
+          "form": "readable",
+          "reason": "How much was kept for reuse."
+        },
+        "output_tokens": {
+          "form": "readable",
+          "reason": "How much came out."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "For whom, so that each person's use can be counted."
+        }
+      }
+    },
+    "mail_tags": {
+      "holds": "Tag applied to an email from various sources.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "mail_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "tag_name": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "mail_tag.tag_name",
+          "holds": "text"
+        },
+        "tag_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "mail_tag.tag_name"
+        },
+        "source": {
+          "form": "readable",
+          "reason": "Whether the tag came from the AI, a rule, the person or the mail server."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "message_action_submissions": {
+      "holds": "One keyed POST .../action or .../bulk-action, and what it answered.",
+      "columns": {
+        "idempotency_key": {
+          "form": "readable",
+          "reason": "A random id the device made up, so that a repeated request acts once."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "fingerprint": {
+          "form": "hash",
+          "key": "person",
+          "domain": "action.request"
+        },
+        "response": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "action.response",
+          "holds": "json"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "completed_at": {
+          "form": "readable",
+          "reason": "When it was done."
+        },
+        "claim_token": {
+          "form": "readable",
+          "reason": "A random id of the request working on it."
+        },
+        "heartbeat_at": {
+          "form": "readable",
+          "reason": "When that request last showed it is still working."
+        }
+      }
+    },
+    "message_embeddings": {
+      "holds": "One vector per message and model: what the person's search file is filled from without asking the provider again, and the queue that computes it.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "message_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "model": {
+          "form": "readable",
+          "reason": "Which AI model was used."
+        },
+        "content_level": {
+          "form": "readable",
+          "reason": "Whether the whole text or only subject and sender went in."
+        },
+        "source_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "embedding.source"
+        },
+        "embedding": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "embedding.vector",
+          "holds": "bytes"
+        },
+        "dimensions": {
+          "form": "readable",
+          "reason": "How long the vector is."
+        },
+        "received_at": {
+          "form": "readable",
+          "reason": "When the message arrived."
+        },
+        "retry_rounds": {
+          "form": "readable",
+          "reason": "How many rounds of attempts it has had."
+        },
+        "status": {
+          "form": "readable",
+          "reason": "Whether the work is waiting, claimed, done, skipped or given up."
+        },
+        "priority": {
+          "form": "readable",
+          "reason": "Which work is done first."
+        },
+        "next_attempt_at": {
+          "form": "readable",
+          "reason": "When it is tried next."
+        },
+        "attempts": {
+          "form": "readable",
+          "reason": "How often it was tried."
+        },
+        "claimed_by": {
+          "form": "readable",
+          "reason": "Which worker process has it: a name the server makes up at start."
+        },
+        "claimed_at": {
+          "form": "readable",
+          "reason": "When a worker took it."
+        },
+        "lease_expires_at": {
+          "form": "readable",
+          "reason": "Until when that worker may keep it before another takes over."
+        },
+        "last_error": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "queue.last_error",
+          "holds": "text"
+        },
+        "error_class": {
+          "form": "readable",
+          "reason": "The kind of failure, as a short code, so that whoever runs the server can see what is wrong without reading the error text."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "openers": {
+      "holds": "One way in for a person: a phone, a browser, the Mail Key, an agent's key, or the custody opener the server keeps for somebody who has not set up a device yet. What makes it work is its entry in `key_lists`; this row is what the Security page shows about it.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "Phone, browser, Mail Key, agent, or kept by the server."
+        },
+        "label": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "opener.label",
+          "holds": "text"
+        },
+        "sign_in_id": {
+          "form": "readable",
+          "reason": "Which signed-in device it is."
+        },
+        "access_subject": {
+          "form": "readable",
+          "reason": "Which access key an agent's opener goes with, by the id the sign-in service gives it."
+        },
+        "held_secret": {
+          "form": "sealed",
+          "key": "instance",
+          "what": "The secret of a custody opener. While it exists, whoever runs the server can open this person's mail; it is removed once the person has two ways in of their own."
+        },
+        "proven_at": {
+          "form": "readable",
+          "reason": "When it last showed that it still opens."
+        },
+        "last_used_at": {
+          "form": "readable",
+          "reason": "When it was last used."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "order_documents": {
+      "holds": "One document of an order -- an attachment of one of its mails, or a file added by hand -- with the text and codes read out of it.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "order_id": {
+          "form": "readable",
+          "reason": "Which order."
+        },
+        "source": {
+          "form": "readable",
+          "reason": "From a mail or added by hand."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "attachment_id": {
+          "form": "readable",
+          "reason": "Which attachment it is."
+        },
+        "file_id": {
+          "form": "readable",
+          "reason": "Which file added by hand it is."
+        },
+        "filename": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_document.filename",
+          "holds": "text"
+        },
+        "content_type": {
+          "form": "readable",
+          "reason": "The kind of file: PDF, picture, wallet pass."
+        },
+        "size_bytes": {
+          "form": "readable",
+          "reason": "How large the file is."
+        },
+        "content_digest": {
+          "form": "digest",
+          "key": "person",
+          "domain": "order_document.content"
+        },
+        "page_count": {
+          "form": "readable",
+          "reason": "How many pages it has."
+        },
+        "method": {
+          "form": "readable",
+          "reason": "How it was read: its text, by OCR, as a wallet pass."
+        },
+        "text": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_document.text",
+          "holds": "text"
+        },
+        "text_chars_total": {
+          "form": "readable",
+          "reason": "How long its text is."
+        },
+        "barcodes": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_document.barcodes",
+          "holds": "json"
+        },
+        "extractor_version": {
+          "form": "readable",
+          "reason": "Which version of the reader read it."
+        },
+        "extracted_at": {
+          "form": "readable",
+          "reason": "When it was read."
+        }
+      }
+    },
+    "order_facts": {
+      "holds": "One typed fact of an order. `content` is its label, value and carrier. For the identifier kinds `value_hash` is the hash of the normalised value, which a later mail's numbers are matched against.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "order_id": {
+          "form": "readable",
+          "reason": "Which order."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "What kind of fact: order number, tracking number, date, amount, place, seat."
+        },
+        "content": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_fact.content",
+          "holds": "json"
+        },
+        "value_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "order_fact.value_norm"
+        },
+        "document_id": {
+          "form": "readable",
+          "reason": "Which document it was read from."
+        },
+        "barcode_index": {
+          "form": "readable",
+          "reason": "Which code of that document it is."
+        },
+        "date_value": {
+          "form": "readable",
+          "reason": "The day, for a fact that is a date."
+        },
+        "position": {
+          "form": "readable",
+          "reason": "Where it stands in the list."
+        },
+        "source": {
+          "form": "readable",
+          "reason": "Who found it: the AI, a code reader, or the person."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "order_files": {
+      "holds": "A file added to the orders register by hand. `order_id` is null until the file job has decided where it belongs. `data` is read only by the download route and the extractor; a list query never names it.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "order_id": {
+          "form": "readable",
+          "reason": "Which order."
+        },
+        "filename": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_file.filename",
+          "holds": "text"
+        },
+        "content_type": {
+          "form": "readable",
+          "reason": "The kind of file: PDF, picture, wallet pass."
+        },
+        "size_bytes": {
+          "form": "readable",
+          "reason": "How large the file is."
+        },
+        "content_digest": {
+          "form": "digest",
+          "key": "person",
+          "domain": "order_document.content"
+        },
+        "data": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_file.data",
+          "holds": "bytes"
+        },
+        "status": {
+          "form": "readable",
+          "reason": "Whether it waits, belongs to an order or could not be read."
+        },
+        "last_error": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_file.last_error",
+          "holds": "text"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "order_jobs": {
+      "holds": "The orders queue: one row per mail to decide, per order text to write, or per file added.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "A mail to decide, an order's text to write, or a file."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "message_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "order_id": {
+          "form": "readable",
+          "reason": "Which order."
+        },
+        "file_id": {
+          "form": "readable",
+          "reason": "Which file."
+        },
+        "origin": {
+          "form": "readable",
+          "reason": "Why it runs: new mail, its conversation, a run over old mail, by hand."
+        },
+        "filter_reason": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_job.filter_reason",
+          "holds": "text"
+        },
+        "outcome": {
+          "form": "readable",
+          "reason": "What came of it: attached, a new order, nothing."
+        },
+        "decision": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_job.decision",
+          "holds": "json"
+        },
+        "model": {
+          "form": "readable",
+          "reason": "Which AI model was used."
+        },
+        "latency_ms": {
+          "form": "readable",
+          "reason": "How long the model took."
+        },
+        "status": {
+          "form": "readable",
+          "reason": "Whether the work is waiting, claimed, done, skipped or given up."
+        },
+        "priority": {
+          "form": "readable",
+          "reason": "Which work is done first."
+        },
+        "next_attempt_at": {
+          "form": "readable",
+          "reason": "When it is tried next."
+        },
+        "attempts": {
+          "form": "readable",
+          "reason": "How often it was tried."
+        },
+        "claimed_by": {
+          "form": "readable",
+          "reason": "Which worker process has it: a name the server makes up at start."
+        },
+        "claimed_at": {
+          "form": "readable",
+          "reason": "When a worker took it."
+        },
+        "lease_expires_at": {
+          "form": "readable",
+          "reason": "Until when that worker may keep it before another takes over."
+        },
+        "last_error": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "queue.last_error",
+          "holds": "text"
+        },
+        "error_class": {
+          "form": "readable",
+          "reason": "The kind of failure, as a short code, so that whoever runs the server can see what is wrong without reading the error text."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "order_mails": {
+      "holds": "One mail attached to one order, by the mail's durable key. `snapshot` is its subject and sender as they were when it was attached.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "order_id": {
+          "form": "readable",
+          "reason": "Which order."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "message_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "thread_id": {
+          "form": "readable",
+          "reason": "A random id shared by the messages of one conversation."
+        },
+        "snapshot": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order_mail.snapshot",
+          "holds": "json"
+        },
+        "received_at": {
+          "form": "readable",
+          "reason": "When the mail arrived."
+        },
+        "attached_by": {
+          "form": "readable",
+          "reason": "Who attached it: the AI, its conversation, or the person."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "orders": {
+      "holds": "One purchase, ticket or booking of a person's, bundled from the mails about it. `headline` is what a list row shows: merchant, subject, status and the first words of the summary.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "headline": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order.headline",
+          "holds": "json"
+        },
+        "summary": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "order.summary",
+          "holds": "text"
+        },
+        "is_open": {
+          "form": "readable",
+          "reason": "Whether the order is still under way."
+        },
+        "icon": {
+          "form": "readable",
+          "reason": "Which picture stands for it: parcel, ticket, receipt."
+        },
+        "text_stale": {
+          "form": "readable",
+          "reason": "Whether its summary has to be written again."
+        },
+        "is_favorite": {
+          "form": "readable",
+          "reason": "Whether the person marked it."
+        },
+        "is_sealed": {
+          "form": "readable",
+          "reason": "Whether the person closed it against further mail."
+        },
+        "open_set_by": {
+          "form": "readable",
+          "reason": "Who decided whether it is open: the AI, the person, or time."
+        },
+        "expected_until": {
+          "form": "readable",
+          "reason": "Until when it is expected."
+        },
+        "written_at": {
+          "form": "readable",
+          "reason": "When its summary was written."
+        },
+        "model": {
+          "form": "readable",
+          "reason": "Which AI model was used."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "Ticket, order or other. The list is filtered by it."
+        },
+        "kind_set_by": {
+          "form": "readable",
+          "reason": "Who decided that: the AI or the person."
+        },
+        "event_start": {
+          "form": "readable",
+          "reason": "The day a ticket is for."
+        },
+        "event_end": {
+          "form": "readable",
+          "reason": "The last day a ticket is for."
+        },
+        "mail_count": {
+          "form": "readable",
+          "reason": "How many mails belong to it."
+        },
+        "file_count": {
+          "form": "readable",
+          "reason": "How many files were added by hand."
+        },
+        "first_mail_at": {
+          "form": "readable",
+          "reason": "When its first mail arrived."
+        },
+        "last_mail_at": {
+          "form": "readable",
+          "reason": "When its latest mail arrived."
+        },
+        "first_activity_at": {
+          "form": "readable",
+          "reason": "When it began."
+        },
+        "last_activity_at": {
+          "form": "readable",
+          "reason": "When it last changed. The list is sorted by it."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "outbox_submissions": {
+      "holds": "One accepted POST /outbox, keyed by the caller's own idempotency key.",
+      "columns": {
+        "idempotency_key": {
+          "form": "readable",
+          "reason": "A random id the sending device made up, so that a repeated request sends once."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "A message to send or a draft."
+        },
+        "target_id": {
+          "form": "readable",
+          "reason": "Which outgoing entry it became."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "pending_send_attachments": {
+      "holds": "A file of a PendingSend, sealed as `outbox_attachments` is.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "pending_send_id": {
+          "form": "readable",
+          "reason": "Which message the file goes with."
+        },
+        "meta": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "outbox_attachment.meta",
+          "holds": "json"
+        },
+        "data": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "attachment.data",
+          "holds": "bytes"
+        }
+      }
+    },
+    "pending_sends": {
+      "holds": "A send held for its undo window before it becomes an outbox row. `draft` is sealed as `outbox.draft` is, so the move is a copy in SQL.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "draft": {
+          "form": "sealed",
+          "key": "account",
+          "domain": "outbox.draft",
+          "holds": "json"
+        },
+        "replaces_message_id": {
+          "form": "readable",
+          "reason": "Which earlier draft it replaces."
+        },
+        "send_after": {
+          "form": "readable",
+          "reason": "When the undo window ends."
+        },
+        "cancelled_at": {
+          "form": "readable",
+          "reason": "When the person took it back."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "person_keys": {
+      "holds": "A key of one person, encrypted with the person's key: the `seal` key encrypts what only this server reads and is named by `key_id` in every value; the `lookup` key makes hashes and is never replaced. Changing all locks retires the seal key and adds a new one; rows are re-sealed in the background, and the retired row is deleted when no value names it.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "purpose": {
+          "form": "readable",
+          "reason": "Whether the key encrypts content or makes the fingerprints used for look-ups."
+        },
+        "key_id": {
+          "form": "readable",
+          "reason": "A random name every encrypted value carries, saying which key opens it."
+        },
+        "wrap_id": {
+          "form": "readable",
+          "reason": "The name under which the key was locked; built from ids."
+        },
+        "wrapped": {
+          "form": "wrapped",
+          "reason": "The key itself, encrypted with the person's key."
+        },
+        "retired_at": {
+          "form": "readable",
+          "reason": "When a newer key took over for new content."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "pipeline_folder_state": {
+      "holds": "Per folder: when its first full sync completed, which separates mail that arrived while the server was away from mail that was always there.",
+      "columns": {
+        "folder_id": {
+          "form": "readable",
+          "reason": "Which folder it is about. The id names a row, nothing in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "backfill_completed_at": {
+          "form": "readable",
+          "reason": "When the folder's first copy was complete."
+        }
+      }
+    },
+    "pipeline_revisions": {
+      "holds": "One revision of a person's pipeline definition: their rules. Append-only; the current one is that person's highest revision.",
+      "columns": {
+        "revision": {
+          "form": "readable",
+          "reason": "A running number over everybody's revisions."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "document": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "pipeline.document",
+          "holds": "json"
+        },
+        "note": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "pipeline.note",
+          "holds": "text"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "pipeline_runs": {
+      "holds": "One message's journey through the pipeline -- also the queue row a worker claims, and the durable record that the journey happened.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "message_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "sweep_id": {
+          "form": "readable",
+          "reason": "Which run over old mail it belongs to."
+        },
+        "dedup_key": {
+          "form": "readable",
+          "reason": "Keeps one message from being run twice for the same reason; built from ids and the message's fingerprint."
+        },
+        "from_addr": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "run.from_addr",
+          "holds": "text"
+        },
+        "origin": {
+          "form": "readable",
+          "reason": "Why it runs: new mail, a run over old mail, a test."
+        },
+        "apply": {
+          "form": "readable",
+          "reason": "Whether the run acts on the message or only reports what it would do."
+        },
+        "skip_reason": {
+          "form": "readable",
+          "reason": "Why it was skipped, as a short code."
+        },
+        "pipeline_rev": {
+          "form": "readable",
+          "reason": "Which version of the person's rules it ran with."
+        },
+        "halted_at_stage": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "run.halted_at_stage",
+          "holds": "text"
+        },
+        "failed_stage": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "run.failed_stage",
+          "holds": "text"
+        },
+        "trace": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "run.trace",
+          "holds": "json"
+        },
+        "model_calls": {
+          "form": "readable",
+          "reason": "How often an AI model was asked."
+        },
+        "started_at": {
+          "form": "readable",
+          "reason": "When it started."
+        },
+        "finished_at": {
+          "form": "readable",
+          "reason": "When it finished."
+        },
+        "status": {
+          "form": "readable",
+          "reason": "Whether the work is waiting, claimed, done, skipped or given up."
+        },
+        "priority": {
+          "form": "readable",
+          "reason": "Which work is done first."
+        },
+        "next_attempt_at": {
+          "form": "readable",
+          "reason": "When it is tried next."
+        },
+        "attempts": {
+          "form": "readable",
+          "reason": "How often it was tried."
+        },
+        "claimed_by": {
+          "form": "readable",
+          "reason": "Which worker process has it: a name the server makes up at start."
+        },
+        "claimed_at": {
+          "form": "readable",
+          "reason": "When a worker took it."
+        },
+        "lease_expires_at": {
+          "form": "readable",
+          "reason": "Until when that worker may keep it before another takes over."
+        },
+        "last_error": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "queue.last_error",
+          "holds": "text"
+        },
+        "error_class": {
+          "form": "readable",
+          "reason": "The kind of failure, as a short code, so that whoever runs the server can see what is wrong without reading the error text."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "provider_credentials": {
+      "holds": "The instance's API key for one AI provider.",
+      "columns": {
+        "provider": {
+          "form": "readable",
+          "reason": "Which AI provider."
+        },
+        "encrypted_key": {
+          "form": "sealed",
+          "key": "instance",
+          "what": "The operator's API key for it."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "push_subscriptions": {
+      "holds": "One device's push registration and its own preferences. What is needed to wake a device while its person is locked (its push address, the browser's push keys, the relay ticket) is encrypted with the instance key; what a notification's text is encrypted with is the person's.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "sign_in_id": {
+          "form": "readable",
+          "reason": "Which signed-in device it is."
+        },
+        "transport": {
+          "form": "readable",
+          "reason": "Browser push or phone push."
+        },
+        "endpoint": {
+          "form": "sealed",
+          "key": "instance",
+          "what": "The browser's push address."
+        },
+        "endpoint_hash": {
+          "form": "readable",
+          "reason": "A fingerprint of the browser's push address, so that one browser registers once. The address is long and random and cannot be worked out from it."
+        },
+        "p256dh": {
+          "form": "sealed",
+          "key": "instance",
+          "what": "The browser's push key."
+        },
+        "auth": {
+          "form": "sealed",
+          "key": "instance",
+          "what": "The browser's push secret."
+        },
+        "installation_id": {
+          "form": "readable",
+          "reason": "A random id the phone app made up for this installation."
+        },
+        "relay_url": {
+          "form": "readable",
+          "reason": "Which push relay the phone app uses."
+        },
+        "encrypted_relay_ticket": {
+          "form": "sealed",
+          "key": "instance",
+          "what": "The phone's ticket for the push relay."
+        },
+        "content_key": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "push.content_key",
+          "holds": "bytes"
+        },
+        "muted_channels": {
+          "form": "readable",
+          "reason": "Which kinds of notification the device has switched off."
+        },
+        "label": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "push.label",
+          "holds": "text"
+        },
+        "alert_folder_ids": {
+          "form": "readable",
+          "reason": "For which folders the device wants new-mail notifications, by id."
+        },
+        "reminders_enabled": {
+          "form": "readable",
+          "reason": "Whether the device wants calendar reminders."
+        },
+        "invitations_enabled": {
+          "form": "readable",
+          "reason": "Whether the device wants invitations."
+        },
+        "time_zone": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "push.time_zone",
+          "holds": "text"
+        },
+        "time_zone_changed_at": {
+          "form": "readable",
+          "reason": "When the device last reported its time zone."
+        },
+        "read_sync": {
+          "form": "readable",
+          "reason": "Whether notifications disappear from the device once the mail is read elsewhere."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "last_seen_at": {
+          "form": "readable",
+          "reason": "When the device last registered."
+        },
+        "failed_at": {
+          "form": "readable",
+          "reason": "When a push to it last failed."
+        }
+      }
+    },
+    "queue_state": {
+      "holds": "Operator-controlled lifecycle of one named work queue.",
+      "columns": {
+        "name": {
+          "form": "readable",
+          "reason": "Which queue."
+        },
+        "state": {
+          "form": "readable",
+          "reason": "Whether the queue runs or was paused."
+        },
+        "concurrency": {
+          "form": "readable",
+          "reason": "How many of its jobs run at once."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "retention_entries": {
+      "holds": "When a message was first seen sitting in Trash or Junk: the clock the retention sweep ages against.",
+      "columns": {
+        "message_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "role": {
+          "form": "readable",
+          "reason": "Trash or junk."
+        },
+        "entered_at": {
+          "form": "readable",
+          "reason": "Since when the message has been there."
+        }
+      }
+    },
+    "secrets": {
+      "holds": "A named value of a person's that a rule's webhook refers to by name (`{{secret:NAME}}`). Write-only through the API.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "name": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "secret.name",
+          "holds": "text"
+        },
+        "name_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "secret.name"
+        },
+        "value": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "secret.value",
+          "holds": "text"
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "settings": {
+      "holds": "A setting of the instance, by category: what whoever runs the server configures for everybody. Nothing of a person's is stored here.",
+      "columns": {
+        "category": {
+          "form": "readable",
+          "reason": "Which group of settings."
+        },
+        "data": {
+          "form": "readable",
+          "reason": "The operator's own configuration: models, provider addresses, queue sizes."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "sign_ins": {
+      "holds": "One signed-in phone, browser or machine client, and whether it may still be used. A row is revoked, never deleted while its user exists: deleting it would let the same phone or key back in.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "Phone, browser or machine."
+        },
+        "handle": {
+          "form": "readable",
+          "reason": "The id the sign-in service gives this session."
+        },
+        "subject": {
+          "form": "readable",
+          "reason": "The id the sign-in service gives the person or access key."
+        },
+        "name": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "sign_in.name",
+          "holds": "text"
+        },
+        "first_seen_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "last_seen_at": {
+          "form": "readable",
+          "reason": "When it was last used."
+        },
+        "revoked_at": {
+          "form": "readable",
+          "reason": "When it was signed out for good."
+        }
+      }
+    },
+    "unified_view_folders": {
+      "holds": "One folder's membership in one unified view. A membership naming a deleted folder simply never joins.",
+      "columns": {
+        "view_id": {
+          "form": "readable",
+          "reason": "Which view."
+        },
+        "folder_id": {
+          "form": "readable",
+          "reason": "Which folder it is about. The id names a row, nothing in it."
+        }
+      }
+    },
+    "unified_views": {
+      "holds": "A merged mail view across folders of any account. Which folders it shows is unified_view_folders; one folder may belong to several views.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "name": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "unified_view.name",
+          "holds": "text"
+        },
+        "name_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "unified_view.name"
+        },
+        "emoji": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "unified_view.emoji",
+          "holds": "text"
+        },
+        "position": {
+          "form": "readable",
+          "reason": "Where it stands in the list."
+        }
+      }
+    },
+    "unlock_history": {
+      "holds": "One time a person's keys came back to the server: after everything was down, when a device was set up, or as a drill. An entry stays when its opener is removed.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A running number."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "opener_id": {
+          "form": "readable",
+          "reason": "Which way in did it."
+        },
+        "opener_kind": {
+          "form": "readable",
+          "reason": "Phone, browser, Mail Key, agent, or kept by the server."
+        },
+        "cause": {
+          "form": "readable",
+          "reason": "Why it was needed: the server had lost the keys, a device was set up, or a drill."
+        },
+        "locked_since": {
+          "form": "readable",
+          "reason": "Since when the server had been without the keys."
+        }
+      }
+    },
+    "usage_export_state": {
+      "holds": "Where the export of usage counts stands, one row per destination.",
+      "columns": {
+        "name": {
+          "form": "readable",
+          "reason": "Which destination."
+        },
+        "last_id": {
+          "form": "readable",
+          "reason": "The last usage row delivered."
+        },
+        "last_success_at": {
+          "form": "readable",
+          "reason": "When an export last worked."
+        },
+        "last_error": {
+          "form": "readable",
+          "reason": "What the operator's own usage store answered when an export failed. Usage rows carry counts only."
+        },
+        "last_error_at": {
+          "form": "readable",
+          "reason": "When an export last failed."
+        }
+      }
+    },
+    "user_identities": {
+      "holds": "One token subject (`sub` claim), the user it signs in as, and what it may do there.",
+      "columns": {
+        "subject": {
+          "form": "readable",
+          "reason": "The id the sign-in service gives a person or an access key."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "label": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "user_identity.label",
+          "holds": "text"
+        },
+        "access": {
+          "form": "readable",
+          "reason": "Whether it reaches everything of the person or only what was granted."
+        },
+        "scopes": {
+          "form": "readable",
+          "reason": "What an access key may do: read or write calendars, contacts."
+        },
+        "calendar_write_ids": {
+          "form": "readable",
+          "reason": "Which calendars an access key may write, by id."
+        },
+        "addressbook_write_ids": {
+          "form": "readable",
+          "reason": "Which address books an access key may write, by id."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "user_settings": {
+      "holds": "One user's own values of one settings category -- the per-user counterpart of Setting, holding only the keys a user may set.",
+      "columns": {
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "category": {
+          "form": "readable",
+          "reason": "Which group of settings: mail, calendar, orders."
+        },
+        "data": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "user_setting.data",
+          "holds": "json"
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    },
+    "users": {
+      "holds": "A person (or a machine acting as one) using this instance.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "email": {
+          "form": "readable",
+          "reason": "The address the person signs in with. Whoever runs the server manages people by it."
+        },
+        "display_name": {
+          "form": "readable",
+          "reason": "The person's name, as the sign-in service reports it. Whoever runs the server manages people by it."
+        },
+        "role": {
+          "form": "readable",
+          "reason": "Whether the person may manage this server."
+        },
+        "disabled": {
+          "form": "readable",
+          "reason": "Whether the person may sign in."
+        },
+        "content_version": {
+          "form": "readable",
+          "reason": "Which format this person's stored content has. A new release brings it up to date the next time the person is unlocked."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "last_seen_at": {
+          "form": "readable",
+          "reason": "When the person last used the server."
+        },
+        "assistant_enabled": {
+          "form": "readable",
+          "reason": "Whether the person may use the assistant."
+        },
+        "assistant_monthly_allowance_tokens": {
+          "form": "readable",
+          "reason": "How much the person's assistant may use per month."
+        },
+        "assistant_api_key": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "user.assistant_api_key",
+          "holds": "text"
+        }
+      }
+    },
+    "vapid_keypair": {
+      "holds": "The server's single Web Push signing identity -- one row, always id=1.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "Always 1; it keeps the table at one row."
+        },
+        "encrypted_private_key": {
+          "form": "sealed",
+          "key": "instance",
+          "what": "The key this server signs browser push messages with."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "verdicts": {
+      "holds": "Spam/ham verdict for an email. One per message of an account, and the record that keeps a message from being judged twice.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "mail_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "from_addr": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "verdict.from_addr",
+          "holds": "text"
+        },
+        "is_spam": {
+          "form": "readable",
+          "reason": "Whether the message was judged spam. Lists and statistics ask the database for it."
+        },
+        "model_used": {
+          "form": "readable",
+          "reason": "Which AI model was used."
+        },
+        "reasoning": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "verdict.reasoning",
+          "holds": "text"
+        },
+        "source": {
+          "form": "readable",
+          "reason": "Whether the AI, a rule or the person decided."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        }
+      }
+    },
+    "webhook_deliveries": {
+      "holds": "The webhook queue: one row per webhook of a person's rules and mail, and the durable record of whether that mail was ever delivered.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "name": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "webhook.name",
+          "holds": "text"
+        },
+        "name_hash": {
+          "form": "hash",
+          "key": "person",
+          "domain": "webhook.name"
+        },
+        "account_id": {
+          "form": "readable",
+          "reason": "Which mail account it belongs to."
+        },
+        "msg_key": {
+          "form": "hash",
+          "key": "account",
+          "domain": "message.msg_key"
+        },
+        "message_id": {
+          "form": "readable",
+          "reason": "Which message it is about. The id names a row, nothing in it."
+        },
+        "origin": {
+          "form": "readable",
+          "reason": "New mail, or a run over old mail."
+        },
+        "config": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "webhook.config",
+          "holds": "json"
+        },
+        "http_status": {
+          "form": "readable",
+          "reason": "The status code the receiving server answered with."
+        },
+        "generation": {
+          "form": "readable",
+          "reason": "Which version of the webhook's settings the row was made for."
+        },
+        "delivered_at": {
+          "form": "readable",
+          "reason": "When it was delivered."
+        },
+        "status": {
+          "form": "readable",
+          "reason": "Whether the work is waiting, claimed, done, skipped or given up."
+        },
+        "priority": {
+          "form": "readable",
+          "reason": "Which work is done first."
+        },
+        "next_attempt_at": {
+          "form": "readable",
+          "reason": "When it is tried next."
+        },
+        "attempts": {
+          "form": "readable",
+          "reason": "How often it was tried."
+        },
+        "claimed_by": {
+          "form": "readable",
+          "reason": "Which worker process has it: a name the server makes up at start."
+        },
+        "claimed_at": {
+          "form": "readable",
+          "reason": "When a worker took it."
+        },
+        "lease_expires_at": {
+          "form": "readable",
+          "reason": "Until when that worker may keep it before another takes over."
+        },
+        "last_error": {
+          "form": "sealed",
+          "key": "person",
+          "domain": "queue.last_error",
+          "holds": "text"
+        },
+        "error_class": {
+          "form": "readable",
+          "reason": "The kind of failure, as a short code, so that whoever runs the server can see what is wrong without reading the error text."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "updated_at": {
+          "form": "readable",
+          "reason": "When the row last changed."
+        }
+      }
+    }
+  }
+}

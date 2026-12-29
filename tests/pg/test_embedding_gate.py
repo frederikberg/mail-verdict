@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import EMBEDDING_DIMENSIONS, Message, MessageEmbedding
 from mail_verdict.embeddings.repository import EmbeddingRepository
@@ -30,7 +31,10 @@ from mail_verdict.pipeline.enqueue import _reconcile_once, enqueue_live_arrival
 from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.queue.work_queue import WorkQueue
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.pipeline_pg import own_account
 from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _imap_uid_counter = itertools.count(1)
 
@@ -323,6 +327,7 @@ async def test_reconciliation_only_enqueues_messages_with_a_terminal_embedding(
             session, account_id=account_id, folder_id=folder_id, subject="missing embedding",
         )
         await session.commit()
+    await own_account(migrated_db, account_id, OWNER_USER_ID)
 
     async with migrated_db.session() as session:
         await session.execute(

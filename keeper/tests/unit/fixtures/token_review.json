@@ -1,0 +1,59 @@
+{
+  "kind": "TokenReview",
+  "apiVersion": "authentication.k8s.io/v1",
+  "metadata": {
+    "managedFields": [
+      {
+        "manager": "kubectl",
+        "operation": "Update",
+        "apiVersion": "authentication.k8s.io/v1",
+        "time": "2026-12-29T02:29:42Z",
+        "fieldsType": "FieldsV1",
+        "fieldsV1": {
+          "f:spec": {
+            "f:audiences": {},
+            "f:token": {}
+          }
+        }
+      }
+    ]
+  },
+  "spec": {
+    "token": "<token>",
+    "audiences": [
+      "mail-verdict-keeper"
+    ]
+  },
+  "status": {
+    "authenticated": true,
+    "user": {
+      "username": "system:serviceaccount:keeper-test:app",
+      "uid": "6032677a-ccb4-4220-b5cf-5c6d5ccbaa3c",
+      "groups": [
+        "system:serviceaccounts",
+        "system:serviceaccounts:keeper-test",
+        "system:authenticated"
+      ],
+      "extra": {
+        "authentication.kubernetes.io/credential-id": [
+          "JTI=a37ff7cf-1fae-493b-878b-65041dfd2ef5"
+        ],
+        "authentication.kubernetes.io/node-name": [
+          "mail-verdict-keeper-test-control-plane"
+        ],
+        "authentication.kubernetes.io/node-uid": [
+          "19485713-f3fe-4165-93f3-0064862a9781"
+        ],
+        "authentication.kubernetes.io/pod-name": [
+          "app"
+        ],
+        "authentication.kubernetes.io/pod-uid": [
+          "52bb972e-ae5a-4abc-af7c-1efac6c19122"
+        ]
+      }
+    },
+    "audiences": [
+      "mail-verdict-keeper"
+    ]
+  }
+}

@@ -116,12 +116,12 @@ class TestWhoseKey:
 
 class TestWhatAStatementMayAsk:
     @pytest.mark.parametrize("refused", [
-        lambda: Message.subject == "Hello",
-        lambda: Message.subject != "Hello",
-        lambda: Message.subject.ilike("%hello%"),
-        lambda: Message.from_addr.in_(["a@b"]),
-        lambda: Message.subject.desc(),
-        lambda: Message.subject + "x",
+        lambda: Message.body_text == "Hello",
+        lambda: Message.body_text != "Hello",
+        lambda: Message.body_text.ilike("%hello%"),
+        lambda: Message.in_reply_to.in_(["a@b"]),
+        lambda: Message.body_text.desc(),
+        lambda: Message.body_text + "x",
         lambda: Message.message_id != "<a@b>",
         lambda: Message.raw_headers["return-path"],
     ])
@@ -141,28 +141,28 @@ class TestWhatAStatementMayAsk:
 
     @pytest.mark.parametrize("statement", [
         select(func.sha256(Message.raw_source)),
-        select(func.coalesce(Message.subject, "")),
-        select(cast(Message.to_addrs, Text)),
-        select(Message.id).order_by(Message.subject),
-        select(Message.id).where(literal("x") == Message.subject),
-        select(Message.subject, func.count()).group_by(Message.subject),
-        select(Message.subject).distinct(),
+        select(func.coalesce(Message.body_text, "")),
+        select(cast(Message.raw_headers, Text)),
+        select(Message.id).order_by(Message.body_text),
+        select(Message.id).where(literal("x") == Message.body_text),
+        select(Message.body_text, func.count()).group_by(Message.body_text),
+        select(Message.body_text).distinct(),
         select(Message.id).ext(distinct_on(Message.message_id)),
         select(Message.id).where(tuple_(Message.account_id, Message.message_id).in_([(1, "x")])),
-        select(case((Message.is_seen, Message.subject))),
-        select(func.max(Message.subject).over(partition_by=Message.thread_id)),
-        union(select(Message.subject), select(GlacierMessage.subject)),
+        select(case((Message.is_seen, Message.body_text))),
+        select(func.max(Message.body_text).over(partition_by=Message.thread_id)),
+        union(select(Message.body_text), select(GlacierMessage.body_text)),
         select(Message.id).where(stored(Message.raw_source) == stored(GlacierMessage.raw_source)),
-        select(select(func.lower(Message.subject).label("s")).subquery().c.s),
+        select(select(func.lower(Message.body_text).label("s")).subquery().c.s),
     ])
     def test_the_guard_finds_what_no_operator_reveals(self, statement: Any) -> None:
         assert offences(statement)
 
     @pytest.mark.parametrize("statement", [
         select(Message),
-        select(Message.subject.label("s")).where(Message.message_id == "<a@b>"),
-        select(func.count(Message.subject)).where(Message.subject.is_not(None)),
-        union_all(select(Message.subject), select(GlacierMessage.subject)),
+        select(Message.body_text.label("s")).where(Message.message_id == "<a@b>"),
+        select(func.count(Message.body_text)).where(Message.body_text.is_not(None)),
+        union_all(select(Message.body_text), select(GlacierMessage.body_text)),
         select(aliased(Message, select(Message).subquery())),
         select(Message.id, func.row_number().over(partition_by=Message.thread_id)),
         select(stored(Message.raw_source)),
