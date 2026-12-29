@@ -6,12 +6,12 @@ person's never another's.
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Iterator
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy import text
 
 from mail_verdict.api.secrets import router
@@ -46,8 +46,18 @@ def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
             reset_secret_repo()
 
 
+def _put(client: TestClient, name: str, value: str) -> Response:
+    return client.put("/secrets", json={"name": name, "value": value})
+
+
+def _delete(client: TestClient, name: str) -> int:
+    """Remove the caller's secret of that name, as a client does. Returns the status."""
+    ids = [s["id"] for s in client.get("/secrets").json() if s["name"] == name]
+    return client.delete(f"/secrets/{ids[0]}").status_code
+
+
 def test_round_trip_never_returns_the_value(client: TestClient) -> None:
-    put = client.put("/secrets/ROUND_TRIP", json={"value": _VALUE})
+    put = _put(client, "ROUND_TRIP", _VALUE)
     assert put.status_code == 200
     assert put.json() == {"name": "ROUND_TRIP", "created": True}
 
@@ -55,24 +65,24 @@ def test_round_trip_never_returns_the_value(client: TestClient) -> None:
     assert listing.status_code == 200
     mine = [s for s in listing.json() if s["name"] == "ROUND_TRIP"]
     assert len(mine) == 1
-    assert set(mine[0]) == {"name", "created_at", "updated_at"}
+    assert set(mine[0]) == {"id", "name", "created_at", "updated_at"}
 
-    replaced = client.put("/secrets/ROUND_TRIP", json={"value": _VALUE + "-2"})
+    replaced = _put(client, "ROUND_TRIP", _VALUE + "-2")
     assert replaced.json()["created"] is False
 
     for body in (put.text, listing.text, replaced.text):
         assert _VALUE not in body
 
-    assert client.delete("/secrets/ROUND_TRIP").status_code == 204
-    assert client.delete("/secrets/ROUND_TRIP").status_code == 404
+    assert client.delete(f"/secrets/{mine[0]['id']}").status_code == 204
+    assert client.delete(f"/secrets/{mine[0]['id']}").status_code == 404
     assert all(s["name"] != "ROUND_TRIP" for s in client.get("/secrets").json())
 
 
 def test_invalid_names_and_values_are_rejected_without_echo(client: TestClient) -> None:
-    assert client.put("/secrets/1bad", json={"value": _VALUE}).status_code == 400
-    empty = client.put("/secrets/GOOD_NAME", json={"value": ""})
+    assert _put(client, "1bad", _VALUE).status_code == 400
+    empty = _put(client, "GOOD_NAME", "")
     assert empty.status_code == 400
-    too_long = client.put("/secrets/GOOD_NAME", json={"value": "x" * 9000})
+    too_long = _put(client, "GOOD_NAME", "x" * 9000)
     assert too_long.status_code == 400
     assert "x" * 100 not in too_long.text
 
@@ -80,7 +90,7 @@ def test_invalid_names_and_values_are_rejected_without_echo(client: TestClient) 
 def test_value_is_ciphertext_at_rest_and_resolves_back(
     client: TestClient, migrated_db: DatabaseConnection,
 ) -> None:
-    client.put("/secrets/AT_REST", json={"value": _VALUE})
+    _put(client, "AT_REST", _VALUE)
 
     async def stored() -> bytes:
         async with migrated_db.session() as session:
@@ -100,7 +110,7 @@ def test_value_is_ciphertext_at_rest_and_resolves_back(
 
     repo = SecretRepository(migrated_db)
     assert client.portal.call(repo.resolve_many, OWNER_USER_ID, ["AT_REST"]) == {"AT_REST": _VALUE}
-    client.delete("/secrets/AT_REST")
+    assert _delete(client, "AT_REST") == 204
 
 
 def test_resolving_a_missing_secret_names_it_and_nothing_else(
@@ -116,14 +126,15 @@ def test_a_secret_is_its_persons_alone(
 ) -> None:
     """One name, two people: neither lists, resolves, replaces or deletes the
     other's, and the other's row does not open."""
-    other = client.portal.call(functools.partial(insert_user, role="admin"), migrated_db)
-    client.put("/secrets/SHARED_NAME", json={"value": _VALUE})
+    other = client.portal.call(insert_user, migrated_db)
+    _put(client, "SHARED_NAME", _VALUE)
+    owners = client.get("/secrets").json()[0]["id"]
     repo = SecretRepository(migrated_db)
 
-    act_as(client.app, user_scope(other, is_admin=True))  # type: ignore[arg-type]
+    act_as(client.app, user_scope(other))  # type: ignore[arg-type]
     assert client.get("/secrets").json() == []
-    assert client.delete("/secrets/SHARED_NAME").status_code == 404
-    assert client.put("/secrets/SHARED_NAME", json={"value": "other"}).json()["created"] is True
+    assert client.delete(f"/secrets/{owners}").status_code == 404
+    assert _put(client, "SHARED_NAME", "other").json()["created"] is True
     with keys_of(other):
         assert client.portal.call(repo.resolve_many, other, ["SHARED_NAME"]) == {
             "SHARED_NAME": "other",
@@ -139,6 +150,6 @@ def test_a_locked_person_is_told_so(client: TestClient) -> None:
     TEST_KEYS.lock(OWNER_USER_ID)
     try:
         assert client.get("/secrets").status_code == 423
-        assert client.put("/secrets/LOCKED", json={"value": _VALUE}).status_code == 423
+        assert _put(client, "LOCKED", _VALUE).status_code == 423
     finally:
         TEST_KEYS.unlock(OWNER_USER_ID)
