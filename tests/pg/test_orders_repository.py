@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
@@ -25,7 +25,7 @@ from mail_verdict.database.models import Order, OrderDocument, OrderFact, OrderF
 from mail_verdict.orders import repository
 from tests.helpers.mail_rows import insert_row
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
 _NOW = datetime.now(timezone.utc)
 
@@ -41,12 +41,12 @@ async def test_attach_recomputes_count_and_dates(migrated_db: DatabaseConnection
     async with migrated_db.session() as session:
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
-            session, order_id=order_id, account_id=account_id, msg_key="<one@example.com>",
+            session, order_id=order_id, account_id=account_id, msg_key=b"<one@example.com>",
             message_id=None, thread_id=None, subject="s1", from_addr="a@b.com",
             received_at=_NOW - timedelta(days=1), attached_by="ai",
         )
         await repository.attach_mail(
-            session, order_id=order_id, account_id=account_id, msg_key="<two@example.com>",
+            session, order_id=order_id, account_id=account_id, msg_key=b"<two@example.com>",
             message_id=None, thread_id=None, subject="s2", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
@@ -66,12 +66,12 @@ async def test_a_second_attach_of_the_same_account_and_msg_key_is_refused(
         order_a = await repository.create_order(session, user_id=OWNER_USER_ID)
         order_b = await repository.create_order(session, user_id=OWNER_USER_ID)
         first = await repository.attach_mail(
-            session, order_id=order_a, account_id=account_id, msg_key="<dup@example.com>",
+            session, order_id=order_a, account_id=account_id, msg_key=b"<dup@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
         second = await repository.attach_mail(
-            session, order_id=order_b, account_id=account_id, msg_key="<dup@example.com>",
+            session, order_id=order_b, account_id=account_id, msg_key=b"<dup@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
@@ -80,7 +80,7 @@ async def test_a_second_attach_of_the_same_account_and_msg_key_is_refused(
     assert second is False
     async with migrated_db.session() as session:
         result = await session.execute(
-            select(OrderMail.order_id).where(OrderMail.msg_key == "<dup@example.com>")
+            select(OrderMail.order_id).where(OrderMail.msg_key == b"<dup@example.com>")
         )
         rows = result.all()
     assert len(rows) == 1
@@ -94,12 +94,12 @@ async def test_detach_removes_the_row_and_leaves_the_order_findable(
     async with migrated_db.session() as session:
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
-            session, order_id=order_id, account_id=account_id, msg_key="<x@example.com>",
+            session, order_id=order_id, account_id=account_id, msg_key=b"<x@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
         mail_result = await session.execute(
-            select(OrderMail.id).where(OrderMail.msg_key == "<x@example.com>")
+            select(OrderMail.id).where(OrderMail.msg_key == b"<x@example.com>")
         )
         mail_id = mail_result.scalar_one()
 
@@ -115,12 +115,12 @@ async def test_an_order_left_with_no_mail_is_deleted(migrated_db: DatabaseConnec
     async with migrated_db.session() as session:
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
-            session, order_id=order_id, account_id=account_id, msg_key="<only@example.com>",
+            session, order_id=order_id, account_id=account_id, msg_key=b"<only@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
         mail_result = await session.execute(
-            select(OrderMail.id).where(OrderMail.msg_key == "<only@example.com>")
+            select(OrderMail.id).where(OrderMail.msg_key == b"<only@example.com>")
         )
         mail_id = mail_result.scalar_one()
         await repository.detach_mail(session, mail_id)
@@ -142,7 +142,7 @@ async def test_merge_moves_every_mail_and_identifier_and_deletes_the_source(
         source = await repository.create_order(session, user_id=OWNER_USER_ID)
         target = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
-            session, order_id=source, account_id=account_id, msg_key="<m1@example.com>",
+            session, order_id=source, account_id=account_id, msg_key=b"<m1@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
@@ -159,14 +159,14 @@ async def test_merge_moves_every_mail_and_identifier_and_deletes_the_source(
         assert target_order.mail_count == 1
 
         mails_result = await session.execute(
-            select(OrderMail.order_id).where(OrderMail.msg_key == "<m1@example.com>")
+            select(OrderMail.order_id).where(OrderMail.msg_key == b"<m1@example.com>")
         )
         assert mails_result.scalar_one() == target
 
         ids_result = await session.execute(
-            select(OrderFact.value).where(OrderFact.order_id == target)
+            select(OrderFact.content).where(OrderFact.order_id == target)
         )
-        assert "AB1234" in {row[0] for row in ids_result.all()}
+        assert "AB1234" in {row[0]["value"] for row in ids_result.all()}
 
 
 async def test_delete_order_removes_it_but_never_touches_the_mail_row(
@@ -176,7 +176,7 @@ async def test_delete_order_removes_it_but_never_touches_the_mail_row(
     async with migrated_db.session() as session:
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
-            session, order_id=order_id, account_id=account_id, msg_key="<d@example.com>",
+            session, order_id=order_id, account_id=account_id, msg_key=b"<d@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
@@ -188,7 +188,7 @@ async def test_delete_order_removes_it_but_never_touches_the_mail_row(
         # exists, not that a live mailbox message was touched (none was
         # created here; membership is (account_id, msg_key) alone).
         mail_result = await session.execute(
-            select(OrderMail.id).where(OrderMail.msg_key == "<d@example.com>")
+            select(OrderMail.id).where(OrderMail.msg_key == b"<d@example.com>")
         )
         assert mail_result.scalar_one_or_none() is None
 
@@ -201,7 +201,7 @@ async def test_an_identifier_another_recently_active_order_holds_is_not_stored(
         order_a = await repository.create_order(session, user_id=OWNER_USER_ID)
         order_b = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
-            session, order_id=order_a, account_id=account_id, msg_key="<a@example.com>",
+            session, order_id=order_a, account_id=account_id, msg_key=b"<a@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
@@ -209,7 +209,7 @@ async def test_an_identifier_another_recently_active_order_holds_is_not_stored(
         await repository.store_identifier_facts(session, order_a, [("order_number", "ZZ9999")])
 
         await repository.attach_mail(
-            session, order_id=order_b, account_id=account_id, msg_key="<b@example.com>",
+            session, order_id=order_b, account_id=account_id, msg_key=b"<b@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
@@ -219,7 +219,7 @@ async def test_an_identifier_another_recently_active_order_holds_is_not_stored(
 
     async with migrated_db.session() as session:
         result = await session.execute(
-            select(OrderFact.order_id).where(OrderFact.value == "ZZ9999")
+            select(OrderFact.order_id).where(OrderFact.value_hash == "ZZ9999")
         )
         rows = {row[0] for row in result.all()}
     assert rows == {order_a}
@@ -252,7 +252,7 @@ async def test_enqueue_write_job_is_a_no_op_when_one_is_already_pending(
 
 
 async def _attach_mail_with_pdf(
-    session: AsyncSession, order_id: uuid.UUID, account_id: uuid.UUID, msg_key: str,
+    session: AsyncSession, order_id: uuid.UUID, account_id: uuid.UUID, msg_key: bytes,
     received_at: datetime,
 ) -> uuid.UUID:
     """One mail whose PDF was extracted and whose Aztec code became a fact;
@@ -262,38 +262,26 @@ async def _attach_mail_with_pdf(
         message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
         received_at=received_at, attached_by="ai",
     )
-    document_id = (
-        await session.execute(
-            text(
-                "INSERT INTO order_documents (order_id, source, account_id, msg_key, "
-                "attachment_id, filename, method) VALUES (:order_id, 'mail', :account_id, "
-                ":msg_key, :attachment_id, 'ticket.pdf', 'text_layer') RETURNING id"
-            ),
-            {
-                "order_id": order_id, "account_id": account_id, "msg_key": msg_key,
-                "attachment_id": uuid.uuid4(),
-            },
-        )
-    ).scalar_one()
+    document_id = uuid.uuid4()
     await insert_row(
-        session, OrderFact, order_id=order_id, kind="code", label="Ticketcode", value="",
+        session, OrderDocument, id=document_id, order_id=order_id, source="mail",
+        account_id=account_id, msg_key=msg_key, attachment_id=uuid.uuid4(),
+        filename="ticket.pdf", method="text_layer",
+    )
+    await insert_row(
+        session, OrderFact, order_id=order_id, kind="code", content={"label": "Ticketcode", "value": ""},
         document_id=document_id, barcode_index=1,
     )
-    return uuid.UUID(str(document_id))
+    return document_id
 
 
 async def _file_row(session: AsyncSession, order_id: uuid.UUID, created_at: datetime) -> uuid.UUID:
-    file_id = (
-        await session.execute(
-            text(
-                "INSERT INTO order_files (order_id, filename, size_bytes, sha256, data, status, "
-                "created_at, user_id) SELECT :order_id, 'scan.pdf', 3, 'abc', '\\x010203', "
-                "'attached', :created_at, user_id FROM orders WHERE id = :order_id RETURNING id"
-            ),
-            {"order_id": order_id, "created_at": created_at},
-        )
-    ).scalar_one()
-    return uuid.UUID(str(file_id))
+    file_id = uuid.uuid4()
+    await insert_row(
+        session, OrderFile, id=file_id, order_id=order_id, filename="scan.pdf", size_bytes=3,
+        data=b"\x01\x02\x03", status="attached", created_at=created_at,
+    )
+    return file_id
 
 
 async def test_activity_covers_files_and_an_order_with_only_a_file_is_not_empty(
@@ -306,7 +294,7 @@ async def test_activity_covers_files_and_an_order_with_only_a_file_is_not_empty(
         assert await repository.delete_order_if_empty(session, order_id) is False
 
         await repository.attach_mail(
-            session, order_id=order_id, account_id=uuid.uuid4(), msg_key="<act@example.com>",
+            session, order_id=order_id, account_id=uuid.uuid4(), msg_key=b"<act@example.com>",
             message_id=None, thread_id=None, subject="s", from_addr="a@b.com",
             received_at=_NOW, attached_by="ai",
         )
@@ -325,10 +313,10 @@ async def test_detaching_a_mail_deletes_its_documents_and_code_facts(
     account_id = uuid.uuid4()
     async with migrated_db.session() as session:
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
-        kept = await _attach_mail_with_pdf(session, order_id, account_id, "<keep@x.com>", _NOW)
-        await _attach_mail_with_pdf(session, order_id, account_id, "<drop@x.com>", _NOW)
+        kept = await _attach_mail_with_pdf(session, order_id, account_id, b"<keep@x.com>", _NOW)
+        await _attach_mail_with_pdf(session, order_id, account_id, b"<drop@x.com>", _NOW)
         drop_key = (
-            await session.execute(select(OrderMail.id).where(OrderMail.msg_key == "<drop@x.com>"))
+            await session.execute(select(OrderMail.id).where(OrderMail.msg_key == b"<drop@x.com>"))
         ).scalar_one()
 
         await repository.detach_mail(session, drop_key)
@@ -355,9 +343,9 @@ async def test_moving_a_mail_moves_its_documents_and_code_facts_with_it(
     async with migrated_db.session() as session:
         source = await repository.create_order(session, user_id=OWNER_USER_ID)
         target = await repository.create_order(session, user_id=OWNER_USER_ID)
-        document_id = await _attach_mail_with_pdf(session, source, account_id, "<mv@x.com>", _NOW)
+        document_id = await _attach_mail_with_pdf(session, source, account_id, b"<mv@x.com>", _NOW)
         mail_key = (
-            await session.execute(select(OrderMail.id).where(OrderMail.msg_key == "<mv@x.com>"))
+            await session.execute(select(OrderMail.id).where(OrderMail.msg_key == b"<mv@x.com>"))
         ).scalar_one()
 
         await repository.detach_mail(session, mail_key, move_documents_to=target)
@@ -383,11 +371,11 @@ async def test_merge_moves_documents_files_and_code_facts_and_drops_display_fact
     async with migrated_db.session() as session:
         source = await repository.create_order(session, user_id=OWNER_USER_ID)
         target = await repository.create_order(session, user_id=OWNER_USER_ID)
-        document_id = await _attach_mail_with_pdf(session, source, account_id, "<mg@x.com>", _NOW)
+        document_id = await _attach_mail_with_pdf(session, source, account_id, b"<mg@x.com>", _NOW)
         file_id = await _file_row(session, source, _NOW)
         await insert_row(
-            session, OrderFact, order_id=source, kind="place", label="Station",
-            value="Aachen Hbf",
+            session, OrderFact, order_id=source, kind="place",
+            content={"label": "Station", "value": "Aachen Hbf"},
         )
 
         await repository.merge_order(session, source_id=source, target_id=target)
@@ -415,7 +403,7 @@ async def test_deleting_an_order_removes_its_facts_documents_and_files(
     async with migrated_db.session() as session:
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         document_id = await _attach_mail_with_pdf(
-            session, order_id, uuid.uuid4(), "<del@x.com>", _NOW,
+            session, order_id, uuid.uuid4(), b"<del@x.com>", _NOW,
         )
         file_id = await _file_row(session, order_id, _NOW)
 
@@ -440,10 +428,10 @@ async def test_deleting_an_account_removes_its_mail_documents_and_keeps_a_file_o
     async with migrated_db.session() as session:
         mixed = await repository.create_order(session, user_id=OWNER_USER_ID)
         only_mail = await repository.create_order(session, user_id=OWNER_USER_ID)
-        await _attach_mail_with_pdf(session, mixed, gone_account, "<acct1@x.com>", _NOW)
+        await _attach_mail_with_pdf(session, mixed, gone_account, b"<acct1@x.com>", _NOW)
         await _file_row(session, mixed, _NOW)
         await repository.recompute_aggregates(session, mixed)
-        await _attach_mail_with_pdf(session, only_mail, gone_account, "<acct2@x.com>", _NOW)
+        await _attach_mail_with_pdf(session, only_mail, gone_account, b"<acct2@x.com>", _NOW)
         await repository.recompute_aggregates(session, only_mail)
 
         changes = await repository.delete_for_account(session, gone_account)

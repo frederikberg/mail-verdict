@@ -78,6 +78,7 @@ async def reassign_account(
             OrderJob.outcome.is_(None),
         )
         .values(user_id=new_user_id, filter_reason=None, last_error=None)
+        .execution_options(synchronize_session=False)
     )
     await session.execute(
         delete(OrderJob).where(
