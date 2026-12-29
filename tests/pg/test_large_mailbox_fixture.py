@@ -10,10 +10,11 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from tests.setup.large_mailbox import (
     LARGE_MAILBOX_MIN_COUNT,
     build_large_mailbox,
@@ -52,16 +53,15 @@ class TestLargeMailboxFixture:
             assert await _message_count(session, folder_id) == LARGE_MAILBOX_MIN_COUNT
 
             result = await session.execute(
-                text(
-                    "SELECT is_seen, subject, from_addr, thread_id, received_at, message_id "
-                    "FROM messages WHERE folder_id = :folder_id ORDER BY imap_uid"
-                ),
-                {"folder_id": folder_id},
+                select(
+                    Message.is_seen, Message.envelope, Message.thread_id, Message.received_at,
+                    Message.message_id,
+                ).where(Message.folder_id == folder_id).order_by(Message.imap_uid)
             )
             rows = result.all()
 
         assert len(rows) == LARGE_MAILBOX_MIN_COUNT
-        assert all(r.subject and r.from_addr for r in rows)
+        assert all(r.envelope["subject"] and r.envelope["from"] for r in rows)
         assert all(r.message_id.startswith("<") and r.message_id.endswith(">") for r in rows)
         # Every thread is its own, single-message thread here -- the
         # fixture is not faithful to real multi-message threading, see

@@ -1135,10 +1135,6 @@
           "form": "readable",
           "reason": "When the message was removed."
         },
-        "content_sha256": {
-          "form": "readable",
-          "reason": "A checksum of the encrypted bytes as stored, to notice a damaged copy. It says nothing about the message."
-        },
         "attachment_count": {
           "form": "readable",
           "reason": "How many attachments it has."

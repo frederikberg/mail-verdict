@@ -10,8 +10,9 @@ bound; the keys are the ones `sealed_pg.TEST_KEYS` holds.
 How content is stored lives here and nowhere else in the tests. A mail is
 seeded by naming its parts -- `subject=`, `from_addr=`, `to_addrs=` -- and the
 sealed envelope and `msg_key` are made from them, and so is a message to send;
-an account by `name=` with the optional `imap_host=`, `imap_user=` and so on. An account belongs to its
-`key_holder_id`, the owner unless a test names another person.
+an account by `name=` with the optional `imap_host=`, `imap_user=` and so on. An
+account belongs to its `key_holder_id`, the owner unless a test names another
+person.
 """
 
 from __future__ import annotations
@@ -109,6 +110,18 @@ async def insert_row(session: AsyncSession, model: type[Base], **values: Any) ->
     elif model is DavAccount:
         await set_owner(session, account_id, person, DavAccountOwner)
     return new_id
+
+
+async def insert_mails(session: AsyncSession, rows: list[dict[str, Any]]) -> None:
+    """Insert many mails of one account in one statement, each named by its
+    parts as for `insert_row`. All rows name the same columns."""
+    account_id = rows[0]["account_id"]
+    key = TEST_KEYS.account_key(account_id)
+    folded = [dict(row) for row in rows]
+    for values in folded:
+        _fold_mail(values, key)
+    with unsealed(TEST_KEYS.seeding_ring(OWNER_USER_ID), account_id):
+        await session.execute(insert(Message.__table__), folded)
 
 
 async def read_row(

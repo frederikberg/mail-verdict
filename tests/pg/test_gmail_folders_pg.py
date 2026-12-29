@@ -10,32 +10,38 @@ Gmail's own copies hidden.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.folder_management import update_folder_prefs
 from mail_verdict.api.schemas import FolderPrefsUpdate
 from mail_verdict.auth.ownership import set_account_owner
 from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.auth.scope import Scope
 from mail_verdict.core.folder_roles import account_roles, archive_target
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
     Folder,
     FolderPrefs,
+    Message,
     MessageEmbedding,
+    PipelineFolderState,
 )
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.repository import EmbeddingRepository
-from mail_verdict.filing.read_state import mark_read_on_landing, reconcile_read_state_once
+from mail_verdict.filing.read_state import Cursors, mark_read_on_landing, reconcile_read_state_once
 from mail_verdict.glacier.sweep import _claim_archive_candidates
 from mail_verdict.pipeline.enqueue import enqueue_live_arrival
 from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.providers import apply_folder_defaults, apply_folder_defaults_for_event
 from mail_verdict.queue.work_queue import WorkQueue
+from mail_verdict.seal.keys import sealing_for
+from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_row
 from tests.pg.test_embedding_gate import (
     _delete_pipeline_runs,
@@ -49,6 +55,15 @@ from tests.pg.test_embedding_gate import (
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
+async def _reconcile(
+    db: DatabaseConnection, settings: SettingsService, cursors: Cursors | None = None,
+) -> None:
+    """One pass over the owner's accounts."""
+    await reconcile_read_state_once(
+        db, await Scope.for_user(db, OWNER_USER_ID), None, settings, cursors,
+    )
+
+
 async def _add_folder(
     session: AsyncSession, account_id: uuid.UUID, name: str, *,
     special_use: str | None = None, watermarked: bool = True,
@@ -59,12 +74,9 @@ async def _add_folder(
         special_use=special_use, initial_sync_done=True,
     )
     if watermarked:
-        await session.execute(
-            text(
-                "INSERT INTO pipeline_folder_state (folder_id, account_id, backfill_completed_at) "
-                "VALUES (:folder_id, :account_id, now() - interval '1 hour')"
-            ),
-            {"folder_id": folder_id, "account_id": account_id},
+        await insert_row(
+            session, PipelineFolderState, folder_id=folder_id, account_id=account_id,
+            backfill_completed_at=datetime.now(timezone.utc) - timedelta(hours=1),
         )
     return folder_id
 
@@ -77,10 +89,11 @@ async def _copy_of(
     await session.execute(
         text(
             "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, created_at) "
-            "SELECT :copy_id, account_id, :folder_id, imap_uid + 1000, thread_id, message_id, "
-            "from_addr, subject, body_text, received_at, size_bytes, created_at "
+            "(id, account_id, folder_id, imap_uid, thread_id, msg_key, message_id, "
+            "message_id_hash, envelope, body_text, received_at, size_bytes, created_at) "
+            "SELECT :copy_id, account_id, :folder_id, imap_uid + 1000, thread_id, msg_key, "
+            "message_id, message_id_hash, envelope, body_text, received_at, size_bytes, "
+            "created_at "
             "FROM messages WHERE id = :original"
         ),
         {"copy_id": copy_id, "folder_id": folder_id, "original": original},
@@ -197,10 +210,12 @@ async def test_a_switched_off_folder_never_gets_a_pipeline_run(
     async with migrated_db.session() as session:
         await session.execute(
             text(
-                "INSERT INTO message_embeddings (account_id, msg_key, message_id, model) "
-                "SELECT account_id, :key, id, :model FROM messages WHERE id = :id"
+                "INSERT INTO message_embeddings "
+                "(id, user_id, account_id, msg_key, message_id, model) "
+                "SELECT gen_random_uuid(), :owner, account_id, :key, id, :model "
+                "FROM messages WHERE id = :id"
             ),
-            {"key": f"k-{uuid.uuid4()}", "model": model, "id": label_mail},
+            {"owner": OWNER_USER_ID, "key": uuid.uuid4().bytes, "model": model, "id": label_mail},
         )
         await session.commit()
     work_queue = WorkQueue(migrated_db, MessageEmbedding.__table__)
@@ -225,11 +240,10 @@ async def _prefs_of(db: DatabaseConnection, folder_id: uuid.UUID) -> dict[str, A
     async with db.session() as session:
         row = (
             await session.execute(
-                text(
-                    "SELECT special_use_override, pipeline_enabled, is_visible, display_name "
-                    "FROM folder_prefs WHERE folder_id = :id"
-                ),
-                {"id": folder_id},
+                select(
+                    FolderPrefs.special_use_override, FolderPrefs.pipeline_enabled,
+                    FolderPrefs.is_visible, FolderPrefs.display_name,
+                ).where(FolderPrefs.folder_id == folder_id)
             )
         ).one_or_none()
     return dict(row._mapping) if row else {}
@@ -392,7 +406,7 @@ async def test_new_mail_in_the_folder_holding_everything_stays_unread(
     )
 
     assert await mark_read_on_landing(migrated_db, settings_service, landed) == 0
-    await reconcile_read_state_once(migrated_db, None, settings_service)
+    await _reconcile(migrated_db, settings_service)
 
     assert not await _is_seen(migrated_db, message_id)
 
@@ -423,7 +437,7 @@ async def test_a_label_named_archive_inside_another_is_never_the_archive(
     )
 
     assert await mark_read_on_landing(migrated_db, settings_service, landed) == 0
-    await reconcile_read_state_once(migrated_db, None, settings_service)
+    await _reconcile(migrated_db, settings_service)
 
     assert not await _is_seen(migrated_db, message_id)
     assert (await _roles(migrated_db, account_id))["archive"] is None
@@ -437,13 +451,14 @@ async def test_the_glacier_sweep_takes_nothing_from_the_folder_holding_everythin
 ) -> None:
     account_id, _all_mail_id, message_id = await _unread_in_all_mail(migrated_db)
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "UPDATE messages SET raw_source = 'x', received_at = now() - interval '400 days' "
-                "WHERE id = :id"
-            ),
-            {"id": message_id},
-        )
+        with sealing_for(account_id):
+            await session.execute(
+                update(Message).where(Message.id == message_id)
+                .values(
+                    raw_source=b"x", raw_source_digest=b"x", received_at=func.now() - timedelta(days=400),
+                )
+                .execution_options(synchronize_session=False)
+            )
         await session.commit()
 
     claimed = await _claim_archive_candidates(

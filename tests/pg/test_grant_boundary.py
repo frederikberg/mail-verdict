@@ -12,6 +12,7 @@ column -- is refused by Postgres itself with permission denied.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -74,7 +75,7 @@ from mail_verdict.postimap.actions import (
     update_collection,
     update_dav_account,
 )
-from mail_verdict.seal.keeper import get_key_service
+from mail_verdict.seal.keeper import NewAccount, get_key_service
 from tests.helpers.mail_rows import insert_row
 
 
@@ -177,7 +178,7 @@ async def test_writing_a_read_only_column_is_denied(
     with pytest.raises(DBAPIError) as exc_info:
         async with restricted_db.session() as session:
             await session.execute(
-                update(Message).where(Message.id == message_id).values(subject="tampered")
+                update(Message).where(Message.id == message_id).values(size_bytes=1)
             )
             await session.commit()
 
@@ -493,12 +494,12 @@ async def test_every_contract_write_survives_the_restricted_grant(
             s, account_id=account_id, raw_source=staged_source, target_folder_id=folder_id,
             flags=["\\Seen"], internal_date=datetime.now(timezone.utc),
         )),
-        ("create_account", lambda s: create_account(
+        ("create_account", lambda s: _opened_by(new_mail, create_account(
             s, new_mail, owner=OWNER_USER_ID, name=f"sweep-{uuid.uuid4()}",
             imap_host="imap.example.com", imap_port=993,
             imap_user="sweep@example.com", imap_password="pw", smtp_host=None,
             smtp_port=None, smtp_user=None, smtp_password=None, is_active=False,
-        )),
+        ))),
         ("move_to_trash", lambda s: move_to_trash(s, doomed_message_id, trash_folder_id)),
         ("move_message_bulk", lambda s: move_message_bulk(
             s, [doomed_message_id], folder_id,
@@ -517,11 +518,11 @@ async def test_every_contract_write_survives_the_restricted_grant(
         )),
         ("delete_folder", lambda s: delete_folder(s, doomed_folder_id)),
         ("delete_account", lambda s: delete_account(s, account_id)),
-        ("create_dav_account", lambda s: create_dav_account(
+        ("create_dav_account", lambda s: _opened_by(new_dav, create_dav_account(
             s, new_dav, owner=OWNER_USER_ID, name=f"sweep-dav-{uuid.uuid4()}",
             url="https://dav.example.com/",
             username="sweep@example.com", password="pw",
-        )),
+        ))),
         ("create_collection", lambda s: create_collection(
             s, dav_account_id=dav_account_id, kind="calendar",
             slug=f"sweep-{uuid.uuid4().hex[:8]}", display_name="Sweep",
@@ -594,6 +595,12 @@ def _probe_into(probes: list[uuid.UUID]) -> Any:
 _NON_WRITING_HELPERS = frozenset(
     {"format_credential", "draft_content", "force_reconnect", "force_reconnect_dav_account"},
 )
+
+
+async def _opened_by(keys: NewAccount, write: Awaitable[object]) -> object:
+    """Await a write that seals with a new account's own keys."""
+    with keys.unsealed():
+        return await write
 
 
 def _assert_sweep_covers_every_write_helper(covered: set[str]) -> None:

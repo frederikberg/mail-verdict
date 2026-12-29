@@ -40,11 +40,8 @@ open is refused with 403 `scope_required`.
 | `POST /api/addressbooks` | full access only |
 | `GET /api/admin/access-keys` | full access only |
 | `GET /api/admin/accounts` | full access only |
-| `PUT /api/admin/accounts/{account_id}/owner` | full access only |
 | `GET /api/admin/assistant/users` | full access only |
 | `PATCH /api/admin/assistant/users/{user_id}` | full access only |
-| `GET /api/admin/dav-accounts` | full access only |
-| `PUT /api/admin/dav-accounts/{dav_account_id}/owner` | full access only |
 | `GET /api/admin/pipeline/overview` | full access only |
 | `GET /api/admin/sign-ins` | full access only |
 | `POST /api/admin/sign-ins/{sign_in_id}/revoke` | full access only |
