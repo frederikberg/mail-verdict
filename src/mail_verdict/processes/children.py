@@ -60,9 +60,15 @@ class Children:
             child = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "mail_verdict.processes.child", *command,
                 stdin=asyncio.subprocess.PIPE,
-                # Without it the interpreter would let a debugger in, and
-                # refuses to hold keys.
-                env={**os.environ, "PYTHON_DISABLE_REMOTE_DEBUG": "1"},
+                env={
+                    **os.environ,
+                    # Without it the interpreter would let a debugger in, and
+                    # refuses to hold keys.
+                    "PYTHON_DISABLE_REMOTE_DEBUG": "1",
+                    # numpy's arithmetic would otherwise keep a thread per core
+                    # spinning for a search that needs a few milliseconds of one.
+                    "OPENBLAS_NUM_THREADS": "1",
+                },
             )
             try:
                 code = await child.wait()

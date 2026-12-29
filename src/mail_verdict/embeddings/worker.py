@@ -224,7 +224,7 @@ async def _run_worker(
     message_repo: MessageRepository,
     cred_repo: ProviderCredentialRepository,
     settings_service: SettingsService,
-    written: VectorWritten | None,
+    written: VectorWritten | None = None,
 ) -> None:
     """
     Claim/process loop for one worker task.

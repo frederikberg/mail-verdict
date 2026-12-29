@@ -1,7 +1,8 @@
 """
 Finding mail by its words, in one person's search file.
 
-Every word asked for has to be there, as a word or as the beginning of one.
+Every word asked for has to be there, as a word or as the beginning of one (a
+single letter only as a word).
 Hits are ordered by how well they match, then newest first:
 
     0  every word in the subject
@@ -31,7 +32,7 @@ from numpy.typing import NDArray
 from rapidfuzz import process
 from rapidfuzz.distance import OSA
 
-from mail_verdict.search.file import marks
+from mail_verdict.search.file import marks, query
 from mail_verdict.search.text import words_of
 
 Docs = NDArray[np.int64]
@@ -46,6 +47,9 @@ _ALL = tuple(_COLUMNS.values())
 _FEW = 2000
 _SHORT_WORD = 6
 _ALIKE = 20
+# Half of all mail has a word beginning with any one letter, and finding that out
+# reads most of the index: alone it is looked for as the word it is.
+_LETTER = re.compile(r"[A-Za-z0-9]")
 _WEB_TERM = re.compile(r'(-?)(?:"([^"]*)"|(\S+))')
 
 
@@ -140,8 +144,8 @@ class Reach:
         if len(docs) <= _FEW:
             condition += f" AND doc IN ({marks(docs)})"
             values += docs.tolist()
-        inside = _numbers(connection.execute(f"SELECT doc FROM message WHERE {condition}", values))
-        kept: Docs = docs[np.isin(docs, inside)]
+        inside = _numbers(connection, f"SELECT doc AS n FROM message WHERE {condition}", values)
+        kept: Docs = docs[np.isin(docs, inside, assume_unique=True)]
         return kept
 
 
@@ -212,17 +216,20 @@ def search(
 
 def _tiers(connection: apsw.Connection, wanted: Wanted, found: Docs) -> NDArray[np.int64]:
     def having(expression: Callable[[Alternative], str]) -> NDArray[np.bool_]:
-        there: NDArray[np.bool_] = np.isin(found, _matching(connection, wanted, expression))
+        there: NDArray[np.bool_] = np.isin(
+            found, _matching(connection, wanted, expression), assume_unique=True,
+        )
         return there
 
     in_addresses = ("sender", "recipients")
     whole = having(lambda a: (
         f"({_all(a.words, _ALL, whole=True)}) OR ({_all(a.words, in_addresses)})"
     ))
-    tiers = np.full(len(found), _FIELD_TIERS - 1)
+    tiers: NDArray[np.int64] = np.full(len(found), _FIELD_TIERS - 1, np.int64)
     for tier in reversed(range(_FIELD_TIERS - 1)):
         tiers[having(lambda a, upto=tier + 1: _all(a.words, _ALL[:upto]))] = tier  # type: ignore[misc]
-    return tiers + np.where(whole, 0, _FIELD_TIERS)
+    tiers[~whole] += _FIELD_TIERS
+    return tiers
 
 
 def _alike(
@@ -259,15 +266,18 @@ def _matching(
         alternatives.append(f"(({positive}) NOT ({excluded}))" if excluded else f"({positive})")
     if not alternatives:
         return np.empty(0, np.int64)
-    return _numbers(connection.execute(
-        "SELECT rowid FROM words WHERE words MATCH ? ORDER BY rowid DESC",
+    found = _numbers(
+        connection, "SELECT rowid AS n FROM words WHERE words MATCH ?",
         (" OR ".join(alternatives),),
-    ))
+    )
+    return np.sort(found)[::-1]
 
 
 def _all(words: Iterable[str], columns: Iterable[str], *, whole: bool = False) -> str:
     """Every word is in one of these columns, whole or as a beginning."""
-    each = " AND ".join(_quoted(word) + ("" if whole else "*") for word in words)
+    each = " AND ".join(
+        _quoted(word) + ("" if whole or _LETTER.fullmatch(word) else "*") for word in words
+    )
     return f"{{{' '.join(columns)}}} : ({each})"
 
 
@@ -276,8 +286,13 @@ def _quoted(word: str) -> str:
     return '"{}"'.format(word.replace('"', " ").replace("\0", " "))
 
 
-def _numbers(rows: Iterable[tuple[Any, ...]]) -> Docs:
-    numbers: Docs = np.fromiter((row[0] for row in rows), np.int64)
+def _numbers(connection: apsw.Connection, select: str, values: Sequence[Any]) -> Docs:
+    """The numbers `select` names `n`. They come as one text: thousands of
+    rows would each become a Python object first."""
+    (joined,) = query(
+        connection, f"SELECT group_concat(n, ' ') FROM ({select})", values,
+    ).fetchone()
+    numbers: Docs = np.fromstring(joined or "", np.int64, sep=" ")
     return numbers
 
 

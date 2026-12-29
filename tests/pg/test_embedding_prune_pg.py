@@ -1,12 +1,14 @@
 """
-Pruning the embeddings of superseded models: only rows of a model that is
-neither the active nor the target one go, only once the target has taken
-over, and only when the configuration says so.
+Changing the embedding model: a person's search goes on with the vectors of the
+model before until all their mail has been tried with the new one, then moves
+over by itself, and only then are the old vectors deleted -- if the
+configuration says so.
 """
 
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
@@ -14,108 +16,120 @@ from sqlalchemy import text
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import MessageEmbedding
 from mail_verdict.embeddings.repository import EmbeddingRepository
-from mail_verdict.embeddings.worker import _maybe_prune
-from tests.pg.test_message_embeddings import _unique_model
+from mail_verdict.embeddings.search import semantic_search
+from mail_verdict.embeddings.vectors import pack
+from mail_verdict.search.client import MailFilter, ask_about_mail
+from tests.helpers.auth import user_scope
+from tests.helpers.mail_rows import insert_row, set_owner
+from tests.helpers.sealed_pg import TEST_KEYS
+from tests.helpers.search_files import SearchFiles
+from tests.pg.test_message_embeddings import (
+    _QUERY_VECTOR,
+    _seed_account_and_folder,
+    _seed_message,
+    _unique_model,
+)
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
-class _Settings:
-    def __init__(self, **semantic: object) -> None:
-        self._semantic = semantic
+class _Person:
+    """Somebody with two messages."""
 
-    def get(self, category: str) -> dict[str, object]:
-        return self._semantic
+    def __init__(self, db: DatabaseConnection) -> None:
+        self.db, self.user_id = db, uuid.uuid4()
+        self.mail: list[uuid.UUID] = []
 
-
-async def _seed(
-    db: DatabaseConnection, *, active: str, target: str, old: str,
-) -> dict[str, list[uuid.UUID]]:
-    """Two done rows per model, plus a claimed row of the old model."""
-    account_id = uuid.uuid4()
-    ids: dict[str, list[uuid.UUID]] = {model: [] for model in (active, target, old, "claimed")}
-    async with db.session() as session:
-        for model in dict.fromkeys((active, target, old)):
-            for i in range(2):
-                row_id = uuid.uuid4()
-                ids[model].append(row_id)
-                await session.execute(
-                    MessageEmbedding.__table__.insert().values(
-                        id=row_id, account_id=account_id, msg_key=f"{model}-{i}", model=model,
-                        status="done", embedding=[1.0] + [0.0] * 1535,
-                    )
-                )
-        claimed_id = uuid.uuid4()
-        ids["claimed"].append(claimed_id)
-        await session.execute(
-            MessageEmbedding.__table__.insert().values(
-                id=claimed_id, account_id=account_id, msg_key="claimed", model=old,
-                status="claimed",
+    async def make(self) -> _Person:
+        async with self.db.session() as session:
+            await session.execute(
+                text("INSERT INTO users (id, display_name, content_version) VALUES (:id, 'P', 1)"),
+                {"id": self.user_id},
             )
+            self.account_id, folder_id = await _seed_account_and_folder(session)
+            await set_owner(session, self.account_id, self.user_id)
+            self.mail = [
+                await _seed_message(
+                    session, account_id=self.account_id, folder_id=folder_id, subject=f"m{day}",
+                    received_at=datetime(2026, 1, day, tzinfo=UTC),
+                ) for day in (1, 2)
+            ]
+        self.scope = user_scope(self.user_id, [self.account_id])
+        TEST_KEYS.vault_of(self.user_id)
+        return self
+
+    async def embed(self, mail_id: uuid.UUID, model: str, *, status: str = "done") -> None:
+        async with self.db.session() as session:
+            await insert_row(
+                session, MessageEmbedding, id=uuid.uuid4(), user_id=self.user_id,
+                account_id=self.account_id, msg_key=str(mail_id), message_id=mail_id, model=model,
+                status=status, embedding=pack(_QUERY_VECTOR) if status == "done" else None,
+            )
+
+    async def model(self) -> str:
+        found = await ask_about_mail(self.db, self.scope, "model", MailFilter())
+        assert found.answer is not None
+        return str(found.answer["model"])
+
+    async def found_with(self, model: str) -> set[uuid.UUID]:
+        page = await semantic_search(
+            self.db, self.scope, query_vector=_QUERY_VECTOR, model=model,
         )
-    return ids
+        return {hit.message.id for hit in page.hits}
+
+    async def rows(self) -> dict[str, int]:
+        async with self.db.session() as session:
+            rows = await session.execute(
+                text(
+                    "SELECT model, count(*) AS n FROM message_embeddings "
+                    "WHERE account_id = :a GROUP BY model"
+                ),
+                {"a": self.account_id},
+            )
+            return {row.model: row.n for row in rows}
 
 
-async def _present(db: DatabaseConnection, ids: list[uuid.UUID]) -> set[uuid.UUID]:
-    async with db.session() as session:
-        rows = await session.execute(
-            text("SELECT id FROM message_embeddings WHERE id = ANY(:ids)"), {"ids": ids},
-        )
-        return {row.id for row in rows}
+@pytest.mark.parametrize("prune", [True, False])
+@pytest.mark.asyncio
+async def test_a_search_moves_over_when_all_of_a_persons_mail_is_ready(
+    migrated_db: DatabaseConnection, search_files: SearchFiles, prune: bool,
+) -> None:
+    before, wanted = _unique_model(), _unique_model()
+    await search_files.embed_with(wanted, before)
+    search_files.writer._prune = prune
+    person = await _Person(migrated_db).make()
+    for mail_id in person.mail:
+        await person.embed(mail_id, before)
+    await person.embed(person.mail[0], wanted)
+
+    # Half of it is not enough: everything is still found with the model before.
+    assert await person.model() == before
+    assert await person.found_with(before) == set(person.mail)
+    assert await person.rows() == {before: 2, wanted: 1}
+
+    await person.embed(person.mail[1], wanted)
+    assert await person.model() == wanted
+    assert await person.found_with(wanted) == set(person.mail)
+    # What a search asks that was embedded with the model before.
+    assert await person.found_with(before) == set()
+    assert await person.rows() == ({wanted: 2} if prune else {before: 2, wanted: 2})
 
 
 @pytest.mark.asyncio
 async def test_only_rows_of_models_not_kept_go_and_a_claimed_one_stays(
     migrated_db: DatabaseConnection,
 ) -> None:
-    active, target, old = _unique_model(), _unique_model(), _unique_model()
-    ids = await _seed(migrated_db, active=active, target=target, old=old)
+    kept, old = _unique_model(), _unique_model()
+    person, other = await _Person(migrated_db).make(), await _Person(migrated_db).make()
+    for somebody in (person, other):
+        await somebody.embed(somebody.mail[0], kept)
+        await somebody.embed(somebody.mail[0], old)
+        await somebody.embed(somebody.mail[1], old, status="claimed")
 
     deleted = await EmbeddingRepository(migrated_db).prune_models_other_than(
-        {active, target}, batch_size=1,
+        {kept}, [person.account_id], batch_size=1,
     )
 
-    assert deleted >= 2  # the old model's done rows (and any other test's leftovers)
-    assert await _present(migrated_db, ids[old]) == set()
-    assert await _present(migrated_db, ids[active]) == set(ids[active])
-    assert await _present(migrated_db, ids[target]) == set(ids[target])
-    assert await _present(migrated_db, ids["claimed"]) == set(ids["claimed"])
-
-
-@pytest.mark.asyncio
-async def test_enabled_and_the_target_active_deletes_the_superseded_model(
-    migrated_db: DatabaseConnection,
-) -> None:
-    target, old = _unique_model(), _unique_model()
-    ids = await _seed(migrated_db, active=target, target=target, old=old)
-    settings = _Settings(model=target, active_model=target)
-
-    await _maybe_prune(EmbeddingRepository(migrated_db), settings, target, enabled=True)  # type: ignore[arg-type]
-
-    assert await _present(migrated_db, ids[old]) == set()
-    assert await _present(migrated_db, ids[target]) == set(ids[target])
-
-
-@pytest.mark.asyncio
-async def test_disabled_deletes_nothing(migrated_db: DatabaseConnection) -> None:
-    target, old = _unique_model(), _unique_model()
-    ids = await _seed(migrated_db, active=target, target=target, old=old)
-    settings = _Settings(model=target, active_model=target)
-
-    await _maybe_prune(EmbeddingRepository(migrated_db), settings, target, enabled=False)  # type: ignore[arg-type]
-
-    assert await _present(migrated_db, ids[old]) == set(ids[old])
-
-
-@pytest.mark.asyncio
-async def test_while_a_migration_is_in_flight_nothing_is_deleted(
-    migrated_db: DatabaseConnection,
-) -> None:
-    """The active model is still the previous one, so its rows are what
-    search answers from; the target is still filling."""
-    active, target, old = _unique_model(), _unique_model(), _unique_model()
-    ids = await _seed(migrated_db, active=active, target=target, old=old)
-    settings = _Settings(model=target, active_model=active)
-
-    await _maybe_prune(EmbeddingRepository(migrated_db), settings, target, enabled=True)  # type: ignore[arg-type]
-
-    assert await _present(migrated_db, ids[old]) == set(ids[old])
-    assert await _present(migrated_db, ids[active]) == set(ids[active])
+    assert deleted == 1
+    assert await person.rows() == {kept: 1, old: 1}
+    assert await other.rows() == {kept: 1, old: 2}

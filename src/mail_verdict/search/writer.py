@@ -315,7 +315,11 @@ class SearchFileWriter:
         self._people, self._reload = ready, False
         async with self._db.session() as session:
             found = await rows.accounts_of(session, ready)
-        gone = {a.user_id for a in self._accounts.values() if a.id not in found}
+        # Deleted, or somebody else's now.
+        gone = {
+            a.user_id for a in self._accounts.values()
+            if a.id not in found or found[a.id][0] != a.user_id
+        }
         self._accounts = {
             account_id: known if (known := self._accounts.get(account_id)) is not None
             and known.user_id == user_id else _Account(account_id, user_id, is_dav)

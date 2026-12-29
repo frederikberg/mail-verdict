@@ -128,7 +128,7 @@ def _beginning(message: MessageDisplay, fields: Collection[str]) -> str:
 async def _bodies(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, str | None]:
     if not ids:
         return {}
-    bodies = {}
+    bodies: dict[uuid.UUID, str | None] = {}
     for table in (Message, GlacierMessage):
         rows = await session.execute(select(table.id, table.body_text).where(table.id.in_(ids)))
         bodies |= {row.id: row.body_text for row in rows}
