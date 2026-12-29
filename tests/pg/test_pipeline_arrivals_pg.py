@@ -31,6 +31,7 @@ from mail_verdict.database.repository import AccountPrefsRepository, VerdictRepo
 from mail_verdict.pipeline.background import register
 from mail_verdict.pipeline.enqueue import reconcile_once
 from mail_verdict.pipeline.runner import PipelineRunner
+from mail_verdict.pipeline.stages.classify import ClassifyStage
 from mail_verdict.queue.worker_loop import run_claimed
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
@@ -432,3 +433,22 @@ async def test_what_a_run_leaves_behind_names_nothing(box: _Box) -> None:
     assert [t["stage_id"] for t in trace] == ["classify", "move-spam", "orders"]
     for word in ("viagra", "move-spam", "ada@example.org"):
         assert word not in row and word.encode().hex() not in row
+
+
+async def test_a_ruling_given_while_the_model_is_asked_wins(
+    box: _Box, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mail = await box.mail()
+    await box.read()
+    judge = ClassifyStage.execute
+
+    async def slowly(self: ClassifyStage, msg: Any, ctx: Any) -> Any:
+        outcome = await judge(self, msg, ctx)
+        await SpamFeedbackHandler(box.db, VerdictRepository(box.db)).apply_human_ruling(
+            mail, box.account, is_spam=False,
+        )
+        return outcome
+
+    monkeypatch.setattr(ClassifyStage, "execute", slowly)
+    assert await box.work() == 1
+    assert await box.folder_of(mail) == "INBOX"
