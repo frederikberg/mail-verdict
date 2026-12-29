@@ -13713,6 +13713,11 @@
             "title": "Created At",
             "type": "string"
           },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -13724,6 +13729,7 @@
           }
         },
         "required": [
+          "id",
           "name",
           "created_at",
           "updated_at"
@@ -13894,12 +13900,17 @@
       "SecretWrite": {
         "description": "The one place a value travels, inbound only. Validated in the\nhandler rather than by the model, because a 422 response echoes the\nrejected input.",
         "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
           "value": {
             "title": "Value",
             "type": "string"
           }
         },
         "required": [
+          "name",
           "value"
         ],
         "title": "SecretWrite",
@@ -16089,6 +16100,10 @@
             "title": "Limit",
             "type": "integer"
           },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
           "since": {
             "format": "date-time",
             "title": "Since",
@@ -16108,6 +16123,7 @@
           }
         },
         "required": [
+          "name",
           "since"
         ],
         "title": "WebhookBackfillRequest",
@@ -16156,6 +16172,42 @@
           "next_cursor"
         ],
         "title": "WebhookBackfillResponse",
+        "type": "object"
+      },
+      "WebhookDeliveriesRequest": {
+        "description": "Which deliveries to list; every one without a name and a status.",
+        "properties": {
+          "limit": {
+            "default": 100,
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "WebhookDeliveriesRequest",
         "type": "object"
       },
       "WebhookDeliveryOut": {
@@ -16259,6 +16311,20 @@
           "created_at"
         ],
         "title": "WebhookDeliveryOut",
+        "type": "object"
+      },
+      "WebhookNamed": {
+        "description": "The webhook meant, by the name it has in the caller's rules.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "WebhookNamed",
         "type": "object"
       },
       "WeeklyTrendPoint": {
@@ -25100,57 +25166,10 @@
         "tags": [
           "secrets"
         ]
-      }
-    },
-    "/secrets/{name}": {
-      "delete": {
-        "description": "Remove a secret.",
-        "operationId": "delete_secret_secrets__name__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "title": "Name",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Delete Secret",
-        "tags": [
-          "secrets"
-        ]
       },
       "put": {
         "description": "Create a secret or replace its value.",
-        "operationId": "put_secret_secrets__name__put",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "title": "Name",
-              "type": "string"
-            }
-          }
-        ],
+        "operationId": "put_secret_secrets_put",
         "requestBody": {
           "content": {
             "application/json": {
@@ -25184,6 +25203,43 @@
           }
         },
         "summary": "Put Secret",
+        "tags": [
+          "secrets"
+        ]
+      }
+    },
+    "/secrets/{secret_id}": {
+      "delete": {
+        "description": "Remove a secret.",
+        "operationId": "delete_secret_secrets__secret_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Secret Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Secret",
         "tags": [
           "secrets"
         ]
@@ -26894,56 +26950,62 @@
         ]
       }
     },
-    "/webhooks/deliveries": {
-      "get": {
-        "description": "List deliveries of the caller's mail, newest first.",
-        "operationId": "list_deliveries_webhooks_deliveries_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "name",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Name"
+    "/webhooks/backfill": {
+      "post": {
+        "description": "Queue the named webhook for existing mail its rule matches, oldest\nfirst, skipping mail that already has a delivery.",
+        "operationId": "backfill_webhooks_backfill_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookBackfillRequest"
+              }
             }
           },
-          {
-            "in": "query",
-            "name": "status",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookBackfillResponse"
                 }
-              ],
-              "title": "Status"
-            }
+              }
+            },
+            "description": "Successful Response"
           },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 100,
-              "maximum": 500,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
-        ],
+        },
+        "summary": "Backfill",
+        "tags": [
+          "webhooks"
+        ]
+      }
+    },
+    "/webhooks/deliveries": {
+      "post": {
+        "description": "List deliveries of the caller's mail, newest first.",
+        "operationId": "list_deliveries_webhooks_deliveries_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookDeliveriesRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -26952,7 +27014,7 @@
                   "items": {
                     "$ref": "#/components/schemas/WebhookDeliveryOut"
                   },
-                  "title": "Response List Deliveries Webhooks Deliveries Get",
+                  "title": "Response List Deliveries Webhooks Deliveries Post",
                   "type": "array"
                 }
               }
@@ -27024,74 +27086,20 @@
         ]
       }
     },
-    "/webhooks/{name}/backfill": {
+    "/webhooks/retry-failed": {
       "post": {
-        "description": "Queue the named webhook for existing mail its rule matches, oldest\nfirst, skipping mail that already has a delivery.",
-        "operationId": "backfill_webhooks__name__backfill_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "title": "Name",
-              "type": "string"
-            }
-          }
-        ],
+        "description": "Re-queue every failed delivery of one webhook for the caller's mail,\nas the single retry does for one. Returns how many moved.",
+        "operationId": "retry_failed_webhooks_retry_failed_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WebhookBackfillRequest"
+                "$ref": "#/components/schemas/WebhookNamed"
               }
             }
           },
           "required": true
         },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookBackfillResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Backfill",
-        "tags": [
-          "webhooks"
-        ]
-      }
-    },
-    "/webhooks/{name}/retry-failed": {
-      "post": {
-        "description": "Re-queue every failed delivery of one webhook for the caller's mail,\nas the single retry does for one. Returns how many moved.",
-        "operationId": "retry_failed_webhooks__name__retry_failed_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "title": "Name",
-              "type": "string"
-            }
-          }
-        ],
         "responses": {
           "202": {
             "content": {
@@ -27100,7 +27108,7 @@
                   "additionalProperties": {
                     "type": "integer"
                   },
-                  "title": "Response Retry Failed Webhooks  Name  Retry Failed Post",
+                  "title": "Response Retry Failed Webhooks Retry Failed Post",
                   "type": "object"
                 }
               }

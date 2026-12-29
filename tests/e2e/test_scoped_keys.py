@@ -139,7 +139,7 @@ def test_a_calendar_key_reads_calendars_and_nothing_else_though_its_user_is_admi
     assert calendar["id"] in calendars.text
     assert me["role"] == "user" and me["access"]["mode"] == "scoped"
     assert me["access"]["scopes"] == ["calendar:read"]
-    for path in ("/api/accounts", "/api/admin/users", "/api/secrets", "/api/webhooks/deliveries",
+    for path in ("/api/accounts", "/api/admin/users", "/api/secrets", "/api/me/ai-providers",
                  "/api/settings", "/api/pipeline", "/api/events", "/api/contacts/recent"):
         response = keys.get(key, path)
         assert _refusal(response, "contacts:read" if path == "/api/contacts/recent" else None), path

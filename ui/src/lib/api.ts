@@ -379,13 +379,13 @@ export const api = {
       return request("/secrets");
     },
     put(name: string, value: string): Promise<{ name: string; created: boolean }> {
-      return request(`/secrets/${encodeURIComponent(name)}`, {
+      return request("/secrets", {
         method: "PUT",
-        body: JSON.stringify({ value }),
+        body: JSON.stringify({ name, value }),
       });
     },
-    delete(name: string): Promise<void> {
-      return request(`/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
+    delete(id: string): Promise<void> {
+      return request(`/secrets/${id}`, { method: "DELETE" });
     },
   },
   imageExceptions: {

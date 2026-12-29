@@ -236,20 +236,21 @@ accepts an optional `base_revision`: supply the revision your edit was computed 
 agent editing at the same time, most notably. Omit it to write unconditionally.
 
 A write is rejected with `400` when a stage's `accounts` names an account the caller does not own
-(`foreign_account`) or somebody without the admin role aims a `webhook` effect at an internal address (`internal_address`). A message
-named in a test must be on one of the caller's accounts, else `403`, and a
+(`foreign_account`) or somebody without the admin role aims a `webhook` effect
+at an internal address (`internal_address`). A message named in a test must be on one of the caller's accounts, else `403`, and a
 revision number belonging to another user restores as `404`. `GET /api/admin/pipeline/overview`
 (admin) lists every user with their document's revision number, when it last changed and how many
 of their runs failed; what is in it only its owner can open.
 
 ### Send matching mail to a webhook
 
-A `match` stage can carry a `webhook` effect. Store the token first, then reference it by name in
+A `match` stage can carry a `webhook` effect, to an address on the public internet; an
+administrator's may also go to one inside the server's own network. Store the token first, then reference it by name in
 a header:
 
 ```bash
-curl -X PUT https://mail.example.com/api/secrets/CANTEEN_TOKEN -H 'content-type: application/json' \
-  -d '{"value": "..."}'
+curl -X PUT https://mail.example.com/api/secrets -H 'content-type: application/json' \
+  -d '{"name": "CANTEEN_TOKEN", "value": "..."}'
 
 curl -X POST https://mail.example.com/api/pipeline/stages -H 'content-type: application/json' -d '{
   "stage_id": "canteen",
@@ -278,7 +279,8 @@ A receiver that takes only short-lived tokens is called with one fetched when th
 store the OAuth2 client's credentials as one JSON secret and reference it as `{{oauth:NAME}}`.
 
 ```bash
-curl -X PUT https://mail.example.com/api/secrets/INBOX_CLIENT -H 'content-type: application/json' -d '{
+curl -X PUT https://mail.example.com/api/secrets -H 'content-type: application/json' -d '{
+  "name": "INBOX_CLIENT",
   "value": "{\"token_url\": \"https://login.example.com/oauth/v2/token\", \"client_id\": \"forwarder\", \"client_secret\": \"...\", \"scope\": \"openid\"}"
 }'
 # the rule's header: "Authorization": "Bearer {{oauth:INBOX_CLIENT}}"
@@ -298,8 +300,8 @@ Rules act on arriving mail only. To send mail that is already there, oldest firs
 another:
 
 ```bash
-curl -X POST https://mail.example.com/api/webhooks/canteen/backfill -H 'content-type: application/json' \
-  -d '{"since": "2026-08-01T00:00:00Z", "dry_run": true}'
+curl -X POST https://mail.example.com/api/webhooks/backfill -H 'content-type: application/json' \
+  -d '{"name": "canteen", "since": "2026-08-01T00:00:00Z", "dry_run": true}'
 # -> {"scanned": 61, "matched": 58, "queued": 58, "already_queued": 0, "truncated": false,
 #     "next_cursor": null}
 ```
@@ -308,12 +310,38 @@ The scan covers every folder except Drafts, Trash and Junk, Archive and Sent inc
 means `limit` (default 1000, at most 5000) stopped the scan, and `next_cursor` then marks where: send
 it back as `cursor` in the next request, with the same `since`, `until` and `limit`, to continue
 after the last message looked at. A request without it starts over from `since`.
-`GET /api/webhooks/deliveries?name=canteen&status=failed` shows what gave up.
+`POST /api/webhooks/deliveries` with `{"name": "canteen", "status": "failed"}` shows what gave up.
 `POST /api/webhooks/deliveries/{id}/retry` re-queues one failed delivery and
-`POST /api/webhooks/{name}/retry-failed` all of one webhook's; both send to the URL, method and
+`POST /api/webhooks/retry-failed` with `{"name": "canteen"}` all of one webhook's; both send to the URL, method and
 headers the rule has now, falling back to what was queued when no enabled rule carries the name.
 All three cover the deliveries of the caller's own accounts; retrying another user's answers
 `403`.
+
+### AI providers
+
+Whoever runs the server chooses the AI providers; mail of a person goes to one only once that
+person agreed to its address. `GET /api/me/ai-providers` lists the addresses in use that concern
+the caller, `agreed` being `null` while they have not answered:
+
+```json
+[{"address": "api.openai.com", "name": "OpenAI", "purposes": ["spam", "search"], "agreed": null}]
+```
+
+`name` is `null` for a server that is no known company: show the address. `purposes` are `spam`,
+`search`, `orders` and `assistant`; show one you do not know as "other AI features". Answer with
+`PUT /api/me/ai-providers` and `{"answers": {"api.openai.com": true}}`, which returns the list again.
+Only addresses in use are taken (409 `provider_changed`: read the list again and ask anew), and an
+agent key is refused (403 `person_only`). An answer can be changed at any time.
+
+- An answer is about the address. Another model or key at the same address asks nothing; another
+  address does, under whatever provider name.
+- Until the person agreed, and after a no, everything else works: rules sort the mail as it comes,
+  search by meaning answers 503 `semantic_unavailable`, the assistant refuses a message with 409
+  `provider_not_agreed`, orders are not collected. After a yes, mail that came in meanwhile is
+  checked for spam, embedded and looked through for orders.
+- A chat on the caller's own Anthropic key needs no agreement.
+- The list may change with every `settings.changed`; `ai_providers.changed` says that the person
+  answered on another device.
 
 ### Search semantically
 
@@ -556,12 +584,11 @@ All five go to the chat's owner only. Their schemas are in
 - `GET /assistant` says whether the assistant can answer the caller (`available`,
   `unavailable_reason`: `no_provider_key`, `provider_unsupported` -- a provider the assistant does
   not speak, or `custom` without its address -- or `disabled_for_user`), which `provider` their words and mail go to
-  (`Anthropic`, `OpenAI`, or a custom server's host name) and whether the notice saying so is
-  `provider_notice_pending`: true until the caller has acknowledged this provider, so it shows
-  again when the instance changes provider. A client confirming the notice writes the `provider`
-  it showed to the user setting `assistant.provider_notice_acknowledged_provider`
-  (`PUT /settings/assistant`; the earlier boolean `provider_notice_acknowledged` still counts as
-  an acknowledgement of Anthropic), whether web lookup is on
+  (`Anthropic`, `OpenAI`, or a custom server's host name) and whether the caller has yet to agree to
+  it (`provider_notice_pending`; a message is answered 409 `provider_not_agreed` until then). A client
+  asks through [AI providers](#ai-providers). Writing the `provider` shown to the user setting
+  `assistant.provider_notice_acknowledged_provider` (`PUT /settings/assistant`) agrees to that one
+  provider as well. It also says whether web lookup is on
   (never on an OpenAI-compatible provider, which has no web search the assistant uses),
   the caller's `allowance` (`limited`, `used_fraction`, `exhausted`, `resets_at`, and `used_eur`,
   what the counted chats cost this month in euros), `own_key` (`configured`, `hint` -- the last
@@ -625,8 +652,9 @@ code. Everything is under `/api` and every id is a UUID unless noted.
 | Search | `/search`, `/embeddings/search` | Field-scoped text search ranked by field tier, cursor-paginated, and semantic search, respectively — both scopeable to a set of folders |
 | Verdicts | `/verdicts`, `/verdicts/spam-review`, `/mails/{id}/verdict`, `/mails/{id}/feedback` | Spam verdict history, the user-correction feedback loop, and `/verdicts/spam-review` -- every message currently classified spam with no user ruling yet, cursor-paginated across every account and folder |
 | Pipeline | `/pipeline`, `/admin/pipeline` | Read/replace the caller's own whole stage document, per-stage CRUD and reorder, stage-type schemas, revision history and restore, health, dry-run testing, and `POST /pipeline/assistant` (a rule proposed from one sentence), and for admins `GET /admin/pipeline/overview` (who has rules, since when, and failed runs) — see the quickstart above and [architecture.md](architecture.md#the-message-pipeline) |
-| Secrets | `/secrets` | Admin only. The caller's own named secrets, write-only: `GET` lists names and timestamps, `PUT /secrets/{name}` with `{"value": ...}` creates or replaces, `DELETE` removes. No endpoint returns a value, and none is offered through MCP. A rule's webhook action references one as `{{secret:NAME}}` in a header value. |
-| Webhooks | `/webhooks` | Admin only. What a rule's webhook action has queued: `GET /webhooks/deliveries` (`name`, `status` filters), `POST /webhooks/deliveries/{id}/retry` re-queues a failed one and `POST /webhooks/{name}/retry-failed` every failed one of that webhook, and `POST /webhooks/{name}/backfill` queues the webhook for mail that predates its rule (see the quickstart). See [architecture.md](architecture.md#webhooks). |
+| AI providers | `/me/ai-providers`, `/admin/ai-providers` | Which AI providers the caller's mail may go to -- see [AI providers](#ai-providers). For admins, the addresses in use with how many people have not answered, and `POST /admin/ai-providers/preview` the same for settings not saved yet |
+| Secrets | `/secrets` | The caller's own named secrets, write-only: `GET` lists ids, names and timestamps, `PUT` with `{"name": ..., "value": ...}` creates or replaces, `DELETE /secrets/{id}` removes. No endpoint returns a value, and none is offered through MCP. A rule's webhook action references one as `{{secret:NAME}}` in a header value. |
+| Webhooks | `/webhooks` | What the caller's rules have queued for webhooks: `POST /webhooks/deliveries` lists (`name`, `status`, `limit` in the body), `POST /webhooks/deliveries/{id}/retry` re-queues a failed one and `POST /webhooks/retry-failed` (`name`) every failed one of a webhook, and `POST /webhooks/backfill` (`name`) queues it for mail that predates its rule (see the quickstart). See [architecture.md](architecture.md#webhooks). |
 | Pipeline runs | `/runs`, `/mails/{id}/runs` | Per-message pipeline execution history and trace — "why did this message get that treatment"; retry a failed run. `status` is `waiting` (for the message to be embedded), `pending`, `claimed`, `done`, `skipped` (with a code in `skip_reason`) or `failed` |
 | Queues | `/queues` | Admin only. Every registered background queue's state (embedding, pipeline), live concurrency control |
 | Embeddings | `/embeddings` | Coverage status and on-demand backfill (admin only), semantic search (see above) |

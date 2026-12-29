@@ -9,6 +9,7 @@ import { SectionCard } from "@/components/settings/blocks";
 import { Input } from "@/components/ui/input";
 import { ApiError } from "@/lib/api";
 import { formatRelativeDate } from "@/lib/format";
+import type { SecretResponse } from "@/types/api";
 import { useDeleteSecret, usePutSecret, useSecrets } from "@/hooks/use-secrets";
 
 /**
@@ -22,7 +23,7 @@ export function SecretsCard() {
   const deleteSecret = useDeleteSecret();
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<SecretResponse | null>(null);
 
   const failure = putSecret.error ?? deleteSecret.error;
   const canSave = name.trim() !== "" && value !== "" && !putSecret.isPending;
@@ -79,7 +80,7 @@ export function SecretsCard() {
                   className="h-7 w-7"
                   aria-label={`Delete the ${secret.name} secret`}
                   disabled={deleteSecret.isPending}
-                  onClick={() => setConfirmDelete(secret.name)}
+                  onClick={() => setConfirmDelete(secret)}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
@@ -121,13 +122,13 @@ export function SecretsCard() {
         onOpenChange={(open) => {
           if (!open) setConfirmDelete(null);
         }}
-        title={`Delete the ${confirmDelete ?? ""} secret?`}
+        title={`Delete the ${confirmDelete?.name ?? ""} secret?`}
         confirmLabel="Delete secret"
         description="The value cannot be recovered, and every webhook delivery that references this secret will fail until it is set again."
         isConfirming={deleteSecret.isPending}
         onConfirm={() => {
           if (confirmDelete === null) return;
-          deleteSecret.mutate(confirmDelete, { onSettled: () => setConfirmDelete(null) });
+          deleteSecret.mutate(confirmDelete.id, { onSettled: () => setConfirmDelete(null) });
         }}
       />
     </SectionCard>

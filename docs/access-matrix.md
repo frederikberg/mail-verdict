@@ -203,8 +203,8 @@ open is refused with 403 `scope_required`.
 | `POST /api/runs/{run_id}/retry` | full access only |
 | `POST /api/search` | full access only |
 | `GET /api/secrets` | full access only |
-| `DELETE /api/secrets/{name}` | full access only |
-| `PUT /api/secrets/{name}` | full access only |
+| `PUT /api/secrets` | full access only |
+| `DELETE /api/secrets/{secret_id}` | full access only |
 | `GET /api/settings` | full access only |
 | `POST /api/settings/import` | full access only |
 | `GET /api/settings/providers` | full access only |
@@ -248,10 +248,10 @@ open is refused with 403 `scope_required`.
 | `GET /api/unlock/transport` | full access only |
 | `GET /api/verdicts` | full access only |
 | `GET /api/verdicts/spam-review` | full access only |
-| `GET /api/webhooks/deliveries` | full access only |
+| `POST /api/webhooks/backfill` | full access only |
+| `POST /api/webhooks/deliveries` | full access only |
 | `POST /api/webhooks/deliveries/{delivery_id}/retry` | full access only |
-| `POST /api/webhooks/{name}/backfill` | full access only |
-| `POST /api/webhooks/{name}/retry-failed` | full access only |
+| `POST /api/webhooks/retry-failed` | full access only |
 | `DELETE /mcp/` | every scope |
 | `GET /mcp/` | every scope |
 | `POST /mcp/` | every scope |
