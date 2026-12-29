@@ -41,6 +41,7 @@ from mail_verdict.orders.extract.pool import ExtractionPool
 from mail_verdict.orders.extract.source import read_mail_attachment, read_order_file
 from mail_verdict.orders.extract.truncate import excerpt, is_terms_like, truncate_text
 from mail_verdict.orders.prompts import PromptDocument
+from mail_verdict.orders.repository import owner_of_order_sql
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +178,7 @@ def _row_values(read: ReadDocument) -> dict[str, Any]:
     stored = truncate_text(doc.text, terms_like=is_terms_like(doc.filename, doc.text)).text
     return {
         "filename": _clean(doc.filename), "content_type": _clean(doc.content_type),
-        "size_bytes": doc.size_bytes, "sha256": doc.sha256 or None,
+        "size_bytes": doc.size_bytes, "content_digest": doc.sha256 or None,
         "page_count": doc.page_count, "method": doc.method,
         "text": _clean(stored[:_STORED_TEXT_CHARS]), "text_chars_total": doc.text_chars_total,
         "barcodes": [_barcode_json(b.to_json()) for b in doc.barcodes],
@@ -191,15 +192,15 @@ def _barcode_json(entry: dict[str, object]) -> dict[str, object]:
 
 
 async def store_mail_documents(
-    session: AsyncSession, *, order_id: uuid.UUID, account_id: uuid.UUID, msg_key: str,
+    session: AsyncSession, *, order_id: uuid.UUID, account_id: uuid.UUID, msg_key: bytes,
     reads: Sequence[ReadDocument],
 ) -> None:
     """Store (or refresh) the documents of one mail of an order."""
     for read in reads:
         values = _row_values(read)
         stmt = pg_insert(OrderDocument).values(
-            order_id=order_id, source="mail", account_id=account_id, msg_key=msg_key,
-            attachment_id=read.attachment_id, **values,
+            user_id=owner_of_order_sql(order_id), order_id=order_id, source="mail",
+            account_id=account_id, msg_key=msg_key, attachment_id=read.attachment_id, **values,
         )
         stmt = stmt.on_conflict_do_update(
             index_elements=["account_id", "msg_key", "attachment_id"],
@@ -215,7 +216,8 @@ async def store_file_document(
     """Store (or refresh) the document of an uploaded file; returns its id."""
     values = _row_values(read)
     insert_stmt = pg_insert(OrderDocument).values(
-        order_id=order_id, source="file", file_id=read.file_id, **values,
+        user_id=owner_of_order_sql(order_id), order_id=order_id, source="file",
+        file_id=read.file_id, **values,
     )
     stmt = insert_stmt.on_conflict_do_update(
         index_elements=["file_id"], index_where=text("source = 'file'"),
@@ -225,7 +227,7 @@ async def store_file_document(
 
 
 async def heal_mail_documents(
-    session: AsyncSession, *, order_id: uuid.UUID, account_id: uuid.UUID, msg_key: str,
+    session: AsyncSession, *, order_id: uuid.UUID, account_id: uuid.UUID, msg_key: bytes,
     attachments: Sequence[AttachmentRef], read_image: ReadImage | None = None,
 ) -> int:
     """
@@ -234,6 +236,9 @@ async def heal_mail_documents(
     (`_needs_reading`). A document whose attachment id no longer
     exists (a resync gives a mail's attachments new ids) is matched by name,
     type and size and re-pointed rather than read again.
+
+    Commits `session`: reading calls a model, and no such call may run inside
+    a transaction that has written.
 
     Returns:
         How many attachments were read
@@ -274,11 +279,14 @@ async def heal_mail_documents(
         if row is None or _needs_reading(row.extractor_version, row.method, row.size_bytes):
             to_read.append(ref)
     if not to_read:
+        await session.commit()
         return 0
+    await session.commit()
     reads = await read_mail_documents(session, to_read, read_image)
     await store_mail_documents(
         session, order_id=order_id, account_id=account_id, msg_key=msg_key, reads=reads,
     )
+    await session.commit()
     return len(reads)
 
 
@@ -286,7 +294,8 @@ async def heal_file_documents(
     session: AsyncSession, order_id: uuid.UUID, read_image: ReadImage | None = None,
 ) -> int:
     """Read the attached files of the order that have no current document,
-    or whose read failed (`_needs_reading`)."""
+    or whose read failed (`_needs_reading`). Commits `session` after each, as
+    `heal_mail_documents` does: reading calls a model."""
     result = await session.execute(
         select(OrderFile.id, OrderFile.filename, OrderFile.content_type)
         .outerjoin(
@@ -311,6 +320,7 @@ async def heal_file_documents(
         )
         if read is not None:
             await store_file_document(session, order_id=order_id, read=read)
+            await session.commit()
             healed += 1
     return healed
 
@@ -351,7 +361,7 @@ class StoredDocument:
     id: uuid.UUID
     source: str
     account_id: uuid.UUID | None
-    msg_key: str | None
+    msg_key: bytes | None
     file_id: uuid.UUID | None
     filename: str
     content_type: str
@@ -371,9 +381,16 @@ async def load_stored_documents(session: AsyncSession, order_id: uuid.UUID) -> l
         )
         .outerjoin(OrderFile, OrderFile.id == OrderDocument.file_id)
         .where(OrderDocument.order_id == order_id)
-        .order_by(OrderDocument.filename, OrderDocument.id)
     )
-    return [StoredDocument(*row) for row in result.all()]
+    # A file name is sealed: the database cannot sort by it.
+    rows = sorted(result.all(), key=lambda row: (row.filename, row.id))
+    return [
+        StoredDocument(
+            row.id, row.source, row.account_id, row.msg_key, row.file_id, row.filename,
+            row.content_type, row.page_count, row.method, row.text or "", row.created_at,
+        )
+        for row in rows
+    ]
 
 
 @dataclass(frozen=True)
@@ -405,7 +422,7 @@ def assemble_write_input(
         documents: The order's stored documents
         ceiling: Largest total of body and document characters
     """
-    by_mail: dict[tuple[uuid.UUID | None, str | None], list[StoredDocument]] = {}
+    by_mail: dict[tuple[uuid.UUID | None, bytes | None], list[StoredDocument]] = {}
     file_documents: list[StoredDocument] = []
     for doc in documents:
         if doc.source == "file":

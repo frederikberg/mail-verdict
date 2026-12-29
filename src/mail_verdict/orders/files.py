@@ -7,7 +7,6 @@ file in an entry and stores its document.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import uuid
 from dataclasses import dataclass
@@ -132,9 +131,8 @@ async def create_file(
     with that copy (a share sheet retrying a flaky upload must not add a
     second document); another user's copy is never answered with.
     """
-    digest = hashlib.sha256(data).hexdigest()
     same = [
-        OrderFile.user_id == user_id, OrderFile.sha256 == digest,
+        OrderFile.user_id == user_id, OrderFile.content_digest == data,
         OrderFile.status.in_(("pending", "attached")),
     ]
     if order_id is not None:
@@ -150,13 +148,16 @@ async def create_file(
     result = await session.execute(
         pg_insert(OrderFile).values(
             user_id=user_id, order_id=order_id, filename=filename, content_type=content_type,
-            size_bytes=len(data), sha256=digest, data=data, status="pending",
+            size_bytes=len(data), data=data, status="pending",
         ).returning(OrderFile.id)
     )
     file_id = uuid.UUID(str(result.scalar_one()))
     await session.execute(
         pg_insert(OrderJob)
-        .values(kind="file", file_id=file_id, origin="upload", priority=_UPLOAD_PRIORITY)
+        .values(
+            kind="file", user_id=user_id, file_id=file_id, origin="upload",
+            priority=_UPLOAD_PRIORITY,
+        )
         .on_conflict_do_nothing(index_elements=["file_id"], index_where=text("kind = 'file'"))
     )
     await WorkQueueNotifier.notify(session, "orders")

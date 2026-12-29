@@ -235,3 +235,76 @@ class HasFileMeta:
         """The name a picture inside the text refers to it by."""
         content_id: str | None = self.meta["content_id"]
         return content_id
+
+
+class HasHeadline:
+    """The parts of `headline`, what a row of the orders list shows, as
+    attributes of an order."""
+
+    headline: Any
+
+    @property
+    def merchant(self) -> str:
+        """Who sold it."""
+        merchant: str = self.headline["merchant"]
+        return merchant
+
+    @property
+    def subject(self) -> str:
+        """What was bought or booked."""
+        subject: str = self.headline["subject"]
+        return subject
+
+    @property
+    def status(self) -> str:
+        """Where it stands."""
+        status: str = self.headline["status"]
+        return status
+
+    @property
+    def summary_preview(self) -> str:
+        """The first words of the summary."""
+        preview: str = self.headline["preview"]
+        return preview
+
+
+class HasSnapshot:
+    """The parts of `snapshot`, what a mail of an order said when it joined."""
+
+    snapshot: Any
+
+    @property
+    def subject(self) -> str:
+        """The subject line."""
+        subject: str = (self.snapshot or {}).get("subject") or ""
+        return subject
+
+    @property
+    def from_addr(self) -> str:
+        """The sender."""
+        sender: str = (self.snapshot or {}).get("from") or ""
+        return sender
+
+
+class HasFactContent:
+    """The parts of an order fact's `content`."""
+
+    content: Any
+
+    @property
+    def label(self) -> str:
+        """What the fact is called."""
+        label: str = self.content["label"]
+        return label
+
+    @property
+    def value(self) -> str:
+        """The fact itself."""
+        value: str = self.content["value"]
+        return value
+
+    @property
+    def carrier(self) -> str | None:
+        """Who carries a shipment."""
+        carrier: str | None = self.content.get("carrier")
+        return carrier

@@ -24,11 +24,15 @@ from sqlalchemy import bindparam, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mail_verdict.database.models import OrderFact
+from mail_verdict.database.models import OrderDocument, OrderFact
 from mail_verdict.orders.candidates import is_valid_identifier
 from mail_verdict.orders.carriers import CARRIERS
 from mail_verdict.orders.prompts import MAX_FACTS
-from mail_verdict.orders.repository import IDENTIFIER_FACT_KINDS, upsert_identifier_fact
+from mail_verdict.orders.repository import (
+    IDENTIFIER_FACT_KINDS,
+    owner_of_order_sql,
+    upsert_identifier_fact,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy import Table
@@ -89,16 +93,14 @@ async def _barcodes_of(
     barcode of the order's documents. The crops and payloads stay in the
     row."""
     result = await session.execute(
-        text(
-            """
-            SELECT d.id, (e->>'index')::int AS idx, e->>'format', e->>'text'
-            FROM order_documents d CROSS JOIN LATERAL jsonb_array_elements(d.barcodes) e
-            WHERE d.order_id = :order_id AND e ? 'index'
-            """
-        ),
-        {"order_id": order_id},
+        select(OrderDocument.id, OrderDocument.barcodes).where(OrderDocument.order_id == order_id)
     )
-    return {(doc, idx): (fmt, shown) for doc, idx, fmt, shown in result.all()}
+    return {
+        (document_id, entry["index"]): (str(entry.get("format", "")), entry.get("text"))
+        for document_id, entries in result.all()
+        for entry in entries or []
+        if "index" in entry
+    }
 
 
 async def _upsert_code_fact(
@@ -111,13 +113,14 @@ async def _upsert_code_fact(
         .scalar_subquery()
     )
     insert_stmt = pg_insert(OrderFact).values(
-        order_id=order_id, kind="code", label=label, value=value, document_id=document_id,
+        user_id=owner_of_order_sql(order_id), order_id=order_id, kind="code",
+        content={"label": label, "value": value}, document_id=document_id,
         barcode_index=barcode_index, position=next_position, source=source,
     )
     stmt = insert_stmt.on_conflict_do_update(
         index_elements=["order_id", "document_id", "barcode_index"],
         index_where=text("document_id IS NOT NULL"),
-        set_={"label": label, "value": value, "source": source},
+        set_={"content": insert_stmt.excluded.content, "source": source},
     ).returning(OrderFact.id)
     return uuid.UUID(str((await session.execute(stmt)).scalar_one()))
 
@@ -197,8 +200,9 @@ async def apply_written_facts(
                 fact_id = uuid.uuid4()
                 await session.execute(
                     pg_insert(OrderFact).values(
-                        id=fact_id, order_id=order_id, kind=kind, label=fact.label,
-                        value=fact.value, position=0, source="ai",
+                        id=fact_id, user_id=owner_of_order_sql(order_id), order_id=order_id,
+                        kind=kind, content={"label": fact.label, "value": fact.value},
+                        position=0, source="ai",
                         date_value=_date_value(fact.value) if kind == "date" else None,
                     )
                 )

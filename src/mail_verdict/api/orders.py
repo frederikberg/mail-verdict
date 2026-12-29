@@ -31,6 +31,7 @@ import asyncio
 import base64
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
@@ -60,11 +61,6 @@ from mail_verdict.auth.scope import Scope
 from mail_verdict.config import get_config
 from mail_verdict.core.content_disposition import content_disposition
 from mail_verdict.database.connection import get_db_connection
-from mail_verdict.database.fuzzy import (
-    fuzzy_token_predicate,
-    resolve_lexemes,
-    set_word_similarity_threshold,
-)
 from mail_verdict.database.models import (
     Attachment,
     GlacierAttachment,
@@ -74,7 +70,7 @@ from mail_verdict.database.models import (
     OrderFile,
     OrderMail,
 )
-from mail_verdict.orders import files, repository
+from mail_verdict.orders import files, matching, repository
 from mail_verdict.orders.announce import announce
 from mail_verdict.orders.carriers import tracking_url
 from mail_verdict.orders.catch_up import run_catch_up
@@ -145,6 +141,20 @@ def _list_item(
         mail_count=order.mail_count, file_count=order.file_count, account_ids=account_ids,
         text_stale=order.text_stale, updated_at=order.updated_at,
     )
+
+
+def _matching_rows(rows: Sequence[Any], tokens: list[str], wanted: int) -> list[Any]:
+    """The first `wanted` rows whose order holds every token."""
+    out: list[Any] = []
+    for row in rows:
+        order = row.Order
+        if matching.matches(
+            tokens, (order.merchant, order.subject, order.status, order.summary),
+        ):
+            out.append(row)
+            if len(out) == wanted:
+                break
+    return out
 
 
 @router.post("/files", response_model=OrderFileStatus, status_code=202)
@@ -258,11 +268,7 @@ async def list_orders(
             stmt = stmt.where(Order.is_favorite.is_(True))
         if kind != "all":
             stmt = stmt.where(Order.kind == kind)
-        tokens = await resolve_lexemes(session, q) if q else []
-        if tokens:
-            await set_word_similarity_threshold(session)
-            columns = (Order.merchant, Order.subject, Order.status, Order.summary)
-            stmt = stmt.where(*[fuzzy_token_predicate(token, columns) for token in tokens])
+        tokens = matching.tokens(q) if q else []
         if cursor_id is not None:
             # Rows without a sort value (never written, so never listed) sort last.
             after_cursor = (
@@ -274,9 +280,14 @@ async def list_orders(
                 else and_(sort_value.is_(None), Order.id < cursor_id)
             )
             stmt = stmt.where(after_cursor)
-        stmt = stmt.order_by(desc(sort_value).nulls_last(), desc(Order.id)).limit(limit + 1)
+        stmt = stmt.order_by(desc(sort_value).nulls_last(), desc(Order.id))
 
-        rows = (await session.execute(stmt)).all()
+        if tokens:
+            # The texts are sealed, so the person's own rows are matched here.
+            found = (await session.execute(stmt)).all()
+            rows = await asyncio.to_thread(_matching_rows, found, tokens, limit + 1)
+        else:
+            rows = list((await session.execute(stmt.limit(limit + 1))).all())
         has_more = len(rows) > limit
         page = list(rows[:limit])
         account_ids = await _account_ids_by_order(session, [row.Order.id for row in page])
@@ -292,7 +303,7 @@ async def list_orders(
 async def _load_facts(session: Any, order_id: uuid.UUID) -> list[OrderFactOut]:
     result = await session.execute(
         select(
-            OrderFact.id, OrderFact.kind, OrderFact.label, OrderFact.value, OrderFact.carrier,
+            OrderFact.id, OrderFact.kind, OrderFact.content,
             OrderFact.document_id, OrderFact.barcode_index,
         )
         .where(OrderFact.order_id == order_id)
@@ -329,11 +340,13 @@ async def _load_facts(session: Any, order_id: uuid.UUID) -> list[OrderFactOut]:
                     image_url=f"/api/orders/{order_id}/codes/{row.id}.png",
                     page=entry.get("page"),
                 )
+        value, carrier = row.content["value"], row.content.get("carrier")
         facts.append(
             OrderFactOut(
-                id=row.id, kind=row.kind, label=row.label, value=row.value, carrier=row.carrier,
+                id=row.id, kind=row.kind, label=row.content["label"], value=value,
+                carrier=carrier,
                 tracking_url=(
-                    tracking_url(row.carrier, row.value) if row.kind == "tracking_number" else None
+                    tracking_url(carrier, value) if row.kind == "tracking_number" else None
                 ),
                 code=code, document_id=row.document_id,
             )
@@ -342,7 +355,7 @@ async def _load_facts(session: Any, order_id: uuid.UUID) -> list[OrderFactOut]:
 
 
 async def _mail_attachment_urls(
-    session: Any, documents: list[Any], message_by_mail: dict[tuple[uuid.UUID, str], uuid.UUID],
+    session: Any, documents: list[Any], message_by_mail: dict[tuple[uuid.UUID, bytes], uuid.UUID],
 ) -> dict[uuid.UUID, str]:
     """Download URLs of the mail documents, by document id: each mail
     document is matched to an attachment of where its mail is now -- the
@@ -390,14 +403,14 @@ async def _mail_attachment_urls(
 async def _load_documents(
     session: Any, order_id: uuid.UUID, mails: list[OrderMail], resolved: dict[uuid.UUID, Any],
 ) -> list[OrderDocumentOut]:
-    # Never selects text or barcodes: a detail view shows neither.
+    # Never selects the text: a detail view does not show it.
     result = await session.execute(
         select(
             OrderDocument.id, OrderDocument.source, OrderDocument.account_id,
             OrderDocument.msg_key, OrderDocument.attachment_id, OrderDocument.file_id,
             OrderDocument.filename, OrderDocument.content_type, OrderDocument.size_bytes,
-            OrderDocument.page_count, OrderDocument.method,
-            func.jsonb_array_length(OrderDocument.barcodes).label("barcode_count"),
+            OrderDocument.page_count, OrderDocument.method, OrderDocument.barcodes,
+            OrderDocument.text_chars_total,
             func.coalesce(
                 OrderMail.received_at, OrderFile.created_at, OrderDocument.extracted_at,
             ).label("received_at"),
@@ -412,18 +425,16 @@ async def _load_documents(
         )
         .outerjoin(OrderFile, OrderFile.id == OrderDocument.file_id)
         .where(OrderDocument.order_id == order_id)
-        # A mail's logo or tracking pixel that held nothing readable is not a document.
-        .where(
-            or_(
-                OrderDocument.source == "file",
-                OrderDocument.content_type.not_like("image/%"),
-                OrderDocument.text_chars_total > 0,
-                func.jsonb_array_length(OrderDocument.barcodes) > 0,
-            )
-        )
-        .order_by(desc("received_at"), OrderDocument.filename, OrderDocument.id)
     )
-    rows = result.all()
+    # A mail's logo or tracking pixel that held nothing readable is not a document.
+    rows = [
+        row for row in result.all()
+        if row.source == "file" or not row.content_type.startswith("image/")
+        or row.text_chars_total > 0 or row.barcodes
+    ]
+    # Newest first, then by name, which only this side can read.
+    rows.sort(key=lambda row: (row.filename, row.id))
+    rows.sort(key=lambda row: row.received_at, reverse=True)
 
     message_by_mail = {
         (m.account_id, m.msg_key): resolved[m.id].message_id
@@ -445,7 +456,7 @@ async def _load_documents(
                 attachment_id=row.attachment_id, file_id=row.file_id, filename=row.filename,
                 content_type=row.content_type, size_bytes=row.size_bytes,
                 received_at=row.received_at, page_count=row.page_count, method=row.method,
-                barcode_count=row.barcode_count, download_url=download_url,
+                barcode_count=len(row.barcodes or []), download_url=download_url,
             )
         )
     return documents
@@ -477,7 +488,7 @@ async def _load_detail(session: Any, user_id: uuid.UUID, order_id: uuid.UUID) ->
             key=m.id, account_id=m.account_id,
             message_id=resolved[m.id].message_id, thread_id=m.thread_id,
             location=resolved[m.id].location, folder_id=resolved[m.id].folder_id,
-            is_seen=resolved[m.id].is_seen, subject=m.subject or "", from_addr=m.from_addr or "",
+            is_seen=resolved[m.id].is_seen, subject=m.subject, from_addr=m.from_addr,
             received_at=m.received_at, attached_by=m.attached_by,
         )
         for m in mails
@@ -485,7 +496,7 @@ async def _load_detail(session: Any, user_id: uuid.UUID, order_id: uuid.UUID) ->
 
     base = _list_item(order, account_ids, order_row.timeline_date)
     return OrderDetail(
-        **base.model_dump(), summary=order.summary, facts=facts,
+        **base.model_dump(), summary=order.summary or "", facts=facts,
         mails=mail_items, documents=documents,
     )
 

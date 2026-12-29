@@ -7,13 +7,11 @@ phones, browsers and agents that hold what real ones hold.
 from __future__ import annotations
 
 import asyncio
-import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
@@ -71,16 +69,7 @@ def somebody(auth_issuer: TestIssuer) -> str:
 def _everything_restarts(server: ServerProcess, keeper: RunningKeeper) -> None:
     """A total outage: the keeper forgets every key, then the server starts
     without any."""
-    keeper.container.get_wrapped_container().restart()
-    until = time.monotonic() + 30
-    while True:
-        try:
-            if httpx.get(f"http://{keeper.address}/ready", timeout=2).status_code == 200:
-                break
-        except httpx.HTTPError:
-            pass
-        assert time.monotonic() < until, "the keeper does not come back"
-        time.sleep(0.2)
+    keeper.forget()
     server.restart()
 
 

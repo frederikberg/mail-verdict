@@ -29,6 +29,7 @@ from datetime import datetime
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import Attachment, GlacierAttachment, GlacierMessage, Message
 from mail_verdict.orders.candidates import normalize_identifier, shipment_number_in_url
 from mail_verdict.orders.extract.html_text import html_to_text
@@ -174,17 +175,16 @@ class OrderMailContent:
 
 
 async def load_order_mail(
-    session: AsyncSession, *, account_id: uuid.UUID, msg_key: str, message_id: uuid.UUID | None,
+    session: AsyncSession, *, account_id: uuid.UUID, msg_key: bytes, message_id: uuid.UUID | None,
     include_glacier: bool = False,
 ) -> OrderMailContent | None:
     """
     Load one mail's content by its durable identity, re-resolving to
     whatever row currently represents it.
 
-    Tries `message_id` (the stored join hint) first, then -- for a
-    header-form msg_key -- the live row carrying that Message-ID header
-    on this account, the same tie-break api/mails.py's locate_message
-    uses (imap_uid IS NULL last, newest created_at first). With
+    Tries `message_id` (the stored join hint) first, then the live row
+    carrying that msg_key on this account, the same tie-break api/mails.py's
+    locate_message uses (imap_uid IS NULL last, newest created_at first). With
     `include_glacier`, a mail that has moved into the glacier is read from
     there (its attachments from `glacier_attachments`).
 
@@ -202,8 +202,8 @@ async def load_order_mail(
         The content, or None if the mail is gone
     """
     columns = (
-        Message.id, Message.thread_id, Message.subject, Message.from_addr,
-        Message.to_addrs, Message.received_at, Message.body_text, Message.body_html,
+        Message.id, Message.thread_id, Message.envelope, Message.received_at,
+        Message.body_text, Message.body_html,
     )
 
     row = None
@@ -216,11 +216,11 @@ async def load_order_mail(
         )
         row = result.one_or_none()
 
-    if row is None and not msg_key.startswith("sha256:"):
+    if row is None:
         result = await session.execute(
             select(*columns)
             .where(
-                Message.account_id == account_id, Message.message_id == msg_key,
+                Message.account_id == account_id, Message.msg_key == msg_key,
                 Message.expunged_at.is_(None),
             )
             .order_by(Message.imap_uid.is_(None), desc(Message.created_at))
@@ -233,9 +233,8 @@ async def load_order_mail(
     if row is None and include_glacier:
         result = await session.execute(
             select(
-                GlacierMessage.id, GlacierMessage.thread_id, GlacierMessage.subject,
-                GlacierMessage.from_addr, GlacierMessage.to_addrs, GlacierMessage.received_at,
-                GlacierMessage.body_text, GlacierMessage.body_html,
+                GlacierMessage.id, GlacierMessage.thread_id, GlacierMessage.envelope,
+                GlacierMessage.received_at, GlacierMessage.body_text, GlacierMessage.body_html,
             ).where(
                 GlacierMessage.account_id == account_id, GlacierMessage.msg_key == msg_key,
                 GlacierMessage.visible_at.is_not(None),
@@ -254,28 +253,28 @@ async def load_order_mail(
             attachment_table.size_bytes, attachment_table.content_id,
         )
         .where(attachment_owner == row.id)
-        .order_by(
-            attachment_table.content_id.is_not(None), attachment_table.filename,
-            attachment_table.id,
-        )
+    )
+    listed = sorted(
+        att_result.all(),
+        key=lambda att: (att.content_id is not None, att.filename or "", att.id),
     )
     attachments = tuple(
         AttachmentRef(
             id=att.id, filename=att.filename or "", content_type=att.content_type or "",
             size_bytes=att.size_bytes, is_inline=bool(att.content_id),
         )
-        for att in att_result.all()
+        for att in listed
     )
 
     prepared = prepare_body(body_text=row.body_text, body_html=row.body_html)
-    to_addrs = row.to_addrs
+    envelope = Envelope.of(row.envelope)
     to_str = ", ".join(
         addr if isinstance(addr, str) else str(addr.get("address", ""))
-        for addr in (to_addrs or [])
-    ) if isinstance(to_addrs, list) else ""
+        for addr in envelope.to_addrs
+    )
 
     return OrderMailContent(
-        message_id=row.id, thread_id=row.thread_id, subject=row.subject or "",
-        from_addr=row.from_addr or "", to_addrs=to_str, received_at=row.received_at,
+        message_id=row.id, thread_id=row.thread_id, subject=envelope.subject or "",
+        from_addr=envelope.from_addr or "", to_addrs=to_str, received_at=row.received_at,
         body=prepared, attachments=attachments,
     )
