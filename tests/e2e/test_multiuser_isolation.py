@@ -14,24 +14,48 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from starlette.testclient import TestClient
+from sqlalchemy import func, insert, select, text, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mail_verdict.auth.middleware import PUBLIC_PATHS
+from mail_verdict.database.models import (
+    Alert,
+    AssistantAttachment,
+    AssistantChat,
+    AssistantItem,
+    Identity,
+    ImageException,
+    ImageExceptionType,
+    Message,
+    Order,
+    PendingSend,
+    PendingSendAttachment,
+    PipelineRevision,
+    PipelineRun,
+    PushSubscription,
+    SyncNotification,
+    UnifiedView,
+    UnifiedViewFolder,
+    Verdict,
+    VerdictSource,
+)
+from mail_verdict.seal.keys import sealing_for
 from tests.e2e.helpers import unique_email
 from tests.e2e.isolation import (
     UI_ROUTES,
     RouteCase,
     World,
     checks,
+    composed_app,
     enumerate_routes,
     enumerate_tools,
     fill_path,
@@ -49,7 +73,6 @@ from tests.setup.containers import (
     RADICALE_PORT,
 )
 from tests.setup.dav_helpers import (
-    SAMPLE_EVENT_MONTH,
     create_addressbook,
     create_calendar,
     discover,
@@ -58,6 +81,7 @@ from tests.setup.dav_helpers import (
     sample_event,
 )
 from tests.setup.mail_delivery import build_eml, deliver_message
+from tests.setup.stack import Person, Stack
 
 # A 1x1 PNG, base64: B's contact photo.
 _PIXEL = (
@@ -71,18 +95,9 @@ _NO_TOKEN = {"Authorization": ""}
 
 
 @pytest.fixture()
-def served_app(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The composed app, built without starting anything -- enough to
-    enumerate its routes."""
-    from mail_verdict.config.loader import reset_config
-
-    monkeypatch.setenv("MAIL_VERDICT_DATABASE_URL", "postgresql+asyncpg://u:p@127.0.0.1:1/x")
-    reset_config()
-    from mail_verdict.server import create_app
-
-    app = create_app()
-    reset_config()
-    return app
+def served_app() -> Any:
+    """The composed app, to enumerate its routes."""
+    return composed_app()
 
 
 def _classified_routes() -> list[str]:
@@ -154,7 +169,7 @@ def _as(token: str) -> dict[str, str]:
     return bearer(token)
 
 
-def _add_mail_account(client: TestClient, token: str, email: str) -> str:
+def _add_mail_account(client: httpx.Client, token: str, email: str) -> str:
     response = client.post(
         "/api/accounts", headers=_as(token),
         json={
@@ -167,7 +182,7 @@ def _add_mail_account(client: TestClient, token: str, email: str) -> str:
     return account_id
 
 
-def _add_dav_account(client: TestClient, token: str, username: str) -> str:
+def _add_dav_account(client: httpx.Client, token: str, username: str) -> str:
     response = client.post(
         "/api/dav-accounts", headers=_as(token),
         json={
@@ -181,169 +196,139 @@ def _add_dav_account(client: TestClient, token: str, username: str) -> str:
     return dav_account_id
 
 
-async def _seed_owned_rows(postgres_url: str, rows: dict[str, Any]) -> None:
-    """B's rows in the tables a user owns without an account key, written
-    directly: the routes that create them do not stamp an owner yet."""
+async def _seed_owned_rows(postgres_url: str, b: Person, rows: dict[str, Any]) -> None:
+    """A row of B's in every area, written with B's keys: what an area's own
+    routes make of it is checked, not how it got there."""
+    ids = {name: uuid.UUID(value) for name, value in rows.items() if name.endswith("_id")}
+    account, message, tag = ids["account_id"], ids["message_id"], rows["tag"]
+    of_b: dict[str, Any] = {"user_id": b.user_id}
     engine = create_async_engine(postgres_url)
-    b = rows["b_user_id"]
+    make_session = async_sessionmaker(engine, expire_on_commit=False)
     try:
-        async with engine.begin() as conn:
-            document = await conn.scalar(
-                text("SELECT document FROM pipeline_revisions ORDER BY revision DESC LIMIT 1")
-            )
-            # B's own document, starting as a copy of the newest revision.
-            rows["pipeline_revision"] = str(await conn.scalar(
+        with b.unsealed(), sealing_for(account):
+            async with make_session.begin() as session:
+                msg_key = await session.scalar(
+                    select(Message.msg_key).where(Message.id == message)
+                )
+                revision = PipelineRevision(**of_b, document={"stages": []}, note="isolation")
+                chat = {"id": ids["assistant_chat_id"], **of_b}
+                session.add_all([
+                    revision,
+                    UnifiedView(id=ids["view_id"], **of_b, name=f"B view {tag}"),
+                    Alert(
+                        id=ids["alert_id"], **of_b, kind="mail", deliver_at=func.now(),
+                        delivered_at=func.now(), dedupe_key=f"isolation:{ids['alert_id']}",
+                        account_id=account, message_id=message, folder_id=ids["folder_id"],
+                        title=rows["subject"],
+                    ),
+                    Order(
+                        id=ids["order_id"], **of_b, written_at=func.now(),
+                        headline={"merchant": f"Merchant {tag}", "subject": rows["subject"]},
+                    ),
+                    PushSubscription(
+                        id=ids["subscription_id"], **of_b, transport="webpush",
+                        endpoint=os.urandom(60), endpoint_hash=os.urandom(16),
+                        p256dh=os.urandom(60), auth=os.urandom(60),
+                    ),
+                    Verdict(
+                        id=ids["verdict_id"], **of_b, mail_id=message, account_id=account,
+                        msg_key=msg_key, from_addr=rows["sender"], is_spam=True,
+                        model_used="isolation-model", reasoning=f"Reasoning {tag}",
+                        source=VerdictSource.AI,
+                    ),
+                    PipelineRun(
+                        id=ids["run_id"], **of_b, account_id=account, msg_key=msg_key,
+                        message_id=message, dedup_key=f"isolation-run-{tag}", origin="live",
+                        status="failed", from_addr=rows["sender"],
+                        halted_at_stage=f"Run stage {tag}",
+                    ),
+                    ImageException(
+                        id=ids["exception_id"], **of_b, account_id=account,
+                        exception_type=ImageExceptionType.SENDER,
+                        value=f"images-{tag}@example.com",
+                    ),
+                    PendingSend(
+                        id=ids["pending_send_id"], **of_b, account_id=account,
+                        send_after=func.now() + timedelta(days=1),
+                        draft={
+                            "from": rows["email"], "to": ["x@example.com"],
+                            "subject": f"Staged {tag}", "body_text": "staged",
+                        },
+                    ),
+                    AssistantChat(
+                        **chat, starter_kind="blank",
+                        headline={"title": f"B chat {tag}", "preview": f"B chat {tag}"},
+                    ),
+                ])
+                await session.flush()
+                session.add_all([
+                    UnifiedViewFolder(view_id=ids["view_id"], folder_id=ids["folder_id"]),
+                    AssistantItem(
+                        id=ids["assistant_item_id"], **of_b, chat_id=chat["id"], seq=1, version=1,
+                        kind="user_message", fallback_text=f"B chat {tag}",
+                        payload={"text": f"B chat {tag}"},
+                    ),
+                    AssistantAttachment(
+                        id=ids["assistant_attachment_id"], **of_b, chat_id=chat["id"],
+                        filename="b.png", content_type="image/png", size_bytes=4, data=b"png!",
+                    ),
+                    PendingSendAttachment(
+                        id=ids["pending_attachment_id"], pending_send_id=ids["pending_send_id"],
+                        meta={"filename": f"staged-{tag}.txt", "content_type": "text/plain",
+                              "content_id": None},
+                        data=b"bytes",
+                    ),
+                ])
+                # Written by PostIMAP when the mail server refuses something.
+                notification = await session.scalar(
+                    insert(SyncNotification).values(
+                        account_id=account, action="flag_add", error=f"Notification {tag}",
+                        error_class="server_refused", detail={},
+                    ).returning(SyncNotification.id)
+                )
+                # The account was created with its own address as its default
+                # identity; the world names that row.
+                adopted = await session.execute(
+                    update(Identity).values(id=ids["identity_id"])
+                    .where(Identity.account_id == account, Identity.is_default)
+                )
+                assert adopted.rowcount == 1  # type: ignore[attr-defined]
+                rows["pipeline_revision"] = str(revision.revision)
+                rows["notification_id"] = str(notification)
+    finally:
+        await engine.dispose()
+
+
+# What PostIMAP calls a collection and what is in it: the world's names for both.
+_DAV_IDS = {
+    "calendar": ("calendar_id", "event_id"), "addressbook": ("addressbook_id", "contact_id"),
+}
+
+
+async def _mirrored_dav(postgres_url: str, dav_account_id: str) -> dict[str, str]:
+    """The ids of B's one calendar, address book, event and contact, as far as
+    PostIMAP has written them."""
+    engine = create_async_engine(postgres_url)
+    try:
+        async with engine.connect() as connection:
+            rows = await connection.execute(
                 text(
-                    "INSERT INTO pipeline_revisions (document, note, user_id) "
-                    "VALUES (CAST(:d AS jsonb), 'isolation', :b) RETURNING revision"
-                ),
-                {"d": json.dumps(document or {}), "b": b},
-            ))
-            await conn.execute(
-                text("INSERT INTO unified_views (id, name, user_id) VALUES (:id, :name, :b)"),
-                {"id": rows["view_id"], "name": f"B view {rows['tag']}", "b": b},
+                    "SELECT c.kind, c.id, o.id FROM dav_collections c "
+                    "JOIN dav_objects o ON o.collection_id = c.id WHERE c.account_id = :a"
+                ), {"a": dav_account_id},
             )
-            await conn.execute(
-                text("INSERT INTO unified_view_folders (view_id, folder_id) VALUES (:v, :f)"),
-                {"v": rows["view_id"], "f": rows["folder_id"]},
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO alerts (id, kind, deliver_at, delivered_at, dedupe_key, "
-                    "account_id, message_id, folder_id, title, user_id) VALUES (:id, 'mail', "
-                    "now(), now(), :key, :account, :message, :folder, :title, :b)"
-                ),
-                {
-                    "id": rows["alert_id"], "key": f"isolation:{rows['alert_id']}",
-                    "account": rows["account_id"], "message": rows["message_id"],
-                    "folder": rows["folder_id"], "title": rows["subject"], "b": b,
-                },
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO orders (id, merchant, subject, written_at, user_id) "
-                    "VALUES (:id, :merchant, :subject, now(), :b)"
-                ),
-                {
-                    "id": rows["order_id"], "merchant": f"Merchant {rows['tag']}",
-                    "subject": rows["subject"], "b": b,
-                },
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO push_subscriptions (id, transport, endpoint, p256dh, auth, "
-                    "user_id) VALUES (:id, 'webpush', :endpoint, 'k', 'a', :b)"
-                ),
-                {
-                    "id": rows["subscription_id"],
-                    "endpoint": f"https://push.example/{rows['tag']}", "b": b,
-                },
-            )
-            # The account was created with its own address as its default
-            # identity; the world names that row.
-            adopted = await conn.execute(
-                text(
-                    "UPDATE identities SET id = :id "
-                    "WHERE account_id = :account AND email = :email AND is_default"
-                ),
-                {"id": rows["identity_id"], "account": rows["account_id"], "email": rows["email"]},
-            )
-            assert adopted.rowcount == 1
-            await conn.execute(
-                text(
-                    "INSERT INTO verdicts (id, mail_id, account_id, msg_key, from_addr, "
-                    "is_spam, model_used, reasoning, source) VALUES (:id, :message, :account, "
-                    ":key, :sender, true, 'isolation-model', :reasoning, 'ai')"
-                ),
-                {
-                    "id": rows["verdict_id"], "message": rows["message_id"],
-                    "account": rows["account_id"], "key": f"<isolation-{rows['tag']}@example.com>",
-                    "sender": rows["sender"], "reasoning": f"Reasoning {rows['tag']}",
-                },
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO pipeline_runs (id, account_id, msg_key, message_id, dedup_key, "
-                    "origin, status, last_error) VALUES (:id, :account, :key, :message, :key, "
-                    "'live', 'failed', :error)"
-                ),
-                {
-                    "id": rows["run_id"], "account": rows["account_id"],
-                    "key": f"isolation-run-{rows['tag']}", "message": rows["message_id"],
-                    "error": f"Run error {rows['tag']}",
-                },
-            )
-            rows["notification_id"] = str(await conn.scalar(
-                text(
-                    "INSERT INTO sync_notifications (account_id, action, error, detail) "
-                    "VALUES (:account, 'flag_add', :error, '{}'::jsonb) RETURNING id"
-                ),
-                {"account": rows["account_id"], "error": f"Notification {rows['tag']}"},
-            ))
-            await conn.execute(
-                text(
-                    "INSERT INTO image_exceptions (id, account_id, exception_type, value) "
-                    "VALUES (:id, :account, 'sender', :value)"
-                ),
-                {
-                    "id": rows["exception_id"], "account": rows["account_id"],
-                    "value": f"images-{rows['tag']}@example.com",
-                },
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO pending_sends (id, account_id, from_addr, to_addrs, subject, "
-                    "body_text, send_after) VALUES (:id, :account, :email, '[\"x@example.com\"]', "
-                    ":subject, 'staged', now() + interval '1 day')"
-                ),
-                {
-                    "id": rows["pending_send_id"], "account": rows["account_id"],
-                    "email": rows["email"], "subject": f"Staged {rows['tag']}",
-                },
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO assistant_chats (id, user_id, title, starter_kind) "
-                    "VALUES (:id, :b, :title, 'blank')"
-                ),
-                {"id": rows["assistant_chat_id"], "b": b, "title": f"B chat {rows['tag']}"},
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO assistant_items (id, chat_id, seq, version, kind, "
-                    "fallback_text, payload) VALUES (:id, :chat, 1, 1, 'user_message', :t, "
-                    "CAST(:payload AS jsonb))"
-                ),
-                {
-                    "id": rows["assistant_item_id"], "chat": rows["assistant_chat_id"],
-                    "t": f"B chat {rows['tag']}",
-                    "payload": json.dumps({"text": f"B chat {rows['tag']}"}),
-                },
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO assistant_attachments (id, chat_id, filename, content_type, "
-                    "size_bytes, data) VALUES (:id, :chat, 'b.png', 'image/png', 4, 'png!')"
-                ),
-                {"id": rows["assistant_attachment_id"], "chat": rows["assistant_chat_id"]},
-            )
-            await conn.execute(
-                text(
-                    "INSERT INTO pending_send_attachments (id, pending_send_id, filename, data) "
-                    "VALUES (:id, :pending, :name, 'bytes')"
-                ),
-                {
-                    "id": rows["pending_attachment_id"], "pending": rows["pending_send_id"],
-                    "name": f"staged-{rows['tag']}.txt",
-                },
-            )
+            return {
+                name: str(row_id) for kind, *ids in rows
+                for name, row_id in zip(_DAV_IDS[kind], ids, strict=True)
+            }
     finally:
         await engine.dispose()
 
 
 @pytest.fixture(scope="module")
 def world(
-    app_client: TestClient,
+    stack: Stack,
+    app_client: httpx.Client,
     auth_issuer: TestIssuer,
     postgres_url: str,
     dovecot_endpoint: tuple[str, int, int],
@@ -352,10 +337,10 @@ def world(
     """Users A and B with one mail and one DAV account each, and B's data."""
     tag = uuid.uuid4().hex[:8]
     owner_token = auth_issuer.mint(OWNER_SUBJECT)
-    a_token = auth_issuer.mint(f"isolation-a-{tag}", email=f"a-{tag}@users.test", name="User A")
-    b_token = auth_issuer.mint(f"isolation-b-{tag}", email=f"b-{tag}@users.test", name="User B")
-    a_user_id = app_client.get("/api/me", headers=_as(a_token)).json()["user_id"]
-    b_user_id = app_client.get("/api/me", headers=_as(b_token)).json()["user_id"]
+    a_person = stack.person(f"isolation-a-{tag}", email=f"a-{tag}@users.test", name="User A")
+    b_person = stack.person(f"isolation-b-{tag}", email=f"b-{tag}@users.test", name="User B")
+    a_token, b_token = a_person.token, b_person.token
+    a_user_id, b_user_id = str(a_person.user_id), str(b_person.user_id)
 
     a_email, b_email = unique_email("iso-a"), unique_email("iso-b")
     b_subject = f"Isolation secret {tag}"
@@ -389,54 +374,27 @@ def world(
     radicale_host, radicale_port = radicale_endpoint
     b_dav_user = f"iso-b-{tag}"
     b_contact_name, b_contact_email = f"B contact {tag}", f"b-contact-{tag}@example.com"
-    with httpx.Client(auth=(b_dav_user, "unused"), timeout=10.0) as dav:
-        principal = discover(dav, f"http://{radicale_host}:{radicale_port}/")
-        calendar_url = create_calendar(dav, principal, "b", f"B cal {tag}")
-        put_object(dav, f"{calendar_url}isolation-{tag}.ics",
+    with httpx.Client(auth=(b_dav_user, "unused"), timeout=10.0) as remote:
+        principal = discover(remote, f"http://{radicale_host}:{radicale_port}/")
+        calendar_url = create_calendar(remote, principal, "b", f"B cal {tag}")
+        put_object(remote, f"{calendar_url}isolation-{tag}.ics",
                    sample_event(f"isolation-{tag}", b_subject), "text/calendar; charset=utf-8")
-        book_url = create_addressbook(dav, principal, "b-book", f"B book {tag}")
+        book_url = create_addressbook(remote, principal, "b-book", f"B book {tag}")
         # A category and an embedded photo, so the groups index, the photo
         # index and the photo route each have something of B's to leak.
         card = sample_contact(f"isolation-{tag}", b_contact_name, b_contact_email).replace(
             "END:VCARD",
             f"CATEGORIES:B group {tag}\r\nPHOTO;ENCODING=b;TYPE=PNG:{_PIXEL}\r\nEND:VCARD",
         )
-        put_object(dav, f"{book_url}isolation-{tag}.vcf", card, "text/vcard; charset=utf-8")
+        put_object(remote, f"{book_url}isolation-{tag}.vcf", card, "text/vcard; charset=utf-8")
     a_dav_account_id = _add_dav_account(app_client, a_token, f"iso-a-{tag}")
     b_dav_account_id = _add_dav_account(app_client, b_token, b_dav_user)
 
-    def _b_calendar() -> str | None:
-        account = app_client.get(f"/api/dav-accounts/{b_dav_account_id}", headers=_as(b_token))
-        return next(
-            (c["id"] for c in account.json()["collections"] if c["kind"] == "calendar"), None,
-        )
+    def _b_dav() -> dict[str, str] | None:
+        found = asyncio.run(_mirrored_dav(postgres_url, b_dav_account_id))
+        return found if len(found) == 4 else None
 
-    calendar_id = _poll(_b_calendar, "B's calendar being discovered")
-
-    def _b_addressbook() -> str | None:
-        account = app_client.get(f"/api/dav-accounts/{b_dav_account_id}", headers=_as(b_token))
-        return next(
-            (c["id"] for c in account.json()["collections"] if c["kind"] == "addressbook"), None,
-        )
-
-    addressbook_id = _poll(_b_addressbook, "B's address book being discovered")
-
-    def _b_event() -> str | None:
-        month = app_client.get(
-            "/api/calendar/events", headers=_as(b_token),
-            params={"month": SAMPLE_EVENT_MONTH, "calendars": calendar_id},
-        )
-        return next((e["object_id"] for e in month.json()["events"]), None)
-
-    event_id = _poll(_b_event, "B's event being synced")
-
-    def _b_contact() -> str | None:
-        listing = app_client.get(
-            "/api/contacts", headers=_as(b_token), params={"addressbook_id": addressbook_id},
-        )
-        return next((c["id"] for c in listing.json()["contacts"]), None)
-
-    contact_id = _poll(_b_contact, "B's contact being synced")
+    dav = stack.wait_for(_b_dav, description="B's event and contact mirrored", timeout_s=90)
 
     rows: dict[str, Any] = {
         "tag": tag, "b_user_id": b_user_id, "account_id": b_account_id,
@@ -450,12 +408,11 @@ def world(
         "assistant_chat_id": str(uuid.uuid4()), "assistant_item_id": str(uuid.uuid4()),
         "assistant_attachment_id": str(uuid.uuid4()),
     }
-    asyncio.run(_seed_owned_rows(postgres_url, rows))
+    asyncio.run(_seed_owned_rows(postgres_url, b_person, rows))
 
     b = {
         "account_id": b_account_id, "dav_account_id": b_dav_account_id,
-        "folder_id": folder_id, "message_id": message_id, "calendar_id": calendar_id,
-        "addressbook_id": addressbook_id, "event_id": event_id, "contact_id": contact_id,
+        "folder_id": folder_id, "message_id": message_id, **dav,
         "contact_email": b_contact_email,
         "sign_in_id": app_client.get("/api/me/sign-ins", headers=_as(b_token)).json()[0]["id"],
         **{key: rows[key] for key in (
@@ -474,7 +431,7 @@ def world(
         b_markers=frozenset({
             b_user_id, b_email, b_subject, b_sender, f"B cal {tag}", f"B view {tag}",
             f"Merchant {tag}", f"B book {tag}", f"B group {tag}", b_contact_name,
-            f"Reasoning {tag}", f"Run error {tag}", f"Notification {tag}", f"Staged {tag}",
+            f"Reasoning {tag}", f"Run stage {tag}", f"Notification {tag}", f"Staged {tag}",
             f"images-{tag}@example.com", f"staged-{tag}.txt",
             f"B chat {tag}",
             # A bare counter and a revision number would match anything.
@@ -484,6 +441,8 @@ def world(
             ),
         }),
         b_content=frozenset({b_subject, b_sender}),
+        stack=stack,
+        b_subject=b_person.subject,
     )
 
 
@@ -492,7 +451,7 @@ def _leaked(body: str, markers: frozenset[str]) -> list[str]:
 
 
 @pytest.mark.parametrize("case", route_cases(), ids=lambda case: case.route)
-def test_route(app_client: TestClient, world: World, case: RouteCase) -> None:
+def test_route(app_client: httpx.Client, world: World, case: RouteCase) -> None:
     method, path = fill_path(case.route, case.params(world) if case.params else {})
     kwargs: dict[str, Any] = {"follow_redirects": False}
     if case.query:
@@ -529,7 +488,7 @@ def test_route(app_client: TestClient, world: World, case: RouteCase) -> None:
         assert not _leaked(allowed.text, world.b_content)
 
 
-def test_tools(app_client: TestClient, world: World) -> None:
+def test_tools(app_client: httpx.Client, world: World) -> None:
     """Every classified MCP tool, called as A."""
     session = McpHttpSession(app_client, "/mcp/", _as(world.a_token))
     for case in tool_cases():
@@ -540,13 +499,13 @@ def test_tools(app_client: TestClient, world: World) -> None:
         assert not leaked, f"{case.tool} returned B's data to A: {leaked}"
 
 
-def test_checks(app_client: TestClient, world: World) -> None:
+def test_checks(app_client: httpx.Client, world: World) -> None:
     """Every free-form check an area module adds."""
     for check in checks():
         check(app_client, world)
 
 
-def test_the_world_holds_what_it_claims(app_client: TestClient, world: World) -> None:
+def test_the_world_holds_what_it_claims(app_client: httpx.Client, world: World) -> None:
     """B's data really carries B's markers -- otherwise every "nothing of
     B's appears" assertion above would pass on an empty world."""
     listing = app_client.get(

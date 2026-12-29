@@ -8,17 +8,22 @@ user may do, and what an admin changes takes effect on the next request.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from starlette.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.auth.grants import grant_from_columns
+from mail_verdict.auth.principal import OWNER_USER_ID, Principal
+from mail_verdict.auth.scope import Scope
+from mail_verdict.config.loader import DatabaseConfig
+from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import AccessKeyEvent, UserIdentity
 from tests.e2e.helpers import (
     unique_email,
     wait_for_account_active,
@@ -40,7 +45,7 @@ OWNER = str(OWNER_USER_ID)
 
 
 @pytest.fixture(scope="module")
-def calendar(app_client: TestClient, radicale_endpoint: tuple[str, int]) -> dict[str, Any]:
+def calendar(app_client: httpx.Client, radicale_endpoint: tuple[str, int]) -> dict[str, Any]:
     """A calendar of the owner's, discovered from a real server."""
     host, port = radicale_endpoint
     username = f"key-{uuid.uuid4().hex[:8]}"
@@ -61,7 +66,7 @@ def calendar(app_client: TestClient, radicale_endpoint: tuple[str, int]) -> dict
 
 
 @pytest.fixture(scope="module")
-def mail_account(app_client: TestClient) -> str:
+def mail_account(app_client: httpx.Client) -> str:
     """A mail account of the owner's, so an empty answer for a key means the
     scope held nothing back rather than that there was nothing to hold."""
     email = unique_email("keys")
@@ -81,7 +86,7 @@ def mail_account(app_client: TestClient) -> str:
 class Keys:
     """Attaches keys to the owner and calls the app as them."""
 
-    def __init__(self, client: TestClient, issuer: TestIssuer) -> None:
+    def __init__(self, client: httpx.Client, issuer: TestIssuer) -> None:
         self.client = client
         self.issuer = issuer
 
@@ -105,7 +110,7 @@ class Keys:
 
 
 @pytest.fixture()
-def keys(app_client: TestClient, auth_issuer: TestIssuer) -> Keys:
+def keys(app_client: httpx.Client, auth_issuer: TestIssuer) -> Keys:
     return Keys(app_client, auth_issuer)
 
 
@@ -145,18 +150,40 @@ def test_the_owners_own_login_stays_full(keys: Keys, mail_account: str) -> None:
     assert keys.client.get("/api/accounts").status_code == 200
 
 
+async def _scope_behind_the_gate(postgres_url: str, subject: str) -> Scope:
+    """What the server would let `subject` see if the route table let it by."""
+    db = DatabaseConnection(
+        DatabaseConfig(url=postgres_url, pool_size=1, max_overflow=0, reserved_for_requests=0)
+    )
+    await db.init()
+    try:
+        async with db.session() as session:
+            identity = await session.scalar(
+                select(UserIdentity).where(UserIdentity.subject == subject)
+            )
+        assert identity is not None
+        return await Scope.for_principal(db, Principal(
+            user_id=identity.user_id, subject=subject, is_admin=True,
+            grant=grant_from_columns(
+                identity.access, identity.scopes, identity.calendar_write_ids,
+                identity.addressbook_write_ids,
+            ),
+        ))
+    finally:
+        await db.close()
+
+
 def test_with_the_gate_open_a_calendar_key_still_finds_no_mail(
-    keys: Keys, mail_account: str, monkeypatch: pytest.MonkeyPatch,
+    keys: Keys, mail_account: str, calendar: dict[str, Any], postgres_url: str,
 ) -> None:
     key = keys.attach(access="scoped", scopes=["calendar:read"])
     as_owner = keys.client.get("/api/accounts").json()
     assert any(account["id"] == mail_account for account in as_owner)
-    monkeypatch.setattr("mail_verdict.auth.middleware.refusal_for_route", lambda *a: None)
 
-    response = keys.get(key, "/api/accounts")
+    scope = asyncio.run(_scope_behind_the_gate(postgres_url, key))
 
-    assert response.status_code == 200 and response.json() == []
-    assert keys.get(key, "/api/admin/users").status_code == 403
+    assert scope.account_ids == frozenset() and not scope.is_admin
+    assert scope.dav_account_ids
 
 
 def test_what_an_admin_changes_takes_effect_on_the_next_request(keys: Keys) -> None:
@@ -266,7 +293,7 @@ def test_a_write_limit_names_one_of_the_users_own_calendars(
 
 
 def test_an_admin_cannot_change_the_grant_they_are_signed_in_with(
-    keys: Keys, app_client: TestClient,
+    keys: Keys, app_client: httpx.Client,
 ) -> None:
     response = app_client.patch(
         f"/api/admin/users/{OWNER}/subjects/{OWNER_SUBJECT}", json={"access": "scoped"},
@@ -275,28 +302,29 @@ def test_an_admin_cannot_change_the_grant_they_are_signed_in_with(
     assert response.status_code == 400
 
 
-async def _events(postgres_url: str, subject: str) -> list[tuple[str, dict[str, Any]]]:
+async def _trail(postgres_url: str, subject: str, kind: str = "") -> list[AccessKeyEvent]:
+    """What is recorded about a key, oldest first; of one kind if named."""
     engine = create_async_engine(postgres_url)
     try:
-        async with engine.begin() as conn:
-            rows = await conn.execute(
-                text("SELECT kind, detail FROM access_key_events WHERE subject = :s ORDER BY at"),
-                {"s": subject},
-            )
-            return [(row.kind, row.detail) for row in rows]
+        async with AsyncSession(engine) as session:
+            asked = select(AccessKeyEvent).where(AccessKeyEvent.subject == subject)
+            if kind:
+                asked = asked.where(AccessKeyEvent.kind == kind)
+            return list(await session.scalars(asked.order_by(AccessKeyEvent.at)))
     finally:
         await engine.dispose()
 
 
+@pytest.mark.usefixtures("owner_keys")
 def test_creating_changing_and_removing_a_key_leave_a_trail_that_outlives_it(
-    keys: Keys, app_client: TestClient, postgres_url: str,
+    keys: Keys, app_client: httpx.Client, postgres_url: str,
 ) -> None:
     key = keys.attach(label="Trail", access="scoped", scopes=["calendar:read"])
     keys.change(key, scopes=["calendar:write"], calendar_write_ids=None)
     removed = app_client.delete(f"/api/admin/users/{OWNER}/subjects/{key}")
     assert removed.status_code == 200
 
-    events = app_client.portal.call(_events, postgres_url, key)
+    events = [(e.kind, e.detail) for e in asyncio.run(_trail(postgres_url, key))]
 
     assert [kind for kind, _ in events] == ["created", "changed", "revoked"]
     assert events[0][1]["scopes"] == ["calendar:read"]
@@ -304,28 +332,16 @@ def test_creating_changing_and_removing_a_key_leave_a_trail_that_outlives_it(
     assert events[1][1]["after"]["scopes"] == ["calendar:write"]
 
 
-async def _rows(postgres_url: str, query: str, params: dict[str, Any]) -> list[Any]:
-    engine = create_async_engine(postgres_url)
-    try:
-        async with engine.begin() as conn:
-            return list((await conn.execute(text(query), params)).all())
-    finally:
-        await engine.dispose()
-
-
+@pytest.mark.usefixtures("owner_keys")
 def test_a_refused_key_is_audited_and_its_user_is_alerted(
-    keys: Keys, app_client: TestClient, postgres_url: str,
+    keys: Keys, app_client: httpx.Client, postgres_url: str,
 ) -> None:
     key = keys.attach(label="Probe", access="scoped", scopes=["calendar:read"])
 
     for _ in range(2):
         assert _refusal(keys.get(key, "/api/accounts"), None)
 
-    refused = app_client.portal.call(
-        _rows, postgres_url,
-        "SELECT detail FROM access_key_events WHERE subject = :s AND kind = 'refused'",
-        {"s": key},
-    )
+    refused = asyncio.run(_trail(postgres_url, key, "refused"))
     assert [(row.detail["what"], row.detail["count"]) for row in refused] == [
         ("GET (unlisted route)", 2),
     ]
@@ -339,8 +355,9 @@ def test_a_refused_key_is_audited_and_its_user_is_alerted(
     assert listed["last_refusal_at"] is not None
 
 
+@pytest.mark.usefixtures("owner_keys")
 def test_signing_a_key_out_is_audited_and_refuses_it_from_then_on(
-    keys: Keys, app_client: TestClient, postgres_url: str,
+    keys: Keys, app_client: httpx.Client, postgres_url: str,
 ) -> None:
     key = keys.attach(access="scoped", scopes=["calendar:read"])
     keys.get(key, "/api/me")
@@ -352,12 +369,7 @@ def test_signing_a_key_out_is_audited_and_refuses_it_from_then_on(
 
     assert revoked.status_code == 200
     assert keys.get(key, "/api/me").status_code == 401
-    rows = app_client.portal.call(
-        _rows, postgres_url,
-        "SELECT detail, actor_user_id FROM access_key_events "
-        "WHERE subject = :s AND kind = 'revoked'",
-        {"s": key},
-    )
+    rows = asyncio.run(_trail(postgres_url, key, "revoked"))
     assert [(r.detail["reason"], str(r.actor_user_id)) for r in rows] == [("signed_out", OWNER)]
 
 

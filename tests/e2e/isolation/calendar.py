@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from starlette.testclient import TestClient
+import httpx
 
 from mail_verdict.api.sync_tokens import mint_sync_token
 from mail_verdict.auth.scope import Scope
@@ -238,7 +238,7 @@ def _sync_token_for(dav_account_id: str) -> str:
 
 
 def check_contact_changes_stay_inside_the_callers_books(
-    client: TestClient, world: World,
+    client: httpx.Client, world: World,
 ) -> None:
     """B editing a contact after A's sync reaches B's changes feed and not A's."""
     first_page = client.get("/api/contacts", headers=_as(world.a_token), params={"limit": 1})
@@ -265,14 +265,14 @@ def check_contact_changes_stay_inside_the_callers_books(
     assert world.b["contact_id"] not in theirs.text
 
 
-def _links(client: TestClient, token: str) -> dict[str, Any]:
+def _links(client: httpx.Client, token: str) -> dict[str, Any]:
     response = client.get("/api/calendar/links", headers=_as(token))
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     return body
 
 
-def check_links_belong_to_their_owner(client: TestClient, world: World) -> None:
+def check_links_belong_to_their_owner(client: httpx.Client, world: World) -> None:
     """A user's links document touches only that user's links: B's survives
     A replacing their own (empty) document, and A cannot name B's calendar or
     identity in theirs."""
@@ -317,7 +317,7 @@ def check_links_belong_to_their_owner(client: TestClient, world: World) -> None:
 
 
 def check_event_lists_never_reach_another_users_calendars(
-    client: TestClient, world: World,
+    client: httpx.Client, world: World,
 ) -> None:
     """Naming B's calendar in the month query returns nothing of B's, and
     B still sees their own event afterwards."""
@@ -336,7 +336,7 @@ def check_event_lists_never_reach_another_users_calendars(
 
 
 def check_event_search_and_changes_stay_inside_the_callers_calendars(
-    client: TestClient, world: World,
+    client: httpx.Client, world: World,
 ) -> None:
     """B finds their own event by its title and by its calendar's events
     changing; A, searching the same title and reading their own changes
@@ -378,7 +378,7 @@ def check_event_search_and_changes_stay_inside_the_callers_calendars(
 
 
 def check_contact_lookups_stay_inside_the_callers_books(
-    client: TestClient, world: World,
+    client: httpx.Client, world: World,
 ) -> None:
     """Listing, searching and resolving by B's address book or address finds
     nothing for A, and B's contact is still there."""
@@ -405,7 +405,7 @@ def check_contact_lookups_stay_inside_the_callers_books(
     assert [c["id"] for c in own.json()["contacts"]] == [world.b["contact_id"]]
 
 
-def check_the_photo_index_refuses_a_foreign_account(client: TestClient, world: World) -> None:
+def check_the_photo_index_refuses_a_foreign_account(client: httpx.Client, world: World) -> None:
     refused = client.get(
         "/api/contacts/photo-index", headers=_as(world.a_token),
         params={"account_id": world.b_account_id},

@@ -13,7 +13,6 @@ import uuid
 import httpx
 import pytest
 from sqlalchemy import select
-from starlette.testclient import TestClient
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import DavObject
@@ -63,7 +62,7 @@ def seeded_addressbook(radicale_base_url: str) -> dict[str, object]:
 
 @pytest.fixture(scope="class")
 def dav_account(
-    app_client: TestClient, seeded_addressbook: dict[str, object],
+    app_client: httpx.Client, seeded_addressbook: dict[str, object],
 ) -> dict[str, object]:
     resp = app_client.post(
         "/api/dav-accounts",
@@ -82,7 +81,7 @@ def dav_account(
 
 @pytest.fixture(scope="class")
 def addressbook_collection(
-    app_client: TestClient, dav_account: dict[str, object],
+    app_client: httpx.Client, dav_account: dict[str, object],
 ) -> dict[str, object]:
     return wait_for_dav_collection(app_client, dav_account["id"], "Friends")
 
@@ -109,7 +108,7 @@ class TestContactsRoundTrip:
         assert addressbook_collection["total_count"] == len(SEEDED_CONTACTS)
 
     def test_contacts_seeded_directly_on_the_server_appear_through_the_api(
-        self, app_client: TestClient, addressbook_collection: dict[str, object],
+        self, app_client: httpx.Client, addressbook_collection: dict[str, object],
     ) -> None:
         resp = app_client.get(
             "/api/contacts", params={"addressbook_id": addressbook_collection["id"]},
@@ -121,7 +120,7 @@ class TestContactsRoundTrip:
     @pytest.mark.asyncio
     async def test_creating_a_contact_reaches_the_real_server(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         addressbook_collection: dict[str, object],
         seeded_addressbook: dict[str, object],
         db: DatabaseConnection,
@@ -149,7 +148,7 @@ class TestContactsRoundTrip:
 
     def test_a_contact_added_on_the_server_appears_through_the_api_after_sync(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         dav_account: dict[str, object],
         addressbook_collection: dict[str, object],
         seeded_addressbook: dict[str, object],

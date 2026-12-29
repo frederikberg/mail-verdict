@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from starlette.testclient import TestClient
+import httpx
 
 from tests.e2e.isolation import RouteCase, World
 from tests.setup.auth import bearer
@@ -63,7 +63,7 @@ ROUTE_CASES: list[RouteCase] = [
 ]
 
 
-def a_rule_of_b_stays_b(client: TestClient, world: World) -> None:
+def a_rule_of_b_stays_b(client: httpx.Client, world: World) -> None:
     """B's rules cannot be read, changed or restored by A, A cannot aim a
     rule at B's account or write a webhook, and the admin overview carries
     none of B's rule content."""

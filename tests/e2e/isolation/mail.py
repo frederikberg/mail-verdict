@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from starlette.testclient import TestClient
+import httpx
 
 from tests.e2e.helpers import unique_email
 from tests.e2e.isolation import RouteCase, World
@@ -182,7 +182,7 @@ ROUTE_CASES: list[RouteCase] = [
 ]
 
 
-def lists_name_only_the_callers_own_rows(client: TestClient, world: World) -> None:
+def lists_name_only_the_callers_own_rows(client: httpx.Client, world: World) -> None:
     """Every list that takes an account (or message) filter keeps A inside A's
     own accounts when the filter names B's, and shows nothing of B's without
     one."""
@@ -233,7 +233,7 @@ def lists_name_only_the_callers_own_rows(client: TestClient, world: World) -> No
     }, "B's own spam review lost its row"
 
 
-def a_body_naming_b_acts_on_nothing_of_b(client: TestClient, world: World) -> None:
+def a_body_naming_b_acts_on_nothing_of_b(client: httpx.Client, world: World) -> None:
     """A message id or a folder id of B's inside a request that is A's own
     changes nothing of B's."""
     mine, theirs = bearer(world.a_token), bearer(world.b_token)
@@ -277,7 +277,7 @@ def a_body_naming_b_acts_on_nothing_of_b(client: TestClient, world: World) -> No
     )
 
 
-def an_idempotency_key_is_each_users_own(client: TestClient, world: World) -> None:
+def an_idempotency_key_is_each_users_own(client: httpx.Client, world: World) -> None:
     """The same key from two users is two unrelated submissions: the second
     user is not answered with the first's response."""
     key = str(uuid.uuid4())

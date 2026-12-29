@@ -23,9 +23,9 @@ from email.message import EmailMessage
 from email.policy import SMTP as SMTP_POLICY
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import text
-from starlette.testclient import TestClient
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Folder
@@ -51,7 +51,7 @@ _FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
 
 @pytest.mark.asyncio
 async def test_glacier_round_trip_against_real_dovecot(
-    app_client: TestClient,
+    app_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int],
     db: DatabaseConnection,
 ) -> None:
@@ -278,7 +278,7 @@ async def test_glacier_round_trip_against_real_dovecot(
 
 @pytest.mark.asyncio
 async def test_glacier_round_trip_preserves_an_attachment(
-    app_client: TestClient,
+    app_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int],
     db: DatabaseConnection,
 ) -> None:
@@ -446,7 +446,7 @@ async def test_glacier_round_trip_preserves_an_attachment(
 
 @pytest.mark.asyncio
 async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
-    app_client: TestClient,
+    app_client: httpx.Client,
     dovecot_endpoint: tuple[str, int, int],
     db: DatabaseConnection,
 ) -> None:

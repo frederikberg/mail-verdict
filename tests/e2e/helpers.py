@@ -17,9 +17,13 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 import httpx
-from starlette.testclient import TestClient
+
+from tests.setup.waiting import wait_for
 
 T = TypeVar("T")
+
+# The one push relay the server under test allows; nothing answers there.
+PUSH_RELAY = "https://push.invalid"
 
 TEST_DOMAIN = "e2e.test.local"
 
@@ -29,35 +33,11 @@ def unique_email(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}@{TEST_DOMAIN}"
 
 
-def wait_for(
-    check: Callable[[], T | None],
-    *,
-    timeout_s: float = 30.0,
-    interval_s: float = 1.0,
-    description: str,
-) -> T:
-    """Poll `check` until it returns a truthy value, or raise naming `description`.
-
-    A `check` returning None/False/empty counts as "not yet"; anything
-    else is the awaited result, returned to the caller.
-    """
-    deadline = time.monotonic() + timeout_s
-    last_result: T | None = None
-    while time.monotonic() < deadline:
-        last_result = check()
-        if last_result:
-            return last_result
-        time.sleep(interval_s)
-    raise TimeoutError(
-        f"{description} did not happen within {timeout_s}s (last observed: {last_result!r})"
-    )
-
-
 async def wait_for_async(
     check: Callable[[], Awaitable[T | None]],
     *,
     timeout_s: float = 30.0,
-    interval_s: float = 1.0,
+    interval_s: float = 0.2,
     description: str,
 ) -> T:
     """The `await`-aware twin of wait_for, for a check that itself needs a DB session.
@@ -79,7 +59,7 @@ async def wait_for_async(
 
 
 def wait_for_account_active(
-    client: TestClient, account_id: str, timeout_s: float = 30.0,
+    client: httpx.Client, account_id: str, timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Poll an account until PostIMAP reports it `active`.
 
@@ -103,7 +83,7 @@ def wait_for_account_active(
         if last_state == "disabled":
             raise AssertionError(f"Account was disabled: {account['state_error']}")
         last_error = account["state_error"]
-        time.sleep(1)
+        time.sleep(0.2)
     raise TimeoutError(
         f"Account {account_id} did not reach 'active' within {timeout_s}s "
         f"(last state: {last_state!r}, last error: {last_error!r})"
@@ -111,7 +91,7 @@ def wait_for_account_active(
 
 
 def wait_for_folder(
-    client: TestClient, account_id: str, imap_name: str, timeout_s: float = 30.0,
+    client: httpx.Client, account_id: str, imap_name: str, timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Poll an account's folder list until one with the given imap_name appears."""
     def _check() -> dict[str, Any] | None:
@@ -126,7 +106,7 @@ def wait_for_folder(
 
 
 def wait_for_folder_synced(
-    client: TestClient, account_id: str, imap_name: str, timeout_s: float = 90.0,
+    client: httpx.Client, account_id: str, imap_name: str, timeout_s: float = 90.0,
 ) -> dict[str, Any]:
     """Poll until a folder has finished its first sync (initial_sync_done).
 
@@ -152,7 +132,7 @@ def wait_for_folder_synced(
 
 
 def wait_for_dav_account_active(
-    client: TestClient, dav_account_id: str, timeout_s: float = 30.0,
+    client: httpx.Client, dav_account_id: str, timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Poll a DAV account until PostIMAP reports it `active` -- the CalDAV/CardDAV
     counterpart of wait_for_account_active.
@@ -176,7 +156,7 @@ def wait_for_dav_account_active(
         if last_state == "disabled":
             raise AssertionError(f"DAV account was disabled: {account['state_error']}")
         last_error = account["state_error"]
-        time.sleep(1)
+        time.sleep(0.2)
     raise TimeoutError(
         f"DAV account {dav_account_id} did not reach 'active' within {timeout_s}s "
         f"(last state: {last_state!r}, last error: {last_error!r})"
@@ -184,7 +164,7 @@ def wait_for_dav_account_active(
 
 
 def wait_for_dav_collection(
-    client: TestClient, dav_account_id: str, display_name: str, timeout_s: float = 30.0,
+    client: httpx.Client, dav_account_id: str, display_name: str, timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Poll a DAV account's collections until one with the given display_name appears --
     proves PostIMAP's own backfill discovered a calendar or address book that was
@@ -203,7 +183,7 @@ def wait_for_dav_collection(
 
 
 def wait_for_event_synced(
-    client: TestClient, object_id: str, timeout_s: float = 20.0,
+    client: httpx.Client, object_id: str, timeout_s: float = 20.0,
 ) -> dict[str, Any]:
     """Poll one calendar event until `pending` clears -- `etag` set means the create
     or edit actually reached the real server, not just this row."""

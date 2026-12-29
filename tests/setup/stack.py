@@ -63,6 +63,8 @@ from tests.setup.server_process import ServerProcess
 from tests.setup.waiting import wait_for
 
 _A_DAY_S = 24 * 3600
+# Heads `Stack.report`.
+SAYS = "What the services say:"
 
 
 @dataclass
@@ -71,6 +73,7 @@ class Person:
 
     subject: str
     user_id: uuid.UUID
+    token: str
     client: httpx.Client
     way_in: WayIn
     _stack: Stack = field(repr=False)
@@ -159,13 +162,17 @@ class Stack:
         if (known := self._people.get(subject)) is not None:
             return known
         token = self.issuer.mint(subject, email=email, name=name, expires_in=_A_DAY_S)
-        client = httpx.Client(base_url=self.server.url, headers=bearer(token), timeout=30)
+        client = httpx.Client(
+            base_url=self.server.url, headers=bearer(token), timeout=30,
+            # The server closes a connection that was idle for five seconds, now
+            # and then in the moment a test uses it again.
+            limits=httpx.Limits(max_keepalive_connections=0),
+        )
         me = client.get("/api/me")
         assert me.status_code == 200, f"{me.status_code} {me.text}"
         user_id = uuid.UUID(me.json()["user_id"])
-        person = Person(
-            subject, user_id, client, self.with_keys(lambda keys, _: enrol(keys, user_id)), self,
-        )
+        way_in = self.with_keys(lambda keys, _: enrol(keys, user_id))
+        person = Person(subject, user_id, token, client, way_in, self)
         self._people[subject] = person
         person.wait_unlocked()
         return person
@@ -234,7 +241,7 @@ class Stack:
     def report(self) -> str:
         """What each service says about itself, the refusing one included."""
         server = self.server
-        parts = [f"server: {'runs' if server.runs else 'has ended'}\n"
+        parts = [SAYS, f"server: {'runs' if server.runs else 'has ended'}, log in {server.log}\n"
                  f"{server.last_words()}"]
         parts += [f"PostIMAP: {last_words(self.postimap)}"]
         parts += [
