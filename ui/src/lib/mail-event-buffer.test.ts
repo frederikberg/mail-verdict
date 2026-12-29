@@ -51,6 +51,16 @@ test("messages a conversation action reached count as touched", () => {
   assert.equal(ownEcho("m8", 1200, bulk), "settled");
 });
 
+test("what another device changed on the same message is not the echo of marking it read", () => {
+  const read = [intent({ action: "mark_read" })];
+  const event = (changed: string[]) =>
+    bufferMailEvent("updated", payload({ id: "m1", folder_id: "inbox", changed }), 1200);
+  const { apply } = triageMailEvents(
+    [event(["is_seen"]), event(["is_flagged"]), event(["folder_id"])], read, 1700,
+  );
+  assert.deepEqual(apply.map((e) => e.changed), [["is_flagged"], ["folder_id"]]);
+});
+
 test("a failed or pending intent has no echo", () => {
   assert.equal(ownEcho("m1", 1200, [intent({ state: "failed" })]), "none");
   assert.equal(ownEcho("m1", 1200, [intent({ state: "pending", firstSentAt: undefined })]), "none");

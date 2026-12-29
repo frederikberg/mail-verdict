@@ -277,8 +277,9 @@ class TestActionsSurviveTheNetwork:
             sent.append(json.loads(request.post_data or "{}"))
             route.continue_()
 
-        page.unroute(_ACTION_ROUTE, _drop)
+        # The newer route answers first, so none slips through uncounted.
         page.route(_ACTION_ROUTE, _count)
+        page.unroute(_ACTION_ROUTE, _drop)
         try:
             # Retries back off while the connection is dead, at most ten
             # seconds apart.

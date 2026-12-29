@@ -222,7 +222,9 @@ class World:
         """How many mails ever left through the sending server."""
         host = self.mailpit.get_container_host_ip()
         port = self.mailpit.get_exposed_port(MAILPIT_HTTP_PORT)
-        total: int = httpx.get(f"http://{host}:{port}/api/v1/messages").json()["total"]
+        total: int = httpx.get(
+            f"http://{host}:{port}/api/v1/messages", timeout=30,
+        ).json()["total"]
         return total
 
     def report(self) -> str:
@@ -565,8 +567,6 @@ def test_the_new_version_goes_on_from_the_moved_rows(world: World) -> None:
     everything = {row[0] for row in world.sql("SELECT id FROM messages")}
     moved = {row[0] for row in world.sql("SELECT id FROM messages WHERE expunged_at IS NULL")}
 
-    world.postimap.get_wrapped_container().start()
-    wait_postimap_ready(world.postimap)
     world.server.start()
     # Before anybody used a key: a browser that knows nothing must not be able
     # to start the owner over. That would leave everything moved without a key.
@@ -581,6 +581,16 @@ def test_the_new_version_goes_on_from_the_moved_rows(world: World) -> None:
     agent = _agent(world)
     # The agent's key unlocks the owner on its first call.
     assert agent.get("/api/accounts").status_code == 200, agent.get("/api/accounts").text
+    # The archive is looked after for a while before PostIMAP has compared a
+    # single folder: what was on its way back is not given up for that.
+    wait_for(
+        lambda: world.one("SELECT count(*) FROM glacier_messages WHERE state = 'copied'") == 0,
+        "the archive's first pass",
+    )
+    time.sleep(7)  # two more passes
+    assert world.one("SELECT count(*) FROM glacier_messages WHERE state = 'restoring'") == 2
+    world.postimap.get_wrapped_container().start()
+    wait_postimap_ready(world.postimap)
     # The new mail, and the two that were on their way back from the archive.
     wait_for(
         lambda: world.one(
@@ -730,6 +740,7 @@ def test_the_mail_key_sets_up_a_phone_and_no_first_set_up_takes_its_place(world:
     assert answer.status_code == 200, answer.text
     accounts = httpx.get(
         f"{world.server.url}/api/accounts", headers={**bearer(token), **phone.headers},
+        timeout=30,
     )
     assert accounts.status_code == 200, accounts.text
     assert OWNER_ADDRESS in accounts.text
@@ -737,7 +748,9 @@ def test_the_mail_key_sets_up_a_phone_and_no_first_set_up_takes_its_place(world:
 
 def test_everybody_else_is_in_custody_and_their_mail_goes_on(world: World) -> None:
     token = world.old.issuer.mint(OTHER_SUBJECT, expires_in=3600)
-    state = httpx.get(f"{world.server.url}/api/unlock/state", headers=bearer(token)).json()
+    state = httpx.get(
+        f"{world.server.url}/api/unlock/state", headers=bearer(token), timeout=30,
+    ).json()
     assert state["person"] == "custody", state
     assert state["locked"] is False, state
     # Their account is synced although they never came.

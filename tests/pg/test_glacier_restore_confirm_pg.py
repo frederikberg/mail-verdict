@@ -11,8 +11,10 @@ at all.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -20,8 +22,19 @@ from sqlalchemy import text
 from mail_verdict.api.mails import locate_message
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, AccountPrefs, Folder, GlacierMessage, Message
-from mail_verdict.glacier.operations import confirm_or_withdraw_removing, glacier_message_now
-from mail_verdict.glacier.restore import confirm_restores, fail_stale_restores, start_restore
+from mail_verdict.glacier import operations
+from mail_verdict.glacier.operations import (
+    confirm_or_withdraw_removing,
+    glacier_message_now,
+    resolve_duplicate,
+)
+from mail_verdict.glacier.restore import (
+    confirm_restores,
+    fail_stale_restores,
+    reopen_arrived_restores,
+    start_restore,
+)
+from mail_verdict.postimap.actions import expunge_if_matches
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.mail_rows import insert_row, read_row, server_removed
 
@@ -317,50 +330,140 @@ async def test_a_confirmed_restore_reaches_a_terminal_state_and_never_re_confirm
     assert await confirm_restores(migrated_db, account_id) == 0
 
 
-@pytest.mark.asyncio
-async def test_a_restore_sent_after_a_long_wait_is_given_up_only_once_the_folder_was_compared(
-    migrated_db: DatabaseConnection,
+async def _sent_two_hours_ago(
+    db: DatabaseConnection, *, glacier_id: uuid.UUID, outbox_id: uuid.UUID,
+    folder_id: uuid.UUID, compared_minutes_ago: int,
 ) -> None:
-    """A restore that waited for hours (everything was down, the account was
-    locked) is past its timeout in the moment the message is on the server and
-    PostIMAP has not looked yet. Giving it up then leaves the message in the
-    archive and in the folder."""
+    """A restore whose message was put on the server two hours ago, and when
+    PostIMAP last finished comparing its folder."""
+    async with db.session() as session:
+        await session.execute(text("SET LOCAL session_replication_role = replica"))
+        for statement, values in (
+            ("UPDATE glacier_messages SET restore_started_at = now() - interval '5 hours' "
+             "WHERE id = :id", {"id": glacier_id}),
+            ("UPDATE outbox SET status = 'sent', updated_at = now() - interval '2 hours' "
+             "WHERE id = :id", {"id": outbox_id}),
+            ("UPDATE folders SET last_synced_at = now() - make_interval(mins => :ago) "
+             "WHERE id = :id", {"id": folder_id, "ago": compared_minutes_ago}),
+        ):
+            await session.execute(text(statement), values)
+
+
+async def _arrived(
+    db: DatabaseConnection, *, glacier_id: uuid.UUID, account_id: uuid.UUID,
+    folder_id: uuid.UUID,
+) -> uuid.UUID:
+    """The archived message, back in a folder and the same in all that is compared."""
+    live_id = await _seed_message(db, account_id=account_id, folder_id=folder_id, uid=77)
+    async with db.session() as session:
+        await session.execute(text(
+            "UPDATE messages SET received_at = "
+            "(SELECT received_at FROM glacier_messages WHERE id = :gid) WHERE id = :id"
+        ), {"gid": glacier_id, "id": live_id})
+    return live_id
+
+
+async def _state(db: DatabaseConnection, glacier_id: uuid.UUID) -> str:
+    async with db.session() as session:
+        return str(await session.scalar(
+            text("SELECT state FROM glacier_messages WHERE id = :id"), {"id": glacier_id},
+        ))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("compared_minutes_ago", "state"), [
+    (240, "restoring"),
+    # The comparison that was under way when the message was sent.
+    (119, "restoring"),
+    (60, "glaciered"),
+])
+async def test_a_restore_is_given_up_only_after_the_folder_was_compared_long_after_sending(
+    migrated_db: DatabaseConnection, compared_minutes_ago: int, state: str,
+) -> None:
+    """A pause of hours is past any timeout in the moment everything runs
+    again, before PostIMAP has looked whether the message is there."""
     await _skip_unless_append_capable(migrated_db)
     account_id, archive_id, target_id = await _seed_account(migrated_db)
     glacier_id, outbox_id = await _glacier_and_start_restore(
         migrated_db, account_id=account_id, archive_id=archive_id, target_id=target_id,
     )
+    await _sent_two_hours_ago(
+        migrated_db, glacier_id=glacier_id, outbox_id=outbox_id, folder_id=target_id,
+        compared_minutes_ago=compared_minutes_ago,
+    )
+    await fail_stale_restores(migrated_db, account_id, timeout_seconds=1800)
+    assert await _state(migrated_db, glacier_id) == state
 
-    async def after(compared_hours_ago: int) -> str:
-        async with migrated_db.session() as session:
-            await session.execute(text("SET LOCAL session_replication_role = replica"))
-            await session.execute(
-                text(
-                    "UPDATE glacier_messages SET restore_started_at = now() - interval '5 hours' "
-                    "WHERE id = :id"
-                ), {"id": glacier_id},
-            )
-            await session.execute(
-                text(
-                    "UPDATE outbox SET status = 'sent', updated_at = now() - interval '2 hours' "
-                    "WHERE id = :id"
-                ), {"id": outbox_id},
-            )
-            await session.execute(
-                text(
-                    "UPDATE folders SET last_synced_at = now() - make_interval(hours => :ago) "
-                    "WHERE id = :id"
-                ), {"id": target_id, "ago": compared_hours_ago},
-            )
-        await fail_stale_restores(migrated_db, account_id, timeout_seconds=1800)
-        async with migrated_db.session() as session:
-            state = await session.scalar(
-                text("SELECT state FROM glacier_messages WHERE id = :id"), {"id": glacier_id},
-            )
-        return str(state)
 
-    assert await after(4) == "restoring"
-    assert await after(1) == "glaciered"
+@pytest.mark.asyncio
+async def test_a_restore_that_arrives_after_it_was_given_up_is_finished(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """Otherwise the mail is in the archive and in the folder for good."""
+    await _skip_unless_append_capable(migrated_db)
+    account_id, archive_id, target_id = await _seed_account(migrated_db)
+    glacier_id, outbox_id = await _glacier_and_start_restore(
+        migrated_db, account_id=account_id, archive_id=archive_id, target_id=target_id,
+    )
+    await _sent_two_hours_ago(
+        migrated_db, glacier_id=glacier_id, outbox_id=outbox_id, folder_id=target_id,
+        compared_minutes_ago=1,
+    )
+    assert await fail_stale_restores(migrated_db, account_id, timeout_seconds=1800) == 1
+    # Not there yet, or only something that looks like it: the archive keeps its copy.
+    await _seed_message(
+        migrated_db, account_id=account_id, folder_id=target_id, uid=50,
+        raw_source=_LOOKALIKE_SOURCE,
+    )
+    assert await reopen_arrived_restores(migrated_db, account_id) == 0
+
+    live_id = await _arrived(
+        migrated_db, glacier_id=glacier_id, account_id=account_id, folder_id=target_id,
+    )
+    assert await reopen_arrived_restores(migrated_db, account_id) == 1
+    # From here on the live message is no duplicate to be removed.
+    assert await resolve_duplicate(migrated_db, live_id, glacier_id) is False
+    assert await confirm_restores(migrated_db, account_id) == 1
+    assert await _state(migrated_db, glacier_id) == "restored"
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_being_removed_and_a_late_restore_never_take_both_copies(
+    migrated_db: DatabaseConnection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One of them asks the mail server to remove the live message, the other
+    empties the archive row. Here the second starts in the middle of the first."""
+    await _skip_unless_append_capable(migrated_db)
+    account_id, archive_id, target_id = await _seed_account(migrated_db)
+    glacier_id, outbox_id = await _glacier_and_start_restore(
+        migrated_db, account_id=account_id, archive_id=archive_id, target_id=target_id,
+    )
+    await _sent_two_hours_ago(
+        migrated_db, glacier_id=glacier_id, outbox_id=outbox_id, folder_id=target_id,
+        compared_minutes_ago=1,
+    )
+    assert await fail_stale_restores(migrated_db, account_id, timeout_seconds=1800) == 1
+    live_id = await _arrived(
+        migrated_db, glacier_id=glacier_id, account_id=account_id, folder_id=target_id,
+    )
+
+    async def late_restore() -> int:
+        await reopen_arrived_restores(migrated_db, account_id)
+        return await confirm_restores(migrated_db, account_id)
+
+    late: list[asyncio.Task[int]] = []
+
+    async def remove_slowly(*args: Any, **kwargs: Any) -> int:
+        late.append(asyncio.create_task(late_restore()))
+        await asyncio.sleep(1)
+        return await expunge_if_matches(*args, **kwargs)
+
+    monkeypatch.setattr(operations, "expunge_if_matches", remove_slowly)
+    assert await resolve_duplicate(migrated_db, live_id, glacier_id) is True
+    assert await late[0] == 0
+    async with migrated_db.session() as session:
+        row = await read_row(session, GlacierMessage, glacier_id, "raw_source", "visible_at")
+    assert row.raw_source == _RAW_SOURCE and row.visible_at is not None
 
 
 @pytest.mark.asyncio
