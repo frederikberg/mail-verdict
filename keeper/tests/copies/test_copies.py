@@ -13,7 +13,7 @@ from world import Copies, World
 
 from mail_verdict_keeper.client import LockedError, OutdatedError, UnreachableError
 
-BROKEN = [sys.executable, str(Path(__file__).with_name("broken_rule.py"))]
+BROKEN = [sys.executable, str(Path(__file__).parent.parent / "broken_rule.py")]
 
 
 def alone(copies: Copies, world: World, index: int) -> World:

@@ -43,7 +43,7 @@ class LockedError(Exception):
 
 
 class UnreachableError(Exception):
-    """No copy answered."""
+    """No copy could answer: none reachable, or none able to check this caller right now."""
 
 
 class RejectedError(Exception):
@@ -115,7 +115,7 @@ class KeeperClient:
                 continue
             if 421 in states:
                 raise RejectedError(421, "the copy this secret was sealed to is gone")
-            raise LockedError if states else UnreachableError
+            raise LockedError if 423 in states else UnreachableError
 
     async def request(self, path: str, person: str, version: Version, **fields: Any) -> Body:
         """One request about a person under the version just read from the database."""

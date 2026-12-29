@@ -179,10 +179,11 @@ def main() -> None:
             "KEEPER_PEERS names the copies when there are several, and is empty for one"
         )
     switch = {"on": True, "off": False}[os.environ["KEEPER_TRIPWIRE"]]
-    tripwire = Tripwire() if switch else None
     keeper = Keeper(
         gate_from_environment(), peers, copies, port, float(os.environ["KEEPER_PULL_SECONDS"])
     )
+    # Looked at only now: making the secret region started a process of the keeper's own.
+    tripwire = Tripwire() if switch else None
     say(
         f"keeper {keeper.boot} up: {copies} copies, keys in {keeper.arena.kind}, "
         f"tripwire {'on' if switch else 'off'}"
