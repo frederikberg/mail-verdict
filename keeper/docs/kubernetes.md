@@ -1,8 +1,9 @@
 # The keeper on Kubernetes
 
 Who gets keys there, what the keeper needs from the cluster, and what a chart has to contain.
-[`tests/cluster/`](../tests/cluster/test_cluster.py) installs exactly this into a throwaway
-cluster; its `install()` and [`tests/manifests.py`](../tests/manifests.py) are the worked example.
+The [MailVerdict chart](../../charts/mail-verdict/README.md) and PostIMAP's contain it;
+[`tests/cluster/`](../tests/cluster/test_cluster.py) installs the same by hand into a throwaway
+cluster to try what a chart never does.
 
 ## Who gets keys
 
@@ -36,7 +37,7 @@ server says no (token invalid, pod gone, pod changed) it is forgotten. A copy th
 the API server is away is still filled by the others, which know it; it cannot check callers
 itself until the API server answers.
 
-What this does not stop: a caller that can change traffic inside the cluster, or the chart's
+What this does not stop: a caller that can change traffic inside the cluster, or a chart's
 ConfigMap of shapes. Replies carry no proof, so a false keeper behind the Service name would be
 handed the next device secret; that is the same position as changing the traffic at the ingress.
 
@@ -48,7 +49,7 @@ The keeper's service account needs exactly:
 |---|---|
 | ClusterRole and ClusterRoleBinding | `create` on `tokenreviews` in `authentication.k8s.io` (token reviews are not namespaced) |
 | Role and RoleBinding in its namespace | `get` on `pods` |
-| same Role | `get` on `configmaps`, `resourceNames` limited to the shapes ConfigMap |
+| same Role | `get` on `configmaps`, `resourceNames` limited to the shapes ConfigMaps |
 
 Nobody else needs anything: the app and the sync service ask the API server for nothing.
 
@@ -60,7 +61,7 @@ Nobody else needs anything: the app and the sync service ask the API server for 
   `serviceAccountToken` volume with the keeper's `audience` and an explicit `expirationSeconds`.
 - **API access for the keeper pod only**, as an explicit projected volume at
   `/var/run/secrets/kubernetes.io/serviceaccount` with `token`, `ca.crt` and `namespace`.
-- **The shapes ConfigMap**, key `shapes.json`:
+- **The shapes ConfigMaps**, one per chart, named in `KEEPER_SHAPES`, each with the key `shapes.json`:
   `{"<role>": {"serviceAccount": "...", "ports": [...], "pod": <pod spec>}}` for `keeper`, `app`
   and `sync`. `pod` is the same rendered pod template the workload uses, `ports` are the
   recipient ports of the role's processes (for `keeper` its service port). The keeper reads it
@@ -68,8 +69,11 @@ Nobody else needs anything: the app and the sync service ask the API server for 
   restart and has no delay.
   - Write compared fields the way the API server returns them: explicit `expirationSeconds`,
     quantities in canonical form. The cluster test compares a template with a real pod.
-  - Whoever may change this ConfigMap decides who gets keys.
-- **The keeper workload:** one replica per node (three, or one on a single-node install),
+  - One that is missing leaves its roles unknown and the others as they are, so either service can
+    be installed first. A role named by two of them stops the check for everybody not checked
+    before: neither can take over the other's.
+  - Whoever may change one of them decides who gets keys.
+- **The keeper workload:** three replicas, spread over the nodes, `maxSurge: 0` and
   `maxUnavailable: 1`, readiness probe `GET /ready` (ready means filled, so a rolling update
   waits for the hand-over), no exec probe anywhere. Environment as in `server.py`'s usage text;
   `KEEPER_PEERS` is the headless Service's name and port.
@@ -92,10 +96,13 @@ Nobody else needs anything: the app and the sync service ask the API server for 
 - **A shell in a keeper pod ends that copy** (`kubectl exec`, `kubectl debug` with a target, an
   exec probe): it logs one line, exits with status 70 and comes back empty, filled by the
   others. Doing that to all copies in a row locks everybody. Read its log instead.
-- **After restoring the database from a backup, stop all keeper copies once.** They remember the
-  newest generation of every person and refuse the older ones of the restored rows.
+- **After restoring the database from a backup, stop all keeper copies once, at the same time.** They
+  remember the newest generation of every person, hand that to copies started beside them, and
+  refuse the older ones of the restored rows.
 - **A copy that another copy refuses stays not ready** and says so in its log every minute. A
   rolling update then stops with the old copies still serving, instead of ending with three
   empty ones.
+- **A PodDisruptionBudget holds back an eviction, not a deletion.** Before draining the next node
+  with a command that deletes pods, or restarting it, wait until all copies are ready again.
 - All copies gone means everybody is locked until one of each person's devices unlocks; nothing
   is lost.
