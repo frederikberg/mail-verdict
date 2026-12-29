@@ -5,11 +5,11 @@
  *
  * An own action re-reads everything it touched once the server answers it
  * (use-mail-intents.ts), so its echo over the event stream would trigger the
- * same re-read a second time. The echo is recognised by message id and
- * timing alone: the event arrived after the request left and no later than a
- * short grace after the answer. Events for a message whose request is still
- * out are held until it is answered. Other clients' changes never match,
- * because only ids this browser has an intent for are looked at.
+ * same re-read a second time. The echo is recognised by message id, by
+ * timing -- the event arrived after the request left and no later than a
+ * short grace after the answer -- and by what changed: a star set elsewhere
+ * is not the echo of marking the same message read. Events for a message
+ * whose request is still out are held until it is answered.
  */
 
 import type { MailIntent } from "@/lib/mail-intents";
@@ -32,6 +32,8 @@ export type BufferedMailEvent = {
   moved: boolean;
   /** The payload could not be read. */
   unparsed: boolean;
+  /** What a mail.updated changed, when it said so. */
+  changed?: string[];
   arrivedAt: number;
 };
 
@@ -44,7 +46,7 @@ export function bufferMailEvent(
     (id): id is string => !!id,
   );
   return {
-    kind, id: data.id ?? null, folderIds, arrivedAt, unparsed: false,
+    kind, id: data.id ?? null, folderIds, arrivedAt, unparsed: false, changed: data.changed,
     moved: kind === "updated" && !!data.id && !!data.changed?.includes("folder_id"),
   };
 }
@@ -59,16 +61,31 @@ function touches(intent: MailIntent, id: string): boolean {
   );
 }
 
+/** The one thing marking or starring writes; undefined for an action that
+ * takes the message somewhere. */
+const WRITES: Partial<Record<MailIntent["action"], string>> = {
+  mark_read: "is_seen", mark_unread: "is_seen", flag: "is_flagged", unflag: "is_flagged",
+};
+const SHOWN_CHANGES = ["is_seen", "is_flagged", "folder_id"];
+
+/** Whether an event changed something the person sees that `intent` never writes. */
+function changedElsewhere(intent: MailIntent, changed: readonly string[] | undefined): boolean {
+  const own = WRITES[intent.action];
+  return own !== undefined && !!changed?.some((c) => c !== own && SHOWN_CHANGES.includes(c));
+}
+
 /**
  * Whether an event for `id` that arrived at `arrivedAt` is the echo of an
  * intent: "settled" when that intent's answer, and so its re-read, covers
  * it, "inflight" when the request is still out.
  */
-export function ownEcho(id: string, arrivedAt: number, intents: readonly MailIntent[]): Echo {
+export function ownEcho(
+  id: string, arrivedAt: number, intents: readonly MailIntent[], changed?: readonly string[],
+): Echo {
   let echo: Echo = "none";
   for (const intent of intents) {
     if (intent.firstSentAt === undefined || arrivedAt < intent.firstSentAt) continue;
-    if (!touches(intent, id)) continue;
+    if (!touches(intent, id) || changedElsewhere(intent, changed)) continue;
     if (intent.state === "done" && arrivedAt <= (intent.doneAt ?? 0) + ECHO_GRACE_MS) {
       return "settled";
     }
@@ -84,7 +101,7 @@ export function triageMailEvents(
   const apply: BufferedMailEvent[] = [];
   const hold: BufferedMailEvent[] = [];
   for (const event of events) {
-    const echo = event.id ? ownEcho(event.id, event.arrivedAt, intents) : "none";
+    const echo = event.id ? ownEcho(event.id, event.arrivedAt, intents, event.changed) : "none";
     if (echo === "settled") continue;
     if (echo === "inflight" && now - event.arrivedAt < ECHO_HOLD_MAX_MS) hold.push(event);
     else apply.push(event);
