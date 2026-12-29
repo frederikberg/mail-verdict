@@ -106,7 +106,7 @@ async def _seed_mail_account_folder_and_identity(
     identity_id = None
     if email is not None:
         identity_id = uuid.uuid4()
-        session.add(Identity(id=identity_id, account_id=account_id, email=email))
+        await insert_row(session, Identity, id=identity_id, account_id=account_id, email=email)
         await session.flush()
     return account_id, folder_id, identity_id
 

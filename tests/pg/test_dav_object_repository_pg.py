@@ -52,6 +52,7 @@ async def _seed_object(
     return object_id
 
 
+@pytest.mark.usefixtures("owner_keys")
 class TestWindowFilter:
     @pytest.mark.asyncio
     async def test_object_outside_the_window_is_excluded(

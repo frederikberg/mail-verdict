@@ -438,7 +438,7 @@ async def _link_identity(db: DatabaseConnection, person: _Person, email: str) ->
             imap_host="imap.example.com", imap_port=993, imap_user=email, imap_password="pw",
             is_active=False,
         )
-        session.add(Identity(id=identity_id, account_id=account_id, email=email))
+        await insert_row(session, Identity, id=identity_id, account_id=account_id, email=email)
         await session.flush()
         await insert_row(
             session, CalendarPrefs, collection_id=person.calendar_id, identity_id=identity_id,
@@ -497,7 +497,9 @@ async def _mailbox(db: DatabaseConnection, person: _Person) -> _Mailbox:
                 special_use=role,
             )
         identity_id = uuid.uuid4()
-        session.add(Identity(id=identity_id, account_id=box.account_id, email="sam@example.com"))
+        await insert_row(
+            session, Identity, id=identity_id, account_id=box.account_id, email="sam@example.com",
+        )
         await session.flush()
         await insert_row(
             session, CalendarPrefs, collection_id=person.calendar_id, identity_id=identity_id,

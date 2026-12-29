@@ -74,7 +74,7 @@ async def _seed(db: DatabaseConnection, *, identity: bool = True) -> dict[str, A
             imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
             imap_password="pw", is_active=False,
         )
-        session.add(Identity(id=identity_id, account_id=account_id, email=_ME))
+        await insert_row(session, Identity, id=identity_id, account_id=account_id, email=_ME)
         await session.flush()
         if identity:
             await insert_row(
