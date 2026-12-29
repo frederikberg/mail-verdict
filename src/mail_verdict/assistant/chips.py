@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 from mail_verdict.api.assistant_schemas import Chip
 from mail_verdict.core.folder_names import folder_display_name, name_columns
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     Account,
     DavCollection,
@@ -62,7 +63,7 @@ def take_title(text: str) -> tuple[str, str | None]:
 
 # What a mail chip is built from, named alike in messages and glacier_messages.
 _CHIP_COLUMNS = (
-    "id", "account_id", "folder_id", "subject", "from_addr", "received_at", "expunged_at",
+    "id", "account_id", "folder_id", "envelope", "received_at", "expunged_at",
 )
 
 
@@ -81,17 +82,19 @@ async def mail_chip(
     live = select(*(Message.__table__.c[name] for name in _CHIP_COLUMNS))
     glacier = select(*(GlacierMessage.__table__.c[name] for name in _CHIP_COLUMNS))
     row = (await session.execute(
-        live.where(Message.id == message_id)
+        live.where(Message.id == message_id, scope.account_filter(Message.account_id))
         .union_all(glacier.where(
             GlacierMessage.id == message_id, GlacierMessage.visible_at.is_not(None),
+            scope.account_filter(GlacierMessage.account_id),
         ))
         .limit(1)
     )).first()
-    if row is None or not scope.owns_account(row.account_id):
+    if row is None:
         return None
+    envelope = Envelope.of(row.envelope)
     return Chip(
         kind="thread" if as_thread else "mail", id=str(row.id),
-        label=row.subject or "(no subject)", detail=row.from_addr,
+        label=envelope.subject or "(no subject)", detail=envelope.from_addr,
         missing=row.expunged_at is not None, account_id=row.account_id,
         folder_id=None if as_thread else row.folder_id,
         date=None if as_thread else row.received_at,
@@ -103,22 +106,23 @@ async def dav_chip(session: AsyncSession, scope: Scope, object_id: uuid.UUID) ->
     obj = (await session.execute(
         select(
             DavObject.id, DavObject.account_id, DavObject.collection_id, DavObject.kind,
-            DavObject.summary, DavObject.dtstart, DavObject.dtend, DavObject.all_day,
-            DavObject.emails, DavObject.deleted_at, DavCollection.color,
+            DavObject.envelope, DavObject.dtstart, DavObject.dtend, DavObject.all_day,
+            DavObject.deleted_at, DavCollection.color,
         )
         .join(DavCollection, DavCollection.id == DavObject.collection_id)
-        .where(DavObject.id == object_id)
+        .where(DavObject.id == object_id, scope.dav_account_filter(DavObject.account_id))
     )).first()
-    if obj is None or not scope.owns_dav_account(obj.account_id):
+    if obj is None:
         return None
+    said = obj.envelope or {}
     if obj.kind == "addressbook":
         return Chip(
-            kind="contact", id=str(obj.id), label=obj.summary or "(no name)",
+            kind="contact", id=str(obj.id), label=said.get("summary") or "(no name)",
             missing=obj.deleted_at is not None, collection_id=obj.collection_id,
-            address=(obj.emails or [None])[0],
+            address=(said.get("emails") or [None])[0],
         )
     return Chip(
-        kind="event", id=str(obj.id), label=obj.summary or "(no title)",
+        kind="event", id=str(obj.id), label=said.get("summary") or "(no title)",
         missing=obj.deleted_at is not None, collection_id=obj.collection_id,
         starts_at=obj.dtstart, ends_at=obj.dtend, all_day=obj.all_day, color=obj.color,
     )
@@ -127,11 +131,15 @@ async def dav_chip(session: AsyncSession, scope: Scope, object_id: uuid.UUID) ->
 async def order_chip(session: AsyncSession, scope: Scope, order_id: uuid.UUID) -> Chip | None:
     """An order or ticket, if it is the scope's user's."""
     row = (await session.execute(
-        select(Order.id, Order.subject, Order.merchant, Order.user_id).where(Order.id == order_id)
+        select(Order.id, Order.headline)
+        .where(Order.id == order_id, Order.user_id == scope.user_id)
     )).first()
-    if row is None or scope.user_id is None or row.user_id != scope.user_id:
+    if row is None:
         return None
-    return Chip(kind="order", id=str(row.id), label=row.subject, detail=row.merchant)
+    return Chip(
+        kind="order", id=str(row.id), label=row.headline.get("subject", ""),
+        detail=row.headline.get("merchant", ""),
+    )
 
 
 async def folder_chip(session: AsyncSession, scope: Scope, folder_id: uuid.UUID) -> Chip | None:
@@ -140,9 +148,9 @@ async def folder_chip(session: AsyncSession, scope: Scope, folder_id: uuid.UUID)
         select(Folder.id, Folder.account_id, Folder.imap_name, Folder.deleted_at,
                *name_columns())
         .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
-        .where(Folder.id == folder_id)
+        .where(Folder.id == folder_id, scope.account_filter(Folder.account_id))
     )).first()
-    if row is None or not scope.owns_account(row.account_id):
+    if row is None:
         return None
     return Chip(
         kind="folder", id=str(row.id),
@@ -160,8 +168,8 @@ async def account_chip(
     if not scope.owns_account(account_id):
         return None
     row = (await session.execute(
-        select(Account.id, Account.name, Account.imap_user).where(Account.id == account_id)
-    )).first()
+        select(Account).where(Account.id == account_id)
+    )).scalar_one_or_none()
     if row is None:
         return None
     return Chip(

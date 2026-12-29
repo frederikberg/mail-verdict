@@ -25,6 +25,7 @@ from mail_verdict.calendar.background import register as register_calendar
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Alert, Folder, JournalCursor, Message
 from mail_verdict.database.repository import AlertRepository
+from mail_verdict.pipeline.enqueue import note_arrival
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user
@@ -176,10 +177,52 @@ async def test_old_mail_moved_by_another_client_is_not_news(box: _Box) -> None:
     await box.mail("seen long ago", ago=_LONG_AGO, folder=box.junk, message_id=known)
     async with box.db.session() as session:
         await session.execute(text("DELETE FROM journal WHERE account_id = :a"), {"a": box.account})
+        await session.execute(
+            text("UPDATE messages SET created_at = now() - interval '1 day' WHERE account_id = :a"),
+            {"a": box.account},
+        )
     await box.mail("seen long ago", ago=_LONG_AGO, message_id=known)
     await box.read()
     await box.deliver()
     assert await box.bell(unseen=False) == []
+
+
+async def test_late_mail_a_server_files_in_two_folders_is_counted_once(box: _Box) -> None:
+    """Gmail keeps a copy of every mail in All Mail: it is new all the same."""
+    everything = uuid.uuid4()
+    async with box.db.session() as session:
+        await insert_row(
+            session, Folder, id=everything, account_id=box.account, imap_name="All Mail",
+            special_use="all",
+        )
+    both = "<both@example.org>"
+    await box.mail("in two places", ago=_LONG_AGO, folder=everything, message_id=both)
+    await box.mail("in two places", ago=_LONG_AGO, message_id=both)
+    await box.read()
+    await box.deliver()
+    assert await box.bell() == ["1 new message"]
+
+
+async def test_an_alert_waits_for_a_run_that_waits_for_its_embedding(box: _Box) -> None:
+    async with box.db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO pipeline_folder_state"
+                " (folder_id, user_id, account_id, backfill_completed_at)"
+                " VALUES (:f, :u, :a, now() - interval '1 day')"
+            ),
+            {"f": box.inbox, "u": box.person, "a": box.account},
+        )
+    message = await box.mail("not judged yet")
+    with (await Scope.for_user(box.db, box.person)).unsealed():
+        async with box.db.session() as session:
+            assert await note_arrival(session, account_id=box.account, message_id=message)
+        await box.settings.update_for_user(
+            "mail", box.person, {"notify_wait_seconds": 600.0}, is_admin=False,
+        )
+    await box.read()
+    await box.deliver()
+    assert await box.bell() == []
 
 
 async def test_a_transaction_that_commits_late_is_not_passed_over(box: _Box) -> None:

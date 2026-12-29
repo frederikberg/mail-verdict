@@ -10,9 +10,9 @@ import asyncio
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Integer, Uuid, func, or_, select
+from sqlalchemy import func, select
 
 from mail_verdict.assistant.setup import chat
 from mail_verdict.database.models import AssistantItem, DavCollection, Folder, SyncState
@@ -80,36 +80,49 @@ async def collections_found(db: DatabaseConnection, dav_account_id: uuid.UUID) -
 _PROGRESS_FOLLOW = timedelta(days=1)
 
 
-async def progress_once(db: DatabaseConnection) -> None:
-    """Bring the folder count of every passed mail card whose account is
-    still in its first sync up to date."""
-    shown_synced = AssistantItem.payload["folders_synced"].astext.cast(Integer)
-    shown_total = AssistantItem.payload["folders_total"].astext.cast(Integer)
+async def progress_once(db: DatabaseConnection, user_id: uuid.UUID) -> None:
+    """Bring the folder count of every passed mail card of the person's whose
+    account is still in its first sync up to date."""
     async with db.session() as session:
-        rows = (
-            await session.execute(
-                select(
-                    AssistantItem.id, AssistantItem.chat_id, AssistantItem.payload,
-                    SyncState.folders_synced, SyncState.folders_total,
-                )
-                .join(
-                    SyncState,
-                    SyncState.account_id
-                    == AssistantItem.payload["account"]["id"].astext.cast(Uuid),
-                )
-                .where(
-                    AssistantItem.kind == "connection_test",
-                    AssistantItem.payload["state"].astext == "passed",
-                    AssistantItem.payload["account"]["dav"].astext == "false",
+        cards = [
+            card for card in await session.execute(
+                select(AssistantItem.id, AssistantItem.chat_id, AssistantItem.payload).where(
+                    AssistantItem.user_id == user_id,
+                    AssistantItem.kind == "connection_test", AssistantItem.state == "passed",
                     AssistantItem.updated_at > datetime.now(timezone.utc) - _PROGRESS_FOLLOW,
-                    or_(shown_total.is_(None), func.coalesce(shown_synced, -1) < shown_total),
                 )
+            ) if _still_counting(card.payload)
+        ]
+        if not cards:
+            return
+        states = {row.account_id: row for row in await session.execute(
+            select(SyncState.account_id, SyncState.folders_synced, SyncState.folders_total).where(
+                SyncState.account_id.in_({_account_of(card.payload) for card in cards})
             )
-        ).all()
-    for row in rows:
-        synced, total = row.folders_synced, row.folders_total or None
-        if (synced, total) == (row.payload.get("folders_synced"), row.payload.get("folders_total")):
+        )}
+    for card in cards:
+        state = states.get(_account_of(card.payload))
+        if state is None:
+            continue
+        synced, total = state.folders_synced, state.folders_total or None
+        if (synced, total) == (
+            card.payload.get("folders_synced"), card.payload.get("folders_total"),
+        ):
             continue
         await chat.writer().update_item(
-            row.chat_id, row.id, {"folders_synced": synced, "folders_total": total},
+            card.chat_id, card.id, {"folders_synced": synced, "folders_total": total},
         )
+
+
+def _account_of(payload: dict[str, Any]) -> uuid.UUID:
+    return uuid.UUID(payload["account"]["id"])
+
+
+def _still_counting(payload: dict[str, Any]) -> bool:
+    """Whether a passed card is about a mail account whose folders were not
+    all counted yet."""
+    account = payload.get("account")
+    if not account or account.get("dav"):
+        return False
+    synced, total = payload.get("folders_synced"), payload.get("folders_total")
+    return total is None or (-1 if synced is None else synced) < total

@@ -669,20 +669,24 @@ class SecretInput(BaseModel):
     value: SecretValue
 
 
+# An id a client makes up for one request.
+CLIENT_ID = r"^[A-Za-z0-9_-]{1,64}$"
+
+
 class ChatCreateRequest(BaseModel):
     """Open a chat. With `text` the assistant starts answering at once;
     `secrets` are stored before it does. A setup chat (`setup_mail`,
     `setup_dav`, `fix_account`) starts at once without `text` too: the
     assistant speaks first, so one request is the whole of "Add account".
     `timezone` is the device's IANA zone, which the assistant reads dates
-    in. `client_id` is any string unique to this attempt: repeating the
-    request with it answers with the chat the first one made."""
+    in. `client_id` is any id unique to this attempt, a UUID say: repeating
+    the request with it answers with the chat the first one made."""
 
     starter: ChatStarter = ChatStarter()
     text: str | None = Field(default=None, max_length=20000)
     secrets: list[SecretInput] = Field(default=[], max_length=10)
     timezone: str | None = Field(default=None, max_length=64)
-    client_id: str | None = Field(default=None, max_length=64)
+    client_id: str | None = Field(default=None, pattern=CLIENT_ID)
 
 
 class ChatUpdateRequest(BaseModel):
@@ -699,7 +703,7 @@ class MessageCreateRequest(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
     attachment_ids: list[uuid.UUID] = Field(default=[], max_length=10)
     timezone: str | None = Field(default=None, max_length=64)
-    client_id: str | None = Field(default=None, max_length=64)
+    client_id: str | None = Field(default=None, pattern=CLIENT_ID)
 
 
 class MessageAccepted(BaseModel):
@@ -768,7 +772,7 @@ class ItemDetails(BaseModel):
 # --- The assistant as a whole ------------------------------------------------
 
 UnavailableReason = Literal[
-    "no_provider_key", "provider_unsupported", "disabled_for_user", "own_key_unreadable",
+    "no_provider_key", "provider_unsupported", "disabled_for_user",
 ]
 
 
@@ -789,8 +793,7 @@ class AssistantAllowance(BaseModel):
 
 class AssistantKeyStatus(BaseModel):
     """The person's own Anthropic key, never the key itself: whether one is
-    stored and its last four characters (null when it is stored but no
-    longer readable, `own_key_unreadable`). `used_eur` is what chats billed
+    stored and its last four characters. `used_eur` is what chats billed
     to it cost this month, priced as AssistantAllowance.used_eur.
     `applies` false means this server's assistant runs on another provider
     than Anthropic: a stored key is kept but not used, the allowance
@@ -808,22 +811,11 @@ class AssistantKeyUpdate(BaseModel):
     key: SecretValue
 
 
-class AssistantSetupUnavailable(BaseModel):
-    """Why accounts cannot be added through the assistant on this server
-    although it answers otherwise. `text` is the notice to show, written
-    for the caller: an admin is told which setting is missing."""
-
-    reason: Literal["no_encryption_key"]
-    text: str
-
-
 class AssistantState(BaseModel):
     """What a client needs before it shows the assistant at all.
 
     `available` false means it cannot answer; `unavailable_reason` says
-    why, and adding an account falls back to the form. `setup_unavailable`
-    set means it answers but cannot add or fix accounts, so adding an
-    account falls back to the form as well. `provider` is the
+    why, and adding an account falls back to the form. `provider` is the
     name of the company the person's words and mail are sent to, for the
     notice shown before the first chat. `provider_notice_pending` true means
     that notice is to be shown: the person has not yet acknowledged this
@@ -836,7 +828,6 @@ class AssistantState(BaseModel):
 
     available: bool
     unavailable_reason: UnavailableReason | None = None
-    setup_unavailable: AssistantSetupUnavailable | None = None
     provider: str | None = None
     provider_notice_pending: bool
     web_lookup: bool

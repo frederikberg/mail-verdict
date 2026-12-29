@@ -105,7 +105,7 @@ class ModelUnavailable(Exception):
 
 class AssistantUnavailable(Exception):
     """No model can answer: `reason` is an UnavailableReason of the API
-    (`provider_unsupported`, `no_provider_key`, `own_key_unreadable`)."""
+    (`provider_unsupported`, `no_provider_key`)."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -386,8 +386,8 @@ async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel
 
     Raises:
         AssistantUnavailable: The provider is one the chat does not speak
-            (or `custom` without a server address), no key is configured
-            for it, or the person's own key does not decrypt
+            (or `custom` without a server address), or no key is
+            configured for it
     """
     from mail_verdict.assistant import own_key
     from mail_verdict.core.anthropic_provider import (
@@ -403,10 +403,7 @@ async def build_model(settings: dict[str, Any], user_id: uuid.UUID) -> ChatModel
         return await _compatible_model(provider, settings)
     if provider != "anthropic":
         raise AssistantUnavailable("provider_unsupported")
-    try:
-        personal = await own_key.stored_key(get_db_connection(), user_id)
-    except own_key.KeyUnreadable as exc:
-        raise AssistantUnavailable("own_key_unreadable") from exc
+    personal = await own_key.stored_key(get_db_connection(), user_id)
     if personal is not None:
         client: anthropic.AsyncAnthropic | None = get_personal_anthropic_client(personal)
     else:

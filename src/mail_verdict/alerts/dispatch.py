@@ -65,7 +65,7 @@ from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import Alert, Message
 from mail_verdict.database.owner import owner_of
 from mail_verdict.database.repository import AlertRepository
-from mail_verdict.pipeline.enqueue import is_live_pipeline_possible
+from mail_verdict.pipeline.enqueue import SAME_ARRIVAL, is_live_pipeline_possible
 from mail_verdict.pipeline.scope import folder_in_pipeline_scope
 from mail_verdict.push.relay import get_relay_client_if_ready
 from mail_verdict.push.send import PushContent, dispatch_push_for_alert
@@ -132,6 +132,8 @@ async def _load_arrival_facts(
                     select(other.id).where(
                         other.account_id == Message.account_id, other.msg_key == Message.msg_key,
                         other.id != Message.id,
+                        # Copies of one new mail in several folders are not older.
+                        other.created_at < Message.created_at - SAME_ARRIVAL,
                     ).exists().label("was_known"),
                     owner_of(account_id).is_not(None).label("is_owned"),
                 ).where(Message.id == message_id, Message.account_id == account_id)
@@ -384,7 +386,7 @@ async def _finalize_for(
                 to_drop.append(row.alert_id)
                 continue
             terminal = row.pipeline_status is not None and row.pipeline_status not in (
-                "pending", "claimed",
+                "waiting", "pending", "claimed",
             )
             # A message in a folder outside the pipeline's scope can never
             # produce a pipeline_runs row, so waiting for one would wait out

@@ -32,6 +32,7 @@ from typing import Any, Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 
 from mail_verdict.api.access import ensure_folder_access
 from mail_verdict.api.accounts import list_folders as _account_folders
@@ -118,6 +119,7 @@ from mail_verdict.core.folder_roles import (
 )
 from mail_verdict.core.image_sanitizer import restore_remote_images
 from mail_verdict.core.outbound_sanitizer import sanitize_outbound_html
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
@@ -390,7 +392,8 @@ async def _list_folders(ctx: ToolContext, args: AccountOnlyArgs) -> ToolResult:
     ctx.scope.require_account(account)
     folders = await _account_folders(account)
     async with ctx.db.session() as session:
-        host = await session.scalar(select(Account.imap_host).where(Account.id == account))
+        found = await session.get(Account, account)
+        host = found.imap_host if found is not None else None
         progress = (
             await session.execute(
                 select(SyncState.folders_synced, SyncState.folders_total)
@@ -455,20 +458,20 @@ async def _list_accounts(ctx: ToolContext, args: NoArgs) -> ToolResult:
     for account_id in sorted(ctx.scope.account_ids, key=lambda a: labels.get(a, "")):
         identities = await own_identities(ctx, account_id)
         async with ctx.db.session() as session:
-            row = (
+            found = (
                 await session.execute(
-                    select(Account.state, Account.imap_user, Account.smtp_host, AccountPrefs)
+                    select(Account, AccountPrefs)
                     .outerjoin(AccountPrefs, AccountPrefs.account_id == Account.id)
                     .where(Account.id == account_id)
                 )
             ).one_or_none()
-        if row is None:
+        if found is None:
             continue
-        prefs = row.AccountPrefs
+        row, prefs = found.tuple()
         async with ctx.db.session() as session:
             sent = await role_folder(session, account_id, "sent")
             newest_sent = await session.scalar(
-                select(Message.from_addr)
+                select(Message.envelope)
                 .where(Message.folder_id == sent, Message.expunged_at.is_(None))
                 .order_by(Message.received_at.desc().nulls_last())
                 .limit(1)
@@ -481,7 +484,9 @@ async def _list_accounts(ctx: ToolContext, args: NoArgs) -> ToolResult:
             "order_bundling": bool(prefs and prefs.orders_enabled),
             # The name on the From line of the newest mail in Sent: the one
             # the person writes under.
-            "name_on_sent": parseaddr(newest_sent or "")[0] or None,
+            "name_on_sent": parseaddr(
+                Envelope.of(newest_sent or {}).from_addr or ""
+            )[0] or None,
             "sending_addresses": [
                 {"identity_id": str(i.id), "address": i.email, "name": i.display_name,
                  "is_default": i.is_default}
@@ -1333,7 +1338,8 @@ async def compose(ctx: ToolContext, args: DraftMailArgs) -> Composition:
         in_reply_to, references = None, None
     else:
         async with ctx.db.session() as session:
-            own = await session.scalar(select(Account.imap_user).where(Account.id == account))
+            signed_in = await session.get(Account, account)
+            own = signed_in.imap_user if signed_in is not None else None
         reply = derive_reply(
             row, [own or "", *(i.email for i in identities)],
             "reply_all" if args.mode == "reply_all" else "reply",
@@ -1500,24 +1506,22 @@ async def _plan_send(ctx: ToolContext, args: SendMailArgs) -> Plan:
         address: str | None = parseaddr(draft.from_addr or "")[1]
         if not address:
             async with ctx.db.session() as session:
-                address = await session.scalar(
-                    select(Account.imap_user).where(Account.id == draft.account_id)
-                )
+                signed_in = await session.get(Account, draft.account_id)
+            address = signed_in.imap_user if signed_in is not None else None
         current = SendIdentity(
             identity_id=None, account_id=draft.account_id, address=address or "",
         )
     reply_to = None
     if draft.in_reply_to:
         async with ctx.db.session() as session:
-            original = (
-                await session.execute(
-                    select(Message.id, Message.account_id, Message.folder_id, Message.subject,
-                           Message.from_addr, Message.received_at).where(
-                        Message.account_id == draft.account_id,
-                        Message.message_id == draft.in_reply_to, Message.expunged_at.is_(None),
-                    ).limit(1)
-                )
-            ).one_or_none()
+            original = await session.scalar(
+                select(Message).options(load_only(
+                    Message.account_id, Message.folder_id, Message.envelope, Message.received_at,
+                )).where(
+                    Message.account_id == draft.account_id,
+                    Message.message_id == draft.in_reply_to, Message.expunged_at.is_(None),
+                ).limit(1)
+            )
         if original is not None:
             reply_to = mail_chip(original).model_dump(mode="json")
     labels = await account_labels(ctx, {draft.account_id})

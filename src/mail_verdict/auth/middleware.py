@@ -13,7 +13,8 @@ unknown user gets 403 naming which. A token of a revoked sign-in
 A sign-in alone opens nothing: past it, the request has to present a device
 session or an agent key (auth/devices.py), or it is answered 403
 `device_required`; 423 `locked` while the person is locked and the session
-cannot be checked. The few routes a sign-in reaches without are listed there.
+cannot be checked, which an MCP client is told by each tool instead. The few
+routes a sign-in reaches without are listed there.
 
 Before that, a scoped subject (auth/grants.py) is held to its grant: the
 request passes only if the route table lists it under a scope the grant holds,
@@ -35,8 +36,10 @@ from typing import Protocol
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mail_verdict.auth.devices import (
+    UNCONFIRMED,
     Device,
     DeviceRequired,
+    Locked,
     bind_device,
     sign_in_suffices,
 )
@@ -143,7 +146,14 @@ class AuthMiddleware:
             AuthError: The person is locked and the route needs one
         """
         if not sign_in_suffices(scope["method"], scope["path"]):
-            device = await self.devices.admit(principal, scope["headers"])
+            try:
+                device = await self.devices.admit(principal, scope["headers"])
+            except Locked:
+                if not scope["path"].startswith("/mcp"):
+                    raise
+                # An MCP client takes an HTTP error for a broken server. Here
+                # it connects, lists the tools, and each call says why it waits.
+                device = UNCONFIRMED
             if device is None:
                 raise DeviceRequired
             return device

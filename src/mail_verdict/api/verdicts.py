@@ -183,11 +183,17 @@ async def get_message_verdict(
     mail_id: uuid.UUID, scope: Scope = Depends(current_scope),
 ) -> VerdictResponse | None:
     """Get the latest verdict for a specific message of the caller's own."""
-    verdict_repo = get_verdict_repo()
-    verdict = await verdict_repo.get_latest_for_mail(mail_id)
+    async with get_db_connection().session() as session:
+        # Whose it is comes first: somebody else's verdict does not open.
+        account_id = await session.scalar(
+            select(Verdict.account_id).where(Verdict.mail_id == mail_id).limit(1)
+        )
+    if account_id is None:
+        return None
+    scope.require_account(account_id)
+    verdict = await get_verdict_repo().get_latest_for_mail(mail_id)
     if verdict is None:
         return None
-    scope.require_account(verdict.account_id)
 
     return VerdictResponse(
         id=verdict.id,

@@ -21,8 +21,6 @@ columns, and item_out() puts the two together.
 
 from __future__ import annotations
 
-import asyncio
-import json
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -36,8 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.assistant_schemas import ChatItem, ChatSummary
 from mail_verdict.assistant.announce import announce_chat, announce_item
+from mail_verdict.database.envelope import item_refs
 from mail_verdict.database.models import AssistantChat, AssistantItem, AssistantModelMessage
-from mail_verdict.seal.types import open_stored, stored
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -172,7 +170,8 @@ class ChatWrite:
         payload = {k: v for k, v in payload.items() if k not in _BASE_FIELDS}
         now = _now()
         row = AssistantItem(
-            id=uuid.uuid4(), chat_id=self.chat.id, seq=self.chat.next_seq,
+            id=uuid.uuid4(), user_id=self.chat.user_id, chat_id=self.chat.id,
+            seq=self.chat.next_seq,
             version=self._stamp(), kind=kind, run_id=run_id, state=state,
             fallback_text=fallback_text(kind, payload), payload=payload,
             internal=internal or {}, client_id=client_id, expires_at=expires_at,
@@ -201,6 +200,7 @@ class ChatWrite:
         """
         if changes:
             row.payload = {**row.payload, **changes}
+            row.refs = item_refs(row.payload)
             row.fallback_text = fallback_text(row.kind, row.payload)
         if state is not None:
             row.state = state
@@ -238,8 +238,8 @@ class ChatWrite:
             )
         ) or 0) + 1
         self.session.add(AssistantModelMessage(
-            chat_id=self.chat.id, epoch=self.chat.context_epoch, seq=seq, role=role,
-            content=content,
+            user_id=self.chat.user_id, chat_id=self.chat.id, epoch=self.chat.context_epoch,
+            seq=seq, role=role, content=content,
         ))
         return seq
 
@@ -310,6 +310,19 @@ async def epoch_messages(
     return [{"role": role, "content": content} for role, content in rows]
 
 
+async def items_naming(
+    session: AsyncSession, ref: str,
+) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Chat id and item id of the items that name `ref` (database/envelope.py,
+    item_refs). Only those of the person whose keys are bound: the hash of
+    `ref` is made with their key and matches nobody else's."""
+    return [(row.chat_id, row.id) for row in await session.execute(
+        select(AssistantItem.chat_id, AssistantItem.id).where(
+            AssistantItem.refs.op("@>")([ref]),
+        )
+    )]
+
+
 def _with_missing(value: Any, kind: str, ident: str) -> tuple[Any, bool]:
     """`value` with every chip of `kind` naming `ident` marked missing, and
     whether any was."""
@@ -341,26 +354,10 @@ async def mark_chips_missing(
     if user_id is None:
         return
     async with db.session() as session:
-        items = (await session.execute(
-            select(
-                AssistantItem.chat_id, AssistantItem.id,
-                stored(AssistantItem.payload).label("payload"),
-            )
-            .join(AssistantChat, AssistantChat.id == AssistantItem.chat_id)
-            .where(AssistantChat.user_id == user_id)
-        )).all()
-
-    def naming_it() -> dict[uuid.UUID, list[uuid.UUID]]:
-        by_chat: dict[uuid.UUID, list[uuid.UUID]] = {}
-        for chat_id, item_id, payload in items:
-            if payload is not None and str(ident) in json.dumps(
-                open_stored(AssistantItem.payload, payload)
-            ):
-                by_chat.setdefault(chat_id, []).append(item_id)
-        return by_chat
-
-    # On a thread: every item of every chat is opened for it.
-    by_chat = await asyncio.to_thread(naming_it)
+        found = await items_naming(session, f"{kind}:{ident}")
+    by_chat: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for chat_id, item_id in found:
+        by_chat.setdefault(chat_id, []).append(item_id)
     for chat_id, item_ids in by_chat.items():
         try:
             async with chat_write(db, chat_id) as write:

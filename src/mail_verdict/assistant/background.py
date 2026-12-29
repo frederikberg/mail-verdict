@@ -13,13 +13,17 @@ from mail_verdict.assistant.runner import (
     init_runner,
     reset_runner,
 )
+from mail_verdict.assistant.secrets import expire_secrets_once
 from mail_verdict.assistant.setup import chat as setup_chat
-from mail_verdict.assistant.setup.timers import create_timers
+from mail_verdict.assistant.setup.progress import progress_once
 from mail_verdict.assistant.store import mark_dav_chips_missing
 from mail_verdict.auth.scope import Scope
 from mail_verdict.background.registry import Background, Services
 from mail_verdict.database.models import DavCollection, DavObject
 from mail_verdict.postimap.listener import PostimapEvent
+
+_PROGRESS_LOCK_KEY = 761_045_000
+_SECRET_EXPIRY_LOCK_KEY = 761_045_001
 
 
 class _Runner:
@@ -50,10 +54,19 @@ def register(background: Background) -> None:
             if change.op == "delete" or "deleted_at" in change.changed:
                 await _chips_of_deleted(services, change)
 
+    async def count_folders(scope: Scope) -> None:
+        await progress_once(services.db, scope.require_user())
+
+    async def expire_secrets() -> None:
+        await expire_secrets_once(services.db)
+
     background.journal("assistant", handle, types=["dav_object"])
     background.service(_Runner(services))
-    for timer in create_timers(services.db):
-        background.service(timer)
+    # Often, so that a card's "3 of 12 folders done" moves while it is looked at.
+    background.person_timer(
+        "assistant-setup-progress", _PROGRESS_LOCK_KEY, count_folders, every_seconds=15,
+    )
+    background.timer(_SECRET_EXPIRY_LOCK_KEY, expire_secrets, every_seconds=300)
 
 
 async def _chips_of_deleted(services: Services, change: PostimapEvent) -> None:
