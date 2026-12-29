@@ -30,6 +30,7 @@ import { useFolders } from "@/hooks/use-folders";
 import { useAccount, useAccounts } from "@/hooks/use-accounts";
 import { accountConnectionState, useSyncStatus } from "@/hooks/use-sync-status";
 import { useUnifiedFolders, useUnifiedMails } from "@/hooks/use-unified-view";
+import { LoadFailed } from "@/components/common/load-failed";
 import {
   SEARCH_CATCHING_UP,
   searchFailure,
@@ -853,20 +854,10 @@ export function MailList() {
           <span className="text-sm">Filtering…</span>
         </div>
       ) : allMails.length === 0 && listQuery.isError ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground">
-          <AlertCircle className="h-12 w-12 opacity-50" />
-          <p className="text-sm">
-            {isFiltering ? searchFailure(listQuery.error) : "The messages could not be loaded."}
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={listQuery.isFetching}
-            onClick={() => void listQuery.refetch()}
-          >
-            Try again
-          </Button>
-        </div>
+        <LoadFailed
+          what={isFiltering ? searchFailure(listQuery.error) : "The messages could not be loaded."}
+          query={listQuery}
+        />
       ) : allMails.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground">
           <InboxIcon className="h-12 w-12 opacity-50" />

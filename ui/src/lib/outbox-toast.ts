@@ -7,15 +7,13 @@ const OUTBOX_TOAST: Record<OutboxStatus, OutboxToast> = {
   processing: null,
   sent: { message: "Message sent", variant: "success" },
   failed: { message: "Sending failed, retrying", variant: "warning" },
-  dead: {
-    message: "Could not send message — check SMTP settings on this account",
-    variant: "error",
-  },
+  // The notice above the page says it, until it is put away.
+  dead: null,
 };
 
 /** kind="append" is the glacier's own restore mechanism -- it transmits
- * nothing and opens no SMTP connection, so the ordinary send/failure
- * wording above (which names SMTP outright) is simply wrong for it. */
+ * nothing and opens no SMTP connection, so the ordinary wording above is
+ * simply wrong for it. */
 const GLACIER_RESTORE_TOAST: Record<OutboxStatus, OutboxToast> = {
   pending: null,
   processing: null,
@@ -25,16 +23,8 @@ const GLACIER_RESTORE_TOAST: Record<OutboxStatus, OutboxToast> = {
 };
 
 /** Which toast (if any) an outbox.updated event's status/kind pair earns
- * -- a restore (kind="append") never says "sent" or "SMTP", since it
+ * -- a restore (kind="append") never says "sent", since it
  * neither composes nor transmits anything. */
-export function outboxToastFor(
-  status: OutboxStatus, kind: OutboxKind | undefined, errorClass?: string | null,
-): OutboxToast {
-  if (status === "dead" && kind === "send" && errorClass === "unconfirmed") {
-    return {
-      message: "This message may have been sent. Check with the recipient before sending it again.",
-      variant: "warning",
-    };
-  }
+export function outboxToastFor(status: OutboxStatus, kind: OutboxKind | undefined): OutboxToast {
   return kind === "append" ? GLACIER_RESTORE_TOAST[status] : OUTBOX_TOAST[status];
 }

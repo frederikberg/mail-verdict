@@ -8,10 +8,8 @@ test("a send that succeeds says it was sent", () => {
   assert.equal(toast?.variant, "success");
 });
 
-test("a send that dead-letters blames SMTP", () => {
-  const toast = outboxToastFor("dead", "send");
-  assert.match(toast?.message ?? "", /SMTP/);
-  assert.equal(toast?.variant, "error");
+test("a send that ended badly has no toast beside its lasting notice", () => {
+  assert.equal(outboxToastFor("dead", "send"), null);
 });
 
 test("a restore that succeeds never says 'sent'", () => {
@@ -35,10 +33,4 @@ test("a restore still in progress shows nothing, the same as a send", () => {
 test("an undefined kind (a draft, or a payload from an older server) falls back to send wording", () => {
   const toast = outboxToastFor("sent", undefined);
   assert.equal(toast?.message, "Message sent");
-});
-
-test("a send nobody can confirm is not called failed", () => {
-  const toast = outboxToastFor("dead", "send", "unconfirmed");
-  assert.match(toast?.message ?? "", /may have been sent/);
-  assert.equal(toast?.variant, "warning");
 });

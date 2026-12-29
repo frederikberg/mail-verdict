@@ -557,7 +557,6 @@ export function useSSE(accountId?: string) {
             // told the user "Draft saved" when the row was created.
             const toast = outboxToastFor(
               data.status as OutboxStatus, data.kind as OutboxKind | undefined,
-              data.error_class as string | null | undefined,
             );
             if (toast) {
               pushToast(toast.message, toast.variant, data.status === "dead" ? 0 : 5000);

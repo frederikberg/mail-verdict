@@ -10,6 +10,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { VList, type VListHandle } from "virtua";
 import { Loader2, Lock, Search, UserRound, X } from "lucide-react";
+import { LoadFailed } from "@/components/common/load-failed";
 import { InitialsAvatar } from "@/components/common/initials-avatar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -75,11 +76,9 @@ export function ContactList() {
   const { data: addressbooks } = useAddressbooks();
   const { data: groupsData } = useContactGroups(addressbookId);
   const groups = groupsData?.groups ?? [];
-  const { data, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = useContacts(
-    addressbookId,
-    query,
-    groupId,
-  );
+  const {
+    data, isLoading, isError, isFetching, refetch, isFetchingNextPage, hasNextPage, fetchNextPage,
+  } = useContacts(addressbookId, query, groupId);
 
   const contacts = useMemo(() => data?.pages.flatMap((p) => p.contacts) ?? [], [data]);
 
@@ -271,6 +270,8 @@ export function ContactList() {
         <div className="flex flex-1 items-center justify-center">
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
         </div>
+      ) : rows.length === 0 && isError ? (
+        <LoadFailed what="The contacts could not be loaded." query={{ isFetching, refetch }} />
       ) : rows.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-muted-foreground">
           <UserRound className="h-10 w-10 opacity-50" />

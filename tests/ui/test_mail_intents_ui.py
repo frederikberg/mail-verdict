@@ -16,6 +16,7 @@ request parked in the browser, unanswered, until it times out.
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -38,7 +39,8 @@ from tests.ui.helpers import (
 )
 from tests.ui.test_mail_selection_unified_ui import _create_folder, _open_unified_folder
 
-_ACTION_ROUTE = "**/api/messages/*/action"
+# On one message, and on the conversation a grouped row stands for.
+_ACTION_ROUTE = re.compile(r"/messages/([^/]+/action|bulk-action)$")
 _LEDGER_KEY = "mail-verdict-mail-intents"
 
 

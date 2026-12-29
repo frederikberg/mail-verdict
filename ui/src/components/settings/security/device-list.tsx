@@ -56,7 +56,7 @@ export function DeviceList() {
     <section className="flex flex-col gap-3">
       <CategoryHeader
         title="Devices"
-        description="Each of them opens your mailbox and unlocks the server after a restart. To add one, sign in there."
+        description="Each device that is let in opens your mailbox and unlocks the server after a restart. To add one, sign in there."
       />
       {!devices && !error && <Skeleton className="h-24 w-full" />}
       {!devices && error && <Problem>Your devices could not be loaded.</Problem>}

@@ -1,64 +1,109 @@
 "use client";
 
-import { useAtomValue } from "jotai";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
 import Link from "next/link";
 
-import { useOutboxList } from "@/hooks/use-outbox";
-import { useAccounts } from "@/hooks/use-accounts";
-import { selectedAccountIdAtom, isUnifiedViewAtom } from "@/lib/atoms";
+import { Button } from "@/components/ui/button";
+import { useAcknowledgeNotification, useAllAccountsNotifications } from "@/hooks/use-notifications";
+import { cn } from "@/lib/utils";
+import type { NotificationResponse } from "@/types/api";
+
+/** Failures the account's settings have nothing to do with: the server looked
+ * at this one message and refused it. */
+const ABOUT_THE_MESSAGE = "server_refused";
+
+/** `“Lunch” to anna@example.org`, or "A message" where neither is known. */
+function named(n: NotificationResponse): string {
+  const { subject, to } = n.detail ?? {};
+  const titled = typeof subject === "string" && subject ? `“${subject}”` : null;
+  if (n.action === "draft") return titled ? `The draft ${titled}` : "A draft";
+  const what = titled ?? "A message";
+  return Array.isArray(to) && to.length > 0 ? `${what} to ${to.join(", ")}` : what;
+}
+
+function whatHappened(n: NotificationResponse): string {
+  const failed = n.action === "draft" ? "was not saved" : "was not sent";
+  return `${named(n)} ${failed}${n.error ? `: ${n.error}` : "."}`;
+}
 
 /**
- * Persistent banner for the current account's dead outbox items — messages
- * PostIMAP gave up retrying, most commonly because the account has no SMTP
- * configured.
+ * Says above every page that a message was not sent, or may have been. It is the
+ * bell's own entry in a place nobody overlooks, whichever account is open: put away here or in the bell,
+ * on whichever device, it is gone everywhere.
  */
 export function OutboxDeadBanner() {
-  const accountId = useAtomValue(selectedAccountIdAtom);
-  const isUnified = useAtomValue(isUnifiedViewAtom);
-  const scopedToOne = !isUnified && !!accountId;
-  const { data: dead } = useOutboxList({
-    account_id: scopedToOne ? accountId : undefined,
-    status: "dead",
-  });
-  const { data: accounts } = useAccounts();
-
-  const failed = (dead ?? []).filter((row) => row.headline === null);
-  const unsure = (dead ?? []).filter((row) => row.headline !== null);
-  if (failed.length === 0 && unsure.length === 0) return null;
-  if (failed.length === 0) {
-    return (
-      <div className="flex items-center gap-2 border-b bg-muted px-3 py-1.5 text-sm">
-        <AlertTriangle className="h-4 w-4 shrink-0" />
-        <span>
-          {unsure.length === 1
-            ? "A message may have been sent. Check with the recipient before sending it again."
-            : `${unsure.length} messages may have been sent. Check with the recipients before sending them again.`}
-        </span>
-      </div>
-    );
-  }
-
-  // "This account" is only true when the banner is actually scoped to
-  // one -- in the unified view (or with none selected yet) the count
-  // can span several, and naming which of them needs fixing is the
-  // whole point of showing a message at all here.
-  const names = scopedToOne
-    ? null
-    : Array.from(new Set(failed.map((row) => row.account_id)))
-        .map((id) => accounts?.find((a) => a.id === id)?.name)
-        .filter((name): name is string => !!name);
+  const { notifications } = useAllAccountsNotifications();
+  const sends = notifications.filter(
+    (n) => (n.action === "send" || n.action === "draft") && n.outbox_id !== null,
+  );
+  const failed = sends.filter((n) => n.headline === null);
+  const unsure = sends.filter((n) => n.headline !== null);
 
   return (
-    <div className="flex items-center gap-2 border-b bg-destructive/10 px-3 py-1.5 text-sm text-destructive">
+    <>
+      {failed.length > 0 && (
+        <Notice
+          about={failed}
+          className="bg-destructive/10 text-destructive"
+          link={failed.some((n) => n.error_class !== ABOUT_THE_MESSAGE)}
+        >
+          {failed.length === 1
+            ? whatHappened(failed[0])
+            : `${failed.length} messages were not sent or saved. The bell lists them, with the reason.`}
+        </Notice>
+      )}
+      {unsure.length > 0 && (
+        <Notice about={unsure} className="bg-muted">
+          {unsure.length === 1
+            ? `${named(unsure[0])} may have been sent. Check with the recipient before sending it again.`
+            : `${unsure.length} messages may have been sent. The bell lists them. Check with the recipients before sending them again.`}
+        </Notice>
+      )}
+    </>
+  );
+}
+
+function Notice({
+  about,
+  className,
+  link = false,
+  children,
+}: {
+  about: NotificationResponse[];
+  className: string;
+  /** Whether the account's settings may be what is wrong. */
+  link?: boolean;
+  children: string;
+}) {
+  const acknowledge = useAcknowledgeNotification();
+  return (
+    <div
+      role="status"
+      data-testid="unsent-notice"
+      className={cn("flex items-center gap-2 border-b px-3 py-1.5 text-sm", className)}
+    >
       <AlertTriangle className="h-4 w-4 shrink-0" />
-      <span>
-        {failed.length} message{failed.length > 1 ? "s" : ""} could not be sent —
-        check SMTP settings on {names && names.length > 0 ? names.join(", ") : "this account"}.
-      </span>
-      <Link href="/settings/accounts" className="ml-auto shrink-0 underline">
-        Open account settings
-      </Link>
+      <span className="line-clamp-3 min-w-0 flex-1 break-words">{children}</span>
+      {link && (
+        <Link href="/settings/accounts" className="shrink-0 underline">
+          Open account settings
+        </Link>
+      )}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="shrink-0"
+        aria-label="Put away"
+        title="Put away, on every device"
+        disabled={acknowledge.isPending}
+        onClick={() => {
+          for (const n of about) {
+            acknowledge.mutate({ accountId: n.account_id, notificationId: n.id });
+          }
+        }}
+      >
+        <X className="h-4 w-4" />
+      </Button>
     </div>
   );
 }

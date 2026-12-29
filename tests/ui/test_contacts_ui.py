@@ -240,7 +240,7 @@ class TestContactsUi:
         page.goto(f"{app_server}/contacts")
         page.get_by_role("button", name="New contact", exact=True).click()
 
-        name_input = page.get_by_label("Name", exact=True)
+        name_input = page.get_by_label("First name", exact=True)
         expect(name_input).to_be_visible(timeout=15_000)
         name_input.fill(name)
         page.get_by_label("Email", exact=True).fill(email)
@@ -276,7 +276,7 @@ class TestContactsUi:
         page.goto(f"{app_server}/contacts")
         page.get_by_role("button", name="New contact", exact=True).click()
 
-        name_input = page.get_by_label("Name", exact=True)
+        name_input = page.get_by_label("First name", exact=True)
         expect(name_input).to_be_visible(timeout=15_000)
         name_input.fill(name)
         page.get_by_label("Email", exact=True).fill(email)
@@ -422,12 +422,8 @@ class TestContactsUi:
         # A chip is the only thing that counts as "committed" -- the
         # suggestion option carries the same text and stays in the DOM
         # for a moment after a no-op Enter, so asserting on visible text
-        # alone passes whether or not anything was actually selected. The
-        # chip shows the contact's name when its search result is still
-        # cached, its bare email otherwise -- "anna" matches either.
-        chip = page.locator("[data-slot='combobox-chip']").filter(
-            has_text=re.compile("anna", re.IGNORECASE)
-        )
+        # alone passes whether or not anything was actually selected.
+        chip = page.get_by_role("button", name="Remove anna.testerson@example.com")
         expect(chip).to_be_visible(timeout=10_000)
         expect(page.get_by_role("option")).to_have_count(0)
         expect(page.get_by_text("ann", exact=True)).to_have_count(0)
