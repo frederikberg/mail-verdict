@@ -714,7 +714,14 @@ def test_catch_up_preview_then_start_creates_orders_from_mail_already_there(
                 return m
         return None
 
-    wait_for(_synced, description="the catch-up candidate message to sync")
+    candidate = wait_for(_synced, description="the catch-up candidate message to sync")
+
+    def _been_through_the_pipeline() -> bool | None:
+        runs = api_client.get("/api/runs").json()
+        mine = [run for run in runs if run["message_id"] == candidate["id"]]
+        return True if mine and mine[0]["status"] in ("done", "skipped") else None
+
+    wait_for(_been_through_the_pipeline, timeout_s=60.0, description="its own pipeline run to end")
     switched_on = api_client.patch(f"/api/accounts/{account['id']}", json={"orders_enabled": True})
     assert switched_on.status_code == 200, switched_on.text
 

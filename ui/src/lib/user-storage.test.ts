@@ -2,6 +2,7 @@ import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { createStore } from "jotai";
 import {
+  answersStorage,
   QUERY_CACHE_KEY,
   bindUser,
   forgetPerson,
@@ -135,6 +136,13 @@ test("on a visit everything of the person is kept in the tab, and goes when they
 
     forgetPerson();
     assert.deepEqual(tab.keys(), []);
+
+    // The query cache is written a moment after an answer came in.
+    answersStorage().setItem(`${QUERY_CACHE_KEY}@guest`, "mail");
+    assert.deepEqual(tab.keys(), []);
+    bindUser("guest");
+    answersStorage().setItem(`${QUERY_CACHE_KEY}@guest`, "mail");
+    assert.equal(tab.keys().length, 1);
   } finally {
     keepForThisVisitOnly(false);
   }

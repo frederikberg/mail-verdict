@@ -199,6 +199,9 @@ class KeyService:
         self._listener, self._prepare = listener, prepare
         self._upgrade, self._on_change, self._on_missing = upgrade, on_change, on_missing
         self._built: dict[uuid.UUID, Any] = {}
+        # Keys of accounts whose rows were not seen yet: a round that read the
+        # rows before the account was committed must not take them away.
+        self._just_made: dict[uuid.UUID, dict[uuid.UUID, KeySet]] = {}
         self._upgrading: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._round = asyncio.Lock()
         self._wake = asyncio.Event()
@@ -371,6 +374,7 @@ class KeyService:
             vault.search_file_key,
         )
         vault.take_over(holds)
+        self._just_made.setdefault(user_id, {})[account_id] = account
         column = "dav_account_id" if dav else "account_id"
         return NewAccount(
             account_id,
@@ -488,7 +492,10 @@ class KeyService:
             keys = _key_set([k for k in opened if k[0].account_id == account_id])
             if keys is not None:
                 accounts[account_id] = keys
-        vault = Vault(own, accounts, search_file_key(current))
+        made = self._just_made.get(user_id, {})
+        for seen in made.keys() & accounts.keys():
+            del made[seen]
+        vault = Vault(own, {**made, **accounts}, search_file_key(current))
         if self._prepare is not None:
             with unsealed(KeyRing(vault, frozenset(accounts))):
                 await self._prepare(user_id)
@@ -514,6 +521,7 @@ class KeyService:
     async def _lock(self, user_id: uuid.UUID) -> None:
         self._unlocked.lock(user_id)
         self._built.pop(user_id, None)
+        self._just_made.pop(user_id, None)
         if self._on_change is not None:
             await self._on_change(user_id, True)
 
