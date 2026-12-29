@@ -16,6 +16,7 @@ import { ExampleMailPicker } from "@/components/rules/example-mail-picker";
 import { TraceStage } from "@/components/pipeline/run-detail-sheet";
 import { OptionSelect } from "@/components/settings/setting-fields";
 import { usePipeline, useTestPipeline, useTestStage } from "@/hooks/use-pipeline";
+import { skipText } from "@/lib/pipeline-words";
 import type { PipelineTestOrigin, PipelineTraceEntry } from "@/types/api";
 
 const ORIGIN_OPTIONS = [
@@ -119,7 +120,7 @@ export function PipelineTestDialog({
             {!stageId && whole && (
               <p className="text-sm">
                 Result: <span className="font-medium">{whole.status}</span>
-                {whole.skip_reason ? ` — ${whole.skip_reason.replaceAll("_", " ")}` : ""}
+                {whole.skip_reason ? `. ${skipText(whole.skip_reason)}` : ""}
               </p>
             )}
             {entries.map((entry, i) => (
