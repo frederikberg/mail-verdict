@@ -277,19 +277,14 @@ function qs(params: Record<string, QsValue>): string {
   return result ? `?${result}` : "";
 }
 
-/** The routes that take their question in a POST body, by path. */
-const ASKED_IN_BODY: ReadonlySet<string> = new Set();
-
 /**
  * Asks a route whose question carries words of the person, addresses or a
- * position in a list that names something. Whatever is in an address is kept
- * by every proxy's log on the way, so this is the one place that decides how
- * such a question travels.
+ * position in a list that names something. It travels in the body: whatever is
+ * in an address is kept by every proxy's log on the way.
  */
 function ask<T>(
   path: string, question: Record<string, QsValue>, signal?: AbortSignal,
 ): Promise<T> {
-  if (!ASKED_IN_BODY.has(path)) return request(`${path}${qs(question)}`, { signal });
   return request(path, { method: "POST", body: JSON.stringify(question), signal });
 }
 
@@ -414,9 +409,7 @@ export const api = {
       accountId: string,
       sender: string,
     ): Promise<{ allowed: boolean; matched_by: string | null }> {
-      return request(
-        `/accounts/${accountId}/image-exceptions/check${qs({ sender })}`,
-      );
+      return ask(`/accounts/${accountId}/image-exceptions/check`, { sender });
     },
   },
 
@@ -894,7 +887,7 @@ export const api = {
       around?: string;
       limit?: number;
     }): Promise<MessageListResponse> {
-      return request(`/unified/mails${qs(params)}`);
+      return ask("/unified/mails", params);
     },
     createView(data: { name: string; emoji?: string | null }): Promise<UnifiedViewResponse> {
       return request("/unified/views", { method: "POST", body: JSON.stringify(data) });
@@ -1318,7 +1311,7 @@ export const api = {
       limit?: number;
       cursor?: string;
     }): Promise<ContactListResponse> {
-      return ask("/contacts", params ?? {});
+      return ask("/contacts/list", params ?? {});
     },
     get(id: string): Promise<Contact> {
       return request(`/contacts/${id}`);
@@ -1376,7 +1369,7 @@ export const api = {
       /** Every word must match, in any order, typos tolerated. */
       q?: string;
     }): Promise<OrderListResponse> {
-      return ask("/orders", params ?? {});
+      return ask("/orders/list", params ?? {});
     },
     update(id: string, patch: OrderUpdateRequest): Promise<OrderDetail> {
       return request(`/orders/${id}`, {
@@ -1441,7 +1434,7 @@ export const api = {
       return request("/assistant");
     },
     chats(params: { q?: string; cursor?: string; limit?: number } = {}): Promise<ChatList> {
-      return request(`/assistant/chats${qs(params)}`);
+      return ask("/assistant/chats/list", params);
     },
     /** The only request besides `setSecret` that may carry a secret's value
      * (`secrets`). The caller builds the body from the key fields at the
@@ -1502,13 +1495,16 @@ export const api = {
     },
     /** The second request that carries a secret's value. */
     setSecret(chatId: string, name: string, value: string): Promise<ChatSecret> {
-      return request(`/assistant/chats/${chatId}/secrets/${encodeURIComponent(name)}`, {
+      return request(`/assistant/chats/${chatId}/secrets`, {
         method: "PUT",
-        body: JSON.stringify({ value }),
+        body: JSON.stringify({ name, value }),
       });
     },
     removeSecret(chatId: string, name: string): Promise<void> {
-      return request(`/assistant/chats/${chatId}/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
+      return request(`/assistant/chats/${chatId}/secrets/remove`, {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      });
     },
     notes(): Promise<AssistantNotes> {
       return request("/assistant/notes");

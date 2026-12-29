@@ -81,8 +81,8 @@ ROUTE_CASES: list[RouteCase] = [
         body=lambda world: {"name": f"A view {uuid.uuid4().hex[:8]}"},
     ),
     RouteCase(
-        "GET /api/unified/mails", "resource_id",
-        query=lambda world: {"folder_name": _view_name(world)},
+        "POST /api/unified/mails", "resource_id",
+        body=lambda world: {"folder_name": _view_name(world)},
     ),
     RouteCase(
         "PATCH /api/unified/views/{view_id}", "resource_id", params=_view,
@@ -265,7 +265,7 @@ def b_view_stays_with_b(client: httpx.Client, world: World) -> None:
     mine, theirs = bearer(world.a_token), bearer(world.b_token)
     name = _view_name(world)
 
-    listed = client.get("/api/unified/mails", headers=theirs, params={"folder_name": name})
+    listed = client.post("/api/unified/mails", headers=theirs, json={"folder_name": name})
     assert listed.status_code == 200, listed.text
     assert world.b["message_id"] in {m["id"] for m in listed.json()["messages"]}, (
         listed.text, client.get("/api/unified/folders", headers=theirs).text,

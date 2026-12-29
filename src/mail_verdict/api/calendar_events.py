@@ -70,8 +70,9 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1040,15 +1041,15 @@ async def _off_loop[T](work: Callable[[], T]) -> T | None:
         return None
 
 
-@router.get("/search", response_model=EventSearchResponse)
+@router.post("/search", response_model=EventSearchResponse)
 async def search_events(
-    q: str | None = Query(default=None, max_length=200),
-    attendee: list[str] | None = Query(default=None),
-    from_: date | None = Query(default=None, alias="from"),
-    to: date | None = None,
-    tz: str | None = None,
-    limit: int = Query(default=_DEFAULT_SEARCH_LIMIT, ge=1, le=_MAX_SEARCH_LIMIT),
-    cursor: str | None = None,
+    q: Annotated[str | None, Body(max_length=200)] = None,
+    attendee: Annotated[list[str] | None, Body()] = None,
+    from_: Annotated[date | None, Body(alias="from")] = None,
+    to: Annotated[date | None, Body()] = None,
+    tz: Annotated[str | None, Body()] = None,
+    limit: Annotated[int, Body(ge=1, le=_MAX_SEARCH_LIMIT)] = _DEFAULT_SEARCH_LIMIT,
+    cursor: Annotated[str | None, Body()] = None,
     scope: Scope = Depends(current_scope),
 ) -> EventSearchResponse:
     """
@@ -1056,7 +1057,7 @@ async def search_events(
     and marked, in every year: `q` in a title, place, notes, a guest's or
     the organizer's name or address -- matched on the stored text with its
     folded lines joined and its escapes undone, case and runs of
-    whitespace ignored -- and, given `attendee` (repeatable), one of those
+    whitespace ignored -- and, given `attendee`, one of those
     addresses as a guest or the organizer; at least one of the two. `from`
     and `to` (days, read in `tz` as the list reads them) bound which
     occurrences count. One hit per event (EventSearchHitOut), ordered as
@@ -1273,10 +1274,9 @@ async def get_event(
     await _require_support()
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_live(object_id, "calendar")
+    obj = await object_repo.get_live(object_id, "calendar", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
-    scope.require_dav_account(obj.account_id)
 
     master, _ = ical.parse_master_and_exceptions(obj.data)
     parsed: ical.ParsedEvent | None = master
@@ -1335,10 +1335,9 @@ async def create_event(
     await _require_support()
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
-    collection = await collection_repo.get_by_id(request.calendar_id)
+    collection = await collection_repo.get_owned(request.calendar_id, scope)
     if collection is None or collection.deleted_at is not None or collection.kind != "calendar":
         raise HTTPException(status_code=404, detail="Calendar not found")
-    scope.require_dav_account(collection.account_id)
     scope.require_calendar_write(request.calendar_id)
     require_writable(collection)
     if request.attendees:
@@ -1500,10 +1499,9 @@ async def update_event(
 
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_live(object_id, "calendar")
+    obj = await object_repo.get_live(object_id, "calendar", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
-    scope.require_dav_account(obj.account_id)
     scope.require_calendar_write(obj.collection_id)
 
     collection_repo = CollectionRepository(db)
@@ -1512,10 +1510,9 @@ async def update_event(
         require_writable(collection)
     if request.calendar_id is not None and request.calendar_id != obj.collection_id:
         # Moving an event is a write into the target calendar too.
-        target = await collection_repo.get_by_id(request.calendar_id)
+        target = await collection_repo.get_owned(request.calendar_id, scope)
         if target is None or target.deleted_at is not None or target.kind != "calendar":
             raise HTTPException(status_code=404, detail="Calendar not found")
-        scope.require_dav_account(target.account_id)
         scope.require_calendar_write(request.calendar_id)
         require_writable(target)
 
@@ -1683,10 +1680,9 @@ async def delete_event(
 
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_live(object_id, "calendar")
+    obj = await object_repo.get_live(object_id, "calendar", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
-    scope.require_dav_account(obj.account_id)
     scope.require_calendar_write(obj.collection_id)
     collection = await CollectionRepository(db).get_by_id(obj.collection_id)
     if collection is not None:
@@ -1764,10 +1760,9 @@ async def revert_occurrence(
     notify = request.notify if request else True
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_live(object_id, "calendar")
+    obj = await object_repo.get_live(object_id, "calendar", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
-    scope.require_dav_account(obj.account_id)
     scope.require_calendar_write(obj.collection_id)
     collection = await CollectionRepository(db).get_by_id(obj.collection_id)
     if collection is not None:
@@ -1868,10 +1863,9 @@ async def respond_to_event(
     await _require_support()
     db = get_db_connection()
     object_repo = DavObjectRepository(db)
-    obj = await object_repo.get_live(object_id, "calendar")
+    obj = await object_repo.get_live(object_id, "calendar", scope)
     if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
-    scope.require_dav_account(obj.account_id)
     collection_repo = CollectionRepository(db)
     collection = await collection_repo.get_by_id(obj.collection_id)
     if collection is not None:

@@ -182,7 +182,7 @@ def _synced(book: Book, held: set[str], token: str) -> tuple[set[str], str]:
     410. Returns the ids held and the next token."""
     answer = book.client.get("/contacts/changes", params={"since": token})
     if answer.status_code == 410:
-        listed = book.client.get("/contacts", params={"limit": 200}).json()
+        listed = book.client.post("/contacts/list", json={"limit": 200}).json()
         assert listed["next_cursor"] is None
         return set(_ids(listed["contacts"])), listed["sync_token"]
     assert answer.status_code == 200, answer.text
@@ -222,8 +222,8 @@ class TestTheListKnowsNames:
         })
         assert created.status_code == 201, created.text
 
-        listed = book.client.get("/contacts").json()
-        by_address = book.client.get("/contacts", params={"q": "emile@EXAMPLE"}).json()
+        listed = book.client.post("/contacts/list").json()
+        by_address = book.client.post("/contacts/list", json={"q": "emile@EXAMPLE"}).json()
 
         assert [c["summary"] for c in listed["contacts"]] == ["Anna", "Bernd", "\u00c9mile", "zoe"]
         assert (_ids(by_address["contacts"]), by_address["total"]) == ([created.json()["id"]], 1)
@@ -232,7 +232,7 @@ class TestTheListKnowsNames:
         self, book: Book, migrated_db: DatabaseConnection,
     ) -> None:
         contact_id = book.client.portal.call(_insert_contact, migrated_db, book, "Ada")
-        assert _ids(book.client.get("/contacts").json()["contacts"]) == [str(contact_id)]
+        assert _ids(book.client.post("/contacts/list").json()["contacts"]) == [str(contact_id)]
         assert contact_repository._entries
 
         user_id = book.scope.require_user()
@@ -241,7 +241,7 @@ class TestTheListKnowsNames:
             assert not contact_repository._entries
         finally:
             TEST_KEYS.unlock(user_id)
-        assert _ids(book.client.get("/contacts").json()["contacts"]) == [str(contact_id)]
+        assert _ids(book.client.post("/contacts/list").json()["contacts"]) == [str(contact_id)]
 
 
 class TestPaging:
@@ -255,7 +255,7 @@ class TestPaging:
         seeded = [book.client.portal.call(_insert_contact, migrated_db, book, n) for n in names]
         params = {"addressbook_id": str(book.addressbook_id), "limit": 2}
 
-        first = book.client.get("/contacts", params=params).json()
+        first = book.client.post("/contacts/list", json=params).json()
         assert first["total"] == 6
         for contact_id in _ids(first["contacts"]):
             assert book.client.delete(f"/contacts/{contact_id}").status_code == 204
@@ -263,7 +263,7 @@ class TestPaging:
         rest: list[str] = []
         cursor = first["next_cursor"]
         while cursor:
-            page = book.client.get("/contacts", params={**params, "cursor": cursor}).json()
+            page = book.client.post("/contacts/list", json={**params, "cursor": cursor}).json()
             assert page["total"] is None and page["sync_token"] is None
             rest += _ids(page["contacts"])
             cursor = page["next_cursor"]
@@ -275,8 +275,9 @@ class TestPaging:
     ) -> None:
         for name in ("Ilse Kurz", "Ivo Lang", "Jan Maas"):
             book.client.portal.call(_insert_contact, migrated_db, book, name)
-        listed = book.client.get(
-            "/contacts", params={"addressbook_id": str(book.addressbook_id), "q": "i", "limit": 1},
+        listed = book.client.post(
+            "/contacts/list",
+            json={"addressbook_id": str(book.addressbook_id), "q": "i", "limit": 1},
         ).json()
         assert listed["total"] == 2
         assert len(listed["contacts"]) == 1
@@ -294,7 +295,7 @@ class TestChanges:
         untouched, edited, deleted = (
             book.client.portal.call(seed, name) for name in ("Untouched", "Edited", "Deleted")
         )
-        token = book.client.get("/contacts", params={"limit": 1}).json()["sync_token"]
+        token = book.client.post("/contacts/list", json={"limit": 1}).json()["sync_token"]
 
         assert book.client.patch(f"/contacts/{edited}", json={"title": "Editor"}).status_code == 200
         assert book.client.delete(f"/contacts/{deleted}").status_code == 204
@@ -319,7 +320,7 @@ class TestChanges:
     def test_a_token_minted_over_other_accounts_is_answered_with_a_full_reread(
         self, book: Book, other_book: Book,
     ) -> None:
-        token = other_book.client.get("/contacts", params={"limit": 1}).json()["sync_token"]
+        token = other_book.client.post("/contacts/list", json={"limit": 1}).json()["sync_token"]
         assert other_book.client.get(
             "/contacts/changes", params={"since": token},
         ).status_code == 200
@@ -376,23 +377,23 @@ class TestDeletedAddressBook:
                 await session.commit()
 
         family_id, kept, gone = book.client.portal.call(seed)
-        before = book.client.get("/contacts").json()
+        before = book.client.post("/contacts/list").json()
         assert set(_ids(before["contacts"])) == {str(kept), str(gone)}
         recent_before = _ids(book.client.get("/contacts/recent").json()["contacts"])
         assert set(recent_before) == {str(kept), str(gone)}
-        found_before = book.client.get("/contacts/search", params={"q": tag}).json()
+        found_before = book.client.post("/contacts/search", json={"q": tag}).json()
         assert {hit["contact_id"] for hit in found_before} == {str(kept), str(gone)}
         token = before["sync_token"]
 
         book.client.portal.call(delete_book, family_id)
 
-        listed = book.client.get("/contacts").json()
+        listed = book.client.post("/contacts/list").json()
         assert _ids(listed["contacts"]) == [str(kept)]
         assert listed["total"] == 1
         assert _ids(book.client.get("/contacts/recent").json()["contacts"]) == [str(kept)]
-        hits = book.client.get("/contacts/search", params={"q": tag}).json()
+        hits = book.client.post("/contacts/search", json={"q": tag}).json()
         assert [hit["contact_id"] for hit in hits] == [str(kept)]
-        resolved = book.client.get("/contacts/resolve", params={"email": gone_address})
+        resolved = book.client.post("/contacts/resolve", json={"email": gone_address})
         assert resolved.status_code == 200 and resolved.json() is None
 
         held, _ = _synced(book, {str(kept), str(gone)}, token)
@@ -409,7 +410,7 @@ class TestDeletedAddressBook:
         contact = str(book.client.portal.call(
             lambda: _insert_contact(migrated_db, book, "Returning", updated_at=an_hour_ago),
         ))
-        listed = book.client.get("/contacts").json()
+        listed = book.client.post("/contacts/list").json()
         held, token = set(_ids(listed["contacts"])), listed["sync_token"]
         assert held == {contact}
 

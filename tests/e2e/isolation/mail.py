@@ -99,8 +99,8 @@ ROUTE_CASES: list[RouteCase] = [
         params=_account, body=lambda world: {"type": "sender", "value": "planted@example.com"},
     ),
     RouteCase(
-        "GET /api/accounts/{account_id}/image-exceptions/check", "account_path",
-        params=_account, query=lambda world: {"sender": "planted@example.com"},
+        "POST /api/accounts/{account_id}/image-exceptions/check", "account_path",
+        params=_account, body=lambda world: {"sender": "planted@example.com"},
     ),
     RouteCase(
         "DELETE /api/accounts/{account_id}/image-exceptions/{exception_id}", "account_path",

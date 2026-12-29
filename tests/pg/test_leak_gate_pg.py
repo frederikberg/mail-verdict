@@ -277,10 +277,10 @@ async def test_a_leak_of_each_kind_is_reported_with_its_place(
 
     run = _Run(tmp_path, database, keeper, auth_issuer, postgres_container, holes=True)
     async with run.planted() as planted:
-        await asyncio.to_thread(planted.caller.every_route, ("get",), "/contacts/search")
+        await asyncio.to_thread(planted.caller.every_route, ("get",), "/contacts/changes")
         found = await run.findings()
     places_found = {finding.place for finding in found}
-    asked = "GET /api/contacts/search q"
+    asked = "GET /api/contacts/changes since"
     for kind, place, content in (
         ("a plain column", r"column verdicts\.reasoning \(text\)", "verdicts.reasoning"),
         ("one only compressed", r"column orders\.summary \(zstd, text\)", "orders.summary"),

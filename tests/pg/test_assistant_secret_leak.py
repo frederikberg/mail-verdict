@@ -266,16 +266,16 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
         )
         planted.extend([well_formed, too_long, not_object, as_list, chat_value])
         responses = [
-            await client.put(f"{base}/later", json={"value": well_formed}),
-            await client.put(f"{base}/x", json={"value": too_long}),
-            await client.put(f"{base}/x", json=not_object),
+            await client.put(base, json={"name": "later", "value": well_formed}),
+            await client.put(base, json={"name": "x", "value": too_long}),
+            await client.put(base, json=not_object),
             await client.post("/api/assistant/chats", json={"secrets": as_list}),
             await client.post(
                 "/api/assistant/chats",
                 json={"secrets": [{"name": "password", "value": chat_value}], "starter": 5},
             ),
             await client.get(base),
-            await client.delete(f"{base}/spare"),
+            await client.post(f"{base}/remove", json={"name": "spare"}),
         ]
         bodies.extend(r.text for r in responses)
     assert [r.status_code for r in responses[1:5]] == [422, 422, 422, 422]

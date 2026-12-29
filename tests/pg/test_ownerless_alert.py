@@ -74,7 +74,9 @@ async def test_an_account_without_an_owner_raises_one_alert_for_the_admins(
     assert alert.account_id is None and alert.user_id is None
     assert str(account_id) in str(words(alert)[1])
     assert alert.delivered_at is not None and alert.dismissed_at is None
-    owners_alerts = await AlertRepository(migrated_db).list_recent(owner_scope(), limit=500)
+    # The list holds the owner's own alerts as well, which are sealed.
+    with owner_scope().unsealed():
+        owners_alerts = await AlertRepository(migrated_db).list_recent(owner_scope(), limit=500)
     assert alert.id in {a.id for a in owners_alerts}
 
 

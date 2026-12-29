@@ -26,7 +26,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import text
 
 from mail_verdict.alerts.badge import badge_count
 from mail_verdict.api.alerts import router as alerts_router
@@ -53,7 +53,7 @@ from mail_verdict.settings.service import (
     init_settings_service,
     reset_settings_service,
 )
-from tests.helpers.auth import act_as_owner_of_everything, owner_scope
+from tests.helpers.auth import act_as_owner_of_everything, owner_scope, scope_of_everything
 from tests.helpers.mail_rows import insert_row, set_owner
 from tests.helpers.pipeline_pg import insert_user, own_account
 from tests.helpers.sealed_pg import TEST_KEYS
@@ -840,9 +840,7 @@ class TestNativeEndpoints:
             assert sub is not None
             service = SettingsService(migrated_db)
             await service.load()
-            async with migrated_db.session() as session:
-                every_account = (await session.execute(select(Account.id))).scalars().all()
-            scope = owner_scope(every_account)
+            scope = await scope_of_everything(migrated_db)
             return await badge_count(migrated_db, service, scope, subscription=sub)
 
         response = client.get("/alerts/badge", params={"subscription_id": created["id"]})

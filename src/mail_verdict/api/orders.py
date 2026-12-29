@@ -1,7 +1,7 @@
 """
 Orders API endpoints.
 
-GET    /api/orders                                  -- list, cursor paged (`before`), by kind
+POST   /api/orders/list                              -- list, cursor paged (`before`), by kind
 GET    /api/orders/{id}                              -- detail
 PATCH  /api/orders/{id}                              -- favorite, open/closed, sealed, kind
 DELETE /api/orders/{id}                              -- delete
@@ -33,9 +33,9 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import date
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from sqlalchemy import Date, and_, cast, desc, func, or_, select
 
 from mail_verdict.api.deps import current_scope
@@ -219,15 +219,15 @@ async def get_file_status(
     )
 
 
-@router.get("", response_model=OrderListResponse)
+@router.post("/list", response_model=OrderListResponse)
 async def list_orders(
-    state: str = Query(default="all", pattern="^(all|open)$"),
-    before: uuid.UUID | None = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=500),
-    favorites: bool = Query(default=False),
-    q: str | None = Query(default=None, max_length=_MAX_FILTER_LENGTH),
-    kind: str = Query(default="all", pattern="^(all|ticket|order|other)$"),
-    sort: str = Query(default="activity", pattern="^(activity|event)$"),
+    state: Annotated[str, Body(pattern="^(all|open)$")] = "all",
+    before: Annotated[uuid.UUID | None, Body()] = None,
+    limit: Annotated[int, Body(ge=1, le=500)] = 50,
+    favorites: Annotated[bool, Body()] = False,
+    q: Annotated[str | None, Body(max_length=_MAX_FILTER_LENGTH)] = None,
+    kind: Annotated[str, Body(pattern="^(all|ticket|order|other)$")] = "all",
+    sort: Annotated[str, Body(pattern="^(activity|event)$")] = "activity",
     scope: Scope = Depends(current_scope),
 ) -> OrderListResponse:
     """

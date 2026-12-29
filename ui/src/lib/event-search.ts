@@ -1,5 +1,5 @@
 /**
- * What the calendar's event search shows for GET /calendar/events/search:
+ * What the calendar's event search shows for POST /calendar/events/search:
  * the server's hits as Upcoming then Past, each with its time, where it
  * matched, and where it opens. The server decides what matches and the
  * order; this only places and words it. Pure, so the tests reach it.

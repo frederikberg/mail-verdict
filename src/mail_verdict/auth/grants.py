@@ -69,7 +69,7 @@ ROUTE_SCOPES: dict[str, str] = {
     "GET /api/openapi.json": ANY_KEY,
     "GET /api/calendars": CALENDAR_READ,
     "GET /api/calendar/events": CALENDAR_READ,
-    "GET /api/calendar/events/search": CALENDAR_READ,
+    "POST /api/calendar/events/search": CALENDAR_READ,
     "GET /api/calendar/events/changes": CALENDAR_READ,
     "GET /api/calendar/events/{object_id}": CALENDAR_READ,
     "POST /api/calendar/events": CALENDAR_WRITE,
@@ -77,9 +77,9 @@ ROUTE_SCOPES: dict[str, str] = {
     "DELETE /api/calendar/events/{object_id}": CALENDAR_WRITE,
     "POST /api/calendar/events/{object_id}/occurrences/{recurrence_id}/revert": CALENDAR_WRITE,
     "GET /api/addressbooks": CONTACTS_READ,
-    "GET /api/contacts": CONTACTS_READ,
-    "GET /api/contacts/search": CONTACTS_READ,
-    "GET /api/contacts/resolve": CONTACTS_READ,
+    "POST /api/contacts/list": CONTACTS_READ,
+    "POST /api/contacts/search": CONTACTS_READ,
+    "POST /api/contacts/resolve": CONTACTS_READ,
     "GET /api/contacts/groups": CONTACTS_READ,
     "GET /api/contacts/photo-index": CONTACTS_READ,
     "GET /api/contacts/changes": CONTACTS_READ,
@@ -244,7 +244,7 @@ _ROUTES = _compile(ROUTE_SCOPES)
 def _listed(method: str, path: str) -> tuple[str, str] | None:
     """(table entry, scope) for a request, or None for a route nobody listed.
 
-    Where a path fits several listed patterns (`/contacts/search` also fits
+    Where a path fits several listed patterns (`/contacts/changes` also fits
     `/contacts/{contact_id}`), the one with the fewest parameters wins; if
     the remaining candidates disagree the route counts as unlisted, so an
     ambiguity closes rather than opens.

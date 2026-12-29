@@ -146,7 +146,7 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
     meaning: {
       key: queryKey,
       status: meaning.isError ? "error" : meaning.data ? "success" : "pending",
-      items: meaning.data,
+      items: meaning.data?.items,
       errorStatus: meaning.error instanceof ApiError ? meaning.error.status : undefined,
       errorMessage: meaning.error?.message,
     } satisfies Fetched<SearchResultItem>,
@@ -180,6 +180,9 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
   const showNoFolderSelected = !showEmptyPrompt && !hasFolderScope;
   const isLoading = view.loading && !showEmptyPrompt && !showNoFolderSelected;
   const results = view.items;
+  const catchingUp = view.source === "semantic"
+    ? meaning.data?.catching_up
+    : view.source === "text" && text.data?.pages.some((page) => page.catching_up);
   const total = view.source === "text" ? (text.data?.pages[0]?.total ?? 0) : results.length;
   // Semantic results arrive tier 1 first; the first tier-2 row is preceded
   // by one "Less likely" divider row in the list. Row indices below are
@@ -472,6 +475,15 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
             Semantic search is unavailable right now
           </div>
         )}
+        {catchingUp && !isLoading && (
+          <div
+            role="status"
+            className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
+            data-testid="search-catching-up"
+          >
+            Search is still catching up. Older mail may be missing.
+          </div>
+        )}
         {showErrorBesideResults && (
           <div
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
@@ -515,7 +527,7 @@ export function SearchPage({ initialQuery }: SearchPageProps = {}) {
         {showNoResults && (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-muted-foreground">
             <SearchIcon className="h-12 w-12 opacity-50" />
-            <p>No results found</p>
+            <p>{catchingUp ? "Nothing found so far" : "No results found"}</p>
           </div>
         )}
 

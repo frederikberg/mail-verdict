@@ -648,7 +648,7 @@ source and an order left empty by a detach) removes the order's write jobs and c
 pointer on the mail jobs that bundled its mails. The mail job rows stay — they are the never-twice
 gate — so a deleted order's mails are not re-bundled.
 
-**The list filter runs over opened rows.** `GET /api/orders?q=` opens the person's own orders and
+**The list filter runs over opened rows.** `POST /api/orders/list` with `q` opens the person's own orders and
 keeps those where every token of the query (`orders/matching.py`) is found in the merchant, subject,
 status or summary, literally or by trigram word similarity as `pg_trgm` measures it. The query
 never reaches the database.
@@ -1296,7 +1296,7 @@ columns, a series as having none), so a phone re-reads only those days, and list
 the event list covers: a deleted calendar's events are not tombstoned (PostIMAP marks the
 collection and purges its objects with it), and a disabled one's leave the list without a write.
 
-Event search (`GET /calendar/events/search`, `calendar/search.py`) cannot ask SQL: a place and
+Event search (`POST /calendar/events/search`, `calendar/search.py`) cannot ask SQL: a place and
 notes exist only inside the stored body, folded at 75 octets and escaped, and a text match over
 whole bodies also hits time zone names, alarms and parameters. So it runs in two stages. The
 first reads each event's searchable text straight off its lines — folds joined, escapes undone,
@@ -1877,7 +1877,7 @@ Two layers hold a key to its grant, independently of each other:
   sign-in check and before any handler or body read. `ROUTE_SCOPES` lists "method and path" under
   the scope that opens it; a route nobody listed is closed to every scoped key, so a new route is
   closed until someone opens it on purpose. A path is matched with the patterns Starlette builds
-  for routes, the one with the fewest parameters winning (`/contacts/search` over
+  for routes, the one with the fewest parameters winning (`/contacts/changes` over
   `/contacts/{contact_id}`). A refusal is 403 `{"detail": "scope_required", "scope": "<scope>"}`,
   the scope being the one that would open the route, or `null` where none does. MCP tools are decided
   by the same module and `TOOL_SCOPES`, through a FastMCP middleware (`auth/mcp_gate.py`): the tool

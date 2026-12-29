@@ -80,6 +80,23 @@ def act_as(app: FastAPI, scope: Scope) -> None:
     app.dependency_overrides[require_principal] = lambda: principal
 
 
+async def scope_of_everything(db: DatabaseConnection) -> Scope:
+    """The owner's scope over every mail and DAV account that is nobody else's
+    right now."""
+    async with db.session() as session:
+        accounts, dav_accounts = [
+            (await session.scalars(
+                select(account.id).outerjoin(owner, owned == account.id)
+                .where(func.coalesce(owner.user_id, OWNER_USER_ID) == OWNER_USER_ID)
+            )).all()
+            for account, owner, owned in (
+                (Account, AccountOwner, AccountOwner.account_id),
+                (DavAccount, DavAccountOwner, DavAccountOwner.dav_account_id),
+            )
+        ]
+    return owner_scope(accounts, dav_accounts)
+
+
 def act_as_owner_of_everything(app: FastAPI, db: DatabaseConnection) -> None:
     """Make every request to a bare app act as the owner of every mail and
     DAV account in the database at the moment of the request that is nobody
@@ -90,18 +107,7 @@ def act_as_owner_of_everything(app: FastAPI, db: DatabaseConnection) -> None:
     principal = Principal(user_id=OWNER_USER_ID, subject="test:owner", is_admin=True)
 
     async def everything() -> Scope:
-        async with db.session() as session:
-            accounts, dav_accounts = [
-                (await session.scalars(
-                    select(account.id).outerjoin(owner, owned == account.id)
-                    .where(func.coalesce(owner.user_id, OWNER_USER_ID) == OWNER_USER_ID)
-                )).all()
-                for account, owner, owned in (
-                    (Account, AccountOwner, AccountOwner.account_id),
-                    (DavAccount, DavAccountOwner, DavAccountOwner.dav_account_id),
-                )
-            ]
-        scope = owner_scope(accounts, dav_accounts)
+        scope = await scope_of_everything(db)
         bind_keys(ring_for(OWNER_USER_ID, scope.account_ids | scope.dav_account_ids))
         return scope
 

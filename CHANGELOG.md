@@ -87,6 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `docs/operating.md`: running it for other people, from installing to restoring a backup, and what the encryption protects and what it does not
 - Install tests: a fresh install from the compose file and from the charts, releases that lock nobody, and a backup restored into another fresh install and opened by a phone
 - The production image has no health check: the command would run inside the container, where the server reports it as a stranger. Ask `GET /api/health` from outside
+- What a person searches for, writes to or names stands in no web address any more: contact, calendar, order, chat and unified view lists and searches take it in the request's body, and a unified view's name in the browser's address stays in the browser
+- The search page says when search is still catching up, and reads the results again until it has
 
 ## [10.9.2] - 2026-12-27
 

@@ -10,7 +10,7 @@ GET /api/unified/folders — every view with its member folders and counts
 POST /api/unified/views — create a view
 PATCH /api/unified/views/:id — rename a view, or set or clear its emoji
 DELETE /api/unified/views/:id — delete a view (its folders and mail are untouched)
-GET /api/unified/mails — one view's messages, paged, threaded and filtered
+POST /api/unified/mails — one view's messages, paged, threaded and filtered
   exactly as an account's own list is
 GET /api/unified/folder-order — view display order, by name
 PUT /api/unified/folder-order — save view display order
@@ -32,7 +32,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import case, delete, insert, select, text
 from sqlalchemy import func as sa_func
 from sqlalchemy.exc import IntegrityError
@@ -508,34 +508,28 @@ async def delete_unified_view(
 # --- Messages ---
 
 
-@unified_router.get("/mails", response_model=MessageListResponse)
+@unified_router.post("/mails", response_model=MessageListResponse)
 async def list_unified_messages(
-    folder_name: str = Query(description="Name of the unified view to list"),
-    before: uuid.UUID | None = Query(
-        default=None,
-        description="Cursor: UUID of last message in previous page -- fetches older",
-    ),
-    limit: int = Query(
-        default=50, ge=1, le=1000,
-        description=(
-            "Rows per page. The ceiling is high enough for a client to re-read "
-            "everything it has loaded in one request rather than page by page."
-        ),
-    ),
-    # Annotated, not `= Query(default=...)` -- tests in tests/pg call this
-    # function directly, where a bare Query default would arrive as a
-    # truthy descriptor object rather than its default value.
-    threaded: Annotated[bool, Query(description="One row per conversation")] = False,
-    is_seen: Annotated[bool | None, Query(description="Only read, or only unread")] = None,
+    folder_name: Annotated[str, Body(description="Name of the unified view to list")],
+    before: Annotated[
+        uuid.UUID | None,
+        Body(description="Cursor: UUID of last message in previous page -- fetches older"),
+    ] = None,
+    limit: Annotated[int, Body(ge=1, le=1000, description=(
+        "Rows per page. The ceiling is high enough for a client to re-read "
+        "everything it has loaded in one request rather than page by page."
+    ))] = 50,
+    threaded: Annotated[bool, Body(description="One row per conversation")] = False,
+    is_seen: Annotated[bool | None, Body(description="Only read, or only unread")] = None,
     after: Annotated[
         uuid.UUID | None,
-        Query(description="Cursor: UUID of first message in previous page -- fetches newer"),
+        Body(description="Cursor: UUID of first message in previous page -- fetches newer"),
     ] = None,
     around: Annotated[
         uuid.UUID | None,
-        Query(description="Centre a fresh page on this message -- see the account list"),
+        Body(description="Centre a fresh page on this message -- see the account list"),
     ] = None,
-    since: Annotated[datetime | None, Query()] = None,
+    since: Annotated[datetime | None, Body()] = None,
     scope: Scope = Depends(current_scope),
 ) -> MessageListResponse:
     """

@@ -33,7 +33,7 @@ def _upload(world: World) -> dict[str, tuple[str, bytes, str]]:
 
 
 ROUTE_CASES: list[RouteCase] = [
-    RouteCase("GET /api/orders", "own"),
+    RouteCase("POST /api/orders/list", "own"),
     RouteCase("POST /api/orders/files", "own", files=_upload),
     RouteCase(
         "GET /api/orders/files/{file_id}", "resource_id",

@@ -208,8 +208,8 @@ class TestSearchRoute:
         ids = client.portal.call(_setup)
         act_as(app, owner_scope([ids["account"]]))
 
-        plain = client.get("/contacts/search", params={"q": tag})
-        with_recent = client.get("/contacts/search", params={"q": tag, "recent": "true"})
+        plain = client.post("/contacts/search", json={"q": tag})
+        with_recent = client.post("/contacts/search", json={"q": tag, "recent": "true"})
 
         assert plain.status_code == 200
         assert plain.json() == []

@@ -2,7 +2,7 @@
 Asking the person for a secret in the chat, and noticing the answer.
 
 A secret request is a card with a key field: Save stores the value through
-`PUT .../secrets/{name}` like any other secret. Once a value arrives under
+`PUT .../secrets` like any other secret. Once a value arrives under
 the name an open request waits for, the request turns `filled` and the
 assistant carries on by itself, so the person never has to say "done".
 

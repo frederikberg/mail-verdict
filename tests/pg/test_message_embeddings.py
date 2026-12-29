@@ -857,7 +857,7 @@ async def test_backfill_reaches_older_mail_past_a_window_full_of_shadow_twins(
         async with migrated_db.session() as session:
             await session.execute(
                 text(
-                    "UPDATE message_embeddings SET status = 'done' "
+                    "UPDATE message_embeddings SET status = 'done', embedding = '\\x00' "
                     "WHERE model = :m AND account_id = :a AND status = 'pending'"
                 ),
                 {"m": target_model, "a": account_id},
@@ -903,7 +903,8 @@ async def test_status_reports_reachable_not_merely_encoded(
     async with migrated_db.session() as session:
         await session.execute(
             text(
-                "UPDATE message_embeddings SET status = 'done' WHERE model = :m AND account_id = :a"
+                "UPDATE message_embeddings SET status = 'done', embedding = '\\x00' "
+                "WHERE model = :m AND account_id = :a"
             ),
             {"m": model, "a": account_id},
         )

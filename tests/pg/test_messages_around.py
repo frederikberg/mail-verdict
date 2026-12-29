@@ -152,12 +152,9 @@ class TestResolveAroundThreaded:
                 session, account_id, inbox_id, None, None, middle,
             )
         assert resolved is not None
-        representative, thread_count, unread_in_thread = resolved
-        assert representative.id == newest
-        assert representative.id != middle
-        assert representative.id != oldest
-        assert thread_count == 3
-        assert unread_in_thread == 1
+        assert resolved.id == newest
+        assert resolved.id not in (middle, oldest)
+        assert (resolved.thread_count, resolved.unread_in_thread) == (3, 1)
 
     @pytest.mark.asyncio
     async def test_none_when_the_thread_has_no_member_matching_the_filters(

@@ -176,7 +176,7 @@ def _today_at(hour: int, days: int = 0) -> datetime:
 
 
 def _search(person: Person, **params: Any) -> dict[str, Any]:
-    response = person.client.get("/calendar/events/search", params=params)
+    response = person.client.post("/calendar/events/search", json=params)
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     return body
@@ -274,11 +274,11 @@ class TestSearch:
                 start, "SUMMARY:Planning", f"DESCRIPTION:Ask {lena} about it",
             ), start,
         )
-        body = _search(me, attendee=lena)
+        body = _search(me, attendee=[lena])
         assert _ids(body) == [str(guest), str(organizer)]
         assert [h["match"]["field"] for h in body["hits"]] == ["guest", "organizer"]
         assert body["hits"][0]["match"]["text"] == f"Lena Fischer <{lena}>"
-        narrowed = _search(me, attendee=lena, q="planning")
+        narrowed = _search(me, attendee=[lena], q="planning")
         assert _ids(narrowed) == [str(guest)]
 
     def test_hidden_calendars_are_searched_and_marked_and_disabled_ones_are_not(
@@ -347,10 +347,10 @@ class TestSearch:
         )
         assert _ids(_search(someone_else, q=f"board meeting {me.tag}")) == [str(theirs)]
         assert _search(me, q=f"board meeting {me.tag}")["hits"] == []
-        assert _search(me, attendee=f"board-{me.tag}@example.com")["hits"] == []
+        assert _search(me, attendee=[f"board-{me.tag}@example.com"])["hits"] == []
 
     def test_a_search_needs_text_or_a_person(self, me: Person) -> None:
-        assert me.client.get("/calendar/events/search", params={"q": "  "}).status_code == 400
+        assert me.client.post("/calendar/events/search", json={"q": "  "}).status_code == 400
 
 
 def _token(person: Person) -> str:
