@@ -25,7 +25,10 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.vectors import pack
+from mail_verdict.pipeline import neighbors
+from mail_verdict.pipeline.contracts import StageThrottled
 from mail_verdict.pipeline.neighbors import NeighborService
+from mail_verdict.processes.search import SearchUnavailable
 from tests.helpers.mail_rows import insert_row, msg_key_named
 from tests.helpers.search_files import SearchFiles
 
@@ -271,3 +274,56 @@ async def test_sent_folder_neighbor_is_excluded_even_with_a_user_correction(
     service = NeighborService(migrated_db, account_id)
     hints = await service.hints_for(msg_key=query_key, k=5, min_similarity=0.0)
     assert hints == []
+
+
+@pytest.mark.asyncio
+async def test_mail_is_put_off_while_its_neighbours_cannot_be_read(
+    migrated_db: DatabaseConnection, search_files: SearchFiles, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person ruled that a mail like this is wanted. No search process, no
+    file yet, a file that is behind: the message waits rather than being judged
+    without that; judged it is in the end, and a message without a vector has
+    nothing to wait for."""
+    await search_files.embed_with(model := _unique_model())
+    async with migrated_db.session() as session:
+        account_id, junk_id = await _seed_account_and_folder(
+            session, special_use="junk", imap_name="Junk",
+        )
+        _query, query_key = await _seed_message_with_embedding(
+            session, account_id=account_id, folder_id=junk_id, model=model, vector=_vector(0.0),
+        )
+        wanted, wanted_key = await _seed_message_with_embedding(
+            session, account_id=account_id, folder_id=junk_id, model=model, vector=_vector(0.0),
+        )
+        await _record_verdict(
+            session, account_id=account_id, mail_id=wanted, msg_key=wanted_key, is_spam=False,
+            source="user_feedback",
+        )
+        await session.commit()
+    service = NeighborService(migrated_db, account_id)
+
+    async def hints(key: bytes = query_key) -> list[bool]:
+        found = await service.hints_for(msg_key=key, k=5, min_similarity=0.0)
+        return [hint.is_spam for hint in found]
+
+    answers = search_files.ask
+
+    async def nobody(*_args: object, **_given: object) -> None:
+        raise SearchUnavailable("down")
+
+    monkeypatch.setattr(search_files, "ask", nobody)
+    with pytest.raises(StageThrottled):
+        await hints()
+    assert await hints(b"no vector for this one") == []
+
+    monkeypatch.setattr(search_files, "ask", answers)
+    search_files.follows = False
+    with pytest.raises(StageThrottled):
+        await hints()
+
+    search_files.follows = True
+    assert await hints() == [False]
+
+    monkeypatch.setattr(search_files, "ask", nobody)
+    monkeypatch.setattr(neighbors, "_WHILE_UNREADABLE_SECONDS", 0.0)
+    assert await hints() == []
