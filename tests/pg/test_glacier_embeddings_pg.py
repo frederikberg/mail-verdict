@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -19,28 +20,24 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
-    Folder,
     GlacierMessage,
-    Message,
     MessageEmbedding,
 )
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS, FakeEmbeddingProvider
 from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.embeddings.search import semantic_search
+from mail_verdict.embeddings.vectors import pack
 from mail_verdict.embeddings.worker import _handle_one
 from mail_verdict.queue.work_queue import WorkQueue
-from tests.helpers.mail_rows import insert_row
+from mail_verdict.search.client import MailFilter
+from tests.helpers.auth import owner_scope
+from tests.helpers.mail_rows import insert_row, msg_key_named
+from tests.helpers.search_files import SearchFiles
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
-
-
-# semantic_search ranks a scope of at most this many messages exactly and asks
-# the HNSW index for anything wider; a maximum of 0 sends every non-empty
-# scope through the index.
-_BOTH_PATHS = pytest.mark.parametrize(
-    "exact_scan_max_rows", [5000, 0], ids=["exact", "index"],
-)
 
 
 def _unique_model() -> str:
@@ -126,52 +123,25 @@ async def _claim_one(db: DatabaseConnection, item_id: uuid.UUID) -> dict[str, ob
         return dict(row)
 
 
-@_BOTH_PATHS
-@pytest.mark.asyncio
-async def test_semantic_search_finds_a_glaciered_message(
-    migrated_db: DatabaseConnection, exact_scan_max_rows: int,
+async def _embed(
+    db: DatabaseConnection, account_id: uuid.UUID, msg_key: str, model: str,
 ) -> None:
-    """An embedding row whose hint is NULL because its message was
-    glaciered is still found, joined by (account_id, msg_key) instead."""
-    model = _unique_model()
-    async with migrated_db.session() as session:
-        account_id = await _seed_account(session)
-        glacier_folder_id = await _enable_glacier(session, account_id)
-        glacier_id, msg_key = await _seed_glacier_message(
-            session, account_id=account_id, glacier_folder_id=glacier_folder_id,
+    async with db.session() as session:
+        await insert_row(
+            session, MessageEmbedding, account_id=account_id, msg_key=msg_key, message_id=None,
+            model=model, status="done", dimensions=EMBEDDING_DIMENSIONS,
+            embedding=pack([0.99] + [0.01] * (EMBEDDING_DIMENSIONS - 1)),
         )
-        await session.commit()
-
-    query_vector = [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
-    close_vector = [0.99] + [0.01] * (EMBEDDING_DIMENSIONS - 1)
-    async with migrated_db.session() as session:
-        await session.execute(
-            MessageEmbedding.__table__.insert().values(
-                account_id=account_id, msg_key=msg_key, message_id=None,
-                model=model, status="done", embedding=close_vector,
-            )
-        )
-
-    results = await semantic_search(
-        migrated_db, exact_scan_max_rows=exact_scan_max_rows,
-        query_vector=query_vector, model=model, account_ids=[account_id], k=10,
-    )
-    assert len(results) == 1
-    assert results[0].message.id == glacier_id
 
 
 @pytest.mark.asyncio
-async def test_the_index_path_finds_a_glaciered_message_inside_a_window(
-    migrated_db: DatabaseConnection, monkeypatch: pytest.MonkeyPatch,
+async def test_semantic_search_finds_a_glaciered_message(
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
 ) -> None:
-    """Resolved by msg_key from the index's candidates, with the window
-    answered from the embedding row's own copy of received_at."""
-    from mail_verdict.embeddings import search as search_module
-
-    async def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("the exact scan ran although the index path was meant")
-
-    model = _unique_model()
+    """An embedding row whose hint is NULL because its message was glaciered is
+    still found, by the message's own key, in the whole account and inside a
+    window; also when its vector comes after it was indexed."""
+    await search_files.embed_with(model := _unique_model())
     received = datetime(2026, 5, 1, tzinfo=timezone.utc)
     async with migrated_db.session() as session:
         account_id = await _seed_account(session)
@@ -180,61 +150,22 @@ async def test_the_index_path_finds_a_glaciered_message_inside_a_window(
             session, account_id=account_id, glacier_folder_id=glacier_folder_id,
             received_at=received,
         )
-        await session.commit()
-    async with migrated_db.session() as session:
-        await session.execute(
-            MessageEmbedding.__table__.insert().values(
-                account_id=account_id, msg_key=msg_key, message_id=None, model=model,
-                status="done", embedding=[0.99] + [0.01] * (EMBEDDING_DIMENSIONS - 1),
-                received_at=received,
-            )
-        )
-    query_vector = [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
-    monkeypatch.setattr(search_module, "_pool_exact", refuse)
 
-    inside = await semantic_search(
-        migrated_db, query_vector=query_vector, model=model, account_ids=[account_id],
-        exact_scan_max_rows=0, k=10,
+    async def found(**narrowed: Any) -> list[tuple[uuid.UUID, bool]]:
+        page = await semantic_search(
+            migrated_db, owner_scope([account_id]), MailFilter(**narrowed), model=model, k=10,
+            query_vector=[1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1),
+        )
+        return [(r.message.id, r.message.is_glacier) for r in page.hits]
+
+    assert await found() == []
+    await _embed(migrated_db, account_id, msg_key, model)
+
+    assert await found() == [(glacier_id, True)]
+    assert await found(
         received_after=received - timedelta(days=1), received_before=received + timedelta(days=1),
-    )
-    outside = await semantic_search(
-        migrated_db, query_vector=query_vector, model=model, account_ids=[account_id],
-        exact_scan_max_rows=0, k=10, received_after=received + timedelta(days=1),
-    )
-
-    assert [(r.message.id, r.message.is_glacier) for r in inside] == [(glacier_id, True)]
-    assert outside == []
-
-
-@_BOTH_PATHS
-@pytest.mark.asyncio
-async def test_semantic_search_finds_it_scoped_to_the_whole_account(
-    migrated_db: DatabaseConnection, exact_scan_max_rows: int,
-) -> None:
-    model = _unique_model()
-    async with migrated_db.session() as session:
-        account_id = await _seed_account(session)
-        glacier_folder_id = await _enable_glacier(session, account_id)
-        glacier_id, msg_key = await _seed_glacier_message(
-            session, account_id=account_id, glacier_folder_id=glacier_folder_id,
-        )
-        await session.commit()
-
-    query_vector = [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
-    close_vector = [0.99] + [0.01] * (EMBEDDING_DIMENSIONS - 1)
-    async with migrated_db.session() as session:
-        await session.execute(
-            MessageEmbedding.__table__.insert().values(
-                account_id=account_id, msg_key=msg_key, message_id=None,
-                model=model, status="done", embedding=close_vector,
-            )
-        )
-
-    results = await semantic_search(
-        migrated_db, exact_scan_max_rows=exact_scan_max_rows,
-        query_vector=query_vector, model=model, account_ids=[account_id], k=10,
-    )
-    assert glacier_id in {r.message.id for r in results}
+    ) == [(glacier_id, True)]
+    assert await found(received_after=received + timedelta(days=1)) == []
 
 
 @pytest.mark.asyncio
@@ -250,14 +181,7 @@ async def test_status_counts_a_null_hint_glacier_row_as_reachable(
         )
         await session.commit()
 
-    vector = [0.5] * EMBEDDING_DIMENSIONS
-    async with migrated_db.session() as session:
-        await session.execute(
-            MessageEmbedding.__table__.insert().values(
-                account_id=account_id, msg_key=msg_key, message_id=None,
-                model=model, status="done", embedding=vector,
-            )
-        )
+    await _embed(migrated_db, account_id, msg_key, model)
 
     embedding_repo = EmbeddingRepository(migrated_db)
     status = await embedding_repo.status(model=model, account_ids=[account_id])
@@ -294,7 +218,10 @@ async def test_enqueue_missing_batch_enqueues_a_visible_glacier_row(
                     "SELECT message_id, status FROM message_embeddings "
                     "WHERE account_id = :account_id AND msg_key = :msg_key AND model = :model"
                 ),
-                {"account_id": account_id, "msg_key": msg_key, "model": model},
+                {
+                    "account_id": account_id, "model": model,
+                    "msg_key": msg_key_named(account_id, msg_key),
+                },
             )
         ).mappings().one()
     assert row["message_id"] is None
@@ -329,7 +256,7 @@ async def test_worker_embeds_a_glaciered_message_from_its_own_stored_fields(
                     "SELECT id FROM message_embeddings "
                     "WHERE account_id = :account_id AND msg_key = :msg_key"
                 ),
-                {"account_id": account_id, "msg_key": msg_key},
+                {"account_id": account_id, "msg_key": msg_key_named(account_id, msg_key)},
             )
         ).scalar_one()
     claimed = await _claim_one(migrated_db, item_id)
@@ -363,56 +290,3 @@ async def test_worker_embeds_a_glaciered_message_from_its_own_stored_fields(
     status = await embedding_repo.status(model=model, account_ids=[account_id])
     assert status.reachable == 1
     assert status.unreachable == 0
-
-
-@pytest.mark.asyncio
-async def test_missing_received_at_is_filled_from_the_live_and_the_glacier_message(
-    migrated_db: DatabaseConnection,
-) -> None:
-    """Rows written by a build that did not set it. A message with no date
-    leaves its row as it is."""
-    model = _unique_model()
-    live_at = datetime(2026, 4, 1, tzinfo=timezone.utc)
-    glacier_at = datetime(2025, 8, 2, tzinfo=timezone.utc)
-    async with migrated_db.session() as session:
-        account_id = await _seed_account(session)
-        glacier_folder_id = await _enable_glacier(session, account_id)
-        _glacier_id, glacier_key = await _seed_glacier_message(
-            session, account_id=account_id, glacier_folder_id=glacier_folder_id,
-            received_at=glacier_at,
-        )
-        folder_id = uuid.uuid4()
-        await insert_row(
-            session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
-            initial_sync_done=True,
-        )
-        live_id, dateless_id = uuid.uuid4(), uuid.uuid4()
-        for message_id, received in ((live_id, live_at), (dateless_id, None)):
-            await insert_row(
-                session, Message,
-                id=message_id, account_id=account_id, folder_id=folder_id,
-                imap_uid=1 if message_id == live_id else 2, thread_id=message_id,
-                message_id=f"<{message_id}@example.com>", received_at=received,
-            )
-        await session.commit()
-    async with migrated_db.session() as session:
-        for key, hint in (("live", live_id), ("dateless", dateless_id), (glacier_key, None)):
-            await session.execute(
-                MessageEmbedding.__table__.insert().values(
-                    account_id=account_id, msg_key=key, message_id=hint, model=model,
-                    status="done", embedding=[1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1),
-                )
-            )
-
-    filled = await EmbeddingRepository(migrated_db).fill_missing_received_at()
-
-    async with migrated_db.session() as session:
-        rows = {
-            row.msg_key: row.received_at
-            for row in await session.execute(
-                text("SELECT msg_key, received_at FROM message_embeddings WHERE model = :m"),
-                {"m": model},
-            )
-        }
-    assert rows == {"live": live_at, "dateless": None, glacier_key: glacier_at}
-    assert filled >= 2

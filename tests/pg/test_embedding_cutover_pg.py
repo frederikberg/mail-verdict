@@ -9,10 +9,8 @@ identity.
 
 Real coverage (EmbeddingRepository.status()) is exercised in
 tests/pg/test_message_embeddings.py; it is stubbed here rather than
-built from seeded messages, since status() counts in-scope messages
-across every account in the shared migrated_db, not just this test's
-own -- a real seed would be reading coverage polluted by whatever every
-other pg test in the same session already left behind. cutover_readiness
+built from seeded messages, since everybody's mail has to be ready and the
+shared migrated_db holds whatever every other pg test left behind. cutover_readiness
 itself is NOT reimplemented here: the stub delegates to the real method
 (bound against the stub's own status()), so these tests exercise the
 actual predicate rather than a second copy of it.
@@ -21,11 +19,13 @@ actual predicate rather than a second copy of it.
 from __future__ import annotations
 
 import pytest
+import pytest_asyncio
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.embeddings.repository import EmbeddingRepository, EmbeddingStatus
 from mail_verdict.embeddings.worker import _maybe_cutover
 from mail_verdict.settings.service import SettingsService
+from tests.pg.test_message_embeddings import _seed_account_and_folder
 
 
 class _StubEmbeddingRepo:
@@ -35,10 +35,17 @@ class _StubEmbeddingRepo:
     def __init__(self, statuses: dict[str, EmbeddingStatus]) -> None:
         self._statuses = statuses
 
-    async def status(self, *, model: str, account_id: object = None) -> EmbeddingStatus:
+    async def status(self, *, model: str, account_ids: object = None) -> EmbeddingStatus:
         return self._statuses[model]
 
     cutover_readiness = EmbeddingRepository.cutover_readiness
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _somebody_with_mail(migrated_db: DatabaseConnection) -> None:
+    """Whose readiness is asked about."""
+    async with migrated_db.session() as session:
+        await _seed_account_and_folder(session)
 
 
 def _status(
@@ -80,7 +87,7 @@ async def test_cutover_advances_provider_and_base_url_together_with_model(
         new_model: _status(in_scope=5, encoded=5, reachable=5),
         old_model: _status(in_scope=5, encoded=5, reachable=5),
     })
-    await _maybe_cutover(repo, settings_service, new_model)  # type: ignore[arg-type]
+    await _maybe_cutover(migrated_db, repo, settings_service, new_model)  # type: ignore[arg-type]
 
     semantic = settings_service.get("semantic")
     assert semantic["active_model"] == new_model
@@ -108,7 +115,7 @@ async def test_cutover_is_a_no_op_while_messages_remain_untried(
         new_model: _status(in_scope=5, encoded=4, reachable=4),
         old_model: _status(in_scope=5, encoded=5, reachable=5),
     })
-    await _maybe_cutover(repo, settings_service, new_model)  # type: ignore[arg-type]
+    await _maybe_cutover(migrated_db, repo, settings_service, new_model)  # type: ignore[arg-type]
 
     assert settings_service.get("semantic")["active_model"] == old_model
 
@@ -137,7 +144,7 @@ async def test_cutover_proceeds_despite_permanent_failures_that_will_never_clear
         new_model: _status(in_scope=5, encoded=3, reachable=3, failed=2),
         old_model: _status(in_scope=5, encoded=3, reachable=3, failed=2),
     })
-    await _maybe_cutover(repo, settings_service, new_model)  # type: ignore[arg-type]
+    await _maybe_cutover(migrated_db, repo, settings_service, new_model)  # type: ignore[arg-type]
 
     assert settings_service.get("semantic")["active_model"] == new_model
 
@@ -161,7 +168,7 @@ async def test_cutover_is_a_no_op_when_the_target_regresses_on_reachable_message
         new_model: _status(in_scope=5, encoded=3, reachable=3, failed=2),
         old_model: _status(in_scope=5, encoded=5, reachable=5),
     })
-    await _maybe_cutover(repo, settings_service, new_model)  # type: ignore[arg-type]
+    await _maybe_cutover(migrated_db, repo, settings_service, new_model)  # type: ignore[arg-type]
 
     assert settings_service.get("semantic")["active_model"] == old_model
 
@@ -185,6 +192,6 @@ async def test_cutover_is_a_no_op_once_already_advanced(
 
     repo = _StubEmbeddingRepo({})
     repo.status = _boom  # type: ignore[method-assign]
-    await _maybe_cutover(repo, settings_service, "same-model")  # type: ignore[arg-type]
+    await _maybe_cutover(migrated_db, repo, settings_service, "same-model")  # type: ignore[arg-type]
 
     assert settings_service.get("semantic")["active_provider"] == "custom"

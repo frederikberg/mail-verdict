@@ -1970,7 +1970,14 @@ class MessageEmbedding(Base, _Queue):
         UniqueConstraint(
             "account_id", "msg_key", "model", name="uq_message_embeddings_account_msgkey_model"
         ),
-        Index("ix_message_embeddings_claim", "priority", "next_attempt_at"),
+        # Most rows are done: an idle worker looking for one that is not would
+        # read them all.
+        Index(
+            "ix_message_embeddings_claim",
+            "priority",
+            "next_attempt_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
         _error_class_check("message_embeddings"),
     )
 

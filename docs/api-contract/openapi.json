@@ -12818,6 +12818,12 @@
       "SearchResponse": {
         "description": "Paginated fulltext search results, ranked by field tier then\nnewest first.",
         "properties": {
+          "catching_up": {
+            "default": false,
+            "description": "The search file does not hold everything yet, as after a longer outage: mail can be missing from the results, older mail first. A client says so beside them.",
+            "title": "Catching Up",
+            "type": "boolean"
+          },
           "has_more": {
             "title": "Has More",
             "type": "boolean"
@@ -12859,7 +12865,7 @@
         "type": "object"
       },
       "SearchResult": {
-        "description": "One search hit: MessageSummary's full shape (so a result carries\nthe same row actions a mail-list row does -- flag, archive, spam,\ntrash, not just read/flagged display) plus how the query matched it.\n\nShared by both search endpoints: GET /api/search (match_tier\nmeaningful -- see MessageRepository's _match_tier for what each value\nmeans, and FALLBACK_MATCH_TIER for the trigram stage's own) and GET\n/api/embeddings/search (match_tier always its default -- a semantic\nhit has no field-tier concept of its own; see SemanticSearchHit).",
+        "description": "One search hit: MessageSummary's full shape (so a result carries\nthe same row actions a mail-list row does -- flag, archive, spam,\ntrash, not just read/flagged display) plus how the query matched it.\n\nShared by both search endpoints: GET /api/search (match_tier\nmeaningful -- search/words.py says what each value means) and GET\n/api/embeddings/search (match_tier always its default -- a semantic\nhit has no field-tier concept of its own; see SemanticSearchHit).",
         "properties": {
           "account_id": {
             "format": "uuid",
@@ -13470,6 +13476,12 @@
       "SemanticSearchResponse": {
         "description": "Semantic search results: tier 1 then tier 2, each newest first.\nSingle-page: the tiering (see embeddings/search.py) bounds the result\nset naturally, so there is no further page to fetch.",
         "properties": {
+          "catching_up": {
+            "default": false,
+            "description": "The search file does not hold everything yet, as after a longer outage: mail can be missing from the results, older mail first. A client says so beside them.",
+            "title": "Catching Up",
+            "type": "boolean"
+          },
           "model": {
             "title": "Model",
             "type": "string"
@@ -24552,7 +24564,7 @@
     },
     "/search": {
       "get": {
-        "description": "Search the caller's mail.\n\nreceived_after/received_before are named distinctly from `before` (the\npagination cursor) deliberately -- both are dates, but one bounds the\nsearch and the other continues it, and the two must never be confused.\n\nOnly the caller's own accounts are searched: `account_id` narrows to one\nof them, and one that is not theirs matches nothing -- as does a\n`folder_ids` or `before` naming another account's folder or message.",
+        "description": "Search the caller's mail by its words: the ones matching best first\n(`match_tier`, search/words.py), then newest first. A first page that finds\nnothing tolerates typos in subject and sender instead.\n\nreceived_after/received_before are named distinctly from `before` (the\npagination cursor) deliberately -- both are dates, but one bounds the\nsearch and the other continues it, and the two must never be confused.\n\nOnly the caller's own accounts are searched: `account_id` narrows to one\nof them, and one that is not theirs matches nothing -- as does a\n`folder_ids` naming another account's folder.\n\n`catching_up` says that the search file does not hold everything yet, so\nmail can be missing from the answer.",
         "operationId": "search_messages_search_get",
         "parameters": [
           {
@@ -24632,7 +24644,7 @@
             }
           },
           {
-            "description": "Cursor: id of the last result in the previous page",
+            "description": "Cursor: `next_cursor` of the previous page",
             "in": "query",
             "name": "before",
             "required": false,
@@ -24646,7 +24658,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Cursor: id of the last result in the previous page",
+              "description": "Cursor: `next_cursor` of the previous page",
               "title": "Before"
             }
           },

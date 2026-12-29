@@ -56,7 +56,8 @@ CREATE VIRTUAL TABLE words USING fts5(
     subject, sender, recipients, body, content='', contentless_delete=1, prefix='3 5',
     tokenize='unicode61 remove_diacritics 2'
 );
-INSERT INTO words (words, rank) VALUES ('automerge', 0), ('crisismerge', 1999), ('usermerge', 4);
+INSERT INTO words (words, rank) VALUES
+    ('automerge', 0), ('crisismerge', 1999), ('usermerge', 4), ('hashsize', 33554432);
 CREATE TABLE vocabulary (id INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE);
 CREATE TABLE vector (doc INTEGER PRIMARY KEY, chunk INTEGER, value BLOB NOT NULL);
 CREATE TABLE signs (chunk INTEGER PRIMARY KEY, docs BLOB NOT NULL, bits BLOB NOT NULL);

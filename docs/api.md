@@ -325,8 +325,15 @@ folders, enforced in the query itself, and `received_after`/`received_before` (i
 the time window — on semantic search before the results are tiered, so the tiers are drawn within
 the window. Full-text results are always ordered by field tier, then newest first.
 
-Both search only the caller's own accounts. `account_id` narrows to one of them; an account, folder or
-cursor of someone else's matches nothing (an invalid cursor is `400`).
+Both search only the caller's own accounts. `account_id` narrows to one of them; an account or folder
+of someone else's matches nothing. `before` takes the `next_cursor` of the page before and nothing
+else (anything else is `400`); it stays valid when the message it points at is deleted meanwhile.
+
+Both answers carry `catching_up`. It is true while the search does not hold everything yet, as for a
+while after a longer outage or during a mailbox's first sync: mail can be missing, older mail first,
+so a client says so beside the results instead of "nothing found". The MCP tools `search_mail` and
+`semantic_search_mail` answer `{"results": [...], "catching_up": false}`. When no search process
+answers, both routes give `503` with the detail `search_unavailable`.
 
 Semantic search is single-page and has no tuning parameters. When the query cannot be embedded
 in time (the provider rate-limits twice, errors, times out, or none is configured) it answers `503`
