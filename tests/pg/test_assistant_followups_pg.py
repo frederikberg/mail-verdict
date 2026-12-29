@@ -162,9 +162,10 @@ async def _chat(client: httpx.AsyncClient, text: str) -> str:
 async def test_the_assistant_keeps_its_own_notes_apart_asking_only_with_the_switch_on(
     env: Env, ask_before_changes: bool,
 ) -> None:
-    await get_settings_service().update_for_user(
-        "assistant", env.user_id, {"ask_before_changes": ask_before_changes}, is_admin=False,
-    )
+    with (await Scope.for_user(env.db, env.user_id)).unsealed():
+        await get_settings_service().update_for_user(
+            "assistant", env.user_id, {"ask_before_changes": ask_before_changes}, is_admin=False,
+        )
     async with env.session() as session:
         session.add(AssistantNotes(user_id=env.user_id, body="- You like short mails\n",
                                    assistant_body=""))
