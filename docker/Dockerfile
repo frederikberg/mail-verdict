@@ -82,8 +82,8 @@ COPY --from=ui-build /ui/build ./ui/build
 
 RUN uv pip install --system --no-cache-dir --no-deps .
 
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=30s \
-    CMD curl -sf http://localhost:8080/api/health || exit 1
+# No HEALTHCHECK: it would run a program in this container every few seconds, which the server
+# reports as a stranger. Ask GET /api/health from outside.
 
 COPY docker/entrypoint-prod.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /app/data && chown appuser /app/data

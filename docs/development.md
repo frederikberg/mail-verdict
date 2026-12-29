@@ -84,6 +84,7 @@ of theirs is actively running at that moment.
 | `pg` | Migrations alongside PostIMAP's schema, the contract version gate, the notification listener, and every write the contract permits | PostgreSQL holding PostIMAP's schema; a keeper or PostIMAP itself where a test asks for one |
 | `e2e` | Whole flows across the running services: accounts, mail actions, sending, spam, rules, search, calendars and contacts, restarts and unlocking | The server as processes of its own, PostIMAP, three copies of the keeper, PostgreSQL, Dovecot, Mailpit and Radicale |
 | `ui` | What the browser does with state: row/reading-pane/keyboard/bulk/drag controls, compose, drafts, SSE-driven refresh, mobile layout | The above plus a built `ui/` and Playwright's Chromium |
+| `install` | The compose file and the Helm charts as somebody installs them: a fresh start, a person set up, a mail read, releases of the app and of the keeper that lock nobody, a backup restored into another fresh install and opened by a phone | Docker with Compose; for the charts `kind`, `kubectl` and `helm`, and the internet for the database operator |
 | `llm` | Classification against the real model on each provider, and the orders decide and write calls on Claude and on Infomaniak | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `CUSTOM_AI_API_KEY`. Excluded from CI (`pytest tests/unit/ -m "not llm"`); run it deliberately |
 
 The `e2e` layer owns state reconciliation -- does an action reach PostIMAP, does a count change,
@@ -94,6 +95,12 @@ fails immediately, naming the build command, if `ui/build` doesn't exist or is o
 `ui/src` -- there is no silent skip for a missing frontend build.
 
 The `llm` layer asserts its keys are present and fails loudly without them.
+
+The `install` layer (`tests/install/`) runs the production images, the example files and the commands
+of [operating.md](operating.md): change one, and run its module. Each takes ten to twenty minutes;
+`MAIL_VERDICT_TEST_SERVER_IMAGE` names a server image that is built already. The cluster is made for
+the run and has a kubeconfig of its own. Only this layer notices a chart whose pod differs from the
+shape it publishes, which would leave everybody locked.
 
 ### The services together
 
@@ -136,6 +143,7 @@ repository, else of GitHub.
 |---|---|
 | `MAIL_VERDICT_TEST_POSTIMAP_REF` | Another PostIMAP branch, tag or commit |
 | `MAIL_VERDICT_TEST_POSTIMAP_IMAGE` | A finished PostIMAP image; nothing is built |
+| `MAIL_VERDICT_SERVER_TLS` | `true` in an install; the tests and the development stack set it to `false`, so that `http://` reaches the server |
 | `MAIL_VERDICT_TEST_SERVER_IMAGE` | Runs a built image of the server in place of the checkout, which is how CI tries the one it built: `MAIL_VERDICT_TEST_SERVER_IMAGE=mail-verdict:x pytest tests/e2e/test_a_day.py` |
 
 ### The copies of PostIMAP's contract
@@ -481,7 +489,10 @@ The tag is what publishes the image, the chart and the release. Tagging before t
 publishing something that was never green.
 
 The keeper in `keeper/` has its own version, tests and image and is released by its own tag,
-`keeper-v<version>`; an app release never touches it. `keeper/README.md` has its commands.
+`keeper-v<version>`; an app release never touches it. `keeper/README.md` has its commands. The chart
+(`keeper.image.tag`) and `compose.yaml` name the version they run, and the guard compares both with
+`keeper/pyproject.toml`: release a changed keeper first, then the app that names it. Likewise
+`compose.yaml` names the PostIMAP version whose contract this release speaks.
 
 Every request needs a device session beside its sign-in ([unlock.md](unlock.md)). A test of the
 shipped server lets a `Phone`, `Browser` or `Agent` of `tests/helpers/devices.py` set itself up
@@ -496,5 +507,3 @@ runs `alembic upgrade head` when it starts, the database already holds a revisio
 not contain, and alembic stops with `Can't locate revision`, so the pod never becomes ready. To go
 back, run `alembic downgrade <previous revision>` from the newer image first (a downgrade that
 rewrites a column takes about as long as the upgrade did), then deploy the previous image.
-Revision 0058 (scoped access keys) refuses to downgrade while a scoped key exists, since the
-previous release would sign it in with everything its user may do: remove the scoped keys first.

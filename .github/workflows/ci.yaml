@@ -33,6 +33,7 @@ jobs:
       image: ${{ steps.filter.outputs.image }}
       chart: ${{ steps.filter.outputs.chart }}
       keeper: ${{ steps.filter.outputs.keeper }}
+      install: ${{ steps.filter.outputs.install }}
     steps:
       - uses: actions/checkout@v7
 
@@ -70,6 +71,18 @@ jobs:
               - '.github/workflows/ci.yaml'
             keeper:
               - 'keeper/**'
+              - '.github/workflows/ci.yaml'
+            install:
+              - 'charts/**'
+              - 'compose.yaml'
+              - 'docker/**'
+              - 'keeper/**'
+              - 'src/mail_verdict/seal/**'
+              - 'src/mail_verdict/config/**'
+              - 'config/**'
+              - 'alembic/**'
+              - 'tests/install/**'
+              - 'tests/setup/**'
               - '.github/workflows/ci.yaml'
 
   lint:
@@ -292,6 +305,69 @@ jobs:
             exit 1
           fi
 
+      # The keeper forgets everybody's keys when all its copies are replaced: nothing that comes
+      # with a release of the app may reach its pod template.
+      - name: An app release leaves the keeper's pods alone
+        run: |
+          set -o pipefail
+          keeper_pods() {
+            helm template mail-verdict "$1" --show-only templates/keeper.yaml |
+              yq 'select(.kind == "Deployment") | .spec.template'
+          }
+          cp -r charts/mail-verdict "$RUNNER_TEMP/next"
+          sed -i 's/^version: .*/version: 99.0.0/; s/^appVersion: .*/appVersion: "99.0.0"/' \
+            "$RUNNER_TEMP/next/Chart.yaml"
+          keeper_pods charts/mail-verdict > now.yaml
+          keeper_pods "$RUNNER_TEMP/next" > next.yaml
+          test -s now.yaml
+          diff now.yaml next.yaml
+
+      - name: The compose file is valid
+        run: POSTGRES_PASSWORD=x APP_DB_PASSWORD=x ENCRYPTION_KEY=x docker compose config --quiet
+
+  install:
+    name: Fresh install (${{ matrix.by }})
+    needs: detect
+    if: ${{ needs.detect.outputs.install == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        by: [compose, kubernetes]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: prod
+          push: false
+          load: true
+          tags: mail-verdict:ci
+          cache-from: type=gha
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+
+      - name: Pull test images
+        run: python scripts/pull_test_images.py
+
+      # kind, kubectl and helm come with the hosted image; the test fails, never skips, without them.
+      - name: Install, release, back up and restore
+        env:
+          MAIL_VERDICT_TEST_SERVER_IMAGE: mail-verdict:ci
+        run: pytest tests/install/test_${{ matrix.by }}.py -v --tb=short
+
   # The keeper has its own dependencies and image; nothing below installs the app.
   keeper:
     name: Keeper lint + tests
@@ -380,7 +456,7 @@ jobs:
 
   ci-ok:
     name: CI ok
-    needs: [detect, lint, unit, pg, e2e, ui, image, chart, keeper, keeper-image, keeper-cluster]
+    needs: [detect, lint, unit, pg, e2e, ui, image, chart, install, keeper, keeper-image, keeper-cluster]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:

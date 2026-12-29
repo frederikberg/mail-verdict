@@ -1,0 +1,127 @@
+{{- $name := include "mail-verdict.keeper.fullname" . }}
+{{- $reviews := printf "%s-%s-token-reviews" .Release.Namespace $name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+# Everything the keeper may ask the API server, and nobody else of this chart may ask anything.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $reviews }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $reviews }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $reviews }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames:
+      - {{ include "mail-verdict.shapesName" . }}
+      - {{ .Values.keeper.syncShape }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+# Headless, so that the name lists every copy, and listing copies that are not ready: one that is
+# being filled has to find the others, and they it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - port: {{ .Values.keeper.port }}
+      targetPort: keeper
+      protocol: TCP
+      name: keeper
+  selector:
+    {{- include "mail-verdict.keeper.selectorLabels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.keeper.replicas }}
+  # One copy at a time, and never an extra one: the next goes only once the new one is ready.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "mail-verdict.keeper.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      # The selector's labels and nothing else: no chart or app version, no checksum. Anything
+      # that changes with a release of the app would replace the copies with it.
+      labels:
+        {{- include "mail-verdict.keeper.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- include "mail-verdict.keeper.podSpec" . | nindent 6 }}
+{{- if gt (int .Values.keeper.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "mail-verdict.keeper.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "mail-verdict.keeper.selectorLabels" . | nindent 6 }}
+{{- end }}

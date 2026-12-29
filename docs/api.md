@@ -16,9 +16,10 @@ building anything nontrivial on top of this API; the worked examples below assum
 
 Every request under `/api` and to the MCP server at `/mcp` carries an OpenID Connect JWT from the
 configured issuer as `Authorization: Bearer <token>`; without a valid one the answer is `401` with
-`WWW-Authenticate: Bearer`. Two routes answer without a token: `GET /api/health` (readiness) and
+`WWW-Authenticate: Bearer`. Four routes answer without a token: `GET /api/health` (readiness),
 `GET /api/auth/config` (the issuer, the native client id, scopes and redirect URI a native app
-starts its sign-in with). A token issued for longer than `auth.max_token_lifetime_seconds`, or
+starts its sign-in with), and `POST /api/unlock` with `GET /api/unlock/transport`, where a device's
+secret is the proof ([unlock.md](unlock.md)). A token issued for longer than `auth.max_token_lifetime_seconds`, or
 without `iat`, is a `401` too. A user an admin has disabled gets `403` with detail `user_disabled`,
 and an event stream they hold open ends;
 with `auth.auto_provision` off, a subject no user has gets `403` `unknown_user`. Any other `403`
@@ -36,7 +37,7 @@ do (`access`: `mode` `full` or `scoped`, with `scopes` and the write limits `cal
 `calendar_contacts` once every route the phone apps' calendar and contacts screens call is here and
 PostIMAP mirrors calendars and contacts; absent on an older server, which lists none). A caller sees
 and acts on the accounts they added, and only those;
-`/api/admin` (admins only) manages users and who owns which account.
+`/api/admin` (admins only) manages users.
 [docs/architecture.md](architecture.md#access) has the model.
 
 A **scoped access key** reaches only the routes and MCP tools its scopes (`calendar:read`,
@@ -84,14 +85,16 @@ that distinction matters.
 
 ## Quickstart
 
-Every example assumes the API is reachable at `http://localhost:8080/api` (production compose)
-or `http://localhost:18080/api` (dev compose), with a token in `$TOKEN`; each `curl` below
-carries `-H "Authorization: Bearer $TOKEN"`, left out for brevity.
+Every example assumes the server is reachable at `https://mail.example.com`, with a token in `$TOKEN`
+and an agent key in `$AGENT_KEY` ([unlock.md](unlock.md)); each `curl` below carries
+`-H "Authorization: Bearer $TOKEN" -H "X-Agent-Key: $AGENT_KEY"`, left out for brevity. Straight at an
+install of your own, without a proxy, it is `curl -k https://localhost:8080`: the server makes itself
+a certificate.
 
 ### Add an account and watch its first sync
 
 ```bash
-curl -X POST localhost:8080/api/accounts -H 'content-type: application/json' -d '{
+curl -X POST https://mail.example.com/api/accounts -H 'content-type: application/json' -d '{
   "name": "Personal", "imap_host": "imap.example.com", "imap_port": 993,
   "imap_user": "me@example.com", "imap_password": "hunter2",
   "smtp_host": "smtp.example.com", "smtp_port": 465, "smtp_user": "me@example.com",
@@ -103,7 +106,7 @@ curl -X POST localhost:8080/api/accounts -H 'content-type: application/json' -d 
 PostIMAP picks the account up without a restart. Poll sync progress:
 
 ```bash
-curl localhost:8080/api/accounts/{account_id}/sync-status
+curl https://mail.example.com/api/accounts/{account_id}/sync-status
 ```
 
 `state` moves `created` → `syncing` → `active`, or `error`. `error` alone does not mean the
@@ -116,7 +119,7 @@ time now, usually self-heals." Watching a first sync in more detail is in
 ### Add a CalDAV/CardDAV account, then a calendar or address book
 
 ```bash
-curl -X POST localhost:8080/api/dav-accounts -H 'content-type: application/json' -d '{
+curl -X POST https://mail.example.com/api/dav-accounts -H 'content-type: application/json' -d '{
   "name": "Nextcloud", "discovery_url": "https://cloud.example.org/remote.php/dav/",
   "username": "alice", "password": "an-app-password"
 }'
@@ -130,10 +133,10 @@ PostIMAP discovers every calendar and address book already on the server under t
 backfills them; `POST /api/calendars` and `POST /api/addressbooks` each create a new one instead:
 
 ```bash
-curl -X POST localhost:8080/api/calendars -H 'content-type: application/json' -d '{
+curl -X POST https://mail.example.com/api/calendars -H 'content-type: application/json' -d '{
   "dav_account_id": "{dav_account_id}", "display_name": "Work", "color": "#0082C9"
 }'
-curl -X POST localhost:8080/api/addressbooks -H 'content-type: application/json' -d '{
+curl -X POST https://mail.example.com/api/addressbooks -H 'content-type: application/json' -d '{
   "dav_account_id": "{dav_account_id}", "display_name": "Contacts"
 }'
 ```
@@ -149,11 +152,11 @@ of storing one). Through the API, a key is write-only — it can be set and its 
 never read back:
 
 ```bash
-curl -X PUT localhost:8080/api/settings/ai -H 'content-type: application/json' -d '{
+curl -X PUT https://mail.example.com/api/settings/ai -H 'content-type: application/json' -d '{
   "data": {"openai_api_key": "sk-..."}
 }'
 
-curl localhost:8080/api/settings/ai
+curl https://mail.example.com/api/settings/ai
 # -> {"provider": "openai", ..., "openai_api_key_configured": true,
 #     "openai_api_key_hint": "...ab12"}
 ```
@@ -164,7 +167,7 @@ compatible server's API base, on whichever task selects it (`base_url`, or `deci
 write covers every task:
 
 ```bash
-curl -X PUT localhost:8080/api/settings/ai -H 'content-type: application/json' -d '{
+curl -X PUT https://mail.example.com/api/settings/ai -H 'content-type: application/json' -d '{
   "data": {"provider": "custom", "base_url": "https://example.test/v1", "custom_api_key": "..."}
 }'
 ```
@@ -196,7 +199,7 @@ combinable with `all`/`any`/`not`) plus the effects to apply when it matches. `G
 rather than working from this list.
 
 ```bash
-curl -X POST localhost:8080/api/pipeline/stages -H 'content-type: application/json' -d '{
+curl -X POST https://mail.example.com/api/pipeline/stages -H 'content-type: application/json' -d '{
   "stage_id": "archive-newsletters",
   "type": "match",
   "name": "Archive known newsletters",
@@ -216,7 +219,7 @@ write accepts — fetch it before hand-writing a `config` blob. Try a stage agai
 before trusting it:
 
 ```bash
-curl -X POST localhost:8080/api/pipeline/stages/archive-newsletters/test \
+curl -X POST https://mail.example.com/api/pipeline/stages/archive-newsletters/test \
   -H 'content-type: application/json' -d '{"message_id": "...", "origin": "live"}'
 ```
 
@@ -241,10 +244,10 @@ A `match` stage can carry a `webhook` effect. Store the token first, then refere
 a header:
 
 ```bash
-curl -X PUT localhost:8080/api/secrets/CANTEEN_TOKEN -H 'content-type: application/json' \
+curl -X PUT https://mail.example.com/api/secrets/CANTEEN_TOKEN -H 'content-type: application/json' \
   -d '{"value": "..."}'
 
-curl -X POST localhost:8080/api/pipeline/stages -H 'content-type: application/json' -d '{
+curl -X POST https://mail.example.com/api/pipeline/stages -H 'content-type: application/json' -d '{
   "stage_id": "canteen",
   "type": "match",
   "name": "Forward the canteen menu",
@@ -271,7 +274,7 @@ A receiver that takes only short-lived tokens is called with one fetched when th
 store the OAuth2 client's credentials as one JSON secret and reference it as `{{oauth:NAME}}`.
 
 ```bash
-curl -X PUT localhost:8080/api/secrets/INBOX_CLIENT -H 'content-type: application/json' -d '{
+curl -X PUT https://mail.example.com/api/secrets/INBOX_CLIENT -H 'content-type: application/json' -d '{
   "value": "{\"token_url\": \"https://login.example.com/oauth/v2/token\", \"client_id\": \"forwarder\", \"client_secret\": \"...\", \"scope\": \"openid\"}"
 }'
 # the rule's header: "Authorization": "Bearer {{oauth:INBOX_CLIENT}}"
@@ -291,7 +294,7 @@ Rules act on arriving mail only. To send mail that is already there, oldest firs
 another:
 
 ```bash
-curl -X POST localhost:8080/api/webhooks/canteen/backfill -H 'content-type: application/json' \
+curl -X POST https://mail.example.com/api/webhooks/canteen/backfill -H 'content-type: application/json' \
   -d '{"since": "2026-08-01T00:00:00Z", "dry_run": true}'
 # -> {"scanned": 61, "matched": 58, "queued": 58, "already_queued": 0, "truncated": false,
 #     "next_cursor": null}
@@ -311,7 +314,7 @@ All three cover the deliveries of the caller's own accounts; retrying another us
 ### Search semantically
 
 ```bash
-curl 'localhost:8080/api/embeddings/search?q=that+invoice+about+the+conference+trip&received_after=2026-01-01T00:00:00Z'
+curl 'https://mail.example.com/api/embeddings/search?q=that+invoice+about+the+conference+trip&received_after=2026-01-01T00:00:00Z'
 ```
 
 Complements `GET /api/search` (field- and folder-scoped text matching, ranked by field tier then
@@ -449,7 +452,7 @@ A `confirmation`, `send_preview`, `rule_proposal`, `secret_request` or `notice` 
 its buttons in `actions` (`id`, `label`, `style`). Pressing one is
 
 ```bash
-curl -X POST localhost:8080/api/assistant/chats/$CHAT/items/$ITEM/answer \
+curl -X POST https://mail.example.com/api/assistant/chats/$CHAT/items/$ITEM/answer \
   -H 'content-type: application/json' -d '{"decision": "approve"}'
 ```
 

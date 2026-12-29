@@ -1,0 +1,20 @@
+# What the keeper compares a pod with before it hands over a key: whoever may change this
+# ConfigMap decides which pods get keys. Read through the API at every check, so a release of the
+# app takes effect at once and restarts no keeper.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mail-verdict.shapesName" . }}
+  labels:
+    {{- include "mail-verdict.labels" . | nindent 4 }}
+data:
+  shapes.json: |
+    {{- $app := dict
+          "serviceAccount" (include "mail-verdict.serviceAccountName" .)
+          "ports" .Values.recipientPorts
+          "pod" (include "mail-verdict.podSpec" . | fromYaml) }}
+    {{- $keeper := dict
+          "serviceAccount" (include "mail-verdict.keeper.fullname" .)
+          "ports" (list .Values.keeper.port)
+          "pod" (include "mail-verdict.keeper.podSpec" . | fromYaml) }}
+    {{- dict "app" $app "keeper" $keeper | toJson | nindent 4 }}
