@@ -42,6 +42,15 @@ ROUTE_CASES: list[RouteCase] = [
     RouteCase("PUT /api/settings/{category}", "own", params=_category_mail, body=_mail_setting),
     RouteCase("POST /api/settings/import", "admin", body=lambda world: {"data": {}}),
     RouteCase("GET /api/settings/providers", "admin"),
+    RouteCase("GET /api/me/ai-providers", "own"),
+    RouteCase(
+        "PUT /api/me/ai-providers", "own",
+        body=lambda world: {"answers": {"nowhere.example": True}}, also=(409,),
+    ),
+    RouteCase("GET /api/admin/ai-providers", "admin"),
+    RouteCase(
+        "POST /api/admin/ai-providers/preview", "admin", body=lambda world: {"changes": {}},
+    ),
     RouteCase("GET /api/secrets", "own"),
     RouteCase(
         "PUT /api/secrets", "own",
