@@ -420,8 +420,8 @@ def test_the_new_version_goes_on_from_the_moved_rows(world: World) -> None:
     # deleted there, and one arrives.
     world.on_mail_server("Owner mail 5", "\\Seen")
     world.on_mail_server("Owner mail 6", "\\Deleted")
-    world.old.deliver(mail("Arrived in between", to=OWNER_ADDRESS), OWNER_ADDRESS)
     on_server = world.imap_state()
+    world.old.deliver(mail("Arrived in between", to=OWNER_ADDRESS), OWNER_ADDRESS)
     sent = world.sent_through_mailpit()
     counts = {table: world.one(f"SELECT count(*) FROM {table}") for table in _COUNTED}
     everything = {row[0] for row in world.sql("SELECT id FROM messages")}
@@ -461,7 +461,13 @@ def test_the_new_version_goes_on_from_the_moved_rows(world: World) -> None:
     ) == 1
     # Nothing was sent, nothing changed on the mail server.
     assert world.sent_through_mailpit() == sent
-    assert world.imap_state() == on_server
+    # (New mail is the new version's to file and mark; what was there is not.)
+    after = world.imap_state()
+    touched = {
+        folder: sorted(set(lines) - set(after.get(folder, [])))
+        for folder, lines in on_server.items() if set(lines) - set(after.get(folder, []))
+    }
+    assert not touched, (touched, after)
     # Nothing moved was judged, filed, sorted or announced again.
     for table, column in (("alerts", "message_id"), ("pipeline_runs", "message_id"),
                           ("order_jobs", "message_id"), ("verdicts", "mail_id")):
