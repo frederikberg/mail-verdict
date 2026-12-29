@@ -118,7 +118,7 @@ def extract_bytes(
     try:
         read = _read(_kind(data, content_type, filename), data, limits)
     except Exception as exc:
-        logger.warning("Extraction of %r failed: %s: %s", filename, type(exc).__name__, exc)
+        logger.warning("Extraction failed", exc_info=True)
         return build(method="failed", error=f"{type(exc).__name__}: {exc}")
 
     text = read.text.strip()

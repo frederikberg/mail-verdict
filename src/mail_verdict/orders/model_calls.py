@@ -172,8 +172,7 @@ async def read_image(
     model = TaskModel.from_settings(settings_service, "read")
     if not model.model.strip() or model.provider == "fake":
         logger.warning(
-            "OCR of %r read poorly (confidence %.0f) and no read model is set",
-            filename, ocr_confidence,
+            "OCR read a file poorly (confidence %.0f) and no read model is set", ocr_confidence,
         )
         return None
     try:
@@ -186,13 +185,16 @@ async def read_image(
         )
     except StageError as exc:
         logger.warning(
-            "Orders read of %r on %s %s failed, keeping its OCR text: %s: %s",
-            filename, model.provider, model.model, type(exc).__name__, exc,
+            "Reading a file with the read model failed, keeping its OCR text",
+            extra={"provider": model.provider, "model": model.model, "error": exc},
         )
         return None
     text = str(data["text"]).strip()
     logger.info(
-        "Orders read %r (OCR confidence %.0f) on %s %s: %d characters in %.0f ms",
-        filename, ocr_confidence, model.provider, model.model, len(text), latency_ms,
+        "Read a file with the read model",
+        extra={
+            "provider": model.provider, "model": model.model, "characters": len(text),
+            "ocr_confidence": ocr_confidence, "latency_ms": latency_ms,
+        },
     )
     return text or None

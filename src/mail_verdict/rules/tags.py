@@ -102,7 +102,7 @@ class TagSyncService:
                 count += 1
             except Exception:
                 logger.debug(
-                    "Failed to import IMAP keyword as tag",
-                    extra={"keyword": clean},
+                    "Failed to import IMAP keyword as tag", extra={"message_id": str(mail_id)},
+                    exc_info=True,
                 )
         return count

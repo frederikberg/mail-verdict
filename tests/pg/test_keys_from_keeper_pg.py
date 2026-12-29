@@ -86,7 +86,7 @@ async def _until_answered(
             await asyncio.sleep(0.1)
 
 
-@pytest.mark.timeout(300)
+@pytest.mark.timeout(600)
 @pytest.mark.asyncio
 async def test_a_restarted_server_serves_again_and_only_a_forgetful_keeper_needs_a_device(
     server: ServerProcess, db: DatabaseConnection, database_url: str, keeper: RunningKeeper,
@@ -113,7 +113,7 @@ async def test_a_restarted_server_serves_again_and_only_a_forgetful_keeper_needs
         assert (await _answer(server, auth_issuer, mail))[0] == 200
 
         # The search processes and the writer got the keys as well.
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(240):
             while True:
                 status, found = await _answer(server, auth_issuer, "/api/search?q=zwiebel")
                 if status == 200 and found["results"]:

@@ -311,9 +311,9 @@ class SpamFeedbackHandler:
             )
             logger.info(
                 "User feedback recorded",
-                extra={"mail_id": str(mail_id)[:8], "is_spam": is_spam},
+                extra={"mail_id": str(mail_id), "is_spam": is_spam},
             )
             return True
         except Exception:
-            logger.exception("Failed to record user feedback for mail %s", str(mail_id)[:8])
+            logger.exception("Failed to record user feedback for mail %s", mail_id)
             return False

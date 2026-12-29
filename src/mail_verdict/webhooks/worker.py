@@ -169,7 +169,7 @@ async def handle_delivery(
         outcome = _Outcome("transient", f"unexpected {type(exc).__name__}")
         logger.warning(
             "Webhook delivery attempt crashed",
-            extra={"delivery_id": str(item_id), "error": type(exc).__name__},
+            extra={"delivery_id": str(item_id), "error": exc},
         )
 
     if outcome.kind == "done":
@@ -377,7 +377,7 @@ async def _raise_failure_alert(
     )
     logger.warning(
         "Webhook delivery failed",
-        extra={"delivery_id": str(row["id"]), "webhook": name, "reason": reason},
+        extra={"delivery_id": str(row["id"]), "reason": reason},
     )
     if alert is not None:
         await deliver_alert(db, event_ring, vapid_repo, alert)

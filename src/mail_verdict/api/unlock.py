@@ -151,7 +151,9 @@ class SealedFields(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     opener_id: uuid.UUID | None = None
-    sealed_to: str | None = Field(None, alias="copy")
+    # A copy's name has this form. It is stored as it is, so no other text may
+    # come along.
+    sealed_to: str | None = Field(None, alias="copy", pattern="^[0-9a-f]{16}$")
     secret: str | None = None
     classic: bool = False
 
