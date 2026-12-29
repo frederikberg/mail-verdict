@@ -354,22 +354,6 @@ search:
   # Where each person's encrypted search file is kept, about as large as the
   # text of their mail. A lost file is made again from the database.
   directory: "/app/data/search"
-  # Semantic search finds its pool of nearest messages one of two ways
-  # (embeddings/search.py). Inside a scope (account, folders, time window)
-  # of at most this many messages it ranks exactly those messages' vectors:
-  # complete by construction, and it only reads the vectors of the messages
-  # inside the scope. Above it, it asks the HNSW index for the nearest
-  # vectors with the time window and account applied inside the index scan,
-  # because ranking a wide scope exactly reads every vector in it. The
-  # point where the exact path's cost, linear in the scope's size, passes the
-  # index path's: on a 25,000-message mailbox with the vectors in memory the
-  # exact path measured about 10 ms per 1,000 messages in scope plus a few
-  # milliseconds (40 ms at 300 messages, 130 ms at 7,000, 270 ms at 21,000)
-  # and the index path 60 to 320 ms, so at this size the two meet only above
-  # the threshold. Exact cost keeps growing with the mailbox; the index path
-  # does not, which is why the threshold is a fixed size and not a share of
-  # the mailbox.
-  exact_scan_max_rows: 5000
   # How many distinct search queries keep their embedding vector in memory
   # (least recently used first out). The provider round trip is nearly all of
   # a semantic search's latency, and the same query is re-submitted whenever
@@ -384,10 +368,8 @@ search:
   # a second rate limit answers 503 semantic_unavailable. A search must not
   # wait out the longer backoff the queue worker uses.
   query_rate_limit_retry_seconds: 1
-  # Whether embeddings of models that are neither the active nor the target
-  # model are deleted once the target has taken over. They are never read
-  # by search or by neighbour hints, and cost memory the active vectors need
-  # (the superseded model's vectors are about half the table and its index).
+  # Whether a person's embeddings of other models are deleted once their search
+  # has moved over to the configured one. Nothing reads them after that.
   # Switching back to a model whose rows were deleted means embedding every
   # message again.
   prune_superseded_models: true

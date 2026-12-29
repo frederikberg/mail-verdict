@@ -8,7 +8,6 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -18,6 +17,7 @@ from fastmcp import Client
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.database.connection import DatabaseConnection
 from tests.helpers.auth import owner_owns_everything
+from tests.helpers.search_files import SearchFiles
 from tests.pg.test_message_embeddings import (
     _QUERY_VECTOR,
     _SPREAD,
@@ -26,13 +26,13 @@ from tests.pg.test_message_embeddings import (
     _unique_model,
 )
 
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 
 @pytest_asyncio.fixture()
 async def mcp_client(migrated_db: DatabaseConnection) -> AsyncIterator[Client]:
-    config = SimpleNamespace(search=SimpleNamespace(exact_scan_max_rows=5000))
     patchers = [
         patch("mail_verdict.api.mcp_tools.get_db_connection", return_value=migrated_db),
-        patch("mail_verdict.embeddings.service.get_config", return_value=config),
         patch("mail_verdict.api.mcp_tools.current_scope", owner_owns_everything),
     ]
     for p in patchers:
@@ -46,7 +46,7 @@ async def mcp_client(migrated_db: DatabaseConnection) -> AsyncIterator[Client]:
 
 
 def _embedding_as(model: str):  # type: ignore[no-untyped-def]
-    async def embed(text: str) -> tuple[str, list[float]]:
+    async def embed(text: str, _model: str | None) -> tuple[str, list[float]]:
         return model, _QUERY_VECTOR
 
     return patch("mail_verdict.embeddings.service.embed_search_query", embed)
@@ -54,9 +54,9 @@ def _embedding_as(model: str):  # type: ignore[no-untyped-def]
 
 @pytest.mark.asyncio
 async def test_the_tool_returns_tiers_newest_first_within_a_tier(
-    mcp_client: Client, migrated_db: DatabaseConnection,
+    mcp_client: Client, migrated_db: DatabaseConnection, search_files: SearchFiles,
 ) -> None:
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     account_id, ids = await _seed_scored_pool(migrated_db, model, _SPREAD, _spread_dates())
 
     with _embedding_as(model):
@@ -64,7 +64,7 @@ async def test_the_tool_returns_tiers_newest_first_within_a_tier(
             "semantic_search_mail", {"query": "anything", "account_id": str(account_id)},
         )
 
-    hits = result.data
+    hits = result.data["results"]
     assert hits
     assert {hit["tier"] for hit in hits} <= {1, 2}
     assert [hit["tier"] for hit in hits] == sorted(hit["tier"] for hit in hits)
@@ -75,9 +75,9 @@ async def test_the_tool_returns_tiers_newest_first_within_a_tier(
 
 @pytest.mark.asyncio
 async def test_the_tool_takes_a_time_window(
-    mcp_client: Client, migrated_db: DatabaseConnection,
+    mcp_client: Client, migrated_db: DatabaseConnection, search_files: SearchFiles,
 ) -> None:
-    model = _unique_model()
+    await search_files.embed_with(model := _unique_model())
     account_id, ids = await _seed_scored_pool(migrated_db, model, _SPREAD, _spread_dates())
 
     with _embedding_as(model):
@@ -90,7 +90,7 @@ async def test_the_tool_takes_a_time_window(
             },
         )
 
-    hits = result.data
+    hits = result.data["results"]
     assert hits
     assert {uuid.UUID(hit["id"]) for hit in hits} <= set(ids[10:21])
     assert all(

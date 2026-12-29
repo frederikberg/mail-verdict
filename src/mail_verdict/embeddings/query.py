@@ -124,21 +124,26 @@ async def embed_query_cached(
     return vector
 
 
-async def embed_search_query(text: str) -> tuple[str, list[float]]:
+async def embed_search_query(text: str, model: str | None = None) -> tuple[str, list[float]]:
     """
-    Embed a search query with the model and provider currently serving
-    search, returning (model, vector).
+    Embed a search query, returning (model, vector).
 
-    That is settings.semantic.model except mid-migration (see
-    resolve_active_embedding_model): embedding the query with anything else
-    would compare it against a vector space it was never placed in.
+    Args:
+        text: What was typed
+        model: The model of the vectors it is compared with, which is the one
+            before until all of a person's mail has been embedded with a newly
+            configured one; None where there is nothing to compare with yet
 
     Raises:
         SemanticUnavailableError: The query could not be embedded in time
     """
     settings = get_settings_service().get("semantic")
-    model = resolve_active_embedding_model(settings)
     provider_name, base_url = resolve_active_embedding_provider(settings)
+    if model is None:
+        model = resolve_active_embedding_model(settings)
+    elif model == settings["model"]:
+        provider_name = str(settings.get("provider") or "openai")
+        base_url = settings.get("base_url") or None
     search_config = get_config().search
     try:
         provider = resolve_embedding_provider_for_model(

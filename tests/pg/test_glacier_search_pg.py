@@ -1,14 +1,10 @@
 """
-Text search over the glacier (design section 4.4): a glaciered message
-is found by the primary tsquery stage, contributes to the date-range
-axis, and a search scoped to nothing (no folder_ids at all) reaches it
-the same as one scoped to its own account.
+Text search over archived mail: a glaciered message is found by its words,
+contributes to the date-range axis, and a search scoped to nothing (no
+folder_ids at all) reaches it the same as one scoped to its own account.
 
-Glacier rows here are inserted directly with search_vector left to its
-own generated-column expression (migration 0034_glacier replicates
-PostIMAP's verbatim) -- see test_glacier_listing_pg.py's own docstring
-for why a direct insert is the right fixture for a read-path test like
-this one.
+Glacier rows here are inserted directly -- see test_glacier_listing_pg.py's
+own docstring for why that is the right fixture for a read-path test.
 """
 
 from __future__ import annotations
@@ -17,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.search import search_messages
@@ -24,6 +21,8 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, AccountPrefs, Folder, GlacierMessage, Message
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
@@ -169,9 +168,8 @@ async def test_search_scoped_to_the_glacier_folder_alone(
 async def test_a_search_cursor_can_land_on_a_glaciered_result(
     migrated_db: DatabaseConnection,
 ) -> None:
-    """Paging with `before` set to a glacier id must resolve it --
-    resolve_search_cursor tries messages first, then glacier_messages
-    (design section 4.4)."""
+    """A page that ends on an archived message goes on after it, also when
+    that message is put back in between."""
     now = datetime.now(timezone.utc)
     async with migrated_db.session() as session:
         account_id = await _seed_account(session)
@@ -190,9 +188,20 @@ async def test_a_search_cursor_can_land_on_a_glaciered_result(
             subject="Cursor term cursorword oldest", received_at=now - timedelta(days=2),
         )
 
-    next_page = await search_messages(
+    first_page = await search_messages(
         q="cursorword", account_id=account_id, folder_ids=None,
-        fields=["subject"], before=cursor_glacier_id, limit=50, scope=owner_scope([account_id])
+        fields=["subject"], before=None, limit=2, scope=owner_scope([account_id])
+    )
+    assert [r.id for r in first_page.results] == [newest_id, cursor_glacier_id]
+    assert first_page.next_cursor is not None
+    async with migrated_db.session() as session:
+        await session.execute(
+            text("UPDATE glacier_messages SET visible_at = NULL WHERE id = :id"),
+            {"id": cursor_glacier_id},
+        )
+    next_page = await search_messages(
+        q="cursorword", account_id=account_id, folder_ids=None, fields=["subject"],
+        before=uuid.UUID(first_page.next_cursor), limit=50, scope=owner_scope([account_id])
     )
     ids = {r.id for r in next_page.results}
     assert ids == {oldest_id}

@@ -18,6 +18,7 @@ from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing
 from mail_verdict.calendar.contact_repository import live_contacts
 from mail_verdict.core.folder_names import folder_display_name, name_columns
 from mail_verdict.database.envelope import Envelope
+from mail_verdict.correspondents.index import written_to
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
@@ -241,12 +242,13 @@ async def known_recipients(ctx: ToolContext, addresses: list[str]) -> dict[str, 
                 *live_contacts(ctx.scope), DavObject.id.not_in(distrusted),
             )
         )
-        # Whom they have written to is kept in the search file, which does not
-        # hold it yet: such an address counts as unknown, so the person is asked.
         known = {
             (email or "").strip().lower()
             for envelope in envelopes for email in (envelope or {}).get("emails") or []
         } & wanted
+    # One missing here while the search file is being filled counts as unknown,
+    # so the person is asked.
+    known |= await written_to(ctx.db, ctx.scope, wanted)
     return {a: a.strip().lower() in known for a in addresses}
 
 

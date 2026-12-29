@@ -1,13 +1,21 @@
 """
-Search over a person's mail: one encrypted SQLite file per person.
+Search over what belongs to a person: one encrypted SQLite file each.
 
-The database cannot search sealed content, so what is searched is kept again,
-in a file encrypted as a whole with a key derived from the person's own
-(`KeyRing.search_file_key`). The file is derived and disposable: lost, or left
-behind when all locks were changed, it is filled again from the rows.
+The database cannot search, sort or compare sealed content, so what needs that
+is kept again in a file encrypted as a whole with a key derived from the
+person's own (`KeyRing.search_file_key`): the words and vectors of their mail,
+the people they have written with, their contacts. The file is derived and
+disposable: lost, damaged or of a replaced key, it is filled again from the
+rows, the newest mail first.
 
 - `file.py`: opening a file, its tables, and the positions inside it.
-- `writer.py`: the one place that writes files, in the writer process: new
-  mail from the journal, and old mail newest first until all is there.
-- `lookup.py`: answering a question, in the search processes.
+- `fill.py`: every change to a file.
+- `rows.py`: reading from the database what a file is filled with.
+- `writer.py`: the one loop that writes files, in the writer process.
+- `words.py`, `meaning.py`, `people.py`: answering from a file, and
+  `lookup.py`, which keeps files open for them in the search processes.
+- `client.py`: asking from the web process, and whether the file that answered
+  was behind the rows. `mail.py` is the mail search on top of it,
+  `contacts.py` the contact list, `correspondents/index.py` the people
+  written with.
 """

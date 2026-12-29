@@ -24,7 +24,7 @@ import asyncio
 import re
 import uuid
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from email.utils import parseaddr
 from typing import Any, Literal
@@ -138,16 +138,16 @@ from mail_verdict.database.models import (
     UnifiedViewFolder,
 )
 from mail_verdict.database.repository import (
-    MessageRepository,
     TagRepository,
     VerdictRepository,
 )
-from mail_verdict.glacier.rows import glacier_ids_among
 from mail_verdict.outbox.pending import cancel_pending_send, stage_send
 from mail_verdict.outbox.submissions import draft_send_in_flight
 from mail_verdict.postimap.actions import expunge, insert_outbox
 from mail_verdict.postimap.commands import request_sync_now
 from mail_verdict.providers import GMAIL_IMAP_HOSTS
+from mail_verdict.search.client import MailFilter
+from mail_verdict.search.mail import search_mail
 from mail_verdict.settings.service import get_settings_service
 
 # How long `draft_mail` waits for PostIMAP to append a draft and sync it back,
@@ -203,17 +203,27 @@ class SearchMailArgs(BaseModel):
 
 async def _search_mail(ctx: ToolContext, args: SearchMailArgs) -> ToolResult:
     accounts = _narrow(ctx, args.account_id)
-    rows = await MessageRepository(ctx.db).search_fulltext_with_snippet(
-        accounts, args.query, limit=args.limit,
+    page = await search_mail(
+        ctx.db, replace(ctx.scope, account_ids=accounts), args.query, terms=True,
+        limit=args.limit,
     )
-    async with ctx.db.session() as session:
-        glacier_ids = await glacier_ids_among(session, [m.id for m, _ in rows])
     return _listing(
-        [m for m, _ in rows], f"Searched your mail for {args.query}", glacier_ids,
-        extra=[
-            _summary(m, glacier=m.id in glacier_ids, snippet=snippet) for m, snippet in rows
-        ],
+        [hit.message for hit in page.hits], f"Searched your mail for {args.query}",
+        extra=_found([
+            _summary(hit.message, glacier=hit.message.is_glacier, snippet=hit.snippet)
+            for hit in page.hits
+        ], page.catching_up),
     )
+
+
+def _found(results: list[dict[str, Any]], catching_up: bool) -> Any:
+    """Search results, with a word of warning while mail can be missing."""
+    if not catching_up:
+        return results
+    return {"results": results, "note": (
+        "The search index is still being filled, so mail can be missing here. Say so rather "
+        "than concluding that something does not exist."
+    )}
 
 
 class SearchMeaningArgs(BaseModel):
@@ -236,20 +246,23 @@ async def _search_meaning(ctx: ToolContext, args: SearchMeaningArgs) -> ToolResu
         return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
     try:
-        _model, hits = await search_by_meaning(
-            ctx.db, args.query, account_ids=accounts,
-            received_after=utc(args.received_after), received_before=utc(args.received_before),
+        _model, page = await search_by_meaning(
+            ctx.db, replace(ctx.scope, account_ids=accounts), args.query,
+            MailFilter(
+                received_after=utc(args.received_after),
+                received_before=utc(args.received_before),
+            ),
         )
     except SemanticUnavailableError:
         raise ToolRefusal(
             "Searching by meaning isn't available on this server right now; search by words "
             "instead."
         ) from None
-    hits = hits[: args.limit]
+    hits = page.hits[: args.limit]
     return ToolResult(
-        content=as_json([
+        content=as_json(_found([
             {**_summary(h.message, glacier=h.message.is_glacier), "tier": h.tier} for h in hits
-        ]),
+        ], page.catching_up)),
         sentence=f"Searched your mail for “{args.query}” by meaning",
         chips=[mail_chip(h.message) for h in hits[:10]],
         # The query text is embedded by the configured embeddings provider.
