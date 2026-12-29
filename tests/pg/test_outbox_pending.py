@@ -9,17 +9,19 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Outbox, OutboxAttachment, PendingSend
+from mail_verdict.outbox import pending
 from mail_verdict.outbox.pending import (
     _process_due_sends,
     cancel_pending_send,
     list_pending_sends,
     stage_send,
 )
+from mail_verdict.postimap.actions import release_pending_send
 from tests.helpers.mail_rows import insert_row
 
 # Functions of the server are called with no request that would open content.
@@ -218,3 +220,33 @@ class TestProcessDueSends:
             )
         assert outbox_row is None
         assert pending is not None
+
+    @pytest.mark.asyncio
+    async def test_a_mail_goes_out_although_its_draft_is_gone_and_another_row_cannot_move(
+        self, migrated_db: DatabaseConnection, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A draft deleted on another device during the window is no reason to
+        keep the mail, and neither is a row in front of it that fails."""
+        async with migrated_db.session() as session:
+            account_id = await _seed_account(session)
+        stuck = await _stage(migrated_db, account_id, undo_seconds=-10)
+        due = await _stage(migrated_db, account_id, undo_seconds=-5)
+        async with migrated_db.session() as session:
+            (await session.get_one(PendingSend, due)).replaces_message_id = uuid.uuid4()
+
+        async def fails_for_one(session: AsyncSession, pending_send_id: uuid.UUID) -> None:
+            if pending_send_id == stuck:
+                await session.execute(text("SELECT 1 / 0"))
+            await release_pending_send(session, pending_send_id)
+
+        monkeypatch.setattr(pending, "release_pending_send", fails_for_one)
+        await _process_due_sends(migrated_db)
+
+        async with migrated_db.session() as session:
+            assert await session.get(PendingSend, due) is None
+            sent = await session.get_one(Outbox, due)
+            assert (sent.subject, sent.to_addrs) == ("hi", ["them@example.com"])
+            assert sent.replaces_message_id is None
+            assert await session.get(Outbox, stuck) is None
+            waiting = await session.get_one(PendingSend, stuck)
+            await session.delete(waiting)

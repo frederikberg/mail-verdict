@@ -18,7 +18,6 @@ GET   /api/admin/accounts                      -- per person, how their accounts
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -454,21 +453,20 @@ async def list_accounts() -> list[AdminPersonAccounts]:
                 .order_by(DavAccount.created_at, DavAccount.id)
             )
         ).all()
-    kinds: tuple[tuple[Literal["mail", "dav"], Sequence[Row[Any]]], ...] = (
-        ("mail", mail), ("dav", dav),
-    )
-    for kind, rows in kinds:
-        for row in rows:
-            people.setdefault(row.user_id, []).append(
-                AdminAccountState(
-                    id=row.id, kind=kind, is_active=row.is_active, state=row.state,
-                    error_class=row.state_error_class,
-                )
+    accounts: list[tuple[Literal["mail", "dav"], Row[Any]]] = [
+        *(("mail", row) for row in mail), *(("dav", row) for row in dav),
+    ]
+    for kind, row in accounts:
+        people.setdefault(row.user_id, []).append(
+            AdminAccountState(
+                id=row.id, kind=kind, is_active=row.is_active, state=row.state,
+                error_class=row.state_error_class,
             )
+        )
     return [
         AdminPersonAccounts(
-            user_id=user_id, accounts=accounts,
+            user_id=user_id, accounts=owned,
             locked=user_id is not None and unlocked().vault_of(user_id) is None,
         )
-        for user_id, accounts in sorted(people.items(), key=lambda item: str(item[0] or "~"))
+        for user_id, owned in sorted(people.items(), key=lambda item: str(item[0] or "~"))
     ]

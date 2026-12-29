@@ -39,7 +39,14 @@ def _message(**overrides: object) -> Message:
         "received_at": datetime(2026, 9, 15, 8, 0, tzinfo=UTC),
     }
     defaults.update(overrides)
-    return Message(**defaults)  # type: ignore[arg-type]
+    envelope = {
+        field: defaults.pop(name, None)
+        for name, field in (
+            ("subject", "subject"), ("from_addr", "from"), ("to_addrs", "to"),
+            ("cc_addrs", "cc"), ("reply_to", "reply_to"),
+        )
+    }
+    return Message(envelope=envelope, **defaults)  # type: ignore[arg-type]
 
 
 class TestDeriveReply:

@@ -1088,9 +1088,21 @@
         "title": "AddressbookSummaryResponse",
         "type": "object"
       },
-      "AdminAccountResponse": {
-        "description": "A mail or DAV account as an admin sees it: its name and owner.",
+      "AdminAccountState": {
+        "description": "How one mail or calendar account is doing, as an admin sees it.",
         "properties": {
+          "error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of failure (sign-in refused, host unreachable, ...), for state `error`.",
+            "title": "Error Class"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -1100,21 +1112,13 @@
             "title": "Is Active",
             "type": "boolean"
           },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "owner_user_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+          "kind": {
+            "enum": [
+              "mail",
+              "dav"
             ],
-            "title": "Owner User Id"
+            "title": "Kind",
+            "type": "string"
           },
           "state": {
             "title": "State",
@@ -1123,12 +1127,12 @@
         },
         "required": [
           "id",
-          "name",
-          "owner_user_id",
+          "kind",
           "is_active",
-          "state"
+          "state",
+          "error_class"
         ],
-        "title": "AdminAccountResponse",
+        "title": "AdminAccountState",
         "type": "object"
       },
       "AdminAssistantUser": {
@@ -1246,19 +1250,40 @@
         "title": "AdminAssistantUserUpdate",
         "type": "object"
       },
-      "AdminOwnerRequest": {
-        "description": "The user an account is given to.",
+      "AdminPersonAccounts": {
+        "description": "The accounts of one person, by state.",
         "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountState"
+            },
+            "title": "Accounts",
+            "type": "array"
+          },
+          "locked": {
+            "description": "Their mail waits for one of their devices to unlock it.",
+            "title": "Locked",
+            "type": "boolean"
+          },
           "user_id": {
-            "format": "uuid",
-            "title": "User Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
           }
         },
         "required": [
-          "user_id"
+          "user_id",
+          "locked",
+          "accounts"
         ],
-        "title": "AdminOwnerRequest",
+        "title": "AdminPersonAccounts",
         "type": "object"
       },
       "AdminPipelineUserOut": {
@@ -9574,7 +9599,7 @@
         "type": "object"
       },
       "NotificationResponse": {
-        "description": "One sync_notifications row -- a write that never reached the server.",
+        "description": "One sync_notifications row -- a write that never reached the server,\nor a mail that did not reach everybody.",
         "properties": {
           "account_id": {
             "format": "uuid",
@@ -9625,6 +9650,17 @@
             ],
             "title": "Error"
           },
+          "error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Class"
+          },
           "folder_id": {
             "anyOf": [
               {
@@ -9636,6 +9672,18 @@
               }
             ],
             "title": "Folder Id"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to call it where 'failed' would be wrong: 'Sent, but not to x@example.com', 'May have been sent', 'Sent, but not filed in Sent'. Null for a write that did fail.",
+            "title": "Headline"
           },
           "id": {
             "title": "Id",
@@ -10934,6 +10982,18 @@
             ],
             "title": "Error"
           },
+          "error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What kind of failure `error` is. `unconfirmed` on a dead row: the connection was lost at the moment the mail server took the message, so it may have been sent, and it is not sent again by itself.",
+            "title": "Error Class"
+          },
           "from_addr": {
             "anyOf": [
               {
@@ -10945,6 +11005,18 @@
             ],
             "description": "The address this row was actually written with. None means the identity resolution found no override -- PostIMAP falls back to accounts.imap_user.",
             "title": "From Addr"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to call the outcome where 'failed' would be wrong: 'May have been sent'. Null otherwise.",
+            "title": "Headline"
           },
           "id": {
             "format": "uuid",
@@ -15644,7 +15716,7 @@
         ]
       },
       "post": {
-        "description": "Create a new IMAP account, owned by the caller.\n\nCredentials are written in the contract's consumer format (plaintext,\n0x00-prefixed) via postimap/actions.py; PostIMAP re-encrypts them\nitself once it picks the account up. The owner row is written in the\nsame transaction, so the account is never visible without one.",
+        "description": "Create a new IMAP account, owned by the caller.\n\nIts keys and its owner row are written in the same transaction, so the\naccount is never visible without them.",
         "operationId": "create_account_accounts_post",
         "requestBody": {
           "content": {
@@ -15763,7 +15835,7 @@
         ]
       },
       "patch": {
-        "description": "Update an existing account. Passwords are re-formatted if provided.",
+        "description": "Update an existing account. PostIMAP reconnects it when its connection changes.",
         "operationId": "update_account_accounts__account_id__patch",
         "parameters": [
           {
@@ -17003,7 +17075,7 @@
     },
     "/admin/accounts": {
       "get": {
-        "description": "Every mail account, by display name, with its owner.",
+        "description": "Per person, how their mail and calendar accounts are doing: how many,\nin which state, and the kind of failure. What an account is called, which\nserver it is on and what that server said are sealed and stay with the\nperson. Accounts nobody owns come last, with no user.",
         "operationId": "list_accounts_admin_accounts_get",
         "responses": {
           "200": {
@@ -17011,7 +17083,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/AdminAccountResponse"
+                    "$ref": "#/components/schemas/AdminPersonAccounts"
                   },
                   "title": "Response List Accounts Admin Accounts Get",
                   "type": "array"
@@ -17022,60 +17094,6 @@
           }
         },
         "summary": "List Accounts",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/admin/accounts/{account_id}/owner": {
-      "put": {
-        "description": "Give a mail account to another user. Its stored name moves into the\nnew owner's namespace in the same transaction; 409 if they already have\nan account by that name. Its orders (orders/ownership.py) and its alerts\n(alerts/audience.py) follow, and its folders leave the previous owner's unified\nviews.",
-        "operationId": "set_owner_admin_accounts__account_id__owner_put",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "account_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Account Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AdminOwnerRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AdminAccountResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Set Owner",
         "tags": [
           "admin"
         ]
@@ -17158,86 +17176,6 @@
         "summary": "Update Assistant User",
         "tags": [
           "assistant"
-        ]
-      }
-    },
-    "/admin/dav-accounts": {
-      "get": {
-        "description": "Every CalDAV/CardDAV account, by display name, with its owner.",
-        "operationId": "list_dav_accounts_admin_dav_accounts_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/AdminAccountResponse"
-                  },
-                  "title": "Response List Dav Accounts Admin Dav Accounts Get",
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "List Dav Accounts",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/admin/dav-accounts/{dav_account_id}/owner": {
-      "put": {
-        "description": "Give a CalDAV/CardDAV account to another user, as set_owner does for mail.",
-        "operationId": "set_dav_owner_admin_dav_accounts__dav_account_id__owner_put",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "dav_account_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Dav Account Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AdminOwnerRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AdminAccountResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Set Dav Owner",
-        "tags": [
-          "admin"
         ]
       }
     },
@@ -22687,7 +22625,7 @@
     },
     "/messages/{message_id}/location": {
       "get": {
-        "description": "Where a message is now -- account, folder and thread, without the body.\n\nA message moved through this API keeps its id, so that is simply its\nown row. One moved in another mail client is a different row: PostIMAP\nmirrors that as an expunge in the source folder plus an insert in the\ndestination, the pair sharing only the Message-ID header (see the\nconsumer contract). So an expunged row resolves to the live row\ncarrying the same header on the same account, when there is one. 404\nwhen there is not -- the message is gone, not merely elsewhere.",
+        "description": "Where a message is now -- account, folder and thread, without the body.\n\nA message moved through this API keeps its id, so that is simply its\nown row. One moved in another mail client is a different row: PostIMAP\nmirrors that as an expunge in the source folder plus an insert in the\ndestination, the pair sharing only `msg_key` (see the consumer\ncontract). So an expunged row resolves to the live row with the same\nkey on the same account, when there is one. 404\nwhen there is not -- the message is gone, not merely elsewhere.",
         "operationId": "locate_message_messages__message_id__location_get",
         "parameters": [
           {

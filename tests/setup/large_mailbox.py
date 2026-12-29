@@ -6,20 +6,8 @@ anything that needs mailbox scale rather than mail content.
 Delivering thousands of messages one at a time over LMTP is far too slow
 to be usable in a test. This writes rows shaped exactly like what
 PostIMAP's own sync engine would write once mail has actually synced --
-the same explicit column list tests/pg/test_bulk_actions_and_outbox.py's
-single-row _seed_messages() uses, scaled up via one bulk INSERT rather
-than a loop.
-
-A hand-built Table with only these columns, not the mapped Message class,
-is deliberate: `insert(Message)` also silently pulls in every other
-mapped column that carries a Python-side default (is_flagged,
-is_answered, ...), which is harmless here but is exactly the "the ORM
-writes columns the calling code never mentions" trap -- this way the
-statement holds only the columns actually named below, auditable by
-reading the INSERT it compiles to. Nothing here is reachable through a
-grant a real consumer role holds; like every other pg-layer seed helper
-in this suite, it runs against the migrated_db fixture's owner
-connection, standing in for what PostIMAP itself would have written.
+sealed with the account's key (tests/helpers/mail_rows.py), in one bulk INSERT
+rather than a loop.
 """
 
 from __future__ import annotations
@@ -27,46 +15,16 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import (
-    BigInteger,
-    Boolean,
-    Column,
-    DateTime,
-    MetaData,
-    Table,
-    Text,
-    Uuid,
-    insert,
-    text,
-)
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import Account, Folder
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_mails, insert_row
 
 # The scale below which nothing in this suite needs bulk seeding --
 # test_bulk_actions_and_outbox.py's plain per-row _seed_messages() is
 # simpler and just as fast for a handful of messages.
 LARGE_MAILBOX_MIN_COUNT = 1000
-
-
-def _messages_insert_table() -> Table:
-    """The exact column shape written below -- see the module docstring
-    for why this is a bespoke Table rather than the mapped Message class."""
-    return Table(
-        "messages",
-        MetaData(),
-        Column("id", Uuid),
-        Column("account_id", Uuid),
-        Column("folder_id", Uuid),
-        Column("imap_uid", BigInteger),
-        Column("thread_id", Uuid),
-        Column("message_id", Text),
-        Column("subject", Text),
-        Column("from_addr", Text),
-        Column("received_at", DateTime(timezone=True)),
-        Column("is_seen", Boolean),
-    )
 
 
 async def seed_large_mailbox_account(
@@ -184,7 +142,7 @@ async def seed_large_mailbox(
         }
         for i in range(count)
     ]
-    await session.execute(insert(_messages_insert_table()), rows)
+    await insert_mails(session, rows)
     return message_ids
 
 

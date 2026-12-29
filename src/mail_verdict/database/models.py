@@ -1578,6 +1578,17 @@ class AccountPrefs(Base):
         _mine("account_prefs.glacier_sweep_last_refusal"), nullable=True
     )
 
+    # A period of nothing would empty a folder as mail arrives in it.
+    __table_args__ = (
+        CheckConstraint(
+            "trash_retention_days >= 1", name="ck_account_prefs_trash_retention_days_min"
+        ),
+        CheckConstraint(
+            "junk_retention_days >= 1", name="ck_account_prefs_junk_retention_days_min"
+        ),
+        CheckConstraint("glacier_auto_days >= 1", name="ck_account_prefs_glacier_auto_days_min"),
+    )
+
 
 class FolderPrefs(Base):
     """Per-folder MailVerdict UI preferences (not in PostIMAP)."""

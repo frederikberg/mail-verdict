@@ -13,13 +13,13 @@ from unittest.mock import patch
 import pytest
 import pytest_asyncio
 from fastmcp import Client
-from sqlalchemy import text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account, Attachment, Folder, Message
+from mail_verdict.database.models import Account, Attachment, Folder, Message, Outbox
 from tests.helpers.auth import as_principal, owner_owns_everything
 from tests.helpers.mail_rows import insert_row
 
@@ -137,11 +137,8 @@ async def _seed_account(migrated_db: DatabaseConnection) -> uuid.UUID:
 
 async def _sends_with_subject(migrated_db: DatabaseConnection, subject: str) -> int:
     async with migrated_db.session() as session:
-        count = await session.scalar(
-            text("SELECT count(*) FROM outbox WHERE kind = 'send' AND subject = :s"),
-            {"s": subject},
-        )
-    return int(count or 0)
+        drafts = await session.scalars(select(Outbox.draft).where(Outbox.kind == "send"))
+        return sum(draft["subject"] == subject for draft in drafts)
 
 
 class TestSendMailIdempotencyKey:

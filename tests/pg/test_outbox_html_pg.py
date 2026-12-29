@@ -91,10 +91,9 @@ async def _allowlist_sender(
     migrated_db: DatabaseConnection, account_id: uuid.UUID, email: str,
 ) -> None:
     async with migrated_db.session() as session:
-        session.add(
-            ImageException(
-                account_id=account_id, exception_type=ImageExceptionType.SENDER, value=email,
-            )
+        await insert_row(
+            session, ImageException, account_id=account_id,
+            exception_type=ImageExceptionType.SENDER, value=email,
         )
         await session.commit()
 

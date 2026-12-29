@@ -412,6 +412,8 @@ export interface SSEEvent {
   source?: string;
   /** Outbox status on outbox.updated; pipeline run status on pipeline.run_finished. */
   status?: OutboxStatus | string;
+  /** On a dead outbox row: `unconfirmed` means it may have been sent. */
+  error_class?: string | null;
   /** Outbox row kind, e.g. "send" or "draft". */
   kind?: string;
   /** Present on pipeline.run_finished. */

@@ -234,9 +234,9 @@ class HasDraft:
         return answered
 
     @property
-    def msg_references(self) -> list[str]:
+    def msg_references(self) -> list[str] | None:
         """The Message-IDs of the conversation so far."""
-        return self._part("references") or []
+        return self._part("references") or None
 
 
 class HasFileMeta:
