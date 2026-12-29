@@ -16,7 +16,7 @@ POST      /api/pipeline/revisions/{n}/restore
 GET       /api/pipeline/health              -- per-stage folder resolution
 POST      /api/pipeline/test                -- dry-run the whole pipeline
 POST      /api/pipeline/stages/{id}/test    -- dry-run one stage
-GET       /api/admin/pipeline/overview      -- admin: every user's document as counts
+GET       /api/admin/pipeline/overview      -- admin: who has rules, and failed runs
 
 A user who has no document yet gets the starting one (pipeline/template.py)
 the first time any route here reads it.
@@ -62,7 +62,7 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection, get_db_connection
-from mail_verdict.database.models import AccountOwner, Message, PipelineRun, User
+from mail_verdict.database.models import Message, PipelineRun, User
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.pipeline import health as pipeline_health
 from mail_verdict.pipeline.contracts import StageDefinition, StageError
@@ -493,24 +493,20 @@ async def _account_id_for_mail(
 
 
 class AdminPipelineUserOut(BaseModel):
-    """One user's pipeline document as counts -- never a rule, a condition or
-    a folder name."""
+    """What can be said about somebody's rules without opening them."""
 
     user_id: uuid.UUID
     display_name: str
     revision: int | None
-    enabled: bool | None
-    stages: int
-    enabled_stages: int
     changed_at: datetime | None
     failed_runs: int
 
 
 @admin_router.get("/overview", response_model=list[AdminPipelineUserOut])
 async def pipeline_overview() -> list[AdminPipelineUserOut]:
-    """Every user's document as counts, with how many pipeline runs on that
-    user's accounts ended failed. A user whose document does not exist yet
-    (they have not used rules) appears with a null revision."""
+    """Every user's current revision and how many of their pipeline runs
+    failed. A user whose document does not exist yet (they have not used rules)
+    appears with a null revision."""
     db = get_db_connection()
     summaries = {s["user_id"]: s for s in await PipelineRevisionRepository(db).summaries()}
     async with db.session() as session:
@@ -518,10 +514,9 @@ async def pipeline_overview() -> list[AdminPipelineUserOut]:
         failed = dict(
             (
                 await session.execute(
-                    select(AccountOwner.user_id, func.count())
-                    .join(PipelineRun, PipelineRun.account_id == AccountOwner.account_id)
+                    select(PipelineRun.user_id, func.count())
                     .where(PipelineRun.status == "failed")
-                    .group_by(AccountOwner.user_id)
+                    .group_by(PipelineRun.user_id)
                 )
             ).all()
         )
@@ -531,9 +526,6 @@ async def pipeline_overview() -> list[AdminPipelineUserOut]:
         out.append(AdminPipelineUserOut(
             user_id=user_id, display_name=display_name,
             revision=summary["revision"] if summary else None,
-            enabled=summary["enabled"] if summary else None,
-            stages=summary["stages"] if summary else 0,
-            enabled_stages=summary["enabled_stages"] if summary else 0,
             changed_at=summary["changed_at"] if summary else None,
             failed_runs=failed.get(user_id, 0),
         ))

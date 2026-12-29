@@ -163,10 +163,6 @@ SETTING_DEFAULTS: dict[str, dict[str, Any]] = {
         # claimable again -- distinct from the circuit breaker's own
         # probe interval, which gates whether a call is attempted at all.
         "unavailable_probe_seconds": 60,
-        # Reconciliation's secondary guard against a missing or stale
-        # per-folder watermark: a message older than this is never
-        # treated as live-eligible, however its folder's watermark reads.
-        "live_max_age_days": 7,
     },
     SettingCategory.SEMANTIC: {
         # "openai" or "custom" (any OpenAI-compatible embeddings endpoint,

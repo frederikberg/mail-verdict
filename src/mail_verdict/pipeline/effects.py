@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mail_verdict.database.models import MailTag, TagSource, Verdict, VerdictSource
@@ -214,7 +214,7 @@ async def apply_effects(
                 new_tags = tuple(t for t in (*current.tags, *effect.add) if t not in effect.remove)
                 current = current.with_tags(new_tags)
                 continue
-            await _apply_tags(db, current.message_id, effect)
+            await _apply_tags(db, current, effect)
             new_tags = tuple(t for t in (*current.tags, *effect.add) if t not in effect.remove)
             tags_changed = new_tags != current.tags
             current = current.with_tags(new_tags)
@@ -329,19 +329,25 @@ async def _resolve_folder_view(
     return FolderView(id=folder_id, imap_name=row.imap_name, special_use=row.special_use)
 
 
-async def _apply_tags(db: DatabaseConnection, mail_id: uuid.UUID, effect: Tag) -> None:
+async def _apply_tags(db: DatabaseConnection, view: MessageView, effect: Tag) -> None:
     async with db.session() as session:
         for tag_name in effect.add:
             stmt = (
                 pg_insert(MailTag)
-                .values(mail_id=mail_id, tag_name=tag_name, source=TagSource.SPAM)
+                .values(
+                    user_id=owner_of(view.account_id), account_id=view.account_id,
+                    mail_id=view.message_id, tag_name=tag_name, source=TagSource.SPAM,
+                )
                 .on_conflict_do_nothing(constraint="uq_mail_tag")
             )
             await session.execute(stmt)
-        for tag_name in effect.remove:
+        if effect.remove:
             await session.execute(
-                text("DELETE FROM mail_tags WHERE mail_id = :mail_id AND tag_name = :tag_name"),
-                {"mail_id": mail_id, "tag_name": tag_name},
+                delete(MailTag)
+                .where(
+                    MailTag.mail_id == view.message_id, MailTag.tag_name.in_(list(effect.remove)),
+                )
+                .execution_options(synchronize_session=False)
             )
 
 

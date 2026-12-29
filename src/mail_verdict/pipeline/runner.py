@@ -144,8 +144,8 @@ class PipelineRunner:
         A synthetic row, never persisted: apply is forced False regardless
         of what a caller passes, since a dry run that could write would
         not be one. msg_key is left blank -- _load_view only falls back to
-        it when message_id fails to resolve, and a blank key simply
-        resolves to nothing rather than to some other message.
+        it when message_id fails to resolve, and a blank key resolves to
+        nothing rather than to some other message.
 
         Args:
             account_id: Account the message belongs to
@@ -157,7 +157,7 @@ class PipelineRunner:
         """
         row = {
             "id": uuid.uuid4(), "account_id": account_id, "message_id": message_id,
-            "msg_key": "", "origin": origin, "apply": False,
+            "msg_key": b"", "origin": origin, "apply": False,
         }
         return await self._execute_run(row)
 
@@ -181,7 +181,7 @@ class PipelineRunner:
             One trace entry, in the same shape pipeline_runs.trace stores
         """
         view = await self._load_view(
-            {"message_id": message_id, "account_id": account_id, "msg_key": ""},
+            {"message_id": message_id, "account_id": account_id, "msg_key": b""},
         )
         if view is None:
             return {
@@ -208,7 +208,7 @@ class PipelineRunner:
             settings=settings_snapshot, trace=(), facts={},
             verdict=await current_verdict_for_mail(self._db, view.message_id),
             history=await history_for_msg_key(
-                self._db, account_id=account_id, msg_key=view.msg_key, from_addr=view.from_addr,
+                self._db, account_id=account_id, msg_key=view.msg_key,
             ),
             folders=FolderResolver(self._db, account_id),
             neighbors=NeighborService(self._db, account_id),
@@ -271,13 +271,13 @@ class PipelineRunner:
         try:
             outcome = await self._execute_run(row)
         except StageMisconfigured as exc:
-            await self._finish_failed(row, str(exc), stage_id=exc.stage_id)
+            await self._finish_failed(row, str(exc), exc.code, stage_id=exc.stage_id)
             return
         except StageUnavailable as exc:
             delay = float(settings.get("unavailable_probe_seconds", _DEFAULT_UNAVAILABLE_DELAY_S))
             await self._work_queue.release_untouched(item_id, worker_id=worker_id)
             await self._push_next_attempt(item_id, delay)
-            logger.warning("Run suspended: %s", exc, extra={"run_id": str(item_id)})
+            logger.warning("Run suspended", extra={"run_id": item_id, "reason": exc.code})
             return
         except StageThrottled as exc:
             delay = (
@@ -287,10 +287,10 @@ class PipelineRunner:
             await self._push_next_attempt(item_id, delay)
             return
         except StageTransient as exc:
-            await self._retry_transient(row, str(exc))
+            await self._retry_transient(row, str(exc), exc.code)
             return
         except Exception as exc:  # noqa: BLE001 -- unknown failure, same retry-then-fail path
-            await self._retry_transient(row, f"unexpected: {exc}")
+            await self._retry_transient(row, f"unexpected: {exc}", "internal")
             return
 
         await self._finish_ok(row, outcome)
@@ -309,25 +309,24 @@ class PipelineRunner:
             owner = await owner_of_account(session, account_id)
         if owner is None:
             return _RunResult(
-                status="skipped", skip_reason="account has no owner", trace=(), model_calls=0,
+                status="skipped", skip_reason="account_has_no_owner", trace=(), model_calls=0,
             )
         definition = await current_or_template(self._revisions, owner)
         if not definition.enabled:
             return _RunResult(
-                status="skipped", skip_reason="pipeline disabled", trace=(), model_calls=0,
+                status="skipped", skip_reason="pipeline_disabled", trace=(), model_calls=0,
             )
 
         view = await self._load_view(row)
         if view is None:
-            return _RunResult(status="skipped", skip_reason="message gone", trace=(), model_calls=0)
+            return _RunResult(status="skipped", skip_reason="message_gone", trace=(), model_calls=0)
         # The enqueue-time gate's own predicate, re-checked because the
         # message may have moved out of scope between enqueue and execution.
         if view.is_draft or not folder_in_pipeline_scope(
             view.folder.special_use, view.folder.pipeline_enabled,
         ):
             return _RunResult(
-                status="skipped", skip_reason="out of scope (folder or draft)",
-                trace=(), model_calls=0,
+                status="skipped", skip_reason="out_of_scope", trace=(), model_calls=0,
             )
 
         settings_snapshot = self._settings_for(owner)
@@ -339,7 +338,7 @@ class PipelineRunner:
             settings=settings_snapshot, trace=(), facts={},
             verdict=await current_verdict_for_mail(self._db, view.message_id),
             history=await history_for_msg_key(
-                self._db, account_id=account_id, msg_key=view.msg_key, from_addr=view.from_addr,
+                self._db, account_id=account_id, msg_key=view.msg_key,
             ),
             folders=FolderResolver(self._db, account_id),
             neighbors=NeighborService(self._db, account_id),
@@ -418,20 +417,15 @@ class PipelineRunner:
                 if view is not None:
                     return view
 
-            # message_id is stale (a UIDVALIDITY resync assigned a new
-            # row) -- msg_key is the durable identity, so re-resolve by
-            # the header it holds when it looks like one.
-            if not msg_key.startswith("sha256:"):
-                result = await session.execute(
-                    select(Message.id).where(
-                        Message.account_id == account_id, Message.message_id == msg_key,
-                        Message.expunged_at.is_(None),
-                    ).limit(1)
-                )
-                resolved_id = result.scalar_one_or_none()
-                if resolved_id is not None:
-                    return await load_message_view(session, resolved_id)
-        return None
+            # message_id is stale (a UIDVALIDITY resync or another client's
+            # move assigned a new row) -- msg_key is the durable identity.
+            resolved_id = await session.scalar(
+                select(Message.id).where(
+                    Message.account_id == account_id, Message.msg_key == msg_key,
+                    Message.expunged_at.is_(None),
+                ).order_by(Message.created_at.desc()).limit(1)
+            )
+            return await load_message_view(session, resolved_id) if resolved_id else None
 
     async def _push_next_attempt(self, item_id: uuid.UUID, delay_seconds: float) -> None:
         async with self._db.session() as session:
@@ -443,12 +437,12 @@ class PipelineRunner:
                 {"id": item_id, "s": delay_seconds},
             )
 
-    async def _retry_transient(self, row: Mapping[str, Any], error: str) -> None:
+    async def _retry_transient(self, row: Mapping[str, Any], error: str, code: str) -> None:
         settings = self._pipeline_settings()
         max_attempts = int(settings.get("max_attempts", 5))
         item_id, worker_id = row["id"], str(row["claimed_by"])
         if row["attempts"] >= max_attempts:
-            await self._work_queue.fail(item_id, worker_id=worker_id, last_error=error)
+            await self._finish_failed(row, error, code)
             return
         delay = compute_backoff(
             row["attempts"],
@@ -458,19 +452,23 @@ class PipelineRunner:
         await self._work_queue.retry(
             item_id, worker_id=worker_id,
             next_attempt_at=datetime.now(timezone.utc) + timedelta(seconds=delay),
-            last_error=error,
+            last_error=error, error_class=code,
         )
 
     async def _finish_failed(
-        self, row: Mapping[str, Any], error: str, *, stage_id: str | None = None,
+        self, row: Mapping[str, Any], error: str, code: str, *, stage_id: str | None = None,
     ) -> None:
-        if stage_id is not None:
-            async with self._db.session() as session:
-                await session.execute(
-                    text("UPDATE pipeline_runs SET failed_stage = :stage_id WHERE id = :id"),
-                    {"id": row["id"], "stage_id": stage_id},
-                )
-        await self._work_queue.fail(row["id"], worker_id=str(row["claimed_by"]), last_error=error)
+        async with self._db.session() as session:
+            await session.execute(
+                text(
+                    "UPDATE pipeline_runs SET failed_stage = :failed_stage, finished_at = now() "
+                    "WHERE id = :id"
+                ).bindparams(sealed_param(PipelineRun.failed_stage)),
+                {"id": row["id"], "failed_stage": stage_id},
+            )
+        await self._work_queue.fail(
+            row["id"], worker_id=str(row["claimed_by"]), last_error=error, error_class=code,
+        )
 
     async def _finish_ok(self, row: Mapping[str, Any], outcome: _RunResult) -> None:
         async with self._db.session() as session:
@@ -482,10 +480,10 @@ class PipelineRunner:
                     "model_calls = model_calls + :model_calls, "
                     "started_at = COALESCE(started_at, now()), finished_at = now() "
                     "WHERE id = :id"
-                ).bindparams(sealed_param(PipelineRun.trace)),
+                ).bindparams(
+                    sealed_param(PipelineRun.trace), sealed_param(PipelineRun.halted_at_stage),
+                ),
                 {
-                    # NULL for a run that never started: it may have no owner
-                    # whose key could seal even an empty trace.
                     "id": row["id"], "trace": list(outcome.trace) or None,
                     "skip_reason": outcome.skip_reason, "pipeline_rev": outcome.pipeline_rev,
                     "halted_at_stage": outcome.halted_at_stage, "model_calls": outcome.model_calls,

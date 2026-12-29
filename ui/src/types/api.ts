@@ -1934,15 +1934,12 @@ export interface AdminPersonAccounts {
   accounts: AdminAccountState[];
 }
 
-/** One user's rule document as counts; never its content. */
+/** What can be said about somebody's rules without opening them. */
 export interface AdminRuleSet {
   user_id: string;
   display_name: string;
   /** Null for a user who has not opened Rules yet. */
   revision: number | null;
-  enabled: boolean | null;
-  stages: number;
-  enabled_stages: number;
   changed_at: string | null;
   failed_runs: number;
 }

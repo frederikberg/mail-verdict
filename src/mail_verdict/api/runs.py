@@ -14,7 +14,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import TextClause, text
+from sqlalchemy import TextClause, select, text
 
 from mail_verdict.api.access import ensure_message_access
 from mail_verdict.api.deps import current_scope
@@ -35,12 +35,15 @@ _LIST_COLUMNS = (
 
 def _runs(sql: str) -> TextClause:
     """A statement returning _LIST_COLUMNS, with the sealed ones opened."""
-    return opened(text(sql), PipelineRun.trace)
+    return opened(
+        text(sql), PipelineRun.trace, PipelineRun.halted_at_stage, PipelineRun.failed_stage,
+        PipelineRun.last_error,
+    )
 
 
 def _to_response(row: Any) -> PipelineRunResponse:
     return PipelineRunResponse(
-        id=row.id, account_id=row.account_id, msg_key=row.msg_key, message_id=row.message_id,
+        id=row.id, account_id=row.account_id, msg_key=row.msg_key.hex(), message_id=row.message_id,
         origin=row.origin, apply=row.apply, status=row.status, skip_reason=row.skip_reason,
         attempts=row.attempts, pipeline_rev=row.pipeline_rev, halted_at_stage=row.halted_at_stage,
         failed_stage=row.failed_stage, last_error=row.last_error, trace=row.trace or [],
@@ -86,14 +89,17 @@ async def get_run(
     """Get one run's full trace."""
     db = get_db_connection()
     async with db.session() as session:
+        # Whose it is comes first: somebody else's trace does not open.
+        account_id = await session.scalar(
+            select(PipelineRun.account_id).where(PipelineRun.id == run_id)
+        )
+        if account_id is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        scope.require_account(account_id)
         result = await session.execute(
             _runs(f"SELECT {_LIST_COLUMNS} FROM pipeline_runs WHERE id = :id"), {"id": run_id},
         )
-        row = result.one_or_none()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Run not found")
-    scope.require_account(row.account_id)
-    return _to_response(row)
+        return _to_response(result.one())
 
 
 @router.post("/runs/{run_id}/retry", response_model=PipelineRunResponse)
@@ -114,7 +120,7 @@ async def retry_run(
         result = await session.execute(
             _runs(
                 "UPDATE pipeline_runs SET status = 'pending', attempts = 0, last_error = NULL, "
-                "failed_stage = NULL, next_attempt_at = now() "
+                "error_class = NULL, failed_stage = NULL, next_attempt_at = now() "
                 "WHERE id = :id AND status = 'failed' "
                 f"RETURNING {_LIST_COLUMNS}"
             ),

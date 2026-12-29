@@ -30,13 +30,13 @@ receiver's cooperation.
 No secret value, rendered header, response body or exception text from the
 request path is ever logged or stored: error text is built from the
 exception's class and the status code only, since a transport error can
-quote the header it rejected.
+quote the header it rejected. That text is sealed, and `error_class` says the
+same as a short code.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import uuid
 from collections.abc import Mapping
@@ -45,13 +45,15 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 
-from mail_verdict.database.models import WebhookDelivery
+from mail_verdict.database.envelope import Envelope
+from mail_verdict.database.models import GlacierMessage, Message, WebhookDelivery
 from mail_verdict.database.repository import AlertRepository
 from mail_verdict.queue.backoff import compute_backoff
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.queue.worker_loop import default_worker_loop
+from mail_verdict.seal.types import stored as as_stored
 from mail_verdict.settings.secret_store import SecretUnavailableError
 from mail_verdict.webhooks.oauth import ClientTokenCache, ClientTokenError
 from mail_verdict.webhooks.repository import QUEUE_NAME
@@ -65,6 +67,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Table
 
     from mail_verdict.api.event_ring import EventRing
+    from mail_verdict.auth.scope import Scope
     from mail_verdict.config.loader import WebhooksConfig
     from mail_verdict.database.connection import DatabaseConnection
     from mail_verdict.push.vapid import VapidKeyRepository
@@ -80,15 +83,16 @@ _BODY_CONTENT_TYPE = "message/rfc822"
 class _Source:
     raw: bytes | None
     received_at: datetime | None
-    subject: str | None
 
 
 @dataclass(frozen=True)
 class _Outcome:
-    """How one attempt ended. `kind` is done, transient or permanent."""
+    """How one attempt ended. `kind` is done, transient or permanent; `code`
+    says why as a short code, for whoever runs the server."""
 
     kind: str
     detail: str
+    code: str
     http_status: int | None = None
 
 
@@ -118,26 +122,11 @@ def register_webhooks(
                 tokens,
             )
 
-        async def sweep_exhausted() -> None:
-            while not stop_event.is_set():
-                try:
-                    await fail_exhausted_deliveries(db, cfg, event_ring, vapid_repo)
-                except Exception:
-                    logger.exception("Sweeping exhausted webhook deliveries failed")
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(stop_event.wait(), timeout=cfg.lease_seconds)
-
-        sweeper = asyncio.create_task(sweep_exhausted())
-        try:
-            await default_worker_loop(
-                work_queue, worker_id=worker_id, stop_event=stop_event, batch_size=1,
-                lease_seconds=cfg.lease_seconds, handle_item=handle_item,
-                poll_interval=cfg.poll_interval_seconds, max_attempts=cfg.max_attempts,
-            )
-        finally:
-            sweeper.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await sweeper
+        await default_worker_loop(
+            work_queue, worker_id=worker_id, stop_event=stop_event, batch_size=1,
+            lease_seconds=cfg.lease_seconds, handle_item=handle_item,
+            poll_interval=cfg.poll_interval_seconds, max_attempts=cfg.max_attempts,
+        )
 
     queue_manager.register(
         QUEUE_NAME, cast("Table", WebhookDelivery.__table__), worker_body,
@@ -162,11 +151,13 @@ async def handle_delivery(
     try:
         source = await _load_source(db, row)
         if source is None:
-            outcome = _Outcome("permanent", "the message is no longer in the mirror or a glacier")
+            outcome = _Outcome(
+                "permanent", "the message is no longer in the mirror or a glacier", "message_gone",
+            )
         else:
             outcome = await _attempt(row, source, secret_repo, cfg, tokens)
     except Exception as exc:  # noqa: BLE001 -- anything unexpected is retried, then failed
-        outcome = _Outcome("transient", f"unexpected {type(exc).__name__}")
+        outcome = _Outcome("transient", f"unexpected {type(exc).__name__}", "internal")
         logger.warning(
             "Webhook delivery attempt crashed",
             extra={"delivery_id": str(item_id), "error": exc},
@@ -182,29 +173,29 @@ async def handle_delivery(
         await work_queue.retry(
             item_id, worker_id=worker_id,
             next_attempt_at=datetime.now(timezone.utc) + timedelta(seconds=delay),
-            last_error=outcome.detail,
+            last_error=outcome.detail, error_class=outcome.code,
         )
-        await _record_status(db, item_id, outcome.http_status, None)
+        await _record_status(db, item_id, outcome.http_status)
         return
 
     reason = (
         outcome.detail if outcome.kind == "permanent"
         else f"{outcome.detail} (gave up after {row['attempts']} attempts)"
     )
-    if await work_queue.fail(item_id, worker_id=worker_id, last_error=reason):
-        await _record_status(db, item_id, outcome.http_status, None)
-        await _raise_failure_alert(
-            db, row, source.subject if source else None, reason, event_ring, vapid_repo,
-        )
+    if await work_queue.fail(
+        item_id, worker_id=worker_id, last_error=reason, error_class=outcome.code,
+    ):
+        await _record_status(db, item_id, outcome.http_status)
+        await _raise_failure_alert(db, row, reason, event_ring, vapid_repo)
 
 
 async def fail_exhausted_deliveries(
-    db: DatabaseConnection, cfg: WebhooksConfig, event_ring: EventRing | None,
+    db: DatabaseConnection, scope: Scope, cfg: WebhooksConfig, event_ring: EventRing | None,
     vapid_repo: VapidKeyRepository | None,
 ) -> int:
     """
-    Fail every pending delivery that has already used its last attempt, and
-    alert for each.
+    Fail every pending delivery of one person's that has already used its last
+    attempt, and alert for each.
 
     A worker that dies during the last attempt leaves its row to the lease
     reaper, which returns it to pending with the attempt still counted; the
@@ -217,22 +208,22 @@ async def fail_exhausted_deliveries(
     reason = f"worker stopped during the last attempt (gave up after {cfg.max_attempts} attempts)"
     async with db.session() as session:
         result = await session.execute(
-            text(
-                """
-                UPDATE webhook_deliveries
-                SET status = 'failed', last_error = :reason
-                WHERE status = 'pending' AND attempts >= :max_attempts
-                RETURNING id, name, account_id, message_id, msg_key, generation
-                """
-            ),
-            {"reason": reason, "max_attempts": cfg.max_attempts},
+            update(WebhookDelivery)
+            .where(
+                WebhookDelivery.user_id == scope.require_user(),
+                WebhookDelivery.status == "pending",
+                WebhookDelivery.attempts >= cfg.max_attempts,
+            )
+            .values(status="failed", last_error=reason, error_class="worker_stopped")
+            .returning(
+                WebhookDelivery.id, WebhookDelivery.name, WebhookDelivery.account_id,
+                WebhookDelivery.message_id, WebhookDelivery.msg_key, WebhookDelivery.generation,
+            )
+            .execution_options(synchronize_session=False)
         )
         failed = [dict(r._mapping) for r in result.all()]
     for row in failed:
-        source = await _load_source(db, row)
-        await _raise_failure_alert(
-            db, row, source.subject if source else None, reason, event_ring, vapid_repo,
-        )
+        await _raise_failure_alert(db, row, reason, event_ring, vapid_repo)
     return len(failed)
 
 
@@ -244,30 +235,38 @@ async def _attempt(
     if source.raw is None:
         return _Outcome(
             "permanent", "the raw message was not stored (it exceeded the mirror's size limit)",
+            "message_too_large",
         )
     if len(source.raw) > cfg.max_body_bytes:
         return _Outcome(
             "permanent", f"message is {len(source.raw)} bytes, over the {cfg.max_body_bytes} limit",
+            "message_too_large",
         )
 
     templates: Mapping[str, str] = config.get("headers") or {}
     clients = referenced_oauth_clients(templates)
     try:
-        stored = await secret_repo.resolve_many([*referenced_secrets(templates), *clients])
+        stored = await secret_repo.resolve_many(
+            row["user_id"], [*referenced_secrets(templates), *clients],
+        )
     except SecretUnavailableError as exc:
-        return _Outcome("permanent", str(exc))
+        return _Outcome("permanent", str(exc), "secret_unavailable")
     access_tokens: dict[str, str] = {}
     if clients:
         if tokens is None:
-            return _Outcome("permanent", "no OAuth2 client support is configured")
+            return _Outcome("permanent", "no OAuth2 client support is configured", "no_token")
         for oauth_client in clients:
             try:
                 access_tokens[oauth_client] = await tokens.token(oauth_client, stored[oauth_client])
             except ClientTokenError as exc:
-                return _Outcome("permanent" if exc.permanent else "transient", exc.detail)
+                return _Outcome(
+                    "permanent" if exc.permanent else "transient", exc.detail, "no_token",
+                )
     headers = render_headers(templates, stored, access_tokens)
     if any(not _is_header_safe(v) for v in headers.values()):
-        return _Outcome("permanent", "a header value, after substituting secrets, is not valid")
+        return _Outcome(
+            "permanent", "a header value, after substituting secrets, is not valid", "bad_header",
+        )
     headers["Content-Type"] = _BODY_CONTENT_TYPE
 
     url = httpx.URL(config["url"])
@@ -283,16 +282,18 @@ async def _attempt(
                 timeout=cfg.request_timeout_seconds,
             )
     except asyncio.TimeoutError:
-        return _Outcome("transient", "request timed out")
+        return _Outcome("transient", "request timed out", "timed_out")
     except httpx.HTTPError as exc:
-        return _Outcome("transient", f"request failed: {type(exc).__name__}")
+        return _Outcome("transient", f"request failed: {type(exc).__name__}", "no_answer")
 
     status = response.status_code
     if 200 <= status < 300:
-        return _Outcome("done", f"HTTP {status}", status)
-    if status >= 500 or status in _RETRYABLE_STATUSES:
-        return _Outcome("transient", f"HTTP {status}", status)
-    return _Outcome("permanent", f"HTTP {status}", status)
+        kind = "done"
+    elif status >= 500 or status in _RETRYABLE_STATUSES:
+        kind = "transient"
+    else:
+        kind = "permanent"
+    return _Outcome(kind, f"HTTP {status}", f"http_{status}", status)
 
 
 def _is_header_safe(value: str) -> bool:
@@ -306,28 +307,38 @@ async def _load_source(db: DatabaseConnection, row: Mapping[str, Any]) -> _Sourc
     An expunged row is still read: a rule that sends and expunges in one pass
     has expunged the mail before its delivery runs, and the row keeps its
     source until PostIMAP removes it."""
-    msg_key: str = row["msg_key"]
-    lookups: list[tuple[str, str, dict[str, Any]]] = []
-    if row["message_id"] is not None:
-        lookups.append(("messages", "id = :id", {"id": row["message_id"]}))
-    if not msg_key.startswith("sha256:"):
-        key = {"account_id": row["account_id"], "hdr": msg_key}
-        lookups.append(("messages", "account_id = :account_id AND message_id = :hdr", key))
-        lookups.append(("glacier_messages", "account_id = :account_id AND message_id = :hdr", key))
+    found = None
     async with db.session() as session:
-        for table, where, params in lookups:
-            result = await session.execute(
-                text(
-                    f"SELECT raw_source, received_at, subject FROM {table} "  # noqa: S608 -- constants
-                    f"WHERE {where} ORDER BY received_at DESC LIMIT 1"
-                ),
-                params,
-            )
-            found = result.one_or_none()
+        for model in (Message, GlacierMessage):
+            found = (await session.execute(
+                select(as_stored(model.raw_source).label("raw_source"), model.received_at)
+                .where(model.account_id == row["account_id"], model.msg_key == row["msg_key"])
+                .order_by((model.id == row["message_id"]).desc(), model.received_at.desc())
+                .limit(1)
+            )).one_or_none()
             if found is not None:
-                raw = bytes(found.raw_source) if found.raw_source is not None else None
-                return _Source(raw, found.received_at, found.subject)
-    return None
+                break
+    if found is None:
+        return None
+    # A whole message with its attachments: opened off the event loop.
+    raw = await asyncio.to_thread(
+        Message.raw_source.type.process_result_value, found.raw_source, db.engine.dialect,
+    )
+    return _Source(raw, found.received_at)
+
+
+async def _subject_of(db: DatabaseConnection, row: Mapping[str, Any]) -> str:
+    """The subject a failed delivery is told with."""
+    async with db.session() as session:
+        for model in (Message, GlacierMessage):
+            envelope = await session.scalar(
+                select(model.envelope)
+                .where(model.account_id == row["account_id"], model.msg_key == row["msg_key"])
+                .limit(1)
+            )
+            if envelope is not None:
+                return Envelope.of(envelope).subject or "(no subject)"
+    return "(no subject)"
 
 
 async def _mark_done(
@@ -341,7 +352,8 @@ async def _mark_done(
                 """
                 UPDATE webhook_deliveries
                 SET status = 'done', http_status = :s, delivered_at = now(), last_error = NULL,
-                    claimed_by = NULL, claimed_at = NULL, lease_expires_at = NULL
+                    error_class = NULL, claimed_by = NULL, claimed_at = NULL,
+                    lease_expires_at = NULL
                 WHERE id = :id AND status = 'claimed' AND claimed_by = :worker_id
                 """
             ),
@@ -350,20 +362,17 @@ async def _mark_done(
 
 
 async def _record_status(
-    db: DatabaseConnection, item_id: uuid.UUID, http_status: int | None, last_error: str | None,
+    db: DatabaseConnection, item_id: uuid.UUID, http_status: int | None,
 ) -> None:
     async with db.session() as session:
         await session.execute(
-            text(
-                "UPDATE webhook_deliveries SET http_status = :s, "
-                "last_error = COALESCE(:e, last_error) WHERE id = :id"
-            ),
-            {"id": item_id, "s": http_status, "e": last_error},
+            text("UPDATE webhook_deliveries SET http_status = :s WHERE id = :id"),
+            {"id": item_id, "s": http_status},
         )
 
 
 async def _raise_failure_alert(
-    db: DatabaseConnection, row: Mapping[str, Any], subject: str | None, reason: str,
+    db: DatabaseConnection, row: Mapping[str, Any], reason: str,
     event_ring: EventRing | None, vapid_repo: VapidKeyRepository | None,
 ) -> None:
     from mail_verdict.alerts.dispatch import deliver_alert
@@ -372,12 +381,12 @@ async def _raise_failure_alert(
     alert = await AlertRepository(db).create_webhook_failed_alert(
         account_id=row["account_id"], message_id=row["message_id"],
         dedupe_key=f"webhook-failed:{row['id']}:{row['generation']}",
-        title=f"Webhook {name!r} could not deliver {subject or '(no subject)'}",
+        title=f"Webhook {name!r} could not deliver {await _subject_of(db, row)}",
         body=reason,
     )
     logger.warning(
         "Webhook delivery failed",
-        extra={"delivery_id": str(row["id"]), "reason": reason},
+        extra={"delivery_id": str(row["id"])},
     )
     if alert is not None:
         await deliver_alert(db, event_ring, vapid_repo, alert)

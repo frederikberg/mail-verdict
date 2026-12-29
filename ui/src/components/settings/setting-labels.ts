@@ -20,7 +20,6 @@ export const SETTING_LABELS: Record<string, string> = {
   poll_interval_seconds: "Poll interval (seconds)",
   max_attempts: "Max attempts",
   unavailable_probe_seconds: "Retry after unavailable (seconds)",
-  live_max_age_days: "Ignore mail older than (days)",
   enabled: "Enabled",
   content_chars: "Characters embedded per message",
   batch_size: "Backfill batch size",

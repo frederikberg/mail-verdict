@@ -144,7 +144,7 @@ export function QueueCard({ queue }: { queue: QueueResponse }) {
           <div className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
             <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
             <span className="min-w-0 break-words">
-              Circuit {queue.circuit.state}: {queue.circuit.reason ?? "suspended"}
+              Circuit {queue.circuit.state}: {queue.circuit.reason?.replaceAll("_", " ") ?? "suspended"}
               {queue.circuit.retry_after && (
                 <>, retrying after {formatFullDate(queue.circuit.retry_after)}</>
               )}

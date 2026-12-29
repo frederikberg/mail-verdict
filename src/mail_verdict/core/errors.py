@@ -11,7 +11,12 @@ from __future__ import annotations
 
 
 class ProviderUnavailableError(Exception):
-    """Raised when no usable API key is configured for the selected provider."""
+    """Raised when no usable API key is configured for the selected provider.
+    `code` says so as a short code, for the provider's circuit breaker."""
+
+    def __init__(self, message: str, *, code: str = "no_api_key") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ModelRefused(Exception):

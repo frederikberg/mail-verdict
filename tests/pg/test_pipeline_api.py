@@ -36,6 +36,8 @@ from tests.helpers.auth import act_as, owner_scope, user_scope
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _imap_uid_counter = itertools.count(1)
 
 
@@ -827,7 +829,7 @@ def test_a_dry_run_refuses_a_message_on_someone_elses_account(
     assert (whole.status_code, one.status_code) == (403, 403)
 
 
-def test_the_admin_overview_is_counts_and_admin_only(
+def test_the_admin_overview_opens_nobodys_rules_and_is_admin_only(
     client: TestClient, migrated_db: DatabaseConnection,
 ) -> None:
     user = client.portal.call(insert_user, migrated_db)
@@ -844,6 +846,5 @@ def test_the_admin_overview_is_counts_and_admin_only(
 
     assert response.status_code == 200
     row = next(r for r in response.json() if r["user_id"] == str(user))
-    assert (row["enabled"], row["stages"], row["enabled_stages"]) == (False, 2, 1)
     assert row["revision"] > 0 and row["failed_runs"] == 0
     assert secret not in response.text

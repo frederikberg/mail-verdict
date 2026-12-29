@@ -74,7 +74,7 @@ export function ProvidersSettings() {
                 <span>
                   <span className="font-mono">{b.name}</span>{" "}
                   {b.state === "suspended" ? "is suspended" : "is backing off"}
-                  {b.reason ? `: ${b.reason}` : ""}
+                  {b.reason ? `: ${b.reason.replaceAll("_", " ")}` : ""}
                 </span>
                 {b.retry_after && (
                   <span className="text-xs text-muted-foreground">

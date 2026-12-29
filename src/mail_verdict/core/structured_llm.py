@@ -170,14 +170,15 @@ def exhaustion_reason(exc: BaseException) -> str | None:
         exc: The exception a provider SDK raised
 
     Returns:
-        A short reason for the circuit breaker, or None for any other failure
+        The reason as the code a circuit breaker stores, or None for any other
+        failure
     """
     status = getattr(exc, "status_code", None)
     text = _error_text(exc)
     if status == 402 or "billing_error" in text or "credit balance" in text:
-        return "credit balance exhausted"
+        return "credit_balance_exhausted"
     if status == 429 and "maximum_token_reached" in text:
-        return "token allowance spent"
+        return "token_allowance_spent"
     return None
 
 
@@ -204,7 +205,9 @@ async def resolve_client(
         ValueError: If the provider name is not one this module supports
     """
     if provider == "custom" and not base_url:
-        raise ProviderUnavailableError("custom provider has no base_url configured")
+        raise ProviderUnavailableError(
+            "custom provider has no base_url configured", code="no_base_url",
+        )
 
     api_key = await cred_repo.resolve_key(provider)
     if not api_key:

@@ -541,8 +541,10 @@ class VerdictRepository:
         ai/rule row. Never a naive "latest by created_at" across sources
         -- a user's correction must not be shadowed by a model call that
         was already in flight when they made it, however the two rows'
-        timestamps happen to land (see pipeline/context.py's VerdictView,
-        which this mirrors for the feedback listener's use).
+        timestamps happen to land.
+
+        Found by the message's durable key, so a ruling counts for each copy
+        of the message and after the mail server gave it a new row.
 
         Args:
             mail_id: Message's current row id
@@ -551,22 +553,19 @@ class VerdictRepository:
             The current Verdict, or None if none has ever been recorded
         """
         async with self._db.session() as session:
-            feedback_result = await session.execute(
-                select(Verdict)
-                .where(Verdict.mail_id == mail_id, Verdict.source == VerdictSource.USER_FEEDBACK)
-                .order_by(desc(Verdict.created_at))
-                .limit(1)
+            key = (await session.execute(
+                select(Message.account_id, Message.msg_key).where(Message.id == mail_id)
+            )).one_or_none()
+            whose = (
+                (Verdict.mail_id == mail_id,) if key is None
+                else (Verdict.account_id == key.account_id, Verdict.msg_key == key.msg_key)
             )
-            row = feedback_result.scalar_one_or_none()
-            if row is not None:
-                return row
-            other_result = await session.execute(
-                select(Verdict)
-                .where(Verdict.mail_id == mail_id, Verdict.source != VerdictSource.USER_FEEDBACK)
-                .order_by(desc(Verdict.created_at))
-                .limit(1)
+            return await session.scalar(
+                select(Verdict).where(*whose).order_by(
+                    (Verdict.source == VerdictSource.USER_FEEDBACK).desc(),
+                    desc(Verdict.created_at),
+                ).limit(1)
             )
-            return other_result.scalar_one_or_none()
 
     async def get_stats(
         self,
