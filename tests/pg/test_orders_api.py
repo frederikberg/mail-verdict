@@ -24,6 +24,8 @@ from mail_verdict.database.models import OrderMail
 from mail_verdict.orders import repository
 from tests.helpers.auth import act_as, owner_scope
 
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 
@@ -49,7 +51,7 @@ async def _attach(
     order_mails.account_id carries no foreign key onto any PostIMAP-owned
     table and a None message_id resolves to "gone" without a lookup."""
     async with migrated_db.session() as session:
-        msg_key = f"<{uuid.uuid4()}@example.com>"
+        msg_key = uuid.uuid4().bytes
         await repository.attach_mail(
             session, order_id=order_id, account_id=uuid.uuid4(), msg_key=msg_key,
             message_id=None, thread_id=None, subject=subject, from_addr="shop@example.com",
@@ -134,7 +136,7 @@ async def _seed_written(
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
         await repository.attach_mail(
             session, order_id=order_id, account_id=uuid.uuid4(),
-            msg_key=f"<{uuid.uuid4()}@example.com>", message_id=None, thread_id=None,
+            msg_key=uuid.uuid4().bytes, message_id=None, thread_id=None,
             subject=merchant, from_addr="shop@example.com", received_at=received_at,
             attached_by="ai",
         )

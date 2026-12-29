@@ -27,7 +27,8 @@ def _order(
     last_mail_at: datetime | None = None, summary: str = "",
 ) -> Order:
     return Order(
-        id=order_id or uuid.uuid4(), merchant=merchant, subject=subject, status=status,
+        id=order_id or uuid.uuid4(),
+        headline={"merchant": merchant, "subject": subject, "status": status, "preview": ""},
         is_open=is_open, summary=summary, mail_count=mail_count,
         first_mail_at=last_mail_at, last_mail_at=last_mail_at,
         first_activity_at=last_mail_at, last_activity_at=last_mail_at,

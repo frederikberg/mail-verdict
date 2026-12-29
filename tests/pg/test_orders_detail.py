@@ -8,12 +8,10 @@ document while the inline image never appears.
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.orders import _load_detail
@@ -26,11 +24,12 @@ from mail_verdict.database.models import (
     Message,
     OrderDocument,
     OrderFact,
+    OrderFile,
 )
 from mail_verdict.orders import repository
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, msg_key_named
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
 _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -49,18 +48,19 @@ async def _seed_account_and_folder(session: AsyncSession) -> tuple[uuid.UUID, uu
 async def _seed_message(
     session: AsyncSession, *, account_id: uuid.UUID, folder_id: uuid.UUID,
     subject: str, expunged: bool = False,
-) -> tuple[uuid.UUID, str]:
+) -> tuple[uuid.UUID, bytes]:
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
     await insert_row(
         session, Message,
         id=mail_id, account_id=account_id, folder_id=folder_id,
         imap_uid=abs(hash(mail_id)) % 100000 + 1, thread_id=uuid.uuid4(),
-        message_id=header, from_addr="shop@example.com", subject=subject,
+        message_id=header, msg_key=header, from_addr="shop@example.com",
+        subject=subject,
         body_text="body", received_at=_NOW, size_bytes=512, is_seen=False,
         expunged_at=_NOW if expunged else None,
     )
-    return mail_id, header
+    return mail_id, msg_key_named(account_id, header)
 
 
 async def test_a_permanently_deleted_mail_stays_listed_marked_gone_others_stay_open(
@@ -144,7 +144,7 @@ async def test_documents_come_from_order_documents_and_link_to_the_attachment_wh
             session, OrderDocument, order_id=order_id, source="mail", account_id=account_id,
             msg_key=msg_key, attachment_id=uuid.uuid4(), filename="ticket.pdf",
             content_type="application/pdf", method="text_layer", page_count=2,
-            barcodes=json.dumps([{"index": 1}, {"index": 2}]),
+            barcodes=[{"index": 1}, {"index": 2}],
         )
 
     async with migrated_db.session() as session:
@@ -166,17 +166,11 @@ async def test_a_file_document_links_to_the_file_download_route(
 ) -> None:
     async with migrated_db.session() as session:
         order_id = await repository.create_order(session, user_id=OWNER_USER_ID)
-        file_id = (
-            await session.execute(
-                text(
-                    "INSERT INTO order_files "
-                    "(order_id, filename, size_bytes, sha256, data, status, user_id) "
-                    "VALUES (:order_id, 'scan.pdf', 3, 'abc', '\\x010203', 'attached', :user) "
-                    "RETURNING id"
-                ),
-                {"order_id": order_id, "user": OWNER_USER_ID},
-            )
-        ).scalar_one()
+        file_id = uuid.uuid4()
+        await insert_row(
+            session, OrderFile, id=file_id, order_id=order_id, filename="scan.pdf",
+            size_bytes=3, data=b"\x01\x02\x03", status="attached",
+        )
         await insert_row(
             session, OrderDocument, order_id=order_id, source="file", file_id=file_id,
             filename="scan.pdf", method="ocr",
@@ -205,23 +199,15 @@ async def test_facts_come_out_in_order_with_tracking_links_and_codes(
         await repository.store_identifier_facts(
             session, order_id, [("order_number", number)],
         )
-        document_id = (
-            await session.execute(
-                text(
-                    "INSERT INTO order_documents "
-                    "(order_id, source, filename, method, barcodes) VALUES "
-                    "(:order_id, 'file', 'ticket.pdf', 'text_layer', CAST(:barcodes AS jsonb)) "
-                    "RETURNING id"
-                ),
-                {
-                    "order_id": order_id,
-                    "barcodes": json.dumps([
-                        {"index": 1, "format": "Aztec", "text": "5471205382", "page": 1},
-                        {"index": 2, "format": "QR", "text": "\x01\x02 binary", "page": 2},
-                    ]),
-                },
-            )
-        ).scalar_one()
+        document_id = uuid.uuid4()
+        await insert_row(
+            session, OrderDocument, id=document_id, order_id=order_id, source="file",
+            filename="ticket.pdf", method="text_layer",
+            barcodes=[
+                {"index": 1, "format": "Aztec", "text": "5471205382", "page": 1},
+                {"index": 2, "format": "QR", "text": "\x01\x02 binary", "page": 2},
+            ],
+        )
         for position, (kind, label, value, carrier, barcode_index) in enumerate((
             ("tracking_number", "DHL", "00340 434 161 094 042 2", "dhl", None),
             ("tracking_number", "Mystery", "ZX12", "amazon", None),
@@ -230,8 +216,9 @@ async def test_facts_come_out_in_order_with_tracking_links_and_codes(
             ("code", "Return", "", None, 2),
         ), start=10):
             await insert_row(
-                session, OrderFact, order_id=order_id, kind=kind, label=label, value=value,
-                carrier=carrier, document_id=document_id if kind == "code" else None,
+                session, OrderFact, order_id=order_id, kind=kind,
+                content={"label": label, "value": value, "carrier": carrier},
+                document_id=document_id if kind == "code" else None,
                 barcode_index=barcode_index, position=position,
             )
         await repository.recompute_aggregates(session, order_id)
@@ -282,10 +269,10 @@ async def test_an_empty_inline_image_is_not_listed_but_a_readable_one_and_every_
             await insert_row(
                 session, OrderDocument, order_id=order_id, source=source,
                 account_id=account_id if source == "mail" else None,
-                msg_key="k" if source == "mail" else None,
+                msg_key=b"k" if source == "mail" else None,
                 attachment_id=uuid.uuid4() if source == "mail" else None, filename=filename,
                 content_type=content_type, method="image", text_chars_total=extracted,
-                barcodes=json.dumps(barcodes),
+                barcodes=barcodes,
             )
         await repository.recompute_aggregates(session, order_id)
         await repository.write_order_text(

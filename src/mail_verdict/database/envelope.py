@@ -246,25 +246,25 @@ class HasHeadline:
     @property
     def merchant(self) -> str:
         """Who sold it."""
-        merchant: str = self.headline["merchant"]
+        merchant: str = self.headline.get("merchant", "")
         return merchant
 
     @property
     def subject(self) -> str:
         """What was bought or booked."""
-        subject: str = self.headline["subject"]
+        subject: str = self.headline.get("subject", "")
         return subject
 
     @property
     def status(self) -> str:
         """Where it stands."""
-        status: str = self.headline["status"]
+        status: str = self.headline.get("status", "")
         return status
 
     @property
     def summary_preview(self) -> str:
         """The first words of the summary."""
-        preview: str = self.headline["preview"]
+        preview: str = self.headline.get("preview", "")
         return preview
 
 
