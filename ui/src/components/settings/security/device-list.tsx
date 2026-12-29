@@ -3,7 +3,7 @@
 /** The one list of the person's phones and browsers. Removing an entry ends
  * its way in and its sign-in together. */
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Laptop, Loader2, MoreVertical, Smartphone } from "lucide-react";
 
 import { CategoryHeader } from "@/components/settings/blocks";
@@ -109,6 +109,7 @@ function RemoveDialog({ device, onClose }: { device: OwnDevice; onClose: () => v
     isLost ? api.unlock.changeAllLocks([device.id]) : api.unlock.removeDevice(device.id),
   );
   const name = deviceName(device);
+  const cancel = useRef<HTMLButtonElement>(null);
 
   const run = (isLost: boolean) => {
     setProblem(null);
@@ -124,7 +125,7 @@ function RemoveDialog({ device, onClose }: { device: OwnDevice; onClose: () => v
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent size="md">
+      <DialogContent size="md" initialFocus={cancel}>
         <DialogHeader>
           <DialogTitle>Remove {name}?</DialogTitle>
         </DialogHeader>
@@ -151,7 +152,7 @@ function RemoveDialog({ device, onClose }: { device: OwnDevice; onClose: () => v
               Lost or stolen: remove and change all locks
             </Button>
           )}
-          <Button variant="outline" onClick={onClose}>
+          <Button ref={cancel} variant="outline" onClick={onClose}>
             Cancel
           </Button>
         </div>
