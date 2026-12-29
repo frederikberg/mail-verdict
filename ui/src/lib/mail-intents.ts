@@ -360,6 +360,11 @@ export function projectRows<T extends RowLike>(
   for (const row of rows) {
     let next: T & RowIntentMarks = row;
     let hidden = false;
+    // An action already sent when the list was read may or may not be in its
+    // counts. For the row's own message the read itself tells: its flag and
+    // the count come from the same moment.
+    let ownDelta = 0;
+    let countedSeen = row.is_seen;
     for (const { intent } of index.byMessage.get(row.id) ?? []) {
       if (hidesRow(intent, next)) {
         hidden = true;
@@ -367,6 +372,10 @@ export function projectRows<T extends RowLike>(
       }
       const override = flagOverride(intent.action);
       if (Object.keys(override).length > 0) next = { ...next, ...override };
+      if (override.is_seen !== undefined && !countsApply(intent, list.readAt)) {
+        if (override.is_seen !== countedSeen) ownDelta += override.is_seen ? -1 : 1;
+        countedSeen = override.is_seen;
+      }
       if (intent.state !== "done") next = markPending(next, intent);
     }
     if (!hidden) {
@@ -390,7 +399,7 @@ export function projectRows<T extends RowLike>(
     }
     if (unreadDeltas && next.unread_in_thread !== undefined) {
       const byFolder = unreadDeltas.get(next.thread_id);
-      let delta = 0;
+      let delta = ownDelta;
       if (byFolder) {
         for (const [folderId, d] of byFolder) {
           const inScope = list.scopeFolderIds

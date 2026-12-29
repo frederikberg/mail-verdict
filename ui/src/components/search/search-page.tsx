@@ -350,6 +350,7 @@ export function SearchPage() {
   // A failed query reads as "No results found" otherwise -- a lie the user
   // will act on by rephrasing or giving up on the feature.
   const showError = asked && !isLoading && view.error !== null && results.length === 0;
+  const meaningIsOff = semantic && (agreedForSearch === false || agreedForSearch === null);
   // The text results stay when only the search by meaning failed.
   const showErrorBesideResults =
     asked && !isLoading && view.error !== null && results.length > 0;
@@ -446,7 +447,7 @@ export function SearchPage() {
       <div className="flex flex-1 flex-col overflow-hidden rounded-lg border">
         {/* Static text, no animation: the text results below stand in until the
             search by meaning lands. */}
-        {asked && view.notice === "searching" && !isLoading && (
+        {asked && view.notice === "searching" && !isLoading && !meaningIsOff && (
           <div
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
             data-testid="search-by-meaning-notice"
@@ -454,15 +455,17 @@ export function SearchPage() {
             Searching by meaning…
           </div>
         )}
-        {asked && view.notice === "unavailable" && !isLoading && !showError && (
+        {/* Switched off is said whatever the list below shows: an empty or
+            failed one would read as if meaning had been searched too. */}
+        {asked && (meaningIsOff || (view.notice === "unavailable" && !isLoading && !showError)) && (
           <div
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
             data-testid="search-semantic-unavailable"
           >
-            {agreedForSearch === false || agreedForSearch === null ? (
+            {meaningIsOff ? (
               <>
-                Search by meaning is off, since your mail may not go to its AI provider yet. These
-                results go by the words.{" "}
+                Search by meaning is off, since your mail may not go to its AI provider yet.
+                {showError || isLoading ? " " : " These results go by the words. "}
                 <Link href="/settings/security" className="underline underline-offset-2">
                   Change that
                 </Link>
@@ -481,7 +484,7 @@ export function SearchPage() {
             {SEARCH_CATCHING_UP}
           </div>
         )}
-        {showErrorBesideResults && (
+        {showErrorBesideResults && !meaningIsOff && (
           <div
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
             data-testid="search-semantic-failed"

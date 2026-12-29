@@ -526,7 +526,8 @@ lost or damaged one, or one of keys the person replaced, is made again from the 
 **One process writes, two read.** The writer (`search/writer.py`) runs at the lowest priority in a
 process of its own, together with the embedding queue whose vectors it takes. The search processes
 answer from files opened read-only (`search/lookup.py`), so neither a rebuild nor a long search
-holds up a list. Each person has a home process; the other helps out when that one is busy.
+holds up a list. A search process loads nothing but the search area, so it answers soon after a
+start, and the writer starts once the search processes listen. Each person has a home process; the other helps out when that one is busy.
 
 **Two ways lead to a complete file.** PostIMAP's journal names what changed, and the position
 reached moves in the transaction that indexed. Comparing the file with the rows finds what the
