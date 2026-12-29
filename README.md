@@ -297,6 +297,7 @@ to those relays.
   provider
 - [docs/operating.md](docs/operating.md): running it for other people, from installing to restoring a
   backup, and what it protects
+- [docs/upgrading.md](docs/upgrading.md): coming from version 10
 - [docs/unlock.md](docs/unlock.md): devices, Mail Key and unlocking, the contract clients build on
 - [keeper/README.md](keeper/README.md): the service that holds the unlocked keys
 - [docs/architecture.md](docs/architecture.md): how MailVerdict and PostIMAP divide the work, live

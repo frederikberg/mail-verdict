@@ -61,6 +61,7 @@ def _arguments() -> argparse.Namespace:
         if name == "one":
             command.add_argument("table", choices=sorted(
                 t.name for t in TABLES if t.how == "moved" and t.model is not None
+                and not t.owner
             ))
             command.add_argument("column", help="the column to look at, e.g. id")
             command.add_argument("value")
@@ -113,6 +114,13 @@ async def _run(args: argparse.Namespace) -> int:
                 if args.command == "check":
                     await people.unlock(file, OWNER_USER_ID)
                     return await checking.run(source, people, say)
+                if args.command == "one":
+                    # Beside the running new version: rows of the server's own
+                    # tables, which no trigger watches.
+                    await people.unlock(file, OWNER_USER_ID)
+                    await copy.table(BY_NAME[args.table], only=(args.column, args.value))
+                    say(f"{args.table}: {copy.counted[args.table].written} written")
+                    return 0
                 if problems := await copy.problems():
                     for problem in problems:
                         say(f"IN THE WAY: {problem}")
@@ -122,11 +130,6 @@ async def _run(args: argparse.Namespace) -> int:
                     await copy.make_keys(file, args.agent_subject)
                     return 0
                 await people.unlock(file, OWNER_USER_ID)
-                if args.command == "one":
-                    await copy.table(BY_NAME[args.table], only=(args.column, args.value))
-                    counted = copy.counted[args.table]
-                    say(f"{args.table}: {counted.written} written")
-                    return 0
                 await copy.run()
                 say(f"copied in {time.monotonic() - started:.0f} s")
                 return 0
