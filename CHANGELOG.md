@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Calendars and contacts work on sealed rows. Contacts are ordered the way a person reads names, with accents and case set aside, and one created here is in its place and found before it reached the server
 - `state_problem` of a calendar server says the kind of failure PostIMAP names, and `state` can be `locked`; `color_override` of a calendar takes a hex colour only
 - An invitation mail's item key ends in the mail's hashed key instead of its Message-ID
+- Alerts are read from the journal: mail that arrived while the server was down or its person was locked is announced afterwards, what is older than half an hour as one line per account (`mail_summary`)
+- An alert for whoever runs the server is stored as a kind and a code, its words are made when it is shown
+- A phone or browser somebody else signs in on is registered anew: name, folders and switches of the person before are gone
 
 ### Removed
 - `correspondents` and `correspondent_cursors`: the list of people written to is derived from mail and belongs in the person's search file
@@ -27,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- After a total outage the server wakes people's devices so that they unlock it: a silent push, a quiet notification after 90 seconds, one ordinary one after 15 minutes (`docs/unlock.md`, *Wake pushes*)
+- A device asking to be let in is pushed to the person's other devices (`device_approval`), and taken back once it was answered
 - The keeper (`keeper/`): a small separate service that holds people's unlocked keys in memory,
   as one or three copies that hand their keys to each other, with its own image
   (`mail-verdict-keeper`), version and release tag.

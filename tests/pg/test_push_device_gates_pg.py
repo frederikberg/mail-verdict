@@ -30,9 +30,11 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Alert
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.push.vapid import VapidKeyRepository
+from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.pipeline_pg import insert_user
+from tests.helpers.sealed_pg import TEST_KEYS
 from tests.pg.test_calendar_reminders_api_pg import _seed_calendar
 from tests.pg.test_native_push_pg import (  # noqa: F401 -- fake_relay is a fixture
     _ENCRYPTION_KEY,
@@ -89,13 +91,15 @@ async def _insert_alerts(
     """One delivered, undismissed alert of each kind for the user."""
     now = datetime.now(timezone.utc)
     ids = {kind: uuid.uuid4() for kind in kinds}
+    ring = TEST_KEYS.ring_of_everything(user_id)
     async with db.session() as session:
         for kind, alert_id in ids.items():
             session.add(Alert(
                 id=alert_id, kind=kind, deliver_at=now, delivered_at=now, title=kind,
                 dedupe_key=f"{kind}:{alert_id}", user_id=user_id,
             ))
-        await session.commit()
+        with unsealed(ring):
+            await session.commit()
     return ids
 
 

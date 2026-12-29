@@ -12,6 +12,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select, text
 
+from mail_verdict.alerts.instance_text import words
 from mail_verdict.alerts.provider_health import (
     ALERT_KIND,
     DEDUPE_PREFIX,
@@ -28,7 +29,7 @@ _THRESHOLD = timedelta(minutes=30)
 
 async def _suspend(
     db: DatabaseConnection, name: str, *, for_minutes: int,
-    reason: str = "credit balance exhausted",
+    reason: str = "credit_exhausted",
 ) -> None:
     await CircuitBreaker(db, name).record_unavailable(
         reason=reason, probe_interval=timedelta(minutes=5),
@@ -69,9 +70,10 @@ async def test_a_provider_suspended_past_the_threshold_raises_one_alert_per_outa
     await _pass(migrated_db)
 
     [alert] = await _alerts(migrated_db, prefix)
-    assert alert.title == "AI provider unavailable"
-    assert alert.body is not None
-    assert f"{prefix}:orders.write" in alert.body and "credit balance exhausted" in alert.body
+    title, body = words(alert)
+    assert title == "AI provider unavailable"
+    assert body is not None
+    assert f"{prefix}:orders.write" in body and "credit exhausted" in body
     assert alert.delivered_at is not None and alert.dismissed_at is None
     assert alert.account_id is None
 

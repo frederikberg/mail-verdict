@@ -403,6 +403,58 @@ On the event stream, to the person's own devices:
 | `devices.approval` | `{"id"}` | a device waits to be let in: offer "Approve" |
 | `devices.changed` | `{}` | read the lists of the Security page again |
 
+## Wake pushes
+
+When everything restarted at once the server wakes the person's devices, one step after another
+and only while their keys are missing. Every step goes to every device the person registered for
+notifications, whatever it has muted, under one collapse id, `mv-unlock`, so a device shows one
+notification at most.
+
+| Step | When | Phone (relay `type`) | Browser | UnifiedPush phone |
+|---|---|---|---|---|
+| `silent` | 10 seconds after the server noticed | `background`, no payload | nothing | message |
+| `quiet` | after 90 seconds | `alert` with the blob | message | message |
+| `plain` | after 15 minutes | `alert` with the blob | message | message |
+
+- **The blob** is base64 of this JSON, `step` being `quiet` or `plain`. An unknown `step` is
+  read as `plain`.
+
+  ```json
+  {"v":1,"wake":"keys","step":"quiet"}
+  ```
+
+  It is not encrypted, because the key a notification is encrypted with is sealed with the keys
+  that are missing. It names no person and no server. An encrypted blob
+  (`push/envelope.py`) starts with the byte `0x01`, never with `{`: that tells the two apart. It
+  arrives where an encrypted one does, on an iPhone as `{"mv": {"v": 1, "b": "<blob>"}}`, on
+  Android as the data `{"type": "alert", "v": "1", "b": "<blob>"}`.
+- **A silent push carries nothing at all**, the read-sync one included. So a phone answers every
+  background push by asking whether it should unlock (`GET /api/unlock/state`) or by unlocking.
+- **A Web Push message** is `{"type": "wake", "v": 1, "wake": "keys", "step": "...", "title",
+  "body", "url": "/", "tag": "mv-unlock", "kind": "wake"}`. `title` and `body` are what to show
+  when nothing better is known. A browser is left out of the silent step, since it has to show
+  something for every push.
+- **What a device does with any step:** unlock first (`POST /api/unlock` with `session: false`),
+  then show what came of it. Unlocked: "Mail is arriving again. There is nothing to do.", without
+  a sound. Not unlocked at `quiet`: "Catching up after a restart. This continues by itself.",
+  without a sound. No way in on this device, or not unlocked at `plain`: "Open MailVerdict to
+  keep receiving mail.", at `plain` with a sound.
+- **After the unlock** no further step follows. If a notification was sent, the person's other
+  devices get one more `background` push under `mv-unlock`, a UnifiedPush phone
+  `{"type": "read-sync", "resolved": ["mv-unlock"]}`: take the notice back.
+- `plain` comes once per outage, also when the server restarts again in the middle of it. A step
+  that reached no device is tried again.
+- Keys that only the key service lost, while the server still has them, get the `silent` step
+  alone (`wanted` without `locked`).
+
+## The push for a waiting device
+
+A device that asks to be let in raises an alert of kind `device_approval` for its person, an
+ordinary encrypted one: `approval_id` beside the common keys, the new device's name in `body`,
+never the digits. No channel mutes it. It is dismissed once the device was let in, refused, withdrew or
+timed out, and its id is then in `resolved` like any other. While the person is locked their
+devices get the `silent` step instead, and the alert as soon as one of them unlocked.
+
 ## What a client does
 
 On start, and at every 403 `device_required`:
