@@ -13,6 +13,9 @@ def _b_user(world: World) -> dict[str, str]:
 
 ROUTE_CASES: list[RouteCase] = [
     RouteCase("GET /api/health", "public"),
+    # A device proves itself with its secret, before anybody has signed in.
+    RouteCase("POST /api/unlock", "public", body=lambda world: {"session": True}),
+    RouteCase("GET /api/unlock/transport", "public"),
     RouteCase("GET /api/auth/config", "public"),
     *(RouteCase(f"{method} /mcp", "public") for method in ("GET", "POST", "DELETE")),
     RouteCase("GET /api/me", "own"),
