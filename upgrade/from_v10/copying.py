@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import Table as SqlTable
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from mail_verdict.auth.principal import OWNER_USER_ID
@@ -450,7 +451,17 @@ class Copy:
             for (user, account), rows in groupby(batch, key=lambda entry: entry[:2]):
                 ring = None if user is None else self.people.ring(user)
                 with unsealed(ring, account):
-                    await connection.execute(statement, [values for _, _, values in rows])
+                    try:
+                        await connection.execute(statement, [values for _, _, values in rows])
+                    except IntegrityError as error:
+                        rule = getattr(
+                            getattr(error.orig, "__cause__", None), "constraint_name", None,
+                        )
+                        raise Refused(
+                            f"{table.name}: a row of the old database breaks the rule {rule} "
+                            "of the new one. Nothing of this batch was written; the rows "
+                            "before it are there"
+                        ) from None
             if generated:
                 await connection.execute(text(
                     f"ALTER TABLE {table.name} ALTER COLUMN {generated} SET GENERATED ALWAYS"
