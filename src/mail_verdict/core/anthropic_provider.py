@@ -8,9 +8,9 @@ rotated key takes effect on the next call rather than the next restart;
 this module exists only to avoid rebuilding the underlying HTTP client on
 every single message when the key hasn't changed.
 
-A person's own key for their assistant chats (assistant/own_key.py) gets a
-client of its own, kept per key, so the instance's client is never rebuilt
-for it.
+A person's own key for their assistant chats (assistant/own_key.py) is held by
+the client made for one use of it and by nothing here: it is sealed for them,
+and is not to stay behind once they are locked.
 """
 
 from __future__ import annotations
@@ -29,10 +29,8 @@ REQUEST_TIMEOUT_SECONDS = 60.0
 
 _client: AsyncAnthropic | None = None
 _client_key: str | None = None
-# Clients of people's own keys, oldest first; the oldest goes once there are
-# more than _MAX_PERSONAL_CLIENTS.
-_personal_clients: dict[str, AsyncAnthropic] = {}
-_MAX_PERSONAL_CLIENTS = 32
+# Whose connections the clients of people's own keys use.
+_keyless: AsyncAnthropic | None = None
 
 
 def get_anthropic_client(api_key: str | None) -> AsyncAnthropic | None:
@@ -59,19 +57,20 @@ def get_anthropic_client(api_key: str | None) -> AsyncAnthropic | None:
 
 
 def get_personal_anthropic_client(api_key: str) -> AsyncAnthropic:
-    """A client for one person's own key, built once per key."""
-    client = _personal_clients.pop(api_key, None)
-    if client is None:
-        client = AsyncAnthropic(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0)
-    _personal_clients[api_key] = client
-    while len(_personal_clients) > _MAX_PERSONAL_CLIENTS:
-        del _personal_clients[next(iter(_personal_clients))]
-    return client
+    """A client for one person's own key. It borrows the connections of a
+    client that knows no key, so it is cheap to make for each use and the key
+    is kept nowhere: it goes with whatever asked for it."""
+    global _keyless
+    if _keyless is None:
+        _keyless = AsyncAnthropic(
+            api_key="none", timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0,
+        )
+    return _keyless.copy(api_key=api_key)
 
 
 def reset_anthropic_provider() -> None:
     """Reset the cached clients. Useful for testing and shutdown."""
-    global _client, _client_key
+    global _client, _client_key, _keyless
     _client = None
     _client_key = None
-    _personal_clients.clear()
+    _keyless = None

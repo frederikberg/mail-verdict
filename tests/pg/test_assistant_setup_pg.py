@@ -25,13 +25,11 @@ from pydantic import SecretStr
 from sqlalchemy import func, select, update
 from testcontainers.core.container import DockerContainer
 
-from mail_verdict.api.admin import list_dav_accounts
 from mail_verdict.assistant import secrets
 from mail_verdict.assistant.policy import must_confirm
 from mail_verdict.assistant.setup import apply, progress
 from mail_verdict.assistant.tools import setup as tools
 from mail_verdict.assistant.tools.base import ToolRefused
-from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -101,7 +99,7 @@ async def _accounts_named(sc: SetupChat, name: str) -> int:
             select(Account.name).join(AccountOwner, AccountOwner.account_id == Account.id)
             .where(AccountOwner.user_id == sc.user_id)
         )
-        return [account_display_name(n) for n in names].count(name)
+        return [n for n in names].count(name)
 
 
 def _final_card(sc: SetupChat) -> dict[str, Any]:
@@ -403,7 +401,7 @@ async def test_calendar_and_contacts_sign_in_works_or_leaves_nothing(
             select(DavAccountOwner.user_id).where(DavAccountOwner.dav_account_id == dav_id)
         )
     assert owner == sc.user_id
-    assert dav_id in {a.id for a in await list_dav_accounts()}
+    assert dav_id in (await Scope.for_user(sc.db, sc.user_id)).dav_account_ids
 
     await _store(sc, "password", "anything")
     sc.writer.updated.clear()

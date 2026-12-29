@@ -288,7 +288,7 @@
       }
     },
     "assistant_items": {
-      "holds": "One thing in a chat's transcript, as every client draws it.",
+      "holds": "One thing in a chat's transcript, as every client draws it. `refs` finds the items that name a thing which can go away (`item_refs`).",
       "columns": {
         "id": {
           "form": "readable",
@@ -339,6 +339,12 @@
           "key": "person",
           "domain": "chat_item.internal",
           "holds": "json"
+        },
+        "refs": {
+          "form": "hash",
+          "key": "person",
+          "domain": "chat_item.ref",
+          "array": true
         },
         "client_id": {
           "form": "readable",

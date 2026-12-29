@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Alerts are read from the journal: mail that arrived while the server was down or its person was locked is announced afterwards, what is older than half an hour as one line per account (`mail_summary`)
 - An alert for whoever runs the server is stored as a kind and a code, its words are made when it is shown
 - A phone or browser somebody else signs in on is registered anew: name, folders and switches of the person before are gone
+- The assistant works on sealed chats. A run belongs to its person: it is worked on while they are unlocked, goes back to the queue as it stands when they are locked, and goes on once their keys arrive; a change it had begun is reported as of unknown outcome and never made twice
+- Passwords typed into a chat and a person's own Anthropic key are sealed with that person's key instead of `ENCRYPTION_KEY`. `setup_unavailable`, `own_key_unreadable` and the `503 no_encryption_key` answers of the assistant are gone, and `client_id` takes letters, digits, `-` and `_` only
+- An MCP client whose key cannot unlock connects while its person is locked and is told by each tool that it is paused and since when. While mail is being caught up with, every answer over MCP and every reading step of the assistant says since when
 
 ### Removed
 - `correspondents` and `correspondent_cursors`: the list of people written to is derived from mail and belongs in the person's search file

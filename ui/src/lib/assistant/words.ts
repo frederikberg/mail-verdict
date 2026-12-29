@@ -62,8 +62,6 @@ export function unavailableWords(reason: string | null | undefined): string {
       return "The assistant does not work with the AI provider this server is set to use. Your administrator can choose another under Administration, Models.";
     case "disabled_for_user":
       return "The assistant is switched off for you. Your administrator can switch it on.";
-    case "own_key_unreadable":
-      return "Your own Anthropic key can no longer be read on this server. Enter it again, or remove it to use the shared one.";
     default:
       return "The assistant cannot answer right now.";
   }
