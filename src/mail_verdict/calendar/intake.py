@@ -372,7 +372,10 @@ class CalendarIntakeHandler:
                 else ical.set_partstat(decision.existing.data, attendee.email, attendee.partstat)
             )
             async with self._db.session() as session:
-                await replace_object_data(session, decision.existing.id, new_data)
+                await replace_object_data(
+                    session, decision.existing.id, new_data,
+                    dav_account_id=decision.existing.account_id,
+                )
             await self._intake_repo.update_status(
                 row.id, status="updated", object_id=decision.existing.id,
             )

@@ -663,6 +663,13 @@ class DavCollection(Base):
         DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
 
+    @property
+    def supports_vevent(self) -> bool:
+        """Whether it can hold an event at all: a to-do-only calendar
+        (Nextcloud's task lists) reports `['VTODO']`. True when the server
+        names nothing, so that a real calendar is never hidden."""
+        return not self.supported_components or "VEVENT" in self.supported_components
+
 
 class DavObject(HasDavEnvelope, Base):
     """One event, task, journal entry or contact.

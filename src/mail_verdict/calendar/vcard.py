@@ -358,23 +358,6 @@ def detect_photo(data: str) -> ContactPhoto | None:
     return None
 
 
-def detect_emails(data: str) -> list[str]:
-    """Every address a card carries, read straight off its own text with
-    no general parse -- the same shape as `detect_photo` above. What the
-    `emails` column already holds for any card PostIMAP has parsed; this
-    is for one it has not yet, which is every card between this
-    application creating it and the round trip coming back."""
-    found: list[str] = []
-    for line in _unfold_lines(data):
-        parsed = _split_content_line(line)
-        if parsed is None:
-            continue
-        name, _params, value = parsed
-        if name == "EMAIL" and value.strip():
-            found.append(value.strip())
-    return found
-
-
 def detect_categories(data: str) -> list[str]:
     """A card's own CATEGORIES, read straight off its text with no
     general parse -- the same shape as `detect_photo` above. An address

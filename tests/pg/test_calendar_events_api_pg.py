@@ -28,11 +28,13 @@ from mail_verdict.database.models import (
     DavNotification,
     DavObject,
     Identity,
+    Outbox,
 )
 from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.dav_rows import dav_bodies, dav_body, sent_drafts
+from tests.helpers.mail_rows import insert_row, read_row
 
 _TARGET = "mail_verdict.api.calendar_events.get_db_connection"
 _CALENDARS_TARGET = "mail_verdict.api.calendars.get_db_connection"
@@ -140,8 +142,7 @@ async def _seed_mail_account_and_identity(
         imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     identity_id = uuid.uuid4()
-    session.add(Identity(id=identity_id, account_id=account_id, email=email))
-    await session.flush()
+    await insert_row(session, Identity, id=identity_id, account_id=account_id, email=email)
     return account_id, identity_id
 
 
@@ -613,10 +614,7 @@ class TestCreateWithTimezone:
 
         async def _raw_data(db: DatabaseConnection) -> str:
             async with db.session() as session:
-                result = await session.execute(
-                    text("SELECT data FROM dav_objects WHERE id = :id"), {"id": object_id},
-                )
-                return str(result.scalar_one())
+                return await dav_body(session, uuid.UUID(object_id))
 
         raw = client.portal.call(_raw_data, migrated_db)
         assert "DTSTART;TZID=Europe/Berlin:20260910T100000" in raw
@@ -847,7 +845,7 @@ class TestWriteErrors:
                 )
                 await insert_row(
                     session, DavNotification, account_id=dav_account_id, action="put",
-                    object_id=object_id, error="stale etag",
+                    object_id=object_id, error="stale etag", error_class="conflict",
                     reverted_at=datetime.now(timezone.utc),
                 )
                 await session.commit()
@@ -882,6 +880,7 @@ class TestWriteErrors:
                 await insert_row(
                     session, DavNotification, account_id=dav_account_id, action="put",
                     object_id=object_id, error="connection refused",
+                    error_class="host_unreachable",
                 )
                 await session.commit()
             return object_id
@@ -932,13 +931,8 @@ class TestCreateWithAttendees:
 
         async def _check_outbox(db: DatabaseConnection) -> int:
             async with db.session() as session:
-                result = await session.execute(
-                    text(
-                        "SELECT count(*) FROM outbox WHERE from_addr = 'freddy@work.example' "
-                        "AND 'anna@example.com' = ANY(SELECT jsonb_array_elements_text(to_addrs))"
-                    ),
-                )
-                return result.scalar_one()
+                drafts = await sent_drafts(session, sender="freddy@work.example")
+                return sum("anna@example.com" in draft["to"] for draft in drafts)
 
         count = client.portal.call(_check_outbox, migrated_db)
         assert count == 1
@@ -1046,14 +1040,11 @@ class TestUpdateAndDelete:
 
         async def _count_update_requests(db: DatabaseConnection) -> int:
             async with db.session() as session:
-                result = await session.execute(
-                    text(
-                        "SELECT count(*) FROM outbox WHERE from_addr = 'freddy@work.example' "
-                        "AND subject LIKE 'Updated:%' "
-                        "AND 'anna@example.com' = ANY(SELECT jsonb_array_elements_text(to_addrs))"
-                    ),
+                drafts = await sent_drafts(session, sender="freddy@work.example")
+                return sum(
+                    "anna@example.com" in draft["to"] and draft["subject"].startswith("Updated:")
+                    for draft in drafts
                 )
-                return result.scalar_one()
 
         assert client.portal.call(_count_update_requests, migrated_db) == 1
 
@@ -1080,10 +1071,8 @@ class TestUpdateAndDelete:
 
         async def _outbox_count(db: DatabaseConnection) -> int:
             async with db.session() as session:
-                result = await session.execute(
-                    text("SELECT count(*) FROM outbox WHERE subject = 'Updated: Renamed'"),
-                )
-                return result.scalar_one()
+                drafts = await sent_drafts(session)
+                return sum(draft["subject"] == "Updated: Renamed" for draft in drafts)
 
         assert client.portal.call(_outbox_count, migrated_db) == 0
 
@@ -1454,12 +1443,10 @@ class TestRespond:
 
         async def _outbox_row(db: DatabaseConnection) -> tuple[str, list[str]]:
             async with db.session() as session:
-                result = await session.execute(
-                    text("SELECT from_addr, to_addrs FROM outbox WHERE id = :id"),
-                    {"id": uuid.UUID(body["own_reply"]["outbox_id"])},
-                )
-                row = result.one()
-                return row.from_addr, row.to_addrs
+                draft = (await read_row(
+                    session, Outbox, uuid.UUID(body["own_reply"]["outbox_id"]), "draft",
+                )).draft
+                return draft["from"], draft["to"]
 
         from_addr, to_addrs = client.portal.call(_outbox_row, migrated_db)
         assert from_addr == "freddy@work.example"
@@ -1483,10 +1470,10 @@ class TestRespond:
 
         async def _body(db: DatabaseConnection) -> str:
             async with db.session() as session:
-                return (await session.execute(
-                    text("SELECT body_text FROM outbox WHERE id = :id"),
-                    {"id": uuid.UUID(resp.json()["own_reply"]["outbox_id"])},
-                )).scalar_one()
+                draft = (await read_row(
+                    session, Outbox, uuid.UUID(resp.json()["own_reply"]["outbox_id"]), "draft",
+                )).draft
+                return str(draft["body_text"])
 
         assert "Might be ten minutes late" in client.portal.call(_body, migrated_db)
 
@@ -1719,10 +1706,7 @@ class TestRecurrenceRoundTrip:
 
     async def _raw_data(self, db: DatabaseConnection, object_id: uuid.UUID) -> str:
         async with db.session() as session:
-            result = await session.execute(
-                text("SELECT data FROM dav_objects WHERE id = :id"), {"id": object_id},
-            )
-            return str(result.scalar_one())
+            return await dav_body(session, object_id)
 
     def test_editing_the_summary_through_the_api_preserves_everything_else(
         self, client: TestClient, migrated_db: DatabaseConnection,
@@ -1873,7 +1857,7 @@ class TestEventLoopNotBlocked:
 
     @pytest.mark.asyncio
     async def test_a_handler_touching_nothing_stays_fast_during_a_calendar_burst(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
         calendar_id = await self._seed_old_recurring_calendar(migrated_db, series_count=5)
 
@@ -1995,23 +1979,15 @@ class TestReadOnlyCalendar:
     @staticmethod
     async def _state(
         db: DatabaseConnection, collection_id: uuid.UUID, account_id: uuid.UUID,
-    ) -> tuple[list[tuple[uuid.UUID, uuid.UUID, str, bool]], int]:
-        """Every event of the calendar (id, calendar, body, deleted) and
+    ) -> tuple[list[tuple[uuid.UUID, str, bool]], int]:
+        """Every event of the calendar (id, body, deleted) and
         how many mails the identity's account has queued."""
         async with db.session() as session:
-            objects = (
-                await session.execute(
-                    text(
-                        "SELECT id, collection_id, data, deleted_at IS NOT NULL "
-                        "FROM dav_objects WHERE collection_id = :c ORDER BY id"
-                    ),
-                    {"c": collection_id},
-                )
-            ).all()
+            objects = await dav_bodies(session, collection_id)
             outbox = await session.scalar(
                 text("SELECT count(*) FROM outbox WHERE account_id = :a"), {"a": account_id},
             )
-        return [tuple(o) for o in objects], int(outbox or 0)
+        return objects, int(outbox or 0)
 
     def _assert_refused(self, resp: httpx.Response) -> None:
         assert resp.status_code == 400, resp.text

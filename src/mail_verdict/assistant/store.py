@@ -21,6 +21,8 @@ columns, and item_out() puts the two together.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -29,12 +31,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter
-from sqlalchemy import Text, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.assistant_schemas import ChatItem, ChatSummary
 from mail_verdict.assistant.announce import announce_chat, announce_item
 from mail_verdict.database.models import AssistantChat, AssistantItem, AssistantModelMessage
+from mail_verdict.seal.types import open_stored, stored
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -338,17 +341,26 @@ async def mark_chips_missing(
     if user_id is None:
         return
     async with db.session() as session:
-        found = (await session.execute(
-            select(AssistantItem.chat_id, AssistantItem.id)
-            .join(AssistantChat, AssistantChat.id == AssistantItem.chat_id)
-            .where(
-                AssistantChat.user_id == user_id,
-                func.cast(AssistantItem.payload, Text).contains(str(ident)),
+        items = (await session.execute(
+            select(
+                AssistantItem.chat_id, AssistantItem.id,
+                stored(AssistantItem.payload).label("payload"),
             )
+            .join(AssistantChat, AssistantChat.id == AssistantItem.chat_id)
+            .where(AssistantChat.user_id == user_id)
         )).all()
-    by_chat: dict[uuid.UUID, list[uuid.UUID]] = {}
-    for chat_id, item_id in found:
-        by_chat.setdefault(chat_id, []).append(item_id)
+
+    def naming_it() -> dict[uuid.UUID, list[uuid.UUID]]:
+        by_chat: dict[uuid.UUID, list[uuid.UUID]] = {}
+        for chat_id, item_id, payload in items:
+            if payload is not None and str(ident) in json.dumps(
+                open_stored(AssistantItem.payload, payload)
+            ):
+                by_chat.setdefault(chat_id, []).append(item_id)
+        return by_chat
+
+    # On a thread: every item of every chat is opened for it.
+    by_chat = await asyncio.to_thread(naming_it)
     for chat_id, item_ids in by_chat.items():
         try:
             async with chat_write(db, chat_id) as write:

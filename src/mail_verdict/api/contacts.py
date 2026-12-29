@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import bisect
 import concurrent.futures
 import json
 import logging
@@ -59,7 +60,12 @@ from mail_verdict.api.sync_tokens import (
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import vcard
-from mail_verdict.calendar.contact_repository import ContactRepository
+from mail_verdict.calendar.contact_repository import (
+    ContactEntry,
+    ContactRepository,
+    ContactRow,
+    order_key,
+)
 from mail_verdict.calendar.repository import CollectionRepository, DavObjectRepository
 from mail_verdict.correspondents.index import suggest as suggest_correspondents
 from mail_verdict.database.connection import get_db_connection
@@ -77,6 +83,9 @@ _UNSUPPORTED_DETAIL = (
 )
 
 _DEFAULT_PAGE_SIZE = 50
+
+# Contacts offered by one search, each with all its addresses.
+_SEARCH_LIMIT = 20
 
 # Correspondents offered after the address-book hits of one search.
 _RECENT_LIMIT = 8
@@ -100,22 +109,19 @@ async def _require_writable_book(collection_id: uuid.UUID) -> None:
         require_writable(collection)
 
 
-def _encode_cursor(key: tuple[str, uuid.UUID]) -> str:
-    """The list position after the row with this (summary, id) key."""
-    return base64.urlsafe_b64encode(json.dumps([key[0], str(key[1])]).encode()).decode()
+def _encode_cursor(entry: ContactEntry) -> str:
+    """The list position after this contact."""
+    return base64.urlsafe_b64encode(json.dumps([entry.name, str(entry.id)]).encode()).decode()
 
 
-def _decode_cursor(cursor: str | None) -> tuple[str, uuid.UUID] | int | None:
-    """A cursor's key, or the row offset an older cursor carried."""
+def _decode_cursor(cursor: str | None) -> tuple[str, str, str] | None:
+    """The order key a page starts after."""
     if not cursor:
         return None
     try:
-        decoded = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
-        if isinstance(decoded, int) and decoded >= 0:
-            return decoded
-        summary, contact_id = decoded
-        return str(summary), uuid.UUID(contact_id)
-    except (ValueError, TypeError, UnicodeDecodeError, binascii.Error) as exc:
+        name, contact_id = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
+        return order_key(str(name), uuid.UUID(contact_id))
+    except (ValueError, TypeError, AttributeError, binascii.Error) as exc:
         raise HTTPException(status_code=400, detail="Invalid cursor") from exc
 
 
@@ -204,25 +210,16 @@ async def list_contacts(
     """List contacts, paged -- never an unpaged fetch, an address book can
     hold thousands of rows.
 
-    Ordered by summary, then id; the cursor names the last row read, so a
-    contact added or deleted between two pages shifts nothing on the next
-    one. The first page also carries `total` and `sync_token`
+    Ordered by name, accents and case set aside, then by id; the cursor names
+    the last row read, so a contact added or deleted between two pages shifts
+    nothing on the next one. The first page also carries `total` and `sync_token`
     (ContactListResponse).
 
     `group` is one of the `id`s `GET /contacts/groups` hands back.
-    `group_card:<id>` resolves to that card's own member uids and narrows
-    in SQL, the same way `addressbook_id` already does. `category:<name>`
-    cannot: CATEGORIES is not a column PostIMAP parses, so it is checked
-    per card during the same drop-and-refill pass that already removes
-    group cards from the page below -- a card failing either check is
-    dropped, and the loop reads on rather than handing back a short page.
-
-    Group cards are dropped after the database has already applied the
-    limit, so a page can come back short of what was asked for; it is
-    refilled by reading on from where the last batch ended rather than
-    by returning fewer rows than requested."""
+    `group_card:<id>` resolves to that card's own members. `category:<name>`
+    is in the cards alone, so those are read until the page is full."""
     await _require_support()
-    position = _decode_cursor(cursor)
+    after = _decode_cursor(cursor)
     repo = ContactRepository(get_db_connection())
     # Minted before anything is read: a change made while the list is
     # paged through is reported again by the changes feed, never lost.
@@ -242,8 +239,8 @@ async def list_contacts(
             card_id = uuid.UUID(group.removeprefix("group_card:"))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid group") from exc
-        card = await DavObjectRepository(get_db_connection()).get_by_id(card_id)
-        if card is None or card.deleted_at is not None or not scope.owns_dav_account(
+        card = await DavObjectRepository(get_db_connection()).get_live(card_id, "addressbook")
+        if card is None or not scope.owns_dav_account(
             card.account_id
         ):
             return empty
@@ -258,35 +255,34 @@ async def list_contacts(
     elif group is not None and group.startswith("category:"):
         category = group.removeprefix("category:")
 
-    after = position if isinstance(position, tuple) else None
-    offset = position if isinstance(position, int) else 0
+    entries = await repo.entries(scope, addressbook_ids=addressbook_ids, uid_in=uid_in)
+    if q:
+        needle = q.casefold()
+        entries = [entry for entry in entries if entry.matches(needle)]
+    total = len(entries) if cursor is None and category is None else None
+    if after is not None:
+        entries = entries[bisect.bisect_right(entries, after, key=lambda e: e.order):]
+
     parsed_rows: list[tuple[uuid.UUID, uuid.UUID, vcard.ParsedContact]] = []
-    has_more = False
-    while len(parsed_rows) < limit:
-        rows, has_more = await repo.page(
-            addressbook_ids, q, scope, limit=limit - len(parsed_rows), after=after,
-            offset=offset, uid_in=uid_in,
+    read = 0
+    while len(parsed_rows) < limit and read < len(entries):
+        batch = entries[read:read + limit - len(parsed_rows)]
+        read += len(batch)
+        page = await _parse_page(
+            [(row.id, row.collection_id, row.data) for row in await repo.rows(batch)]
         )
-        if not rows:
-            break
-        after, offset = (rows[-1].summary, rows[-1].id), 0
-        page = await _parse_page([(row.id, row.collection_id, row.data) for row in rows])
         if category is not None:
             page = [entry for entry in page if category in entry[2].categories]
         parsed_rows.extend(page)
-        if not has_more:
-            break
+    has_more = read < len(entries)
     collections = await _collections_for(parsed_rows)
     contacts = [
         _build_response(contact_id, collection_id, parsed, collections.get(collection_id))
         for contact_id, collection_id, parsed in parsed_rows
     ]
-    total = None
-    if cursor is None and category is None:
-        total = await repo.count(addressbook_ids, q, scope, uid_in=uid_in)
     return ContactListResponse(
         contacts=contacts, has_more=has_more,
-        next_cursor=_encode_cursor(after) if has_more and after is not None else None,
+        next_cursor=_encode_cursor(entries[read - 1]) if has_more else None,
         total=total, sync_token=sync_token,
     )
 
@@ -376,17 +372,13 @@ async def search_contacts(
     one requires every hit to name a contact."""
     await _require_support()
     db = get_db_connection()
-    repo = DavObjectRepository(db)
-    hits = await repo.search_email_hits(q, scope, limit=20)
-    results: list[ContactSearchHitOut] = []
-    for obj in hits:
-        parsed = vcard.parse_contact(obj.data, decode_photo=False)
-        for email in parsed.emails:
-            results.append(
-                ContactSearchHitOut(
-                    contact_id=obj.id, name=parsed.summary, email=email.email, source="contact",
-                )
-            )
+    results = [
+        ContactSearchHitOut(
+            contact_id=entry.id, name=entry.name, email=email, source="contact",
+        )
+        for entry in (await ContactRepository(db).search(q, scope))[:_SEARCH_LIMIT]
+        for email in entry.emails
+    ]
     if recent:
         suggestions = await suggest_correspondents(
             db, scope, q, exclude=[hit.email for hit in results], limit=_RECENT_LIMIT,
@@ -441,54 +433,46 @@ _UrlPhotoCandidate = tuple[uuid.UUID, str, list[str]]
 
 
 def _scan_photos_sync(
-    rows: list[tuple[uuid.UUID, str, list[str] | None]], deadline: float,
+    rows: list[ContactRow], deadline: float,
 ) -> tuple[dict[str, ContactPhotoIndexEntry], list[_UrlPhotoCandidate], bool]:
     """Whether each card carries a photo and which addresses it is
     reachable at -- never a full parse. A card is mostly its embedded
     photo, and a general parser's cost is proportional to what it is
     handed, so asking `detect_photo`/`is_group` the two questions this
     scan actually has is an order of magnitude cheaper over an address
-    book of any size. The addresses come from the column PostIMAP
-    already parses EMAIL into, so they usually cost nothing at all.
+    book of any size.
 
     Returns what it read plus whether it stopped early."""
     embedded: dict[str, ContactPhotoIndexEntry] = {}
     url_candidates: list[_UrlPhotoCandidate] = []
-    for index, (contact_id, data, column_emails) in enumerate(rows):
+    for index, row in enumerate(rows):
         if index % _DEADLINE_CHECK_EVERY == 0 and time.monotonic() >= deadline:
             return embedded, url_candidates, True
         try:
-            photo = vcard.detect_photo(data)
-            if photo is None or vcard.is_group(data):
-                continue
-            # The column is empty for a card this application has just
-            # created and PostIMAP has not parsed back yet; reading the
-            # addresses off that card costs the same walk again, and
-            # only for those.
-            emails = column_emails or vcard.detect_emails(data)
-            if not emails:
+            photo = vcard.detect_photo(row.data)
+            if photo is None or not row.emails:
                 continue
         except Exception:
             # A single malformed vCard must never take the whole index
             # down with it -- catch broadly, the same reasoning
             # calendar_events.py's own _expand_all_sync applies to a
             # parse failure there.
-            logger.warning("Skipping contact %s in photo index", contact_id, exc_info=True)
+            logger.warning("Skipping contact %s in photo index", row.id, exc_info=True)
             continue
         if photo.kind == "embedded":
             entry = ContactPhotoIndexEntry(
-                contact_id=contact_id, photo_url=f"/api/contacts/{contact_id}/photo",
+                contact_id=row.id, photo_url=f"/api/contacts/{row.id}/photo",
                 version=photo.version,
             )
-            for email in emails:
+            for email in row.emails:
                 embedded[email.strip().lower()] = entry
         else:
-            url_candidates.append((contact_id, photo.url, list(emails)))
+            url_candidates.append((row.id, photo.url, list(row.emails)))
     return embedded, url_candidates, False
 
 
 async def _scan_photos(
-    rows: list[tuple[uuid.UUID, str, list[str] | None]],
+    rows: list[ContactRow],
 ) -> tuple[dict[str, ContactPhotoIndexEntry], list[_UrlPhotoCandidate], bool]:
     loop = asyncio.get_running_loop()
     deadline = time.monotonic() + _PHOTO_SCAN_BUDGET_SECONDS
@@ -506,52 +490,51 @@ async def _scan_photos(
 
 
 def _scan_groups_sync(
-    rows: list[tuple[uuid.UUID, uuid.UUID, str, str]], deadline: float,
+    contacts: list[ContactRow], groups: list[ContactRow], deadline: float,
 ) -> tuple[dict[str, int], list[tuple[uuid.UUID, str, int]], bool]:
-    """Every CATEGORIES value and every group card found across `rows`,
-    with a category's contact count and a group card's own member count
-    -- the same "no general parse, proportional to the card's own text"
-    shape `_scan_photos_sync` above uses, for the same reason: neither
-    question is a column PostIMAP parses, and this reads a whole address
-    book at once.
+    """Every CATEGORIES value found across the contacts and every group card,
+    with a category's contact count and a group card's own member count --
+    the same "no general parse, proportional to the card's own text" shape
+    `_scan_photos_sync` above uses, for the same reason: neither is in what
+    a list knows of a contact, and this reads a whole address book at once.
 
     Returns (category name -> contact count, [(card id, display name,
     member count)] for each group card), plus whether the scan stopped
     before finishing."""
     categories: dict[str, int] = {}
     group_cards: list[tuple[uuid.UUID, str, int]] = []
-    for index, (card_id, _collection_id, summary, data) in enumerate(rows):
+    for index, row in enumerate([*groups, *contacts]):
         if index % _DEADLINE_CHECK_EVERY == 0 and time.monotonic() >= deadline:
             return categories, group_cards, True
         try:
-            if vcard.is_group(data):
-                members = vcard.detect_group_members(data)
-                group_cards.append((card_id, summary or "Group", len(members)))
+            if index < len(groups):
+                members = vcard.detect_group_members(row.data)
+                group_cards.append((row.id, row.name or "Group", len(members)))
                 continue
-            for category in vcard.detect_categories(data):
+            for category in vcard.detect_categories(row.data):
                 categories[category] = categories.get(category, 0) + 1
         except Exception:
             # Same reasoning as the photo scan: one malformed card must
             # never take the whole index down with it.
-            logger.warning("Skipping contact %s in groups index", card_id, exc_info=True)
+            logger.warning("Skipping contact %s in groups index", row.id, exc_info=True)
             continue
     return categories, group_cards, False
 
 
 async def _scan_groups(
-    rows: list[tuple[uuid.UUID, uuid.UUID, str, str]],
+    contacts: list[ContactRow], groups: list[ContactRow],
 ) -> tuple[dict[str, int], list[tuple[uuid.UUID, str, int]], bool]:
     loop = asyncio.get_running_loop()
     deadline = time.monotonic() + _PHOTO_SCAN_BUDGET_SECONDS
     try:
         return await asyncio.wait_for(
-            loop.run_in_executor(_CARD_EXECUTOR, _scan_groups_sync, rows, deadline),
+            loop.run_in_executor(_CARD_EXECUTOR, _scan_groups_sync, contacts, groups, deadline),
             timeout=_PHOTO_SCAN_TIMEOUT_SECONDS,
         )
     except TimeoutError:
         logger.warning(
             "Groups scan exceeded %.0fs for %d contacts; returning none of them",
-            _PHOTO_SCAN_TIMEOUT_SECONDS, len(rows),
+            _PHOTO_SCAN_TIMEOUT_SECONDS, len(contacts),
         )
         return {}, [], True
 
@@ -573,10 +556,15 @@ async def get_contact_groups(
     budget, so an address book with more groups than shown may still
     have them."""
     await _require_support()
-    repo = DavObjectRepository(get_db_connection())
+    repo = ContactRepository(get_db_connection())
     addressbook_ids = [addressbook_id] if addressbook_id is not None else None
-    rows = await repo.list_group_scan_rows(addressbook_ids, scope)
-    categories, group_cards, partial = await _scan_groups(rows)
+    contacts, cards = [
+        await repo.rows(
+            await repo.entries(scope, addressbook_ids=addressbook_ids, groups=groups)
+        )
+        for groups in (False, True)
+    ]
+    categories, group_cards, partial = await _scan_groups(contacts, cards)
     groups = [
         ContactGroupOut(id=f"category:{name}", name=name, kind="category", count=count)
         for name, count in sorted(categories.items())
@@ -650,8 +638,8 @@ async def get_photo_index(
     await _require_support()
     if account_id is not None:
         scope.require_account(account_id)
-    repo = DavObjectRepository(get_db_connection())
-    rows = await repo.list_photo_scan_rows(scope)
+    repo = ContactRepository(get_db_connection())
+    rows = await repo.rows(await repo.entries(scope))
     by_email, url_candidates, partial = await _scan_photos(rows)
     if account_id is not None:
         for contact_id, url, emails in url_candidates:
@@ -818,7 +806,9 @@ async def update_contact(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     async with db.session() as session:
-        await replace_object_data(session, contact_id, updated_data)
+        await replace_object_data(
+            session, contact_id, updated_data, dav_account_id=obj.account_id,
+        )
     refreshed = await repo.get_by_id(contact_id)
     assert refreshed is not None
     return await _to_response(refreshed)

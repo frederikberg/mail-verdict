@@ -8,7 +8,7 @@ writer with `harvest.sightings` and asked through a search operation.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -58,3 +58,16 @@ async def suggest(
     The search file does not hold them yet, so nobody is offered.
     """
     return []
+
+
+async def last_exchanged(
+    db: DatabaseConnection, scope: Scope, addresses: Collection[str],
+) -> dict[str, datetime]:
+    """
+    When the caller's mail accounts last sent mail to or received mail from
+    each of these addresses (lower-case); one never written with, or the
+    caller's own, has no entry.
+
+    The search file does not hold them yet, so none has one.
+    """
+    return {}
