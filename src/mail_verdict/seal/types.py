@@ -52,6 +52,8 @@ class SealedComparator(TypeDecorator.Comparator[Any]):
             op in (operators.eq, operators.ne) and (operand is None or isinstance(operand, Null))
         ):
             return super().operate(op, *other, **kwargs)
+        if op is operators.eq and self._is_this_column(operand):
+            return super().operate(op, *other, **kwargs)
         sealed = self._sealed()
         if sealed.blind is not None and op is operators.eq:
             index = self._blind_column(self.expr)
@@ -76,6 +78,12 @@ class SealedComparator(TypeDecorator.Comparator[Any]):
         raise SealedExpression(
             f"{self._sealed().domain} is sealed: the database cannot apply {op.__name__} to it"
         )
+
+    def _is_this_column(self, operand: Any) -> bool:
+        """Whether the other side is this very column. A dict keyed by columns
+        asks that of a copy it is handed, as the ORM does while it brings
+        loaded objects in line with an UPDATE; no content is compared."""
+        return isinstance(operand, ColumnElement) and hash(operand) == hash(self.expr)
 
     def _sealed(self) -> Sealed:
         sealed = self.expr.type
