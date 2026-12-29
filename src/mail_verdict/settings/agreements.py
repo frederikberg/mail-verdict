@@ -21,8 +21,8 @@ the person's key and names its address, so a row written or copied by somebody
 else in the database agrees to nothing.
 
 A person in custody has no device to be asked on, and the server can open their
-mail by itself: their mail is prepared with the providers in use, and they are
-asked once they set up a device.
+mail by itself: their mail is prepared with the providers in use, except one they
+said no to, and they are asked once they set up a device.
 """
 
 from __future__ import annotations
@@ -65,14 +65,20 @@ ReadSettings = Callable[[str], Mapping[str, Any]]
 class Agreed:
     """The addresses one person agreed to."""
 
-    def __init__(self, addresses: Iterable[str] = (), *, everything: bool = False) -> None:
+    def __init__(
+        self, addresses: Iterable[str] = (), *, everything: bool = False,
+        refused: Iterable[str] = (),
+    ) -> None:
         self._addresses = frozenset(addresses)
         self._everything = everything
+        self._refused = frozenset(refused)
 
     def __contains__(self, address: str | None) -> bool:
         """Whether their mail may go there. None is a provider that sends
         nothing anywhere."""
-        return address is None or self._everything or address in self._addresses
+        if address is None or address in self._addresses:
+            return True
+        return self._everything and address not in self._refused
 
 
 @dataclass(frozen=True)
@@ -168,7 +174,8 @@ async def _agreed(
     return {
         user_id: Agreed(
             (address for address, agreed in theirs.items() if agreed),
-            everything=user_id in custody and not theirs,
+            everything=user_id in custody,
+            refused=(address for address, agreed in theirs.items() if not agreed),
         )
         for user_id, theirs in answers.items()
     }

@@ -94,13 +94,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - After all locks were changed the old keys are deleted within minutes. With the database rights of a real installation they would have stayed for good
 - The MCP tools for contacts and events say what an address, a phone number or a reminder consists of, and refuse another shape with the reason
 - An event another program saved in an unreadable form answers 422 instead of failing
-- `python -m upgrade.from_v10`: carries a version 10.9 database into this version's. Mail keeps its ids, so nothing is fetched or handled again; the owner gets a Mail Key and an agent key, everybody else is placed in custody; a separate check compares both databases item by item. `docs/upgrading.md` has the steps
+- `python -m upgrade.from_v10`: carries a version 10.9 database into this version's. Mail keeps its ids, so nothing is fetched or handled again; the owner gets a Mail Key and an agent key, everybody else is placed in custody; a separate check compares both databases item by item. `plan` tries every row against the rules of the new database beforehand and names those it would refuse; no key is made for a server that runs with another `ENCRYPTION_KEY`; everybody's yes to the AI providers in use is written down; mail halfway into the archive or out of it ends where it would have. `docs/upgrading.md` has the steps
 - Mail goes to an AI provider only once its person agreed to the provider's address: `GET` and `PUT /api/me/ai-providers`, one question above the mail, one switch at set-up, and *Settings → Security → AI providers*. Until then the mail works without the AI features, and what came in meanwhile is made up for. `GET /api/admin/ai-providers` and its `/preview` tell how many people have not answered. The setting `assistant.provider_notice_acknowledged` is gone
 - Webhooks and named secrets are each person's own and need no admin role. A person without it reaches public addresses only, checked against the address that is connected to (`internal_address` for a rule that visibly names another); an administrator's webhook may also go to internal ones. Their names travel in bodies: `PUT /api/secrets` and `POST /api/webhooks/deliveries`, `/retry-failed` and `/backfill` take `name`, a secret is removed by its id
 
 ### Fixed
 
 - While the search processes are down, address suggestions still offer the address book, and recent contacts, contact groups and contact photos say that search is unavailable instead of failing
+- A mail on its way back from the archive for longer than half an hour, because everything was down or the account was locked, is not given up in the moment it arrives: the time runs from when it was sent, and ends only after its folder was compared with the server. It would have stood in the archive and in the folder
 
 ## [10.9.2] - 2026-12-27
 

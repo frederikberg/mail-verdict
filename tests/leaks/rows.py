@@ -109,6 +109,7 @@ _SHAPES: dict[str, Any] = {
     )),
     "messages.keywords": lambda mark: [mark()],
     "messages.references": lambda mark: [f"<{mark()}@example.com>"],
+    "provider_agreements.answer": lambda mark: {"address": mark(), "agreed": True},
     "order_facts.content": lambda mark: {"label": mark(), "value": mark(), "carrier": None},
     "dav_objects.envelope": lambda mark: {
         "uid": mark(), "summary": mark(), "tz": "UTC", "organizer": None, "attendees": [],

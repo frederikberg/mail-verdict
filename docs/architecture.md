@@ -110,7 +110,8 @@ the assistant's model): has this person agreed to this address?
 - **What is asked** is computed per request from the settings, the stored keys and what the person
   uses, so a changed setting needs no bookkeeping. Somebody who is locked is asked when they are back.
 - **Exempt** are a chat on the person's own provider key, and a person in custody until they set up a
-  device: the server can open their mail anyway.
+  device: the server can open their mail anyway, and there is nothing to ask them on. An address they
+  said no to stays refused.
 
 ## Contract version handshake
 
