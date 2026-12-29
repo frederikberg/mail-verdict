@@ -55,6 +55,7 @@ from mail_verdict.api.security_headers import (
     compute_inline_script_hashes,
 )
 from mail_verdict.api.unlock import answer_ways_in
+from mail_verdict.api.uploads import UploadsInMemory
 from mail_verdict.config import MCP_TRANSPORT, get_config
 from mail_verdict.core.anthropic_provider import reset_anthropic_provider
 from mail_verdict.core.logging import know_routes, setup_logging
@@ -284,6 +285,8 @@ def _build_fastapi(ui_build_dir: Path) -> FastAPI:
             cache_seconds=config.auth.principal_cache_seconds,
         )
     )
+    # Inside the sign-in check, so that nobody else's form is read at all.
+    app.add_middleware(UploadsInMemory, config=config)
     app.add_middleware(
         AuthMiddleware, verifier=TokenVerifier(config.auth), resolver=resolver, sign_ins=sign_ins,
         devices=DeviceGate(),
