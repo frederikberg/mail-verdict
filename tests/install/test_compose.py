@@ -92,6 +92,16 @@ class Install:
         name = self.compose("ps", "-q", service).decode().strip()
         return docker.from_env().containers.get(name)
 
+    def lose_everything(self) -> None:
+        """The machine is gone, with every volume. The mail server is somebody
+        else's and stays."""
+        for service in ("app", "postimap", "keeper", "keeper-spare", "keeper-secrets", "postgres"):
+            self.compose("rm", "--stop", "--force", service)
+        for volume in docker.from_env().volumes.list(
+            filters={"label": f"com.docker.compose.project={PROJECT}"},
+        ):
+            volume.remove()
+
     def report(self) -> str:
         """What each service says about itself."""
         found = docker.from_env().containers.list(
@@ -170,7 +180,7 @@ def test_a_backup_restored_into_a_fresh_install_is_opened_by_a_device(
     backup = install.compose(
         "exec", "-T", "postgres", "pg_dump", "-U", "postimap", "-d", "mail_verdict", "-Fc",
     )
-    install.compose("down", "--volumes")
+    install.lose_everything()
     install.compose("up", "-d", "--wait", "postgres")
     install.compose(
         "exec", "-T", "postgres", "pg_restore", "-U", "postimap", "-d", "mail_verdict",
@@ -181,6 +191,5 @@ def test_a_backup_restored_into_a_fresh_install_is_opened_by_a_device(
     assert ada.get("/api/accounts").status_code == 423, "nobody's key is in a backup"
     ada.unlock()
     assert ada.reads("Tulips on Friday") == "They open at ten."
-    # The mail server was new as well; what arrives from here on is seen.
     ada.gets_mail("Which gate?", "North or south?", install.lmtp_port)
     assert ada.reads("Which gate?") == "North or south?"
