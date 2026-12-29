@@ -31,6 +31,10 @@ async def _message_count(session: AsyncSession, folder_id: uuid.UUID) -> int:
     return int(result.scalar_one())
 
 
+# The rows are read back with no request that would open content.
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
+
 class TestLargeMailboxFixture:
     @pytest.mark.asyncio
     async def test_requests_at_least_a_thousand_messages(

@@ -178,15 +178,15 @@ async def test_writing_a_read_only_column_is_denied(
     with pytest.raises(DBAPIError) as exc_info:
         async with restricted_db.session() as session:
             await session.execute(
-                update(Message).where(Message.id == message_id).values(size_bytes=1)
+                update(Message).where(Message.id == message_id).values(size_bytes=987_654_321)
             )
             await session.commit()
 
     assert "permission denied" in str(exc_info.value).lower()
 
     async with migrated_db.session() as session:
-        result = await session.execute(select(Message.subject).where(Message.id == message_id))
-        assert result.scalar_one() == "Original subject"
+        result = await session.execute(select(Message.size_bytes).where(Message.id == message_id))
+        assert result.scalar_one() != 987_654_321
 
 
 @pytest.mark.asyncio
