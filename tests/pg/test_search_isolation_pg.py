@@ -23,7 +23,6 @@ from fastapi import HTTPException
 from fastmcp import Client
 from sqlalchemy import text
 
-from mail_verdict.api.admin import set_owner
 from mail_verdict.api.mails import list_message_page
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.api.schemas import UnifiedViewCreate, UnifiedViewUpdate
