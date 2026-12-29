@@ -35,7 +35,7 @@ def _make_db(row: object | None, *, reply_id: uuid.UUID | None = None) -> MagicM
 
 @pytest.mark.asyncio
 async def test_outbox_payload_includes_status_and_kind_for_an_existing_row() -> None:
-    from mail_verdict.server import _outbox_event_payload
+    from mail_verdict.api.background import _outbox_event_payload
 
     outbox_id = uuid.uuid4()
     row = SimpleNamespace(status="sent", kind="send")
@@ -53,7 +53,7 @@ async def test_outbox_payload_includes_status_and_kind_for_an_existing_row() -> 
 @pytest.mark.asyncio
 async def test_outbox_payload_omits_status_when_the_row_is_gone() -> None:
     """No row (e.g. deleted between NOTIFY and read) degrades to the bare payload."""
-    from mail_verdict.server import _outbox_event_payload
+    from mail_verdict.api.background import _outbox_event_payload
 
     db = _make_db(None)
     event = SimpleNamespace(id=str(uuid.uuid4()), changed=("status",))
@@ -69,7 +69,7 @@ async def test_outbox_payload_marks_an_rsvp_reply_row_as_itip_reply() -> None:
     """A send row calendar_replies.outbox_id points at gets itip="reply", so
     the frontend refreshes the invitation card and the calendar event instead
     of showing a mail-send toast for a message nobody composed."""
-    from mail_verdict.server import _outbox_event_payload
+    from mail_verdict.api.background import _outbox_event_payload
 
     outbox_id = uuid.uuid4()
     row = SimpleNamespace(status="sent", kind="send")
@@ -85,7 +85,7 @@ async def test_outbox_payload_marks_an_rsvp_reply_row_as_itip_reply() -> None:
 async def test_outbox_payload_omits_itip_for_an_ordinary_send() -> None:
     """A send no calendar_replies row points at (an ordinary mail, or an
     itip REQUEST/CANCEL the organizer side sends) carries no itip field."""
-    from mail_verdict.server import _outbox_event_payload
+    from mail_verdict.api.background import _outbox_event_payload
 
     outbox_id = uuid.uuid4()
     row = SimpleNamespace(status="sent", kind="send")

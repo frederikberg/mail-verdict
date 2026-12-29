@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import email
 import email.policy
+from collections.abc import Iterator
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,10 @@ import pytest
 
 from mail_verdict.config.loader import InfraConfig, get_config, reset_config
 from mail_verdict.rules.bus import EventBus
+from mail_verdict.seal.keys import Unlocked, set_unlocked
 from mail_verdict.settings.defaults import SETTING_DEFAULTS
 from tests.helpers.config_factory import make_config
+from tests.helpers.sealed_pg import TEST_KEYS
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "emails"
 
@@ -90,3 +93,12 @@ def sample_spam_email(sample_spam_bytes: bytes) -> EmailMessage:
     msg = email.message_from_bytes(sample_spam_bytes, policy=email.policy.default)
     assert isinstance(msg, EmailMessage)
     return msg
+
+
+@pytest.fixture(autouse=True)
+def _everybody_unlocked() -> Iterator[None]:
+    """No unit test has a keeper: whoever acts is unlocked, unless a test
+    locks them in `TEST_KEYS`."""
+    set_unlocked(TEST_KEYS)
+    yield
+    set_unlocked(Unlocked())

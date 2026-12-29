@@ -23,12 +23,12 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.core.folder_roles import account_roles, archive_target
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
-    EMBEDDING_DIMENSIONS,
     Account,
     Folder,
     FolderPrefs,
     MessageEmbedding,
 )
+from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.filing.read_state import mark_read_on_landing, reconcile_read_state_once
 from mail_verdict.glacier.sweep import _claim_archive_candidates

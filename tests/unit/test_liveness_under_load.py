@@ -162,7 +162,7 @@ async def test_lifespan_starts_liveness_before_database_init() -> None:
         liveness_server = liveness_thread = None
         try:
             with patch(
-                "mail_verdict.server.init_database", side_effect=_StoppedAfterLiveness(),
+                "mail_verdict.processes.runtime.init_database", side_effect=_StoppedAfterLiveness(),
             ):
                 with pytest.raises(_StoppedAfterLiveness):
                     async with lifespan(FastAPI()):

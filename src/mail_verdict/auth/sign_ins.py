@@ -54,6 +54,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from mail_verdict.auth.principal import AuthError, Principal
 from mail_verdict.database.connection import DatabaseConnection, get_db_connection
 from mail_verdict.database.models import SignIn
+from mail_verdict.seal.keys import ring_for, unsealed
 
 logger = logging.getLogger(__name__)
 
@@ -209,38 +210,46 @@ class DatabaseSignInStore:
     async def record(
         self, presented: Presented, user_id: uuid.UUID, subject: str, name: str | None,
     ) -> Recorded:
-        """See SignInStore.record."""
-        async with self._db.session() as session:
-            inserted = await session.scalar(
-                pg_insert(SignIn)
-                .values(
-                    id=uuid.uuid4(), user_id=user_id, kind=presented.kind,
-                    handle=presented.handle, subject=subject, name=name,
-                )
-                .on_conflict_do_nothing(constraint="uq_sign_ins_kind_handle")
-                .returning(SignIn.id)
-            )
-            if inserted is not None:
-                return Recorded(inserted, user_id, name, None)
-            row = (
-                await session.execute(
-                    select(SignIn.id, SignIn.user_id, SignIn.name, SignIn.revoked_at).where(
-                        SignIn.kind == presented.kind, SignIn.handle == presented.handle,
+        """See SignInStore.record. The name is sealed with the person's key:
+        while they are locked it is left out, and the first request after an
+        unlock brings it."""
+        ring = ring_for(user_id, frozenset())
+        if ring is None:
+            name = None
+        with unsealed(ring):
+            async with self._db.session() as session:
+                inserted = await session.scalar(
+                    pg_insert(SignIn)
+                    .values(
+                        id=uuid.uuid4(), user_id=user_id, kind=presented.kind,
+                        handle=presented.handle, subject=subject, name=name,
                     )
+                    .on_conflict_do_nothing(constraint="uq_sign_ins_kind_handle")
+                    .returning(SignIn.id)
                 )
-            ).one()
-            if refuses(presented, row.revoked_at):
-                return Recorded(row.id, row.user_id, row.name, row.revoked_at)
-            kept_name = name if name is not None else row.name
-            await session.execute(
-                update(SignIn)
-                .where(SignIn.id == row.id)
-                .values(
-                    user_id=user_id, subject=subject, name=kept_name,
-                    last_seen_at=func.now(), revoked_at=None,
+                if inserted is not None:
+                    return Recorded(inserted, user_id, name, None)
+                row = (
+                    await session.execute(
+                        select(SignIn.id, SignIn.user_id, SignIn.revoked_at).where(
+                            SignIn.kind == presented.kind, SignIn.handle == presented.handle,
+                        )
+                    )
+                ).one()
+                if refuses(presented, row.revoked_at):
+                    return Recorded(row.id, row.user_id, name, row.revoked_at)
+                values: dict[str, Any] = {
+                    "user_id": user_id, "subject": subject, "last_seen_at": func.now(),
+                    "revoked_at": None,
+                }
+                if name is not None or row.user_id != user_id:
+                    # Also when it is somebody else's now: the old name was
+                    # sealed for the person before.
+                    values["name"] = name
+                await session.execute(
+                    update(SignIn).where(SignIn.id == row.id).values(**values)
                 )
-            )
-        return Recorded(row.id, user_id, kept_name, None)
+        return Recorded(row.id, user_id, name, None)
 
 
 class SignInRegistry:

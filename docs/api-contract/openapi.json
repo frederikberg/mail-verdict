@@ -24161,7 +24161,7 @@
     },
     "/search": {
       "get": {
-        "description": "Search over the toggled fields, scoped to the given folders and, if\ngiven, a received_at range, ranked by field tier then newest first.\nSee MessageRepository.search_messages for the\nmatching and ranking rule itself; this endpoint resolves the cursor,\nfalls back to the trigram tier when the primary stage's first page is\nempty, and shapes the response.\n\nreceived_after/received_before are named distinctly from `before` (the\npagination cursor) deliberately -- both are dates, but one bounds the\nsearch and the other continues it, and the two must never be confused.\n\nOnly the caller's own accounts are searched: `account_id` narrows to one\nof them, and one that is not theirs matches nothing -- as does a\n`folder_ids` or `before` naming another account's folder or message.",
+        "description": "Search the caller's mail.\n\nreceived_after/received_before are named distinctly from `before` (the\npagination cursor) deliberately -- both are dates, but one bounds the\nsearch and the other continues it, and the two must never be confused.\n\nOnly the caller's own accounts are searched: `account_id` narrows to one\nof them, and one that is not theirs matches nothing -- as does a\n`folder_ids` or `before` naming another account's folder or message.",
         "operationId": "search_messages_search_get",
         "parameters": [
           {

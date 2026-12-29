@@ -7,7 +7,7 @@ import uuid
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS
+from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.search import _exact_statement, _Scope
 
 

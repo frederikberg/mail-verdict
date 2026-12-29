@@ -58,10 +58,10 @@ async def _settings(db: DatabaseConnection, *, archive_marks_read: bool = True) 
 
 
 @contextlib.asynccontextmanager
-async def _events(postgres_url: str) -> AsyncIterator[asyncio.Queue[PostimapEvent]]:
+async def _events(tables_url: str) -> AsyncIterator[asyncio.Queue[PostimapEvent]]:
     """Every postimap_events payload sent while open, parsed the way the
     application's own listener parses it."""
-    conn = await asyncpg.connect(parse_dsn_from_sqlalchemy_url(postgres_url))
+    conn = await asyncpg.connect(parse_dsn_from_sqlalchemy_url(tables_url))
     queue: asyncio.Queue[PostimapEvent] = asyncio.Queue()
 
     def _on_notify(_conn: Any, _pid: int, _channel: str, payload: str) -> None:
@@ -137,7 +137,7 @@ async def _is_seen(db: DatabaseConnection, message_id: uuid.UUID) -> bool:
 class TestAlertResolvesWhenItsMailIsRead:
     @pytest.mark.asyncio
     async def test_marking_read_through_the_contract_resolves_it(
-        self, migrated_db: DatabaseConnection, postgres_url: str,
+        self, migrated_db: DatabaseConnection, tables_url: str,
     ) -> None:
         account_id, inbox_id, *_ = await _seed_account_with_archive(migrated_db)
         async with migrated_db.session() as session:
@@ -147,7 +147,7 @@ class TestAlertResolvesWhenItsMailIsRead:
         alert_id = await _delivered_alert(migrated_db, account_id, message_id)
         ring = AsyncMock()
 
-        async with _events(postgres_url) as queue:
+        async with _events(tables_url) as queue:
             async with migrated_db.session() as session:
                 await set_flags(session, message_id, is_seen=True)
             event = await _next_event(queue, message_id, lambda e: e.op == "update")
@@ -160,7 +160,7 @@ class TestAlertResolvesWhenItsMailIsRead:
 
     @pytest.mark.asyncio
     async def test_a_read_flag_from_another_client_resolves_it(
-        self, migrated_db: DatabaseConnection, postgres_url: str,
+        self, migrated_db: DatabaseConnection, tables_url: str,
     ) -> None:
         account_id, inbox_id, *_ = await _seed_account_with_archive(migrated_db)
         async with migrated_db.session() as session:
@@ -169,7 +169,7 @@ class TestAlertResolvesWhenItsMailIsRead:
             )
         alert_id = await _delivered_alert(migrated_db, account_id, message_id)
 
-        async with _events(postgres_url) as queue:
+        async with _events(tables_url) as queue:
             async with migrated_db.session() as session:
                 await _as_sync(session)
                 await session.execute(
@@ -197,7 +197,7 @@ class TestAlertResolvesWhenItsMailIsRead:
 
     @pytest.mark.asyncio
     async def test_a_move_to_archive_in_another_client_resolves_it_through_the_new_row(
-        self, migrated_db: DatabaseConnection, postgres_url: str,
+        self, migrated_db: DatabaseConnection, tables_url: str,
     ) -> None:
         """The phone case end to end: another client moves an unread
         message to Archive, which PostIMAP mirrors as an expunge plus a
@@ -214,7 +214,7 @@ class TestAlertResolvesWhenItsMailIsRead:
             )
         alert_id = await _delivered_alert(migrated_db, account_id, original_id)
 
-        async with _events(postgres_url) as queue:
+        async with _events(tables_url) as queue:
             async with migrated_db.session() as session:
                 await _as_sync(session)
                 await session.execute(
@@ -463,13 +463,13 @@ class TestEachOwnersSettingDecides:
 class TestArchiveAndTrashAreRead:
     @pytest.mark.asyncio
     async def test_landing_in_archive_or_trash_marks_read_and_the_inbox_does_not(
-        self, migrated_db: DatabaseConnection, postgres_url: str,
+        self, migrated_db: DatabaseConnection, tables_url: str,
     ) -> None:
         settings = await _settings(migrated_db)
         account_id, inbox_id, _junk, archive_id, trash_id = await _seed_account_with_archive(
             migrated_db,
         )
-        async with _events(postgres_url) as queue:
+        async with _events(tables_url) as queue:
             async with migrated_db.session() as session:
                 await _as_sync(session)
                 ids = {
@@ -488,7 +488,7 @@ class TestArchiveAndTrashAreRead:
 
     @pytest.mark.asyncio
     async def test_a_move_made_through_the_contract_into_trash_marks_read(
-        self, migrated_db: DatabaseConnection, postgres_url: str,
+        self, migrated_db: DatabaseConnection, tables_url: str,
     ) -> None:
         settings = await _settings(migrated_db)
         account_id, inbox_id, _junk, _archive, trash_id = await _seed_account_with_archive(
@@ -498,7 +498,7 @@ class TestArchiveAndTrashAreRead:
             message_id = await _insert_message(
                 session, account_id, inbox_id, imap_uid=1, header=f"<{uuid.uuid4()}@x>",
             )
-        async with _events(postgres_url) as queue:
+        async with _events(tables_url) as queue:
             async with migrated_db.session() as session:
                 await move_message(session, message_id, trash_id)
             event = await _next_event(queue, message_id, lambda e: "folder_id" in e.changed)

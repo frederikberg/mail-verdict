@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
@@ -26,6 +27,17 @@ if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
 
 logger = logging.getLogger(__name__)
+
+
+_CODE = re.compile(r"[a-z0-9_]{1,40}")
+
+
+def _code(reason: str | None) -> str | None:
+    """What is stored of a reason. The breaker belongs to nobody, so nobody's
+    key could seal a provider's own words, which may quote what was sent."""
+    if reason is None or _CODE.fullmatch(reason):
+        return reason
+    return "provider_error"
 
 
 class CircuitState(str, enum.Enum):
@@ -127,7 +139,8 @@ class CircuitBreaker:
 
         Args:
             retry_after: How long until ordinary traffic may resume
-            reason: Recorded for the observability surface
+            reason: Recorded for the observability surface: a short code, never a
+                sentence (`_code`)
         """
         async with self._db.session() as session:
             await session.execute(
@@ -140,7 +153,7 @@ class CircuitBreaker:
                     "THEN now() ELSE circuit_breakers.since END, "
                     "retry_after = EXCLUDED.retry_after"
                 ),
-                {"name": self._name, "reason": reason, "retry_after": retry_after},
+                {"name": self._name, "reason": _code(reason), "retry_after": retry_after},
             )
 
     async def record_unavailable(self, *, reason: str, probe_interval: timedelta) -> None:
@@ -150,7 +163,8 @@ class CircuitBreaker:
         just the passage of time.
 
         Args:
-            reason: Recorded for the observability surface
+            reason: Recorded for the observability surface: a short code, never a
+                sentence (`_code`)
             probe_interval: Minimum gap between probe attempts
         """
         async with self._db.session() as session:
@@ -164,10 +178,10 @@ class CircuitBreaker:
                     "THEN now() ELSE circuit_breakers.since END, "
                     "retry_after = EXCLUDED.retry_after"
                 ),
-                {"name": self._name, "reason": reason, "probe_interval": probe_interval},
+                {"name": self._name, "reason": _code(reason), "probe_interval": probe_interval},
             )
         logger.warning(
-            "Circuit breaker suspended", extra={"breaker": self._name, "reason": reason},
+            "Circuit breaker suspended", extra={"breaker": self._name, "reason": _code(reason)},
         )
 
     async def try_probe(self, *, probe_interval: timedelta) -> bool:

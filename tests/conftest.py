@@ -14,7 +14,7 @@ import mail_verdict.config.loader as _loader
 # used by tests/pg/ and tests/e2e/, and the session's token issuer every
 # layer's app is configured against. pytest_plugins must live in the
 # rootdir conftest -- a non-top-level one is rejected since pytest 8.
-pytest_plugins = ["tests.setup.containers", "tests.setup.auth"]
+pytest_plugins = ["tests.setup.containers", "tests.setup.auth", "tests.setup.keeper"]
 
 _LAYER_DIRS = {
     "unit": pytest.mark.unit,

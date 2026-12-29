@@ -17,13 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
-    EMBEDDING_DIMENSIONS,
     Account,
     Folder,
     Message,
     MessageEmbedding,
     Verdict,
 )
+from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.pipeline.neighbors import NeighborService
 from tests.helpers.mail_rows import insert_row
 

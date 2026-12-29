@@ -27,11 +27,9 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.exc import ProgrammingError
-from sqlalchemy.ext.asyncio import create_async_engine
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 
-from mail_verdict.auth.bootstrap import ensure_owner
 from mail_verdict.config.loader import DatabaseConfig, reset_config
 from mail_verdict.database.connection import DatabaseConnection, close_database, init_database
 from mail_verdict.orders import model_calls
@@ -41,7 +39,7 @@ from mail_verdict.seal.keys import set_unlocked, unsealed
 from tests.helpers.orders_pg import ModelStub
 from tests.helpers.sealed_pg import TEST_KEYS
 from tests.setup.migrations import run_migrations
-from tests.setup.postimap_schema import install_postimap_schema
+from tests.setup.postimap_schema import create_database
 
 _TABLES_DB = "tables_only"
 
@@ -56,28 +54,8 @@ _RESTRICTED_PASSWORD = "restricted-test-role"  # noqa: S105 -- throwaway, contai
 
 @pytest.fixture(scope="session")
 def tables_url(postgres_url: str) -> str:
-    """A database of its own holding PostIMAP's tables and this server's,
-    installed in the order a deployment does."""
-    url = f"{postgres_url.rsplit('/', 1)[0]}/{_TABLES_DB}"
-
-    async def install() -> None:
-        admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
-        async with admin.connect() as connection:
-            await connection.execute(text(f'CREATE DATABASE "{_TABLES_DB}"'))
-        await admin.dispose()
-        await install_postimap_schema(url)
-        await run_migrations(url)
-        # On an engine of its own: a test that drives a TestClient runs the
-        # global pool on another loop, so nothing may have used it before.
-        db = DatabaseConnection(
-            DatabaseConfig(url=url, pool_size=1, max_overflow=0, reserved_for_requests=0)
-        )
-        await db.init()
-        await ensure_owner(db, [])
-        await db.close()
-
-    asyncio.run(install())
-    return url
+    """A database holding PostIMAP's tables and this server's, without PostIMAP."""
+    return asyncio.run(create_database(postgres_url, _TABLES_DB))
 
 
 @pytest_asyncio.fixture()

@@ -130,7 +130,7 @@ keeper:
   recipient_ports: [8101, 8102, 8103, 8104]
   # The longest time between two rounds in which the versions of everybody's
   # keys are repeated to every copy and missing keys are fetched.
-  repeat_seconds: 3
+  repeat_seconds: 3.0
 
 outbox:
   # Largest single attachment. Most providers reject well below this.

@@ -92,7 +92,8 @@ class TestSuspension:
 
         status = await breaker.status()
         assert status.state == CircuitState.SUSPENDED
-        assert status.reason == "401: invalid api key"
+        # Not the provider's own words: the row belongs to nobody.
+        assert status.reason == "provider_error"
         assert await breaker.is_available() is False
 
         async with migrated_db.session() as session:
