@@ -365,7 +365,7 @@ async def _mail_clash(ctx: ToolContext, owner: uuid.UUID, args: MailAccountArgs)
             select(Account).where(ctx.scope.account_filter(Account.id))
         )
         clash = next((
-            a for a in own if a.name == owned_account_name(owner, args.display_name)
+            a for a in own if a.name == args.display_name
             or (a.imap_host == args.imap_host and a.imap_user == imap_user)
         ), None)
     if clash is None:
@@ -550,7 +550,7 @@ async def _test_dav_account(
             is_error=True,
         )
     async with ctx.db.session() as session:
-        taken = owned_account_name(owner, args.display_name) in await session.scalars(
+        taken = args.display_name in await session.scalars(
             select(DavAccount.name).where(ctx.scope.dav_account_filter(DavAccount.id))
         )
     if taken:
