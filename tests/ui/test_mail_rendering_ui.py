@@ -374,7 +374,10 @@ class TestLoadImagesForThisMessage:
 
         # A change from another device has the conversation read again.
         with page.expect_response(lambda r: r.url.split("?")[0].endswith("/thread")):
-            api_client.post(f"/api/messages/{target['id']}/action", json={"action": "flag"})
+            resp = api_client.post(
+                f"/api/messages/{target['id']}/action", json={"action": "flag"},
+            )
+            assert resp.status_code == 200 and resp.json()["success"], resp.text
         page.wait_for_timeout(1000)
         expect(image).to_have_count(1)
         expect(banner).not_to_be_visible()

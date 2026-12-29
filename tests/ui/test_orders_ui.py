@@ -1012,15 +1012,16 @@ def test_a_mail_taken_out_of_an_order_is_not_bundled_again_by_a_catch_up(
         "/api/orders/catch-up",
         json={"account_id": account["id"], "days": 30, "dry_run": False},
     )
+    # Whether the sweep queued it or its arrival had already is a matter of
+    # which came first; both leave the job row this is about.
     assert resp.status_code == 200, resp.text
-    assert resp.json()["queued"] >= 1, resp.text
 
     def _bundled() -> list[tuple[str, str]] | None:
         rows = _order_mail_rows(stack, uuid.UUID(removed["id"]))
         return rows or None
 
     bundled = wait_for(
-        _bundled, timeout_s=60.0, description="the sweep to bundle the delivered mail",
+        _bundled, timeout_s=60.0, description="the delivered mail to be bundled",
     )
     order_id, mail_key = bundled[0]
 

@@ -282,6 +282,56 @@ async def confirm_restores(
     return confirmed
 
 
+async def reopen_arrived_restores(db: DatabaseConnection, account_id: uuid.UUID) -> int:
+    """
+    A restore that was given up although its message did reach the folder goes
+    back to "restoring", for confirm_restores to finish. Left alone, the mail
+    would stay in the archive and in the folder, and putting it back once more
+    would add another copy.
+
+    Its own transaction, before the one that empties the archive row: an
+    archived mail and its live twin may only lose one of the two.
+    resolve_duplicate, which removes the live one, holds the archive row and
+    refuses one that is restoring.
+
+    Args:
+        db: Database connection
+        account_id: Account to check
+
+    Returns:
+        How many were reopened
+    """
+    async with db.session() as session:
+        reopened = (
+            await session.execute(
+                text(
+                    """
+                    UPDATE glacier_messages g SET state = 'restoring', last_error = NULL
+                    FROM outbox o
+                    WHERE g.account_id = :account_id AND g.state = 'glaciered'
+                      AND g.restored_at IS NULL
+                      AND o.id = g.restore_outbox_id AND o.status = 'sent'
+                      AND EXISTS (
+                        SELECT 1 FROM messages m
+                        WHERE m.account_id = g.account_id
+                          AND m.folder_id = o.target_folder_id
+                          AND m.expunged_at IS NULL AND m.imap_uid IS NOT NULL
+                          AND m.raw_source_digest = g.raw_source_digest
+                      )
+                    RETURNING g.id
+                    """
+                ),
+                {"account_id": account_id},
+            )
+        ).scalars().all()
+    for glacier_id in reopened:
+        logger.info(
+            "Glacier restore arrived after it was given up",
+            extra={"account_id": str(account_id), "glacier_id": str(glacier_id)},
+        )
+    return len(reopened)
+
+
 async def fail_stale_restores(
     db: DatabaseConnection, account_id: uuid.UUID, *, timeout_seconds: int,
 ) -> int:
@@ -292,9 +342,12 @@ async def fail_stale_restores(
     deleted, so nothing here is destructive. While the outbox row is still
     to be sent (the account is disconnected or locked) the restore is on
     its way, however long that takes: a retry would put the message there
-    twice. The timeout therefore runs from when the message was sent, and
-    ends only once PostIMAP has compared the target folder with the server
-    since: before that nobody has looked whether the message is there.
+    twice. A sent one has failed when PostIMAP compared the target folder
+    with the server a whole timeout after the message was sent and it is not
+    there. Time alone says nothing: everything may have been down for hours
+    since. Nor does the folder's next comparison, which may have begun before
+    the message was sent and ended after. A message that turns up later all
+    the same is taken back by reopen_arrived_restores.
 
     🚨 `restored_at IS NULL` is checked in addition to `state =
     'restoring'`, not merely instead of it -- confirm_restores setting
@@ -333,8 +386,8 @@ async def fail_stale_restores(
                         )
                         OR (
                           o.status = 'sent'
-                          AND o.updated_at < now() - make_interval(secs => :timeout)
-                          AND (f.id IS NULL OR f.last_synced_at > o.updated_at)
+                          AND CASE WHEN f.id IS NULL THEN now() ELSE f.last_synced_at END
+                              > o.updated_at + make_interval(secs => :timeout)
                         )
                       )
                     """

@@ -196,8 +196,8 @@ export function useSSE(accountId?: string) {
     /** Hide a message other clients moved or removed from every list at
      * once -- unless this browser's own request is what moved it, which its
      * own projection already shows. */
-    function observeChange(id: string, from: string | null, to: string | null) {
-      if (ownEcho(id, Date.now(), getLedgerSnapshot().intents) !== "none") return;
+    function observeChange(id: string, from: string | null, to: string | null, changed?: string[]) {
+      if (ownEcho(id, Date.now(), getLedgerSnapshot().intents, changed) !== "none") return;
       recordObservedChange(id, from, to);
     }
 
@@ -409,7 +409,7 @@ export function useSSE(accountId?: string) {
         // flush re-reads the lists showing either; the row is gone from its
         // old folder's lists at once, not a re-read later.
         if (data?.id && data.folder_id && data.changed?.includes("folder_id")) {
-          observeChange(data.id, data.old_folder_id ?? null, data.folder_id);
+          observeChange(data.id, data.old_folder_id ?? null, data.folder_id, data.changed);
         }
         bufferEvent("updated", data);
       });

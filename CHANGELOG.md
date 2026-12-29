@@ -101,8 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - While the search processes are down, address suggestions still offer the address book, and recent contacts, contact groups and contact photos say that search is unavailable instead of failing
-- A mail on its way back from the archive for longer than half an hour, because everything was down or the account was locked, is not given up in the moment it arrives: the time runs from when it was sent, and ends only after its folder was compared with the server. It would have stood in the archive and in the folder
 - The web app after a second look at every screen: the notice about unsent mail can be put away for good, Back closes an open mail, editors ask before typed text is dropped, a page that could not load says so and recovers by itself, and forms at the side use a phone's whole width. Search answers sooner after a start, and a second mail account can be added right after the first
+- A mail put back from the archive is not given up because everything was down or the account was locked for a while: that takes a comparison of its folder half an hour after it was sent. One that turns up after it was given up leaves the archive all the same, instead of standing in the archive and in the folder for good
 
 ## [10.9.2] - 2026-12-27
 
