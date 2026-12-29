@@ -323,6 +323,12 @@ export function useSSE(accountId?: string) {
         setConnectionState("connected");
         // Mail actions waiting out a network backoff go now.
         networkRecovered();
+        // And what a screen could not load meanwhile is asked for again, so
+        // that nobody has to find and press Retry after a change of network.
+        void queryClient.refetchQueries({
+          type: "active",
+          predicate: (query) => query.state.status === "error",
+        });
       };
 
       source.onerror = () => {

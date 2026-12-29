@@ -108,6 +108,20 @@ def _agenda_event_times(days_ahead: int) -> dict[str, str]:
     return {"dtstart": start.isoformat(), "dtend": (start + timedelta(hours=1)).isoformat()}
 
 
+def _a_summer_day() -> datetime:
+    """The next 10 July: Berlin is two hours ahead of UTC then."""
+    now = datetime.now(timezone.utc)
+    return now.replace(year=now.year + (now.month >= 7), month=7, day=10)
+
+
+def _a_day(days_ahead: int) -> datetime:
+    """10:00 UTC on a day of this month, `days_ahead` from today or, late in the
+    month, as many before it: always inside the month the month view opens on."""
+    start = datetime.now(timezone.utc).replace(hour=10, minute=0, second=0, microsecond=0)
+    ahead = start + timedelta(days=days_ahead)
+    return ahead if ahead.month == start.month else start - timedelta(days=days_ahead)
+
+
 def _put_hour_event(
     dav_client: httpx.Client, calendar_url: str, dtstart: datetime, label: str,
 ) -> str:
@@ -264,8 +278,7 @@ class TestCalendarUi:
             json={
                 "calendar_id": calendar_collection["id"],
                 "summary": original_summary,
-                "dtstart": "2026-09-15T10:00:00Z",
-                "dtend": "2026-09-15T11:00:00Z",
+                **_agenda_event_times(4),
             },
         )
         assert resp.status_code == 201, resp.text
@@ -568,6 +581,7 @@ class TestCalendarUi:
         a real bug, but not one this row owns. Reading the browser's own
         zone back keeps the assertion meaningful without touching it."""
         summary = f"DST check {uuid.uuid4()}"
+        day = _a_summer_day()
 
         page.goto(f"{app_server}/calendar")
         browser_tz = page.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone")
@@ -584,16 +598,16 @@ class TestCalendarUi:
 
         starts_input = page.get_by_label("Starts", exact=True)
         ends_input = page.get_by_label("Ends", exact=True)
-        starts_input.fill("10.09.2026 10:00")
+        starts_input.fill(f"{day:%d.%m.%Y} 10:00")
         starts_input.press("Enter")
-        ends_input.fill("10.09.2026 11:00")
+        ends_input.fill(f"{day:%d.%m.%Y} 11:00")
         ends_input.press("Enter")
 
         page.get_by_role("button", name="Save", exact=True).click()
         expect(page.get_by_text("Event created")).to_be_visible(timeout=10_000)
 
         def _created() -> dict[str, Any] | None:
-            listed = api_client.get("/api/calendar/events", params={"month": "2026-09"}).json()
+            listed = api_client.get("/api/calendar/events", params={"month": f"{day:%Y-%m}"}).json()
             return next((e for e in listed["events"] if e["summary"] == summary), None)
 
         event = wait_for(_created, description="Created event synced back")
@@ -619,6 +633,7 @@ class TestCalendarUi:
         The test above proves the zone travels at all; this one proves
         what it is bound to."""
         summary = f"Wall clock {uuid.uuid4()}"
+        day = _a_summer_day()
         context = browser.new_context(timezone_id="Europe/Berlin")
         page = context.new_page()
         try:
@@ -634,9 +649,9 @@ class TestCalendarUi:
 
             starts_input = page.get_by_label("Starts", exact=True)
             ends_input = page.get_by_label("Ends", exact=True)
-            starts_input.fill("10.09.2026 10:00")
+            starts_input.fill(f"{day:%d.%m.%Y} 10:00")
             starts_input.press("Enter")
-            ends_input.fill("10.09.2026 11:00")
+            ends_input.fill(f"{day:%d.%m.%Y} 11:00")
             ends_input.press("Enter")
 
             page.get_by_role("button", name="Save", exact=True).click()
@@ -645,7 +660,7 @@ class TestCalendarUi:
             context.close()
 
         def _created() -> dict[str, Any] | None:
-            listed = api_client.get("/api/calendar/events", params={"month": "2026-09"}).json()
+            listed = api_client.get("/api/calendar/events", params={"month": f"{day:%Y-%m}"}).json()
             return next((e for e in listed["events"] if e["summary"] == summary), None)
 
         event = wait_for(_created, description="Created event synced back")
@@ -780,7 +795,8 @@ class TestCalendarUi:
             "/api/calendar/events",
             json={
                 "calendar_id": calendar_collection["id"], "summary": summary,
-                "dtstart": "2026-09-24T10:00:00+00:00", "dtend": "2026-09-24T11:00:00+00:00",
+                "dtstart": _a_day(3).isoformat(),
+                "dtend": (_a_day(3) + timedelta(hours=1)).isoformat(),
             },
         )
         assert created.status_code == 201, created.text
@@ -906,7 +922,10 @@ class TestCalendarUi:
         def _created() -> dict[str, Any] | None:
             listed = api_client.get(
                 "/api/calendar/events",
-                params={"month": "2026-09", "calendars": calendar_collection["id"]},
+                params={
+                    "month": f"{datetime.now(timezone.utc):%Y-%m}",
+                    "calendars": calendar_collection["id"],
+                },
             ).json()["events"]
             return next((e for e in listed if e["summary"] == summary), None)
 
@@ -1557,7 +1576,8 @@ class TestCalendarUi:
             "/api/calendar/events",
             json={
                 "calendar_id": calendar_collection["id"], "summary": summary,
-                "dtstart": "2026-09-20T10:00:00Z", "dtend": "2026-09-20T11:00:00Z",
+                "dtstart": _a_day(2).isoformat(),
+                "dtend": (_a_day(2) + timedelta(hours=1)).isoformat(),
             },
         )
         assert resp.status_code == 201, resp.text
@@ -1690,7 +1710,8 @@ class TestCalendarUi:
             "/api/calendar/events",
             json={
                 "calendar_id": calendar_collection["id"], "summary": summary,
-                "dtstart": "2026-09-22T00:00:00Z", "dtend": "2026-09-23T00:00:00Z",
+                "dtstart": f"{_a_day(5):%Y-%m-%d}T00:00:00Z",
+                "dtend": f"{_a_day(5) + timedelta(days=1):%Y-%m-%d}T00:00:00Z",
                 "all_day": True, "rrule": "FREQ=YEARLY",
             },
         )
