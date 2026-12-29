@@ -28,8 +28,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI, HTTPException
 from pydantic import SecretStr
-from sqlalchemy import LargeBinary, String, Text, cast, select, text, update
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import select, text, update
 from testcontainers.core.container import DockerContainer
 
 from mail_verdict.api.assistant import owned_chat
@@ -37,17 +36,22 @@ from mail_verdict.api.assistant import router as assistant_router
 from mail_verdict.api.assistant_secrets import router as secrets_router
 from mail_verdict.api.deps import current_scope
 from mail_verdict.assistant import secrets
-from mail_verdict.assistant.setup import requests
+from mail_verdict.assistant.setup import apply, requests
 from mail_verdict.assistant.tools import setup as tools
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import AssistantSecret, Base
+from mail_verdict.seal.keys import bind_keys
+from mail_verdict.seal.types import stored
 from tests.helpers.assistant_setup import (
+    ChatKeys,
     SetupChat,
+    chat_keys,
     close_setup_chat,
     new_setup_chat,
     open_for_repair,
     setup_env,
+    signing_in,
 )
 from tests.setup.containers import (
     DOVECOT_ALIAS,
@@ -57,7 +61,7 @@ from tests.setup.containers import (
     MAILPIT_SMTP_PORT,
 )
 
-__all__ = ["setup_env"]
+__all__ = ["chat_keys", "setup_env", "signing_in"]
 
 
 def _sentinel() -> str:
@@ -103,10 +107,10 @@ def log_records() -> Iterator[_Records]:
 
 @pytest_asyncio.fixture()
 async def setup_chat(
-    migrated_db: DatabaseConnection, setup_env: None, dovecot_container: DockerContainer,
-    mailpit_container: DockerContainer,
+    signing_in: DatabaseConnection, chat_keys: ChatKeys, setup_env: None,
+    dovecot_container: DockerContainer, mailpit_container: DockerContainer,
 ) -> AsyncIterator[SetupChat]:
-    yield await new_setup_chat(migrated_db)
+    yield await new_setup_chat(signing_in, chat_keys)
     close_setup_chat()
 
 
@@ -121,29 +125,29 @@ def _app(sc: SetupChat) -> FastAPI:
         return chat_id
 
     async def scope() -> Scope:
-        return await Scope.for_user(sc.db, sc.user_id)
+        mine = await Scope.for_user(sc.db, sc.user_id)
+        bind_keys(mine.keys)
+        return mine
 
     app.dependency_overrides[owned_chat] = mine
     app.dependency_overrides[current_scope] = scope
     return app
 
 
-async def _column_texts(db: DatabaseConnection) -> list[str]:
-    """Every value of every text or JSON column of every assistant_*
-    table, as text."""
+async def _column_texts(db: DatabaseConnection, user_id: uuid.UUID) -> list[str]:
+    """Everything the assistant_* tables hold of a person, opened, but for the
+    one column a value belongs in."""
     texts: list[str] = []
-    async with db.session() as session:
-        for table in Base.metadata.sorted_tables:
-            if not table.name.startswith("assistant_"):
-                continue
-            for column in table.columns:
-                if isinstance(column.type, LargeBinary):
+    with (await Scope.for_user(db, user_id)).unsealed():
+        async with db.session() as session:
+            for table in Base.metadata.sorted_tables:
+                if not table.name.startswith("assistant_"):
                     continue
-                if isinstance(column.type, (String, Text, JSONB)):
-                    values = (
-                        await session.execute(select(cast(column, Text)).select_from(table))
-                    ).scalars().all()
-                    texts.extend(v for v in values if v)
+                for column in table.columns:
+                    if column is not AssistantSecret.__table__.c.value:
+                        texts.extend(repr(v) for v in await session.scalars(
+                            select(column).where(table.c.user_id == user_id)
+                        ) if v is not None)
     return texts
 
 
@@ -205,28 +209,27 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
     await call("test_mail_account", mail(f"leak-{uuid.uuid4().hex[:8]}@example.com"))
     assert sc.writer.updated[-1]["state"] == "failed"
 
-    # A probe the database refuses: a NUL character is not valid text.
+    async def refused(*args: Any, **values: Any) -> None:
+        """A write that fails with everything it was given in the message."""
+        raise RuntimeError(f"refused: {args} {values}")
+
+    # A probe that cannot be written.
     await store("password")
     await store("smtp_password")
-    await call(
-        "test_mail_account",
-        mail(f"leak-{uuid.uuid4().hex[:8]}@example.com", smtp_user="nul\x00user"),
-    )
+    with monkeypatch.context() as broken:
+        broken.setattr(apply, "create_sign_in_probe", refused)
+        await call("test_mail_account", mail(f"leak-{uuid.uuid4().hex[:8]}@example.com"))
     assert model_input[-1].is_error, "the probe insert must have been refused"
 
-    # An account insert the database refuses after a probe that passed: the
-    # same name again, past the check.
-    async def no_clash(*_args: object) -> None:
-        return None
-
-    monkeypatch.setattr(tools, "_mail_clash", no_clash)
+    # An account that cannot be written after a probe that passed.
+    monkeypatch.setattr(apply, "create_mail_account", refused)
     await store("password", DOVECOT_PASSWORD)
     await store("smtp_password")
     await call(
         "test_mail_account",
-        mail(f"leak-{uuid.uuid4().hex[:8]}@example.com", display_name=first.display_name),
+        mail(f"leak-{uuid.uuid4().hex[:8]}@example.com"),
     )
-    assert model_input[-1].is_error, "the second insert must have been refused"
+    assert model_input[-1].is_error, "the account insert must have been refused"
     assert "could not be created" in model_input[-1].content
 
     # A new password for the existing account, refused by the server.
@@ -244,6 +247,7 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
             update(AssistantSecret)
             .where(AssistantSecret.chat_id == sc.chat_id, AssistantSecret.name == "expiring")
             .values(expires_at=AssistantSecret.created_at)
+            .execution_options(synchronize_session=False)
         )
     await secrets.expire_secrets_once(sc.db)
     await requests.ask(
@@ -281,7 +285,7 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
     surfaces = {
         "what the model is told": [repr(item) for item in model_input],
         "the chat's items": [repr(fields) for fields in sc.writer.added + sc.writer.updated],
-        "assistant_* columns": await _column_texts(sc.db),
+        "assistant_* columns": await _column_texts(sc.db, sc.user_id),
         "events": [repr(event) for event in sc.ring.events],
         "response bodies": bodies,
         "logs": log_records.texts,
@@ -297,12 +301,12 @@ async def test_no_secret_value_reaches_the_model_the_chat_events_responses_or_lo
             assert not leaked, f"a secret's value is in {name}: {leaked}"
 
     async with sc.db.session() as session:
-        stored = (
+        blobs = (
             await session.execute(
-                select(AssistantSecret.encrypted_value)
-                .where(AssistantSecret.encrypted_value.is_not(None))
+                select(stored(AssistantSecret.value))
+                .where(AssistantSecret.value.is_not(None))
             )
         ).scalars().all()
-    assert stored
-    for blob in stored:
+    assert blobs
+    for blob in blobs:
         assert not any(value.encode() in blob for value in planted)

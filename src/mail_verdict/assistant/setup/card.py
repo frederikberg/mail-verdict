@@ -94,9 +94,9 @@ def probe_failure(half: HalfResult, host: str) -> Failure:
     lowered = (half.error or "").lower()
     text: str | None = None
     reason: ConnectionFailure
-    if half.result == "auth_failed":
+    if half.result == "sign_in_refused":
         reason = _matching(lowered, _REFUSAL_CAUSES) or "auth"
-    elif half.result == "unreachable":
+    elif half.result == "host_unreachable":
         reason = _matching(lowered, ("host_not_found",)) or "refused"
     elif half.result == "tls_failed":
         reason = "tls"
@@ -104,9 +104,9 @@ def probe_failure(half: HalfResult, host: str) -> Failure:
         reason = "timeout"
     elif half.result == "not_found":
         reason = "unsupported"
-    elif half.result == "mailbox_unavailable":
+    elif half.result == "server_refused":
         reason = _matching(lowered, _REFUSAL_CAUSES) or "other"
-        text = "Signed in, but the inbox could not be opened."
+        text = "The server answered, but would not open the mailbox."
     else:
         reason = "other"
         text = "The sign-in could not be completed."

@@ -59,11 +59,10 @@ async def catching_up_since(db: DatabaseConnection, scope: Scope) -> datetime | 
                 )
             )
         ]
+    back = (came_back.at, came_back.locked_since) if came_back else None
     lagging = [
         since for state, last_pass, last_folder in accounts
-        if (since := _lagging_since(
-            state, last_pass, last_folder, came_back.tuple() if came_back else None,
-        ))
+        if (since := _lagging_since(state, last_pass, last_folder, back))
     ]
     return min(lagging, default=None)
 

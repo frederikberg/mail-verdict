@@ -467,7 +467,7 @@ async def _list_accounts(ctx: ToolContext, args: NoArgs) -> ToolResult:
             ).one_or_none()
         if found is None:
             continue
-        row, prefs = found.tuple()
+        row, prefs = found
         async with ctx.db.session() as session:
             sent = await role_folder(session, account_id, "sent")
             newest_sent = await session.scalar(

@@ -142,6 +142,24 @@ class NewAccount:
             yield
 
 
+@dataclass(frozen=True)
+class NewProbe:
+    """The one-off key of a sign-in test, for before an account exists: the
+    `sign_in_probes` columns that carry it wrapped, and the key itself, which
+    opens this one row and nothing of the person's."""
+
+    probe_id: uuid.UUID
+    columns: dict[str, Any]
+    _key: KeySet
+
+    @contextmanager
+    def unsealed(self) -> Iterator[None]:
+        """Write or read the row."""
+        vault = Vault(self._key, {self.probe_id: self._key})
+        with unsealed(KeyRing(vault, frozenset({self.probe_id})), self.probe_id):
+            yield
+
+
 class KeyService:
     """Keeps an `Unlocked` in step with the keeper and the database."""
 
@@ -342,24 +360,11 @@ class KeyService:
             PersonLocked: The person is not unlocked
         """
         names = new_key_names()
-        async with self._db.session() as session:
-            holder = await session.get(KeyHolder, user_id)
+        wrapped, keys = await self._make(user_id, account_id, names)
         vault = self._unlocked.vault_of(user_id)
-        if holder is None or vault is None:
+        if vault is None:
             raise PersonLocked("the person's keys are locked")
-        version = Version(holder.generation, holder.key_id)
-        try:
-            reply = await self._client.request(
-                "/keys/new", str(user_id), version, items=key_items(_ACCOUNT, names),
-            )
-            wrapped = {item["id"]: unb64(item["key"]) for item in reply["wrapped"]}
-            keys = await self._open(user_id, version, [
-                _WrappedKey(account_id, _ACCOUNT, purpose, key_id, wrap_id, wrapped[wrap_id], False)
-                for purpose, key_id, wrap_id in names
-            ])
-        except LockedError as error:
-            raise PersonLocked("the person's keys are locked") from error
-        account = _key_set([k for k in keys if k[0].account_id == account_id])
+        account = _key_set(keys)
         assert account is not None
         holds = Vault(
             KeyRing(vault, frozenset()).person_keys(), {**vault.accounts, account_id: account},
@@ -371,10 +376,52 @@ class KeyService:
             account_id,
             [
                 AccountKey(**{column: account_id}, **row)
-                for row in key_rows(names, reply["wrapped"])
+                for row in key_rows(names, wrapped)
             ],
             KeyRing(vault, frozenset({account_id})),
         )
+
+    async def new_probe(self, user_id: uuid.UUID) -> NewProbe:
+        """Make the key a sign-in test is written with.
+
+        Raises:
+            PersonLocked: The person is not unlocked
+        """
+        probe_id, key_id = uuid.uuid4(), os.urandom(KEY_ID_LEN)
+        names = [(_SEAL, key_id, f"probe-{probe_id}")]
+        wrapped, [(_, secret)] = await self._make(user_id, probe_id, names)
+        [row] = key_rows(names, wrapped)
+        # The sync service makes the same key of it. No hash is made with it.
+        key = SealKey.from_secrets(key_id, secret, secret)
+        return NewProbe(
+            probe_id,
+            {"id": probe_id, "key_holder_id": user_id, "key_id": key_id,
+             "wrap_id": row["wrap_id"], "wrapped": row["wrapped"]},
+            KeySet(key),
+        )
+
+    async def _make(
+        self, user_id: uuid.UUID, owner_id: uuid.UUID,
+        names: Sequence[tuple[str, bytes | None, str]],
+    ) -> tuple[list[dict[str, str]], list[tuple[_WrappedKey, bytes]]]:
+        """New keys for something of a person's that both services read: as
+        the keeper wrapped them, and opened."""
+        async with self._db.session() as session:
+            holder = await session.get(KeyHolder, user_id)
+        if holder is None or self._unlocked.vault_of(user_id) is None:
+            raise PersonLocked("the person's keys are locked")
+        version = Version(holder.generation, holder.key_id)
+        try:
+            reply = await self._client.request(
+                "/keys/new", str(user_id), version, items=key_items(_ACCOUNT, names),
+            )
+            wrapped = {item["id"]: unb64(item["key"]) for item in reply["wrapped"]}
+            return reply["wrapped"], await self._open(user_id, version, [
+                _WrappedKey(owner_id, _ACCOUNT, purpose, key_id, wrap_id, wrapped[wrap_id], False)
+                for purpose, key_id, wrap_id in names
+            ])
+        except LockedError as error:
+            raise PersonLocked("the person's keys are locked") from error
 
     async def _sealed_secret(self, person: str, opener: str, secret: bytes) -> dict[str, Any]:
         transport = await self._client.transport()
