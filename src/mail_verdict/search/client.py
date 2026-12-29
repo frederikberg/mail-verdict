@@ -34,16 +34,24 @@ _USUAL_DELAY_SECONDS = 5.0
 _PATIENCE_SECONDS = 1.0
 _LOOK_AGAIN_SECONDS = 0.03
 
-# Per account: whether anything follows the position, how old the oldest of it
-# is, and whether the position belongs to this database at all. Read from the
-# table and not through journal_after(): a line that is not safe to pass yet
-# is still one the file cannot have.
+# Over the positions an answer was given at: whether anything follows them, how
+# old the oldest of it is, and whether one is not of this database at all. Read
+# from the table and not through journal_after(): a line that is not safe to
+# pass yet is still one the file cannot have. And whether a first sync is
+# running among all accounts asked about: it writes no lines, so what it has
+# brought so far may be missing.
 _BEHIND = text("""
     SELECT count(j.oldest) > 0 AS behind,
            coalesce(extract(epoch FROM now() - min(j.oldest)), 0) AS seconds,
            coalesce(bool_or(
                journal_cursor_state(p.account_id, p.xid, p.seq, p.tag) <> 'current'
-           ), false) AS lost
+           ), false) AS lost,
+           EXISTS (
+               SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id
+               WHERE f.account_id = ANY(CAST(:wanted AS uuid[])) AND a.is_active
+                 AND f.backfill_total IS NOT NULL AND NOT f.initial_sync_done
+                 AND f.deleted_at IS NULL
+           ) AS syncing
     FROM unnest(
         CAST(:accounts AS uuid[]), CAST(:xids AS bigint[]), CAST(:seqs AS bigint[]),
         CAST(:tags AS integer[])
@@ -53,15 +61,6 @@ _BEHIND = text("""
         WHERE account_id = p.account_id AND (xid, seq) > (p.xid, p.seq)
         ORDER BY xid, seq LIMIT 1
     ) j ON true
-""")
-
-# A first copy writes no lines, so what it has brought so far may be missing.
-_FIRST_SYNC = text("""
-    SELECT EXISTS (
-        SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id
-        WHERE f.account_id = ANY(:accounts) AND a.is_active
-          AND f.backfill_total IS NOT NULL AND NOT f.initial_sync_done AND f.deleted_at IS NULL
-    )
 """)
 
 
@@ -130,34 +129,27 @@ async def _ask(
     while True:
         answer = await processes.ask(scope, operation, **arguments)
         state = answer.pop("state")
-        behind, seconds, lost = await _behind(db, {a: state[a] for a in wanted if a in state})
-        if not (own_changes and behind and time.monotonic() < until):
+        rows = await _behind(db, wanted, {a: state[a] for a in wanted if a in state})
+        if not (own_changes and rows.behind and time.monotonic() < until):
             break
         await asyncio.sleep(_LOOK_AGAIN_SECONDS)
     complete = all(account in state and state[account][3] for account in wanted)
-    async with db.session() as session:
-        syncing = await session.scalar(
-            _FIRST_SYNC, {"accounts": [uuid.UUID(a) for a in wanted]},
-        )
-    return Found(
-        answer or None,
-        bool(lost or syncing or not complete or seconds > _USUAL_DELAY_SECONDS),
-    )
+    return Found(answer or None, bool(
+        rows.lost or rows.syncing or not complete or rows.seconds > _USUAL_DELAY_SECONDS
+    ))
 
 
 async def _behind(
-    db: DatabaseConnection, positions: dict[str, list[Any]],
-) -> tuple[bool, float, bool]:
-    if not positions:
-        return False, 0.0, False
+    db: DatabaseConnection, wanted: list[str], positions: dict[str, list[Any]],
+) -> Any:
     async with db.session() as session:
-        row = (await session.execute(_BEHIND, {
+        return (await session.execute(_BEHIND, {
+            "wanted": [uuid.UUID(a) for a in wanted],
             "accounts": [uuid.UUID(a) for a in positions],
             "xids": [p[0] for p in positions.values()],
             "seqs": [p[1] for p in positions.values()],
             "tags": [p[2] for p in positions.values()],
         })).one()
-    return row.behind, float(row.seconds), row.lost
 
 
 def _texts(ids: Iterable[uuid.UUID]) -> list[str]:

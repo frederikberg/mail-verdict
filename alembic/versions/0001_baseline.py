@@ -788,7 +788,10 @@ def upgrade() -> None:
     )
     with op.batch_alter_table("message_embeddings", schema=None) as batch_op:
         batch_op.create_index(
-            "ix_message_embeddings_claim", ["priority", "next_attempt_at"], unique=False
+            "ix_message_embeddings_claim",
+            ["priority", "next_attempt_at"],
+            unique=False,
+            postgresql_where=sa.text("status = 'pending'"),
         )
         batch_op.create_index(
             batch_op.f("ix_message_embeddings_message_id"), ["message_id"], unique=False
