@@ -87,8 +87,8 @@ async def _seed_thread(migrated_db: DatabaseConnection) -> dict[str, uuid.UUID]:
         await _verdict(session, older_id, account_id, is_spam=False)
         await _verdict(session, newer_id, account_id, is_spam=True)
 
-        await _tag(session, older_id, "older-tag")
-        await _tag(session, newer_id, "newer-tag")
+        await _tag(session, older_id, account_id, "older-tag")
+        await _tag(session, newer_id, account_id, "newer-tag")
 
         await session.commit()
     return {"older_id": older_id, "newer_id": newer_id}
@@ -111,9 +111,12 @@ async def _verdict(
     )
 
 
-async def _tag(session: AsyncSession, mail_id: uuid.UUID, tag_name: str) -> None:
+async def _tag(
+    session: AsyncSession, mail_id: uuid.UUID, account_id: uuid.UUID, tag_name: str,
+) -> None:
     await insert_row(
-        session, MailTag, id=uuid.uuid4(), mail_id=mail_id, tag_name=tag_name, source="user",
+        session, MailTag, id=uuid.uuid4(), mail_id=mail_id, account_id=account_id,
+        tag_name=tag_name, source="user",
     )
 
 

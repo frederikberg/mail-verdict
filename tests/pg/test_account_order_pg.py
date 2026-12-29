@@ -11,12 +11,16 @@ from collections.abc import Iterator
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from mail_verdict.api.account_order import router as account_order_router
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import UserSetting
+from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, owner_scope, user_scope
+from tests.helpers.sealed_pg import TEST_KEYS
 
 
 @pytest.fixture()
@@ -116,12 +120,17 @@ class TestAccountOrder:
 
 
 async def _stored_order(db: DatabaseConnection) -> list[str]:
+    """The owner's stored account_order, read through the model with the
+    person's keys open: the column is sealed, so raw SQL sees only bytes."""
     async with db.session() as session:
-        row = await session.execute(
-            text(
-                "SELECT data->'account_order' FROM user_settings "
-                "WHERE category = 'mail' AND data ? 'account_order'"
-            )
-        )
-        values = [r[0] for r in row.all()]
+        with unsealed(TEST_KEYS.ring_of_everything()):
+            rows = (
+                await session.execute(
+                    select(UserSetting).where(
+                        UserSetting.category == "mail",
+                        UserSetting.user_id == OWNER_USER_ID,
+                    )
+                )
+            ).scalars().all()
+            values = [r.data["account_order"] for r in rows if "account_order" in r.data]
     return list(values[-1])
