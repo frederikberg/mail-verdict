@@ -72,10 +72,10 @@ export function AccessKeyList({
           <div
             key={key.subject}
             data-testid="access-key"
-            className="flex items-start gap-2 rounded-lg border px-3 py-2 text-sm"
+            className="flex flex-wrap items-start gap-2 rounded-lg border px-3 py-2 text-sm sm:flex-nowrap"
           >
             <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-3/4 sm:basis-0">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span
                   className={

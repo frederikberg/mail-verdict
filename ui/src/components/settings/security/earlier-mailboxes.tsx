@@ -44,6 +44,7 @@ export function EarlierMailboxes() {
           <MailKeyForm
             account={me.email ?? me.display_name}
             submitLabel="Bring it back"
+            autoFocus
             help="The Mail Key of the mailbox you set aside."
             onSubmit={async (key) => {
               if (!opening) return;

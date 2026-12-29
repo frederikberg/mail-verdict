@@ -75,6 +75,7 @@ export function WaysBackIn() {
           <MailKeyForm
             account={me.email ?? me.display_name}
             submitLabel="Check"
+            autoFocus
             onSubmit={async (key) => {
               await prove.mutateAsync(key);
               setChecking(false);

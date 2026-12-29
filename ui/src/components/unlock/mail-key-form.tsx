@@ -67,7 +67,8 @@ export function MailKeyForm({
         aria-label="Account"
         value={account}
         readOnly
-        className="text-muted-foreground"
+        tabIndex={-1}
+        className="border-transparent px-0 text-muted-foreground dark:bg-transparent"
       />
       <div className="relative">
         <Input

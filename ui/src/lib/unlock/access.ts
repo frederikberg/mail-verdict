@@ -25,8 +25,10 @@ import type { UnlockState } from "@/types/unlock";
 const WRITE_WAITS_MS = 60_000;
 /** Pauses between tries while the server cannot unlock yet; the last repeats. */
 const PAUSES_MS = [500, 1000, 2000, 3000, 5000];
-/** An unlocked server may take a moment to have the keys everywhere. */
-const REPEATS = 6;
+/** An unlocked server may take a moment to have the keys everywhere: it is
+ * asked again for so long before it is unlocked once more. */
+const SETTLES_MS = 4000;
+const REPEATS = 8;
 const LOCK_NAME = "mail-verdict-unlock";
 /** When this browser last got a session, for its other tabs: a new session
  * ends the one before, so two tabs must not each fetch their own. */
@@ -37,6 +39,7 @@ type Opened = "opened" | "refused";
 
 let opening: { session: boolean; done: Promise<Opened> } | null = null;
 let sessionAt = 0;
+let openedAt = 0;
 let person: string | null = null;
 const shutOut = new Set<() => void>();
 
@@ -107,6 +110,7 @@ async function show(session: boolean): Promise<Opened> {
       const { unlocked } = (await res.json()) as { unlocked: string[] };
       if (person !== null && !unlocked.includes(person)) return "refused";
       if (session) noteSession();
+      openedAt = Date.now();
       return "opened";
     }
     // Only this very answer ends a way in. A proxy's bare 403, a server that
@@ -163,7 +167,8 @@ export async function fetchWithAccess(url: string, init: RequestInit = {}): Prom
     const res = await fetch(url, init);
     const need = await needOf(res);
     if (need === null || tries === REPEATS) return res;
-    if (tries > 0) await unless(init.signal, pause(PAUSES_MS[0] * tries));
+    if (tries > 0) await unless(init.signal, pause(PAUSES_MS[0]));
+    if (need === "locked" && Date.now() - openedAt < SETTLES_MS) continue;
     const left = startedAt + WRITE_WAITS_MS - Date.now();
     const opened = await unless(
       init.signal,
