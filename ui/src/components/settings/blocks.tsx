@@ -112,7 +112,10 @@ export function SaveBar({
   saving,
   onSave,
   onDiscard,
+  note,
 }: {
+  /** What saving means for others, read before it is pressed. */
+  note?: ReactNode;
   dirtyCount: number;
   saving: boolean;
   onSave: () => void;
@@ -122,8 +125,9 @@ export function SaveBar({
   return (
     <div
       data-testid="settings-save-bar"
-      className="sticky bottom-0 z-10 -mx-4 flex items-center justify-end gap-3 border-t bg-background/95 px-4 py-3 backdrop-blur md:mx-0 md:rounded-lg md:border"
+      className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-3 border-t bg-background/95 px-4 py-3 backdrop-blur md:mx-0 md:rounded-lg md:border"
     >
+      {note}
       <span className="mr-auto text-sm text-muted-foreground">
         {dirtyCount} unsaved change{dirtyCount === 1 ? "" : "s"}
       </span>

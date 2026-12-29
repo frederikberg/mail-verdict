@@ -229,7 +229,8 @@ async def _secrets(db: DatabaseConnection, *, set_token: bool = True) -> SecretR
     if set_token:
         await repo.put(OWNER_USER_ID, "CANTEEN_TOKEN", _TOKEN)
     else:
-        await repo.delete(OWNER_USER_ID, "CANTEEN_TOKEN")
+        for stored in await repo.list_all(OWNER_USER_ID):
+            await repo.delete(OWNER_USER_ID, stored.id)
     return repo
 
 

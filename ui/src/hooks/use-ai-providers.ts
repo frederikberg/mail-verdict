@@ -22,6 +22,12 @@ export function useAiProviders() {
   });
 }
 
+/** The addresses the person has not answered for yet. */
+export function useOpenAiProviders(): AiProvider[] {
+  const { data } = useAiProviders();
+  return data?.filter((p) => p.agreed === null) ?? [];
+}
+
 /** The person's answer for the provider behind one feature: false once any
  * address it needs was refused, null while one is unanswered, undefined while
  * nothing is known or no provider is in use. */

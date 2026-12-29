@@ -204,6 +204,12 @@ def semantic_search_finds_only_the_callers_mail(client: httpx.Client, world: Wor
         })
         assert chosen.status_code == 200, chosen.text
 
+        for person in (mine, theirs):
+            agreed = client.put("/api/me/ai-providers", headers=person, json={
+                "answers": {base_url.removesuffix("/v1"): True},
+            })
+            assert agreed.status_code == 200, agreed.text
+
         def b_finds_it() -> bool:
             """B's search moves to the new model once their mail is ready for it."""
             answer = client.post("/api/embeddings/search", headers=theirs, json={"q": "anything"})
