@@ -62,5 +62,6 @@ export function useUpdateAdminUser() {
 /** Removes a user and everything that is theirs. */
 export function useRemoveAdminUser() {
   const invalidate = useInvalidateAdmin();
-  return useMutation({ mutationFn: (id: string) => api.admin.removeUser(id), onSuccess: invalidate });
+  return useMutation({ mutationFn: ({ id, withArchive }: { id: string; withArchive: boolean }) =>
+      api.admin.removeUser(id, withArchive), onSuccess: invalidate });
 }

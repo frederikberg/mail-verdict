@@ -15,6 +15,7 @@ import { RunStatusBadge } from "@/components/pipeline/run-status-badge";
 import { RunSubject } from "@/components/pipeline/run-subject";
 import { formatFullDate } from "@/lib/format";
 import { useRetryRun, useRun } from "@/hooks/use-runs";
+import { skipText } from "@/lib/pipeline-words";
 import type { PipelineTraceEntry } from "@/types/api";
 
 /** One step of a trace; `names` swaps a rule's id for the name it is listed under. */
@@ -124,7 +125,7 @@ export function RunDetailSheet({
               </div>
 
               {run.skip_reason && (
-                <p className="text-sm text-muted-foreground">Skipped: {run.skip_reason.replaceAll("_", " ")}</p>
+                <p className="text-sm text-muted-foreground">{skipText(run.skip_reason)}</p>
               )}
               {run.last_error && (
                 <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm text-destructive">

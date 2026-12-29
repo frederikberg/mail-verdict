@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
+import { atom, useAtom } from "jotai";
 import { Laptop, Loader2, Smartphone } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -24,15 +25,22 @@ import type { WaitingDevice } from "@/types/unlock";
 
 const NO_ANSWER = "The server does not answer right now. Try again in a moment.";
 
+/** The requests put off with "Later": they stay in the list of devices. */
+export const laterAtom = atom<ReadonlySet<string>>(new Set<string>());
+
 export function ApprovalSheet() {
   const { data } = useWaitingDevices();
-  const [later, setLater] = useState<ReadonlySet<string>>(new Set());
+  const [later, setLater] = useAtom(laterAtom);
   const device = data?.find((waiting) => !later.has(waiting.id));
   if (!device) return null;
   return createPortal(
     <Sheet key={device.id} device={device} onLater={() => setLater(new Set(later).add(device.id))} />,
     document.body,
   );
+}
+
+export function waitingName(device: Pick<WaitingDevice, "kind" | "label">): string {
+  return device.label ?? (device.kind === "phone" ? "A phone" : "A browser");
 }
 
 function Sheet({ device, onLater }: { device: WaitingDevice; onLater: () => void }) {
@@ -43,7 +51,7 @@ function Sheet({ device, onLater }: { device: WaitingDevice; onLater: () => void
   const answer = useWaysInChange((typed: string | null) =>
     typed === null ? api.unlock.refuse(device.id) : api.unlock.approve(device.id, typed),
   );
-  const name = device.label ?? (device.kind === "phone" ? "A phone" : "A browser");
+  const name = waitingName(device);
   const Icon = device.kind === "phone" ? Smartphone : Laptop;
 
   useEffect(() => {

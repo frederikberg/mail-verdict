@@ -1823,6 +1823,9 @@ export interface AdminUser {
   dav_account_count: number;
   created_at: string;
   last_seen_at: string | null;
+  /** A mailbox the person `parked_for` names set aside when they started over. */
+  parked_for: string | null;
+  parked_at: string | null;
 }
 
 /** One signed-in phone, person's browsers or machine client

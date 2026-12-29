@@ -277,6 +277,22 @@ function qs(params: Record<string, QsValue>): string {
   return result ? `?${result}` : "";
 }
 
+/** The routes that take their question in a POST body, by path. */
+const ASKED_IN_BODY: ReadonlySet<string> = new Set();
+
+/**
+ * Asks a route whose question carries words of the person, addresses or a
+ * position in a list that names something. Whatever is in an address is kept
+ * by every proxy's log on the way, so this is the one place that decides how
+ * such a question travels.
+ */
+function ask<T>(
+  path: string, question: Record<string, QsValue>, signal?: AbortSignal,
+): Promise<T> {
+  if (!ASKED_IN_BODY.has(path)) return request(`${path}${qs(question)}`, { signal });
+  return request(path, { method: "POST", body: JSON.stringify(question), signal });
+}
+
 export const api = {
   accounts: {
     list(): Promise<AccountResponse[]> {
@@ -708,8 +724,11 @@ export const api = {
     updateUser(id: string, data: AdminUserUpdateRequest): Promise<AdminUser> {
       return request(`/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(data) });
     },
-    removeUser(id: string): Promise<void> {
-      return request(`/admin/users/${id}`, { method: "DELETE" });
+    /** 409 while archived mail of theirs exists only here, unless it goes too. */
+    removeUser(id: string, withArchive: boolean): Promise<void> {
+      return request(`/admin/users/${id}${withArchive ? "?with_archive=true" : ""}`, {
+        method: "DELETE",
+      });
     },
     accounts(): Promise<AdminPersonAccounts[]> {
       return request("/admin/accounts");
@@ -780,7 +799,7 @@ export const api = {
       },
       signal?: AbortSignal,
     ): Promise<SearchResponse> {
-      return request(`/search${qs(params)}`, { signal });
+      return ask("/search", params, signal);
     },
     /** Single-page: the tiering bounds the result set naturally, so there
      * is no limit/before to page with here. */
@@ -794,7 +813,7 @@ export const api = {
       },
       signal?: AbortSignal,
     ): Promise<SemanticSearchResponse> {
-      return request(`/embeddings/search${qs(params)}`, { signal });
+      return ask("/embeddings/search", params, signal);
     },
     /** Coverage of the configured embedding model. */
     embeddingStatus(): Promise<EmbeddingStatusResponse> {
@@ -1254,7 +1273,7 @@ export const api = {
       params: { q?: string; attendee?: string[]; limit?: number; cursor?: string | null },
       signal?: AbortSignal,
     ): Promise<EventSearchResponse> {
-      return request(`/calendar/events/search${qs(params)}`, { signal });
+      return ask("/calendar/events/search", params, signal);
     },
   },
 
@@ -1299,7 +1318,7 @@ export const api = {
       limit?: number;
       cursor?: string;
     }): Promise<ContactListResponse> {
-      return request(`/contacts${qs(params ?? {})}`);
+      return ask("/contacts", params ?? {});
     },
     get(id: string): Promise<Contact> {
       return request(`/contacts/${id}`);
@@ -1315,12 +1334,12 @@ export const api = {
      * several choices in the compose autocomplete -- followed by people
      * mailed with who are not contacts (`source: "recent"`). */
     search(q: string): Promise<ContactSearchHit[]> {
-      return request(`/contacts/search${qs({ q, recent: "true" })}`);
+      return ask("/contacts/search", { q, recent: true });
     },
     /** The one contact carrying this address, or null -- what a sender's
      * avatar/name lookup resolves against. */
     resolveByEmail(email: string): Promise<Contact | null> {
-      return request(`/contacts/resolve${qs({ email })}`);
+      return ask("/contacts/resolve", { email });
     },
     /** The whole address book's sender-avatar photos in one request --
      * what a mail or search list reads from, never fetched per row.
@@ -1357,7 +1376,7 @@ export const api = {
       /** Every word must match, in any order, typos tolerated. */
       q?: string;
     }): Promise<OrderListResponse> {
-      return request(`/orders${qs(params ?? {})}`);
+      return ask("/orders", params ?? {});
     },
     update(id: string, patch: OrderUpdateRequest): Promise<OrderDetail> {
       return request(`/orders/${id}`, {

@@ -5,6 +5,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ApiError, api } from "@/lib/api";
+import { closeWakeNotice } from "@/lib/live-notifications";
 import { lookAfterAccess } from "@/lib/unlock/access";
 import { catchingUp, subscribeCatchingUp, type CatchingUp } from "@/lib/unlock/catching-up";
 import type { UnlockState } from "@/types/unlock";
@@ -33,6 +34,7 @@ export function useUnlockState(): UnlockState {
     queryFn: async () => {
       const state = await lookAfterAccess();
       if (state === null) throw new ApiError(0, "unreachable");
+      if (!state.locked) closeWakeNotice();
       return state;
     },
     staleTime: 15_000,
@@ -42,12 +44,15 @@ export function useUnlockState(): UnlockState {
   return data;
 }
 
-/** The monthly proof that this browser's way in still opens, which also
- * renews its cookies. Once per page: a drill that fails is tried next time. */
-export function useDrillWhenDue(): void {
+/** What a browser that is in does by itself: takes back the notice that the
+ * server waits for a device, and once a month proves that its way in still
+ * opens, which also renews its cookies. The proof runs once per page; one that
+ * fails is tried next time. */
+export function useAccessUpkeep(): void {
   const { device } = useUnlockState();
   const qc = useQueryClient();
   const done = useRef(false);
+  useEffect(closeWakeNotice, []);
   const isDue = device?.proof_due ?? false;
   useEffect(() => {
     if (!isDue || done.current) return;

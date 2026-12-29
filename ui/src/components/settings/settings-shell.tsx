@@ -129,11 +129,19 @@ function CategoryNav({
 }
 
 /** Desktop has no use for an empty pane: the bare area route sends it to
- * the first category. A phone keeps the list. */
-function useDesktopRedirect(area: SettingsArea, category: string | null) {
+ * the first category. A phone keeps the list. `?section=` opens a category on
+ * both. */
+function useAreaRedirect(area: SettingsArea, category: string | null) {
   const router = useRouter();
   useEffect(() => {
     if (category !== null) return;
+    // A notification names a category this way: phones and browsers get the
+    // same address, and each opens its own page for it.
+    const section = new URLSearchParams(window.location.search).get("section");
+    if (section !== null && categoriesOf(area).some((c) => c.id === section)) {
+      router.replace(categoryHref(area, section));
+      return;
+    }
     if (window.matchMedia(DESKTOP_QUERY).matches) {
       router.replace(categoryHref(area, categoriesOf(area)[0].id));
     }
@@ -149,7 +157,7 @@ function ShellFrame({
   category: string | null;
   children?: ReactNode;
 }) {
-  useDesktopRedirect(area, category);
+  useAreaRedirect(area, category);
   const def = categoriesOf(area).find((c) => c.id === category);
   const title = AREA_TITLE[area];
 

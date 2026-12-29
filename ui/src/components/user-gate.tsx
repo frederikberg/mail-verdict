@@ -49,6 +49,7 @@ import type { ParkedMailbox, UnlockState } from "@/types/unlock";
 /** Nothing is said about a start that takes no longer than this. */
 const SAY_NOTHING_MS = 700;
 const TRY_AGAIN_MS = 4000;
+const SESSION_TRIES = 3;
 const OPENING = "Opening your mailbox";
 const MAIL_KEY_LOCK = "mail-verdict-mail-key";
 
@@ -160,7 +161,10 @@ export function UserGate({
           isRefused = opened.status === 423 || opened.status === 403;
           if (!isRefused) state = await api.unlock.state();
         }
-        if (!isRefused && state.device === null) {
+        for (let tries = 0; !isRefused && state.device === null; tries++) {
+          // Let in and still not known: never a reason to send the person to
+          // another device. Tried again, and then again a little later.
+          if (tries === SESSION_TRIES) return show({ at: "unreachable" });
           isRefused = (await openWithSession()) === "refused";
           if (!isRefused) state = await api.unlock.state();
         }
@@ -367,8 +371,8 @@ function EarlierScene({
   return (
     <Scene title="Your earlier mailbox">
       <p>
-        You started over on {formatFullDate(parked.parked_at)}, and your earlier mailbox was set
-        aside. This browser still opens it.
+        Your earlier mailbox was set aside on {formatFullDate(parked.parked_at)}. This browser still
+        opens it.
       </p>
       {problem && <Problem>{problem}</Problem>}
       <div className="flex gap-2">

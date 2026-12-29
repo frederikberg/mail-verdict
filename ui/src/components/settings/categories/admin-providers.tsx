@@ -1,5 +1,6 @@
 "use client";
 
+import { providerTroubleText } from "@/lib/pipeline-words";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
@@ -73,12 +74,12 @@ export function ProvidersSettings() {
               <li key={b.name} className="flex flex-col gap-0.5 rounded-md border border-destructive/40 bg-destructive/5 p-3">
                 <span>
                   <span className="font-mono">{b.name}</span>{" "}
-                  {b.state === "suspended" ? "is suspended" : "is backing off"}
-                  {b.reason ? `: ${b.reason.replaceAll("_", " ")}` : ""}
+                  {b.state === "suspended" ? "is paused." : "is waiting to try again."}{" "}
+                  {b.reason && providerTroubleText(b.reason)}
                 </span>
                 {b.retry_after && (
                   <span className="text-xs text-muted-foreground">
-                    next attempt at {formatDate(new Date(b.retry_after), "HH:mm")}
+                    Next attempt at {formatDate(new Date(b.retry_after), "HH:mm")}
                   </span>
                 )}
               </li>

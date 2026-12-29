@@ -49,7 +49,7 @@ import {
 } from "@/hooks/use-sign-ins";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/api";
-import { formatRelativeAgo } from "@/lib/format";
+import { formatRelativeAgo, formatRelativeDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { AdminAccountState, AdminUser } from "@/types/api";
 
@@ -368,12 +368,15 @@ type Pending =
   | { kind: "role"; user: AdminUser }
   | { kind: "disable"; user: AdminUser }
   | { kind: "sign-out"; user: AdminUser }
-  | { kind: "remove"; user: AdminUser };
+  | { kind: "remove"; user: AdminUser }
+  /** Asked again: archived mail of theirs exists only here. */
+  | { kind: "remove-archive"; user: AdminUser };
 
 function UserRow({
   user,
   accounts,
   waiting,
+  setAside,
   isSelf,
   onRename,
   onPending,
@@ -384,6 +387,8 @@ function UserRow({
   accounts: AdminAccountState[];
   /** Their mail waits for one of their devices to unlock it. */
   waiting: boolean;
+  /** Mailboxes they set aside when they started over. */
+  setAside: AdminUser[];
   isSelf: boolean;
   onRename: () => void;
   onPending: (p: Pending) => void;
@@ -419,6 +424,11 @@ function UserRow({
               <span className="break-all">{user.email ?? "machine user"}</span>
             )}
             {waiting && <span>Waiting for one of their devices</span>}
+            {setAside.map((mailbox) => (
+              <span key={mailbox.id}>
+                Earlier mailbox, set aside {formatRelativeDate(mailbox.parked_at)}
+              </span>
+            ))}
             <span className="inline-flex items-center gap-1.5">
               {accounts.some((a) => a.state === "error") && <StateDot state="error" />}
               {user.account_count} mail · {user.dav_account_count} calendar · last seen{" "}
@@ -482,7 +492,9 @@ export function AdminUsers() {
   const me = useMe();
   const { push } = useToast();
   const { data: users, isLoading, error } = useAdminUsers();
-  const { data: people } = useAdminAccounts();
+  const { data: owners } = useAdminAccounts();
+  // A mailbox set aside belongs to its person and is nobody of its own.
+  const people = users?.filter((user) => user.parked_for === null);
   const update = useUpdateAdminUser();
   const signOut = useSignOutUser();
   const remove = useRemoveAdminUser();
@@ -492,7 +504,7 @@ export function AdminUsers() {
   const [addingSubject, setAddingSubject] = useState<AdminUser | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
 
-  const byUser = useMemo(() => new Map((people ?? []).map((p) => [p.user_id, p])), [people]);
+  const byUser = useMemo(() => new Map((owners ?? []).map((p) => [p.user_id, p])), [owners]);
   const unowned = byUser.get(null)?.accounts ?? [];
 
   const mutate = (user: AdminUser, data: { role?: "admin" | "user"; disabled?: boolean }, done: () => void) =>
@@ -532,17 +544,18 @@ export function AdminUsers() {
           {errorText(error, "Could not load the users.")}
         </p>
       )}
-      {users && users.length <= 1 && (
+      {people && people.length <= 1 && (
         <p className="text-sm text-muted-foreground">Only you so far.</p>
       )}
       {users && (
         <div className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
-          {users.map((user) => (
+          {people?.map((user) => (
             <UserRow
               key={user.id}
               user={user}
               isSelf={user.id === me.user_id}
               accounts={byUser.get(user.id)?.accounts ?? []}
+              setAside={(users ?? []).filter((u) => u.parked_for === user.id)}
               waiting={byUser.get(user.id)?.locked ?? false}
               onRename={() => setRenaming(user)}
               onPending={setPending}
@@ -607,20 +620,40 @@ export function AdminUsers() {
           onConfirm={() => mutate(pending.user, { disabled: true }, () => setPending(null))}
         />
       )}
-      {pending?.kind === "remove" && (
+      {(pending?.kind === "remove" || pending?.kind === "remove-archive") && (
         <ConfirmDialog
           open
           onOpenChange={(open) => !open && setPending(null)}
-          title={`Remove ${pending.user.display_name} completely?`}
-          description="Their mail, calendar and contact accounts are deleted from MailVerdict along with their orders, rules, views, settings, alerts and sign-ins. Nothing changes on their mail or calendar servers, and none of it can be brought back. To keep someone out without deleting anything, disable their sign-in instead."
-          confirmLabel="Remove user"
+          title={
+            pending.kind === "remove"
+              ? `Remove ${pending.user.display_name} completely?`
+              : "Remove their archived mail too?"
+          }
+          description={
+            pending.kind === "remove-archive"
+              ? "Some of their mail was moved out of their mailbox into the archive and exists only here. Removing them deletes it for good. They can move it back to their mailbox themselves first."
+              : "Their mail, calendar and contact accounts are deleted from MailVerdict along with their orders, rules, views, settings, alerts, sign-ins, the keys to all of it, and any mailbox they set aside. Nothing changes on their mail or calendar servers, and none of it can be brought back. To keep someone out without deleting anything, disable their sign-in instead."
+          }
+          confirmLabel={pending.kind === "remove" ? "Remove user" : "Remove user and archive"}
           isConfirming={remove.isPending}
           onConfirm={() =>
-            remove.mutate(pending.user.id, {
-              onSuccess: () => push(`${pending.user.display_name} was removed`, "success"),
-              onError: (err) => push(errorText(err, "Could not remove them"), "error"),
-              onSettled: () => setPending(null),
-            })
+            remove.mutate(
+              { id: pending.user.id, withArchive: pending.kind === "remove-archive" },
+              {
+                onSuccess: () => {
+                  push(`${pending.user.display_name} was removed`, "success");
+                  setPending(null);
+                },
+                onError: (err) => {
+                  if (err instanceof ApiError && err.status === 409 && pending.kind === "remove") {
+                    setPending({ kind: "remove-archive", user: pending.user });
+                    return;
+                  }
+                  push(errorText(err, "Could not remove them"), "error");
+                  setPending(null);
+                },
+              },
+            )
           }
         />
       )}

@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { formatFullDate } from "@/lib/format";
 import { usePatchQueue } from "@/hooks/use-queues";
+import { providerTroubleText } from "@/lib/pipeline-words";
 import type { QueueResponse } from "@/types/api";
 
 const STATUS_ORDER = ["waiting", "pending", "claimed", "failed", "done", "skipped", "cancelled"];
@@ -144,9 +145,9 @@ export function QueueCard({ queue }: { queue: QueueResponse }) {
           <div className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
             <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
             <span className="min-w-0 break-words">
-              Circuit {queue.circuit.state}: {queue.circuit.reason?.replaceAll("_", " ") ?? "suspended"}
+              {queue.circuit.reason ? providerTroubleText(queue.circuit.reason) : "Paused after errors."}
               {queue.circuit.retry_after && (
-                <>, retrying after {formatFullDate(queue.circuit.retry_after)}</>
+                <> Next attempt {formatFullDate(queue.circuit.retry_after)}</>
               )}
             </span>
           </div>
