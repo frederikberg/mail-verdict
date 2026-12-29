@@ -88,7 +88,7 @@ def correspondents(
         f"SELECT n, address, name FROM correspondent WHERE account IN ({marks(accounts)}) "
         "ORDER BY coalesce(named_at, 0)", [a.bytes for a in accounts],
     ):
-        if typed in address or (name and typed in fold(name)):
+        if typed in fold(address) or (name and typed in fold(name)):
             numbers.setdefault(address, []).append(n)
             named.setdefault(address, []).extend([name] if name else [])
     left_out = set(exclude)
@@ -103,7 +103,7 @@ def correspondents(
         ).fetchone()
         if sent or received:
             names = named[address]
-            begins = address.startswith(typed) or any(
+            begins = fold(address).startswith(typed) or any(
                 f" {fold(name)}".find(f" {typed}") != -1 for name in names
             )
             found.append((begins, sent > 0, last or 0, [

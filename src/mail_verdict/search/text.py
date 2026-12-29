@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from functools import lru_cache
 
 _WORD = re.compile(r"[^\W_]+")
@@ -26,6 +27,15 @@ def fold(text: str) -> str:
 def words_of(text: str) -> list[str]:
     """The words of a text, folded."""
     return _WORD.findall(fold(unicodedata.normalize("NFC", text)))
+
+
+def distinct_words(texts: Iterable[str]) -> set[str]:
+    """The different words of some texts, folded. What stands there many
+    times is folded once."""
+    written: set[str] = set()
+    for text in texts:
+        written.update(text.split())
+    return set(words_of(" ".join(written)))
 
 
 def snippet_of(haystack: str, wanted: list[str]) -> str | None:

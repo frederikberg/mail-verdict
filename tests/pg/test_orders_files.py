@@ -113,6 +113,14 @@ def _get(client: TestClient, db: DatabaseConnection, path: str) -> Any:
         return client.get(path)
 
 
+def _listed(client: TestClient, db: DatabaseConnection) -> list[dict[str, Any]]:
+    with patch("mail_verdict.api.orders.get_db_connection", return_value=db):
+        items: list[dict[str, Any]] = client.post(
+            "/orders/list", json={"limit": 500},
+        ).json()["items"]
+    return items
+
+
 class TestAnUploadedFileBecomesAnEntry:
     def test_a_ticket_pdf_gets_its_own_entry_with_its_document_codes_and_download(
         self, client: TestClient, migrated_db: DatabaseConnection, orders_config: None,
@@ -144,8 +152,8 @@ class TestAnUploadedFileBecomesAnEntry:
         assert download.headers["content-type"] == "application/pdf"
         assert "ticket.pdf" in download.headers["content-disposition"]
 
-        listing = _get(client, migrated_db, "/orders?limit=500").json()
-        assert str(order_id) in [item["id"] for item in listing["items"]]
+        listing = _listed(client, migrated_db)
+        assert str(order_id) in [item["id"] for item in listing]
 
     def test_a_file_added_to_a_chosen_entry_skips_the_decide_call(
         self, client: TestClient, migrated_db: DatabaseConnection, orders_config: None,
@@ -652,14 +660,14 @@ class TestAFailedJobLeavesNothingInvisible:
     ) -> None:
         file_id = uuid.UUID(_upload(client, migrated_db, ticket_pdf(number)).json()["file_id"])
         order_id = client.portal.call(_place_unwritten, migrated_db, file_id)
-        listed = _get(client, migrated_db, "/orders?limit=500").json()["items"]
+        listed = _listed(client, migrated_db)
         assert str(order_id) not in [i["id"] for i in listed]
 
         queue = self._fail_write(client, migrated_db, order_id, monkeypatch)
 
         assert [c[0] for c in queue.calls] == ["fail"]
         item = next(
-            i for i in _get(client, migrated_db, "/orders?limit=500").json()["items"]
+            i for i in _listed(client, migrated_db)
             if i["id"] == str(order_id)
         )
         assert (item["subject"], item["status"], item["text_stale"]) == (

@@ -1261,6 +1261,15 @@ def _hit_out(
     )
 
 
+def _read_event(data: str) -> tuple[ical.ParsedEvent, list[ical.ParsedEvent]]:
+    """The master and exceptions of a stored event. A calendar server hands
+    out whatever another program once saved there, readable or not."""
+    try:
+        return ical.parse_master_and_exceptions(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="this event cannot be read") from exc
+
+
 @router.get("/{object_id}", response_model=EventInstanceOut)
 async def get_event(
     object_id: uuid.UUID, recurrence_id: str | None = None,
@@ -1279,7 +1288,7 @@ async def get_event(
     if obj is None:
         raise HTTPException(status_code=404, detail="Event not found")
 
-    master, _ = ical.parse_master_and_exceptions(obj.data)
+    master, _ = _read_event(obj.data)
     parsed: ical.ParsedEvent | None = master
     if recurrence_id is not None:
         parsed = ical.find_occurrence(obj.data, recurrence_id)
@@ -1527,7 +1536,7 @@ async def update_event(
             status_code=400, detail="recurrence_id requires scope=this",
         )
 
-    current_master, current_exceptions = ical.parse_master_and_exceptions(obj.data)
+    current_master, current_exceptions = _read_event(obj.data)
     if (
         current_master.attendees or any(e.attendees for e in current_exceptions)
         or request.attendees
@@ -1694,7 +1703,7 @@ async def delete_event(
     if collection is not None:
         require_writable(collection)
 
-    master, exceptions = ical.parse_master_and_exceptions(obj.data)
+    master, exceptions = _read_event(obj.data)
     if master.attendees or any(e.attendees for e in exceptions):
         # A delete would owe the attendees a cancellation, which a key never
         # causes: the guests of one overridden occurrence count too.
@@ -1774,7 +1783,7 @@ async def revert_occurrence(
     if collection is not None:
         require_writable(collection)
 
-    master, exceptions = ical.parse_master_and_exceptions(obj.data)
+    master, exceptions = _read_event(obj.data)
     if ical.find_occurrence(obj.data, recurrence_id) is None:
         raise HTTPException(status_code=404, detail="Occurrence not found")
     if master.attendees or any(e.attendees for e in exceptions):
@@ -1881,7 +1890,7 @@ async def respond_to_event(
     if identity is None:
         raise HTTPException(status_code=404, detail="Identity not found")
 
-    master, exceptions = ical.parse_master_and_exceptions(obj.data)
+    master, exceptions = _read_event(obj.data)
     target = master
     if request.recurrence_id is not None:
         target = next(

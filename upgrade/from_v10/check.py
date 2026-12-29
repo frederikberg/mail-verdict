@@ -1,0 +1,433 @@
+"""
+Compares the old database with the new one, item by item.
+
+It shares nothing with the copy but the two databases: the old side is read
+with its own queries, the new side through the models, opened with each
+person's keys, and both are reduced to a fingerprint per item. An item is a
+row under its id, so a row that is missing, one whose content changed, and two
+rows that swapped content are each found and named by id.
+
+Printed are tables, ids and counts. No content, and no fingerprint.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import select, text
+
+from mail_verdict.core.encryption import decrypt
+from mail_verdict.database import models as m
+from mail_verdict.seal.keys import unsealed
+from upgrade.from_v10.people import People
+from upgrade.from_v10.source import Source
+
+Say = Callable[[str], None]
+Fields = Mapping[str, Any]
+SHOWN = 10
+# Columns of the new side that hold what several columns of the old side held.
+_RESHAPED = frozenset({
+    "envelope", "connection", "draft", "meta", "headline", "content", "snapshot", "name",
+    "keywords", "references", "embedding",
+})
+
+
+def fingerprint(fields: Fields) -> bytes:
+    """What stands for an item's content: equal content, equal bytes."""
+    return hashlib.sha256(
+        json.dumps(_plain(dict(fields)), sort_keys=True, ensure_ascii=False).encode()
+    ).digest()[:16]
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "bytes:" + hashlib.sha256(bytes(value)).hexdigest()
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc).isoformat()
+    if isinstance(value, Mapping):
+        return {str(key): _plain(entry) for key, entry in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(entry) for entry in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+@dataclass(frozen=True)
+class Kind:
+    """
+    One table compared.
+
+    Args:
+        name: The table, on both sides
+        model: Its model
+        key: The columns that name a row
+        skip: Columns that are not compared: they differ by design, and what
+            they stand for is compared in `old` and `new`
+        old: Extra fields of the old side, as SQL expressions over `t`
+        new: The same fields read off an opened row of the new side
+        alive: SQL over `t` that is false for a row of the old side whose
+            mail, folder or account no longer exists. Such rows are not moved
+        whose: SQL over `t` naming the row's bucket on the old side, and the
+            new side's column for it
+    """
+
+    name: str
+    model: Any
+    key: tuple[str, ...] = ("id",)
+    skip: frozenset[str] = frozenset()
+    old: Mapping[str, str] | None = None
+    new: Callable[[Any], Fields] | None = None
+    alive: str = "true"
+    bucket: tuple[str, str] | None = None
+
+
+_MAIL_SKIP = frozenset({"msg_key", "keywords", "references", "created_at", "updated_at"})
+_ENVELOPE = {
+    "subject": "t.subject", "from": "t.from_addr", "to": "to_jsonb(t.to_addrs)",
+    "cc": "to_jsonb(t.cc_addrs)", "bcc": "to_jsonb(t.bcc_addrs)", "reply_to": "t.reply_to",
+    "keywords": "CASE WHEN cardinality(t.keywords) = 0 THEN NULL ELSE to_jsonb(t.keywords) END",
+    "references": 'to_jsonb(t."references")',
+}
+
+
+def _envelope(row: Any) -> Fields:
+    envelope = row.envelope
+    return {
+        **{name: envelope[name] for name in ("subject", "from", "to", "cc", "bcc", "reply_to")},
+        "keywords": row.keywords or None, "references": row.references,
+    }
+
+
+_DRAFT = {
+    "from": "t.from_addr", "to": "coalesce(t.to_addrs, '[]')", "cc": "coalesce(t.cc_addrs, '[]')",
+    "bcc": "coalesce(t.bcc_addrs, '[]')", "subject": "t.subject", "body_text": "t.body_text",
+    "body_html": "t.body_html", "in_reply_to": "t.in_reply_to",
+    "references": "coalesce(to_jsonb(t.\"references\"), '[]')",
+}
+
+
+def _draft(row: Any) -> Fields:
+    draft = row.draft or {}
+    return {name: draft.get(name) for name in _DRAFT}
+
+
+def _meta(row: Any) -> Fields:
+    return {name: row.meta[name] for name in ("filename", "content_type", "content_id")}
+
+
+_META = {name: f"t.{name}" for name in ("filename", "content_type", "content_id")}
+_ACCOUNT_OWNER = "(SELECT user_id FROM account_owners WHERE account_id = {})"
+_DAV_OWNER = "(SELECT user_id FROM dav_account_owners WHERE dav_account_id = {})"
+_OF_MESSAGE = "(SELECT account_id FROM messages WHERE id = t.message_id)"
+
+KINDS: tuple[Kind, ...] = (
+    Kind("accounts", m.Account, skip=frozenset({"name", "state", "state_error", "updated_at"}),
+         old={"host": "t.imap_host", "port": "t.imap_port", "user": "t.imap_user",
+              "smtp_host": "t.smtp_host", "smtp_port": "t.smtp_port", "smtp_user": "t.smtp_user",
+              "_name": "t.name", "_imap": "t.imap_password", "_smtp": "t.smtp_password"},
+         new=lambda row: {
+             "host": row.connection["imap"]["host"], "port": row.connection["imap"]["port"],
+             "user": row.connection["imap"]["user"],
+             "smtp_host": (row.connection["smtp"] or {}).get("host"),
+             "smtp_port": (row.connection["smtp"] or {}).get("port"),
+             "smtp_user": (row.connection["smtp"] or {}).get("user"),
+             "_name": row.name, "_imap": row.connection["imap"]["password"],
+             "_smtp": (row.connection["smtp"] or {}).get("password"),
+         }),
+    Kind("folders", m.Folder, bucket=("t.account_id", "account_id"),
+         skip=frozenset({"total_count", "unread_count", "sync_error", "updated_at"})),
+    Kind("messages", m.Message, skip=_MAIL_SKIP, old=_ENVELOPE, new=_envelope,
+         bucket=("t.folder_id", "folder_id")),
+    Kind("attachments", m.Attachment, bucket=(_OF_MESSAGE, ""),
+         alive="EXISTS (SELECT 1 FROM messages e WHERE e.id = t.message_id)"),
+    Kind("outbox", m.Outbox, skip=frozenset({"error", "updated_at"}), old=_DRAFT, new=_draft,
+         bucket=("t.account_id", "account_id")),
+    Kind("outbox_attachments", m.OutboxAttachment, old=_META, new=_meta),
+    Kind("glacier_messages", m.GlacierMessage, skip=_MAIL_SKIP | {"last_error"},
+         old=_ENVELOPE, new=_envelope, bucket=("t.folder_id", "folder_id")),
+    Kind("glacier_attachments", m.GlacierAttachment),
+    Kind("dav_accounts", m.DavAccount,
+         skip=frozenset({"name", "state", "state_error", "error_count", "updated_at"}),
+         old={"url": "t.url", "username": "t.username", "_name": "t.name",
+              "_password": "t.password"},
+         new=lambda row: {"url": row.connection["url"], "username": row.connection["username"],
+                          "_name": row.name, "_password": row.connection["password"]}),
+    Kind("dav_collections", m.DavCollection, bucket=("t.account_id", "account_id"),
+         skip=frozenset({"total_count", "sync_error", "updated_at"})),
+    Kind("dav_objects", m.DavObject, bucket=("t.collection_id", "collection_id"),
+         skip=frozenset({"updated_at"}),
+         old={"uid": "t.uid", "summary": "t.summary", "tz": "t.dtstart_tz",
+              "organizer": "t.organizer", "attendees": "t.attendees",
+              "emails": "to_jsonb(t.emails)"},
+         new=lambda row: {name: (row.envelope or {}).get(name) for name in (
+             "uid", "summary", "tz", "organizer", "attendees", "emails")}),
+    Kind("user_identities", m.UserIdentity, key=("subject",)),
+    Kind("sign_ins", m.SignIn),
+    Kind("user_settings", m.UserSetting, key=("user_id", "category")),
+    Kind("account_prefs", m.AccountPrefs, key=("account_id",)),
+    Kind("folder_prefs", m.FolderPrefs, key=("folder_id",),
+         alive="EXISTS (SELECT 1 FROM folders f WHERE f.id = t.folder_id)"),
+    Kind("unified_views", m.UnifiedView),
+    Kind("identities", m.Identity),
+    Kind("image_exceptions", m.ImageException),
+    Kind("calendar_prefs", m.CalendarPrefs, key=("collection_id",),
+         alive="EXISTS (SELECT 1 FROM dav_collections c WHERE c.id = t.collection_id)"),
+    Kind("retention_entries", m.RetentionEntry, key=("message_id",)),
+    Kind("verdicts", m.Verdict, skip=frozenset({"msg_key"})),
+    Kind("mail_tags", m.MailTag,
+         alive="EXISTS (SELECT 1 FROM messages e WHERE e.id = t.mail_id) OR "
+               "EXISTS (SELECT 1 FROM glacier_messages g WHERE g.id = t.mail_id)"),
+    Kind("pipeline_revisions", m.PipelineRevision, key=("revision",)),
+    Kind("pipeline_runs", m.PipelineRun, skip=frozenset({"msg_key", "skip_reason"})),
+    Kind("message_embeddings", m.MessageEmbedding,
+         skip=frozenset({"msg_key", "embedding", "source_hash"}),
+         old={"has_vector": "t.embedding IS NOT NULL"},
+         new=lambda row: {"has_vector": row.embedding is not None}),
+    Kind("webhook_deliveries", m.WebhookDelivery, skip=frozenset({"msg_key"})),
+    Kind("pending_sends", m.PendingSend, old=_DRAFT, new=_draft),
+    Kind("pending_send_attachments", m.PendingSendAttachment, old=_META, new=_meta),
+    Kind("alerts", m.Alert, skip=frozenset({"dedupe_key"}), alive="t.user_id IS NOT NULL"),
+    Kind("push_subscriptions", m.PushSubscription,
+         skip=frozenset({"endpoint", "p256dh", "auth", "encrypted_relay_ticket"})),
+    Kind("calendar_intake", m.CalendarIntake, skip=frozenset({"msg_key"})),
+    Kind("calendar_event_sources", m.CalendarEventSource, key=("object_id",),
+         skip=frozenset({"msg_key"})),
+    Kind("orders", m.Order,
+         old={"merchant": "t.merchant", "subject": "t.subject", "status": "t.status",
+              "preview": "t.summary_preview"},
+         new=lambda row: {name: row.headline.get(name) for name in (
+             "merchant", "subject", "status", "preview")}),
+    Kind("order_files", m.OrderFile),
+    Kind("order_documents", m.OrderDocument, skip=frozenset({"msg_key"})),
+    Kind("order_facts", m.OrderFact,
+         old={"label": "t.label", "value": "t.value", "carrier": "t.carrier"},
+         new=lambda row: {name: row.content.get(name) for name in ("label", "value", "carrier")}),
+    Kind("order_mails", m.OrderMail, skip=frozenset({"msg_key"}),
+         old={"subject": "t.subject", "from": "t.from_addr"},
+         new=lambda row: {name: (row.snapshot or {}).get(name) for name in ("subject", "from")}),
+    Kind("order_jobs", m.OrderJob, skip=frozenset({"msg_key"}),
+         alive="t.account_id IS NULL OR EXISTS "
+               "(SELECT 1 FROM account_owners o WHERE o.account_id = t.account_id)"),
+    Kind("assistant_chats", m.AssistantChat,
+         old={"title": "t.title", "preview": "t.preview"},
+         new=lambda row: {name: (row.headline or {}).get(name) for name in ("title", "preview")}),
+    Kind("assistant_items", m.AssistantItem),
+    Kind("assistant_model_messages", m.AssistantModelMessage),
+    Kind("assistant_runs", m.AssistantRun),
+    Kind("assistant_attachments", m.AssistantAttachment),
+    Kind("assistant_notes", m.AssistantNotes, key=("user_id",)),
+    Kind("settings", m.Setting, key=("category",)),
+    Kind("llm_usage", m.LlmUsage),
+)
+
+# A row that names a mail by its row id names it by key too.
+_SAME_MAIL = (
+    ("verdicts", "mail_id"), ("pipeline_runs", "message_id"),
+    ("message_embeddings", "message_id"), ("order_mails", "message_id"),
+    ("order_jobs", "message_id"), ("webhook_deliveries", "message_id"),
+)
+
+
+@dataclass
+class Difference:
+    """What one table's comparison found."""
+
+    equal: int = 0
+    changed: list[str] | None = None
+    only_old: list[str] | None = None
+    only_new: list[str] | None = None
+
+    @property
+    def clean(self) -> bool:
+        """Whether both sides hold the same."""
+        return not (self.changed or self.only_old or self.only_new)
+
+
+async def _old_side(source: Source, kind: Kind, columns: Iterable[str]) -> dict[str, bytes]:
+    names = [name for name in columns if name not in kind.skip]
+    extra = "".join(f', {expr} AS "x_{name}"' for name, expr in (kind.old or {}).items())
+    query = (
+        "SELECT " + ", ".join(f't."{name}"' for name in names) + extra
+        + f' FROM "{kind.name}" t WHERE {kind.alive}'
+    )
+    found = {}
+    async for row in source.stream(query, large=True):
+        fields = {name: row[name] for name in names}
+        fields |= {name: row[f"x_{name}"] for name in kind.old or {}}
+        for name in ("_imap", "_smtp", "_password"):
+            if name in fields:
+                fields[name] = source.mailbox_password(fields[name])
+        if "_name" in fields:
+            fields["_name"] = fields["_name"].partition("/")[2] or fields["_name"]
+        found["|".join(str(row[name]) for name in kind.key)] = fingerprint(fields)
+    return found
+
+
+async def _rows_of(people: People, kind: Kind, names: list[str]) -> AsyncIterator[Any]:
+    """Every row of the new side, opened."""
+    table = kind.model.__table__
+    wanted = [table.c[name] for name in dict.fromkeys([*names, *kind.key])]
+    if kind.new is not None:
+        have = {column.name for column in wanted}
+        wanted += [c for c in table.c if c.name in _RESHAPED and c.name not in have]
+    with unsealed(people.everything()):
+        async with people.db.session() as session:
+            result = await session.stream(
+                select(*wanted).execution_options(yield_per=20)
+            )
+            async for row in result:
+                yield row
+
+
+async def _new_side(people: People, kind: Kind, columns: Iterable[str]) -> dict[str, bytes]:
+    table = kind.model.__table__
+    names = [name for name in columns if name not in kind.skip and name in table.c]
+    found = {}
+    async for row in _rows_of(people, kind, names):
+        fields = {name: getattr(row, name) for name in names}
+        if kind.new is not None:
+            fields |= kind.new(row)
+        found["|".join(str(getattr(row, name)) for name in kind.key)] = fingerprint(fields)
+    return found
+
+
+async def run(source: Source, people: People, say: Say) -> int:
+    """
+    Compare everything. Returns 0 when both sides hold the same.
+
+    Args:
+        source: The old database
+        people: The new one, everybody unlocked
+        say: Where the lines go
+    """
+    columns: dict[str, list[str]] = {}
+    for row in await source.all(
+        "SELECT table_name, column_name, udt_name FROM information_schema.columns "
+        "WHERE table_schema = 'public' ORDER BY table_name, ordinal_position"
+    ):
+        if row["udt_name"] not in ("tsvector", "halfvec"):
+            columns.setdefault(row["table_name"], []).append(row["column_name"])
+    failed = False
+    say(f"{'table':28} {'equal':>8} {'changed':>8} {'only old':>9} {'only new':>9}")
+    for kind in KINDS:
+        table = kind.model.__table__
+        # Same-named columns only: a column one side lacks is in `old`/`new` or skipped.
+        shared = [name for name in columns[kind.name] if name in table.c]
+        old = await _old_side(source, kind, shared)
+        new = await _new_side(people, kind, shared)
+        found = Difference(
+            equal=sum(1 for key, value in old.items() if new.get(key) == value),
+            changed=sorted(k for k, v in old.items() if k in new and new[k] != v),
+            only_old=sorted(old.keys() - new.keys()), only_new=sorted(new.keys() - old.keys()),
+        )
+        say(
+            f"{kind.name:28} {found.equal:>8} {len(found.changed or []):>8} "
+            f"{len(found.only_old or []):>9} {len(found.only_new or []):>9}"
+        )
+        if not found.clean:
+            failed = True
+            for what, ids in (("changed", found.changed), ("only in the old database",
+                              found.only_old), ("only in the new database", found.only_new)):
+                for row_id in (ids or [])[:SHOWN]:
+                    say(f"  {kind.name} {row_id}: {what}")
+        if kind.bucket is not None:
+            await _per_bucket(source, people, kind, say)
+    failed = await _archive_bytes(source, people, say) or failed
+    failed = await _instance_values(source, people, say) or failed
+    failed = await _same_mail(people, say) or failed
+    say("DIFFERENT: see the lines above" if failed else "EQUAL: both databases hold the same")
+    return 1 if failed else 0
+
+
+async def _per_bucket(source: Source, people: People, kind: Kind, say: Say) -> None:
+    """Counts per account, folder or calendar, for the eye."""
+    expression, column = kind.bucket  # type: ignore[misc]
+    if not column:
+        return
+    old = Counter({
+        str(row["bucket"]): row["rows"] for row in await source.all(
+            f'SELECT {expression} AS bucket, count(*) AS rows FROM "{kind.name}" t '
+            f"WHERE {kind.alive} GROUP BY 1"
+        )
+    })
+    async with people.db.session() as session:
+        new = Counter({
+            str(bucket): rows for bucket, rows in await session.execute(text(
+                f'SELECT {column}, count(*) FROM "{kind.name}" GROUP BY 1'
+            ))
+        })
+    for bucket in sorted(old.keys() | new.keys()):
+        mark = "" if old[bucket] == new[bucket] else "   <-- differs"
+        say(f"  {column} {bucket}: {old[bucket]} old, {new[bucket]} new{mark}")
+
+
+async def _archive_bytes(source: Source, people: People, say: Say) -> bool:
+    """The size of what exists nowhere else, counted on both sides."""
+    old = await source.value(
+        "SELECT (SELECT coalesce(sum(octet_length(raw_source)), 0) FROM glacier_messages) + "
+        "(SELECT coalesce(sum(octet_length(data)), 0) FROM glacier_attachments)"
+    )
+    new = 0
+    for model, column in ((m.GlacierMessage, "raw_source"), (m.GlacierAttachment, "data")):
+        kind = Kind(model.__tablename__, model if column == "raw_source" else "")
+        async for row in _rows_of(people, kind, [column]):
+            new += len(getattr(row, column) or b"")
+    say(f"archive: {old} bytes old, {new} bytes new")
+    return bool(old != new)
+
+
+async def _instance_values(source: Source, people: People, say: Say) -> bool:
+    """What the instance's key encrypts opens to the same on both sides."""
+    different = 0
+    instance_key = people.ways._instance_key  # noqa: SLF001
+    for table, key, column in (
+        ("provider_credentials", "provider", "encrypted_key"),
+        ("vapid_keypair", "id", "encrypted_private_key"),
+    ):
+        old = {
+            str(row[key]): source.server_secret(row[column])
+            for row in await source.all(f"SELECT {key}, {column} FROM {table}")
+        }
+        async with people.db.session() as session:
+            new = {
+                str(name): decrypt(bytes(value), instance_key)
+                for name, value in await session.execute(text(
+                    f"SELECT {key}, {column} FROM {table}"
+                ))
+            }
+        different += sum(1 for name in old.keys() | new.keys() if old.get(name) != new.get(name))
+        say(f"{table}: {len(old)} old, {len(new)} new")
+    old_secrets = {
+        row["name"]: source.server_secret(row["encrypted_value"])
+        for row in await source.all("SELECT name, encrypted_value FROM secrets")
+    }
+    found: dict[str, set[str | None]] = {}
+    kind = Kind("secrets", m.Secret)
+    async for row in _rows_of(people, kind, ["name", "value"]):
+        found.setdefault(row.name, set()).add(row.value)
+    different += sum(1 for name, value in old_secrets.items() if found.get(name) != {value})
+    different += len(found.keys() - old_secrets.keys())
+    say(f"secrets: {len(old_secrets)} old, {len(found)} new")
+    if different:
+        say(f"  {different} of these do not open to the same value")
+    return bool(different)
+
+
+async def _same_mail(people: People, say: Say) -> bool:
+    """Rows that name a mail by row id carry that mail's key."""
+    wrong = 0
+    async with people.db.session() as session:
+        for table, column in _SAME_MAIL:
+            wrong += await session.scalar(text(
+                f"SELECT count(*) FROM {table} t JOIN messages e ON e.id = t.{column} "
+                "WHERE t.msg_key <> e.msg_key"
+            )) or 0
+    say(f"rows naming a mail by another key than the mail's own: {wrong}")
+    return bool(wrong)

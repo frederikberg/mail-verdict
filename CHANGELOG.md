@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The assistant works on sealed chats. A run belongs to its person: it is worked on while they are unlocked, goes back to the queue as it stands when they are locked, and goes on once their keys arrive; a change it had begun is reported as of unknown outcome and never made twice
 - Passwords typed into a chat and a person's own Anthropic key are sealed with that person's key instead of `ENCRYPTION_KEY`. `setup_unavailable`, `own_key_unreadable` and the `503 no_encryption_key` answers of the assistant are gone, and `client_id` takes letters, digits, `-` and `_` only
 - An MCP client whose key cannot unlock connects while its person is locked and is told by each tool that it is paused and since when. While mail is being caught up with, every answer over MCP and every reading step of the assistant says since when
-- Search answers from one encrypted file per person (`search.directory`): words, beginnings, typos and meaning over mail and archived mail, with the filters, order and paging as before, and an address found by any of its parts. A separate low-priority process keeps the files up to date and makes lost ones again, newest mail first
+- Search answers from one encrypted file per person (`search.directory`): words, beginnings, typos and meaning over mail and archived mail, with the filters, order and paging as before, and an address found by any of its parts. From four letters on, what is typed is also found inside longer words (`Rechnung` in `Stromrechnung`), after all other matches. A separate low-priority process keeps the files up to date and makes lost ones again, newest mail first
 - `catching_up` on `POST /api/search`, `POST /api/embeddings/search` and the MCP search tools says when mail can be missing because a file is not complete. The MCP tools `search_mail` and `semantic_search_mail` answer an object with `results` and `catching_up` instead of a list; `search_mail` takes "a phrase", -without and OR and orders by where a word matches, then by date
 - `before` of `POST /api/search` takes only `next_cursor`, and stays valid when that message is deleted
 - Each person's search moves to a newly configured embedding model when their own mail is ready
@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The search page says when search is still catching up, and reads the results again until it has
 - An archived mail counts as removed from the mail server when the server has done it, not after ten minutes without a complaint; it can be put back that much sooner
 - An event moved to a calendar of another calendar account is refused with the reason, and the event editor offers only the calendars of the account an event is on
+- After all locks were changed the old keys are deleted within minutes. With the database rights of a real installation they would have stayed for good
+- The MCP tools for contacts and events say what an address, a phone number or a reminder consists of, and refuse another shape with the reason
+- An event another program saved in an unreadable form answers 422 instead of failing
 
 ## [10.9.2] - 2026-12-27
 

@@ -245,9 +245,10 @@ async def search_mail(
 ) -> dict[str, Any]:
     """
     Search emails by their words (subject, sender, recipients, body). Every
-    word has to be there, as a word or the beginning of one; "a phrase",
-    -without and OR work. When nothing matches, words of subject and sender
-    that are spelled almost the same are tried.
+    word has to be there, as a word, the beginning of one or, from four
+    letters on, a part of one; "a phrase", -without and OR work. When nothing
+    matches, words of subject and sender that are spelled almost the same are
+    tried.
 
     Args:
         query: Search query text
@@ -1645,15 +1646,6 @@ async def get_event(event_id: str, recurrence_id: str | None = None) -> dict[str
     return instance.model_dump(mode="json")
 
 
-def _event_reminders(reminders: list[dict[str, Any]] | None) -> list[EventReminder] | None:
-    if reminders is None:
-        return None
-    return [
-        EventReminder(offset_minutes=r.get("offset_minutes"), at=r.get("at"))
-        for r in reminders
-    ]
-
-
 @mcp.tool(
     name="create_event",
     annotations={
@@ -1675,7 +1667,7 @@ async def create_event(
     rrule: str | None = None,
     tz: str | None = None,
     attendee_emails: list[str] | None = None,
-    reminders: list[dict[str, Any]] | None = None,
+    reminders: list[EventReminder] | None = None,
     transparency: str | None = None,
     uid: str | None = None,
 ) -> dict[str, Any]:
@@ -1729,7 +1721,7 @@ async def create_event(
         attendees=(
             [EventAttendeeIn(email=e) for e in attendee_emails] if attendee_emails else None
         ),
-        reminders=_event_reminders(reminders),
+        reminders=reminders,
         transparency=transparency,  # type: ignore[arg-type]
     )
     try:
@@ -1761,7 +1753,7 @@ async def update_event(
     rrule: str | None = None,
     scope: str = "all",
     recurrence_id: str | None = None,
-    reminders: list[dict[str, Any]] | None = None,
+    reminders: list[EventReminder] | None = None,
     transparency: str | None = None,
 ) -> dict[str, Any]:
     """
@@ -1799,7 +1791,7 @@ async def update_event(
         all_day=all_day, location=location, description=description, rrule=rrule,
         scope=scope,  # type: ignore[arg-type]
         recurrence_id=recurrence_id,
-        reminders=_event_reminders(reminders),
+        reminders=reminders,
         transparency=transparency,  # type: ignore[arg-type]
     )
     try:
@@ -2016,18 +2008,6 @@ async def get_contact(contact_id: str) -> dict[str, Any]:
     return contact.model_dump(mode="json")
 
 
-def _contact_emails(emails: list[dict[str, Any]] | None) -> list[ContactEmailIO]:
-    return [ContactEmailIO(email=e["email"], type=e.get("type")) for e in emails or []]
-
-
-def _contact_phones(phones: list[dict[str, Any]] | None) -> list[ContactPhoneIO]:
-    return [ContactPhoneIO(number=p["number"], type=p.get("type")) for p in phones or []]
-
-
-def _contact_addresses(addresses: list[dict[str, Any]] | None) -> list[ContactAddressIO]:
-    return [ContactAddressIO(label=a.get("label"), text=a["text"]) for a in addresses or []]
-
-
 @mcp.tool(
     name="create_contact",
     annotations={
@@ -2041,11 +2021,11 @@ def _contact_addresses(addresses: list[dict[str, Any]] | None) -> list[ContactAd
 async def create_contact(
     addressbook_id: str,
     summary: str,
-    emails: list[dict[str, Any]] | None = None,
+    emails: list[ContactEmailIO] | None = None,
     organization: str | None = None,
     title: str | None = None,
-    phones: list[dict[str, Any]] | None = None,
-    addresses: list[dict[str, Any]] | None = None,
+    phones: list[ContactPhoneIO] | None = None,
+    addresses: list[ContactAddressIO] | None = None,
     birthday: str | None = None,
     urls: list[str] | None = None,
     notes: str | None = None,
@@ -2072,8 +2052,8 @@ async def create_contact(
     """
     request = ContactCreateRequest(
         addressbook_id=addressbook_id,  # type: ignore[arg-type]
-        summary=summary, emails=_contact_emails(emails), organization=organization, title=title,
-        phones=_contact_phones(phones), addresses=_contact_addresses(addresses),
+        summary=summary, emails=emails or [], organization=organization, title=title,
+        phones=phones or [], addresses=addresses or [],
         birthday=birthday, urls=urls or [], notes=notes, categories=categories or [],
     )
     try:
@@ -2096,11 +2076,11 @@ async def create_contact(
 async def update_contact(
     contact_id: str,
     summary: str | None = None,
-    emails: list[dict[str, Any]] | None = None,
+    emails: list[ContactEmailIO] | None = None,
     organization: str | None = None,
     title: str | None = None,
-    phones: list[dict[str, Any]] | None = None,
-    addresses: list[dict[str, Any]] | None = None,
+    phones: list[ContactPhoneIO] | None = None,
+    addresses: list[ContactAddressIO] | None = None,
     birthday: str | None = None,
     urls: list[str] | None = None,
     notes: str | None = None,
@@ -2135,15 +2115,15 @@ async def update_contact(
     if summary is not None:
         fields["summary"] = summary
     if emails is not None:
-        fields["emails"] = _contact_emails(emails)
+        fields["emails"] = emails
     if organization is not None:
         fields["organization"] = organization
     if title is not None:
         fields["title"] = title
     if phones is not None:
-        fields["phones"] = _contact_phones(phones)
+        fields["phones"] = phones
     if addresses is not None:
-        fields["addresses"] = _contact_addresses(addresses)
+        fields["addresses"] = addresses
     if birthday is not None:
         fields["birthday"] = birthday
     if urls is not None:

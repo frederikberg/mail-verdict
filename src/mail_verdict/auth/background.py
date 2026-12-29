@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 _CUSTODY_LOCK_KEY = 761_038_000
 _SETTLE_LOCK_KEY = 761_038_001
 _RESEAL_LOCK_KEY = 761_038_002
+# After a change of locks; what is still left then waits for the timer.
+_RESEAL_AGAIN_SECONDS = (10, 20, 30, 60, 120)
 _OPEN_LOCK_KEY = 761_038_003
 
 
@@ -46,9 +48,14 @@ def register(background: Background) -> None:
 
     async def seal_again_now(user_id: uuid.UUID) -> None:
         try:
-            scope = await Scope.for_user(db, user_id)
-            with scope.unsealed():
-                await reseal(db, scope)
+            # The sync service moves its tables meanwhile, so the keys of the
+            # accounts go a little later than the person's.
+            for wait in (*_RESEAL_AGAIN_SECONDS, None):
+                scope = await Scope.for_user(db, user_id)
+                with scope.unsealed():
+                    if await reseal(db, scope) or wait is None:
+                        return
+                await asyncio.sleep(wait)
         except PersonLocked:
             pass
         except Exception:

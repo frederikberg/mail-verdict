@@ -28,8 +28,16 @@ from testcontainers.community.postgres import PostgresContainer
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Attachment, Base, DavAccount, Message, UserIdentity
+from mail_verdict.database.models import (
+    Attachment,
+    Base,
+    DavAccount,
+    DavCollection,
+    Message,
+    UserIdentity,
+)
 from mail_verdict.seal.types import BlindIndex, Sealed
+from tests.helpers.dav_rows import mirror
 from tests.helpers.enrolment import enrol, key_service, mailbox
 from tests.helpers.mail_rows import insert_row
 from tests.helpers.sealed_pg import TEST_KEYS
@@ -39,7 +47,7 @@ from tests.leaks.calls import ENDING, READING_AND_WRITING, Caller
 from tests.leaks.devices import PROVEN_HERE, Person
 from tests.leaks.marks import Marks
 from tests.leaks.places import Finding
-from tests.leaks.rows import fill_every_table
+from tests.leaks.rows import Rows, fill_every_table
 from tests.pg.conftest import init_database_for_url
 from tests.setup.auth import OWNER_SUBJECT, TestIssuer, bearer
 from tests.setup.keeper import RunningKeeper
@@ -120,6 +128,7 @@ class _Run:
                 for column in table.columns if isinstance(column.type, Sealed)
             }
             assert rows.sealed == every, "sealed columns without a mark"
+            await self._a_contact(rows, dav_account_id)
             await self._log_every_statement()
             try:
                 self.server.start()
@@ -184,6 +193,26 @@ class _Run:
                 data=mark("file").encode(), size_bytes=16,
             )
 
+    async def _a_contact(self, rows: Rows, dav_account_id: uuid.UUID) -> None:
+        """An address book with a contact beside the calendar with its event:
+        both are rows of the same tables."""
+        book = uuid.uuid4()
+
+        def mark(part: str) -> str:
+            return self.marks.new(f"a contact's {part}")
+
+        async with self.db.session() as session:
+            await insert_row(
+                session, DavCollection, id=book, account_id=dav_account_id, kind="addressbook",
+                slug=mark("book"), display_name=mark("book name"),
+            )
+            rows.ids["addressbooks"] = book
+            rows.ids["contacts"] = await mirror(session, book, "\r\n".join((
+                "BEGIN:VCARD", "VERSION:3.0", f"UID:{mark('uid')}", f"FN:{mark('name')}",
+                f"EMAIL:{mark('address')}@example.com", f"NOTE:{mark('note')}",
+                "END:VCARD", "",
+            )))
+
     async def findings(self) -> list[Finding]:
         """Everything readable that was left, the server's files looked at
         while it still runs."""
@@ -223,9 +252,10 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
             assert time.monotonic() < until, f"the memory of these can be read: {open_ones}"
             await asyncio.sleep(0.2)
         assert any("processes.child" in command for command in run.server.processes().values())
-        opened = await asyncio.to_thread(caller.every_tool)
+        opened = await asyncio.to_thread(caller.every_tool, deleting=False)
         opened |= await asyncio.to_thread(caller.mail_with_a_file, planted.account_id)
         opened |= await asyncio.to_thread(caller.every_route, READING_AND_WRITING)
+        opened |= await asyncio.to_thread(caller.every_tool, deleting=True)
         await run.lock()
         locked = await asyncio.to_thread(caller.every_route, ("get", "post"))
         await planted.person.wake()
@@ -237,6 +267,10 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
             while not any(path.is_file() for path in run.server.search_files.rglob("*")):
                 await asyncio.sleep(0.2)
         found = await run.findings()
+    answered = Counter(status // 100 for status in opened.values())
+    with capsys.disabled():
+        print(f"\ncalls by answer: {sorted(answered.items())}")
+        print("not carried out:", sorted((s, n) for n, s in opened.items() if s >= 300))
     assert not found, f"content is readable:\n{places.report(found)}"
 
     # Nothing found says something only where the calls got anywhere.
@@ -246,11 +280,14 @@ async def test_nothing_of_a_persons_mail_is_readable_outside_the_server(
     assert not refused, f"never ran, for want of a sample in tests/leaks/samples.py: {refused}"
     not_the_person = {name for name, status in opened.items() if status in (401, 423)}
     assert not not_the_person, f"the calls were not the unlocked person's: {not_the_person}"
-    answered = Counter(status // 100 for status in opened.values())
-    with capsys.disabled():
-        print(f"\ncalls by answer: {sorted(answered.items())}")
-        print("not carried out:", sorted((s, n) for n, s in opened.items() if s >= 300))
-    assert answered[2] > 80, f"hardly a call worked: {answered}"
+    # A route that never worked has shown nothing. These need a provider for
+    # searches by meaning or a push relay, which a machine without a way out has not.
+    broken = {name for name, status in opened.items() if status >= 500} - {
+        "POST /api/embeddings/search", "tool semantic_search_mail",
+        "POST /api/alerts/subscriptions/native",
+    }
+    assert not broken, f"these failed; plant what they can read: {sorted(broken)}"
+    assert answered[2] >= 195, f"fewer calls work than before: {answered}"
     assert Counter(locked.values())[423] > 80, "the calls were not a locked person's"
 
 

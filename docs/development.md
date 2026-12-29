@@ -184,6 +184,9 @@ A red gate names the place and what was found there. What to do:
   constraint that takes codes only. `tests/leaks/allowed.py` is for the rest, a reviewed decision
 - *never ran, for want of a sample* -- a new route or tool refuses the made-up input: add what it
   needs to `tests/leaks/samples.py`
+- *these failed; plant what they can read* -- a route met a row the server would never write: give
+  the column its shape in `tests/leaks/rows.py`. Where a real mail or calendar can carry the value,
+  the server is at fault
 - a check constraint refuses the planted row -- give the column a value in `VALUES`
   (`tests/leaks/rows.py`)
 
