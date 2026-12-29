@@ -1712,12 +1712,17 @@ authenticated user may still be used. Past the token check, the gate matches eve
   `X-Device-Name`. With `subject`, phones are one row per person, for an issuer whose access tokens
   carry no such handle.
 - A **browser** is an ID token, as the authenticating proxy forwards it (`auth_time` or `sid`
-  present), one row per user: the proxy's sessions cannot be told apart reliably. A revoked entry
-  refuses every ID token authenticated (`auth_time`) at or before the revocation; a refreshed token
-  keeps its `auth_time`, so only a fresh sign-in at the identity provider reinstates it.
+  present), one row per sign-in at the identity provider: the user with `auth_time`, which a
+  refreshed token keeps and a fresh sign-in changes, or with `sid` where there is no `auth_time`.
+  A revoked one stays refused until its person signs in there again, which is a new row.
 - A **machine** client is any other token, by subject: a client-credentials token starts a new
   provider session every time, so nothing narrower stays the same. A revoked one stays refused
   however many tokens it mints.
+
+A phone's or browser's row belongs to a device once that is set up: `openers.sign_in_id` names the
+sign-in a device was last used with, the gate moves it when the device comes with a newer one and
+ends the earlier, and removing the device ends its sign-in (`auth/ways_in.py`). A name is sealed
+for the person it belongs to, so an admin's list shows other people's sign-ins without names.
 
 A revoked row stays, so the same handle is refused when it comes back. Revoking it also deletes
 the push subscriptions registered under it: a subscription records the sign-in that registered or

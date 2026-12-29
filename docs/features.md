@@ -554,13 +554,13 @@ mail client: a `mailto:` link opens the composer filled in from the link.
   undo send, how orders are summarised and closed), Unified views, Notifications, Calendar,
   Accounts, Signed-in devices and Keyboard shortcuts. On a phone the list of categories is a
   screen of its own.
-- Signed-in devices lists every phone (by the name it gives itself) and the person's web browsers
-  as one entry, with when each was last used. Below it, Access keys lists the keys that act as the
+- Devices lists every phone and every browser of the person, set up or merely signed in, with when
+  each was last used. Removing one ends its sign-in and its way to unlock together. Below it, Access keys lists the keys that act as the
   person, each with what it may do in words (for example "Calendars: can read and change, only in
   Work"), a red badge when it has full access, when it was last used and when it was last turned
   away. The person can sign a key out but not change it. Signing out takes effect on its next
   request and ends notifications at once: a phone stays out until it signs in again, an access key
-  for good, and the browsers until their person signs in again at the identity provider.
+  for good, and a browser until its person signs in again at the identity provider.
 - Folders are chosen with one picker, for a unified view and for the folders that raise a
   notification: a filter, a switch hiding system folders (Drafts, Sent, Trash, Junk and folders
   the sidebar hides), and a collapsible group per account whose checkbox ticks everything it lists.

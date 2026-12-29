@@ -142,12 +142,12 @@ async def revoke_current_sign_in(
 async def revoke_own_sign_in(
     sign_in_id: uuid.UUID, principal: Principal = Depends(require_principal),
 ) -> SignInResponse:
-    """Revoke one of the caller's sign-ins -- the current one included,
-    whose next request is then refused -- and remove the device it belongs
-    to. 403 for someone else's; 409 `last_way_in` if that device is the only
-    way in."""
+    """Revoke one of the caller's sign-ins and remove the device it belongs
+    to; its next request is refused. Naming the current one is a sign-out: the
+    device stays set up. 403 for someone else's; 409 `last_way_in` if the
+    device is the only way in."""
     async with get_db_connection().session() as session:
-        devices = (await session.scalars(
+        devices = [] if sign_in_id == principal.sign_in_id else (await session.scalars(
             select(Opener.id).join(SignIn, SignIn.id == Opener.sign_in_id).where(
                 Opener.user_id == principal.user_id, SignIn.id == sign_in_id,
                 SignIn.kind != "machine",

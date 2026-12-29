@@ -146,6 +146,16 @@ async def test_removing_a_device_ends_its_sign_in_and_ending_a_sign_in_removes_i
     assert (await idle.call("GET", "/api/me")).status_code == 401
     assert [d["id"] for d in await _list(phone)] == [str(phone.opener_id)]
 
+    # Its own sign-in by id is how the phone signs out: it stays set up.
+    sign_ins = (await phone.call("GET", "/api/me/sign-ins")).json()
+    own = next(s["id"] for s in sign_ins if s["current"])
+    assert (await phone.call("POST", f"/api/me/sign-ins/{own}/revoke")).status_code == 200
+    assert (await phone.call("GET", "/api/me")).status_code == 401
+    phone.token = _phone_sign_in(auth_issuer, subject)
+    assert [(d["id"], d["signed_in"]) for d in await _list(phone)] == [
+        (str(phone.opener_id), True),
+    ]
+
 
 async def test_each_browser_is_an_entry_of_its_own_and_signing_in_again_stays_the_same_one(
     server: ServerProcess, auth_issuer: TestIssuer, subject: str,

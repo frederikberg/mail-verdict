@@ -22463,7 +22463,7 @@
     },
     "/me/sign-ins/{sign_in_id}/revoke": {
       "post": {
-        "description": "Revoke one of the caller's sign-ins -- the current one included,\nwhose next request is then refused -- and remove the device it belongs\nto. 403 for someone else's; 409 `last_way_in` if that device is the only\nway in.",
+        "description": "Revoke one of the caller's sign-ins and remove the device it belongs\nto; its next request is refused. Naming the current one is a sign-out: the\ndevice stays set up. 403 for someone else's; 409 `last_way_in` if the\ndevice is the only way in.",
         "operationId": "revoke_own_sign_in_me_sign_ins__sign_in_id__revoke_post",
         "parameters": [
           {

@@ -51,6 +51,9 @@ A device session counts once the server has checked it against the person's key,
 only while the person is unlocked. So a request with a good session for a locked person is
 answered 423, on every route outside `/api/unlock`: the device unlocks and repeats it.
 
+An access key limited to calendars or contacts that asks for anything else is answered 403
+`scope_required` ([api.md](api.md#access)) before its agent key is looked at.
+
 An MCP tool of a locked person fails with the same `"detail": "locked"`. An agent key that can
 unlock does so by itself on the call that finds the person locked, and the call is answered.
 
@@ -135,7 +138,9 @@ All under `/api/unlock`. Bodies and answers are JSON. Times are ISO 8601 in UTC.
 
 #### `GET /api/unlock/transport`
 
-Above. Optional `?copy=<id>`.
+Above. Optional `?copy=<id>`. 503 `{"detail": "unreachable"}` while no copy of the key service
+answers, for a second or two during an update of a server that runs a single copy: try again
+with a pause, as for `POST /api/unlock`.
 
 #### `POST /api/unlock`
 
@@ -190,7 +195,7 @@ These work with a sign-in and no device session.
 | `person` | `new`: no keys yet, go to set-up. `custody`: the operator set this person up; go to set-up, it adds this device. `set_up`: has keys. |
 | `locked` | the server holds no keys of the person |
 | `wanted` | the key service lost the keys and a device should unlock now; also true whenever `locked` is |
-| `locked_since` | when the server noticed, for "Catching up since …" |
+| `locked_since` | the last moment the server worked on this person's mail, for "Catching up since …". It survives a restart and is then exact to the minute. `null` while unlocked, and for a person who was never unlocked |
 | `device` | the way in of the device session this request carried, if one counted: `{"opener_id", "kind", "label", "visit", "expires_at", "proof_due"}`. `null` without one, and while locked |
 | `ways_in` | with a device session only: `{"devices": 2, "mail_key": "none" \| "unproven" \| "proven", "agent_keys": 1, "proven": 3, "custody": false}`. `proven` counts the person's own ways in that have shown they open. Fewer than two: show the one card that says so |
 | `parked` | earlier mailboxes of this person that were set aside: `[{"id", "parked_at"}]` |
@@ -291,10 +296,10 @@ Everything below needs sign-in and device session, and the person unlocked.
 | `GET /api/unlock/approvals` | devices waiting to be let in: `[{"id", "kind", "label", "visit", "copy", "created_at"}]`, without the digits | |
 | `POST /api/unlock/approvals/{id}/approve` | `{"digits": "47"}`. Wrong digits: 422 `{"detail": "wrong_digits", "left": 2}`. A phone seals its proof to the approval's `copy` | yes |
 | `POST /api/unlock/approvals/{id}/refuse` | says no | |
-| `GET /api/unlock/devices` | `[{"id", "kind", "label", "visit", "current", "created_at", "last_used_at", "proven_at", "expires_at"}]`, kinds `phone` and `browser` | |
-| `PATCH /api/unlock/devices/{id}` | `{"label": "..."}` | |
-| `DELETE /api/unlock/devices/{id}` | removes a device; its session ends at once. The last way in cannot be removed: 409 `{"detail": "last_way_in"}` | |
-| `POST /api/unlock/sign-out` | ends this device's session. A browser set up for one visit is removed altogether; any other device stays set up and unlocks again at the next sign-in | |
+| `GET /api/unlock/devices` | `[{"id", "kind", "label", "set_up", "signed_in", "visit", "current", "created_at", "last_used_at", "proven_at", "expires_at"}]`, kinds `phone` and `browser`. The one list of devices, see below | |
+| `PATCH /api/unlock/devices/{id}` | `{"label": "..."}`, for a device that is set up | |
+| `DELETE /api/unlock/devices/{id}` | removes an entry of the list: its way in, its session and its sign-in end at once. The last way in cannot be removed: 409 `{"detail": "last_way_in"}` | |
+| `POST /api/unlock/sign-out` | ends this device's session. A browser set up for one visit is removed altogether, its sign-in too; any other device stays set up and unlocks again at the next sign-in | |
 | `POST /api/unlock/mail-key` | makes a Mail Key, replacing the one before: `{"mail_key": "..."}`. Needs no old key | yes |
 | `POST /api/unlock/mail-key/prove` | `{"mail_key": "..."}` → `{"proven": true}`; a wrong one is 422 `{"detail": "wrong_mail_key"}` and changes nothing | |
 | `GET /api/unlock/agent-keys` | `[{"id", "subject", "label", "can_unlock", "created_at", "last_used_at"}]` | |
@@ -303,7 +308,20 @@ Everything below needs sign-in and device session, and the person unlocked.
 | `POST /api/unlock/locks/change` | "Change all locks": `{"remove": ["<way-in id>", ...]}` removes the named ways in and replaces every key | yes |
 | `POST /api/unlock/proof` | `{"purpose": "drill"}` shows that this device's way in still opens and repairs it if not: `{"opens": true}`. Any other purpose answers a ticket | yes |
 | `GET /api/unlock/history` | when the server got the keys back: `[{"at", "cause": "cold_start" \| "enrolment" \| "drill", "kind", "opener_id", "locked_since"}]` | |
+| `GET /api/unlock/operator-view` | "What the operator can see", see below | |
 
+- **One list.** Devices and sign-ins are one list to the person, so a client shows
+  `GET /api/unlock/devices` and nothing from `/api/me/sign-ins`. `set_up: false` is a phone or
+  browser that is signed in and was never set up: it reads nothing, and its `id` is accepted by
+  `DELETE` like any other. `signed_in: false` is a set-up device whose person signed out there; it
+  unlocks again at the next sign-in. A device that signs in anew stays the same entry.
+- **A removed device** gets 401 `device_revoked` on its next request with the old sign-in and
+  403 `refused` when it shows its secret. It signs in again and is a new device. Where another
+  device of the person shares the sign-in (an identity provider whose tokens do not tell phones
+  apart), the sign-in stays until the last of them is removed.
+- `POST /api/me/sign-ins/{id}/revoke` for a sign-in other than the caller's own removes its
+  device too, with the same 409. For the caller's own it is the sign-out it always was: the
+  device stays set up.
 - **Removing a device** changes the person's key at once, so the removed entry cannot be put
   back. It does not shut out somebody who holds that device's secret *and* a copy of the
   database made earlier; "Change all locks" is what the sheet for a lost or stolen device runs.
@@ -319,7 +337,45 @@ Everything below needs sign-in and device session, and the person unlocked.
 | Route | Does |
 |---|---|
 | `GET /api/admin/unlock` | `[{"user_id", "person": "new" \| "custody" \| "set_up", "locked", "waiting_for_device", "ways_in", "parked"}]`. Counts and states; nothing to do and nothing to hold |
+| `GET /api/admin/users` | each entry has `parked_for` and `parked_at`: a mailbox set aside by the person `parked_for` names, for the client to show as such and not as somebody of their own |
+| `DELETE /api/admin/users/{id}` | removes a person with the mailboxes they set aside, and destroys their keys, in the database and in the key service. 409 while archived mail exists only here; `?with_archive=true` removes it too |
 | `POST /api/admin/users/{id}/custody` | puts a person who has no keys yet into custody. 409 `already_set_up` otherwise |
+
+## What the operator can see
+
+`GET /api/unlock/operator-view` is the text of a page, in words for somebody who is not
+technical. It is made from the list of what every column holds, so it follows the server by
+itself; a client shows the sentences as they come and writes none of its own.
+
+```json
+{
+  "summary": "Whoever runs this server can see that you have mail, ...",
+  "now": null,
+  "parts": [
+    {
+      "id": "mail", "title": "Your mail",
+      "locked": "Senders, recipients, subjects, ...",
+      "seen": "How many mails you have, when each one arrived, ...",
+      "details": [{"about": "Each mail", "visible": ["When the message arrived. ...", "..."]}],
+      "compares": true, "can_open": []
+    }
+  ],
+  "compares_means": "...", "can_open_means": "...",
+  "beyond": ["They could put a changed version of MailVerdict on the server ...", "..."]
+}
+```
+
+| Field | Show |
+|---|---|
+| `summary` | first, always |
+| `now` | when not `null`, right under it and marked: the server itself holds a key to this person's mail (custody) |
+| `parts[].locked`, `seen` | under each `title`, as "Encrypted" and "Can be seen". `locked` is `null` in the part about every entry |
+| `parts[].details` | folded away: every single thing that can be read, by what it belongs to |
+| `parts[].compares` | when true, `compares_means` inside the folded part |
+| `parts[].can_open` | when not empty, under `can_open_means`, not folded |
+| `beyond` | last, as a list: what remains possible in spite of the encryption |
+
+A client may choose an icon by `id` and must show a part whose `id` it does not know.
 
 ## Custody
 
@@ -377,6 +433,9 @@ A sign-in alone opens nothing, with one exception stated here: a person who is `
 custody has nothing of their own yet, so whoever can sign in as them can set them up first.
 Starting over needs only a sign-in too; it removes nothing and every earlier way in brings the
 parked mailbox back.
+
+After a person was removed nothing stored for them opens any more. A backup made before that still
+opens with one of the ways in they had then, once the key service was restarted.
 
 The transport key reaches a phone through the same proxy that could be listening, so sealing
 stops listening and logging, not somebody who rewrites the answer.
