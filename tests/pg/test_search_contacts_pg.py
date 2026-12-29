@@ -4,10 +4,15 @@ with whom mail was exchanged, a contact saved a moment ago among them."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import patch
 
 import pytest
+from fastapi import HTTPException
 
+from mail_verdict.api import contacts as contacts_api
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -18,6 +23,7 @@ from mail_verdict.database.models import (
     Folder,
     Message,
 )
+from mail_verdict.processes.search import set_search_client
 from mail_verdict.search import contacts
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row
@@ -138,3 +144,45 @@ async def test_recent_contacts_are_those_mail_was_exchanged_with(
     assert found == [
         (ann, datetime(2026, 1, 2, tzinfo=UTC)), (bob, datetime(2026, 1, 1, tzinfo=UTC)),
     ]
+
+
+async def test_without_search_processes_suggestions_offer_the_address_book(
+    migrated_db: DatabaseConnection,
+) -> None:
+    book = await _Book(migrated_db).make()
+    ann = await book.add("Ann", "ann@example.com")
+    account_id = uuid.uuid4()
+    async with migrated_db.session() as session:
+        await insert_row(session, Account, id=account_id, name="Mail", is_active=False)
+    set_search_client(None)
+
+    with patch.object(contacts_api, "get_db_connection", return_value=migrated_db):
+        hits = await contacts_api.search_contacts(
+            "ann", scope=owner_scope([account_id], [book.account_id]), recent=True,
+        )
+
+    assert [(hit.contact_id, hit.email) for hit in hits] == [(ann, "ann@example.com")]
+
+
+@pytest.mark.parametrize(
+    ("route", "arguments"),
+    [
+        (contacts_api.list_recent_contacts, {"limit": 5}),
+        (contacts_api.get_contact_groups, {"addressbook_id": None}),
+        (contacts_api.get_photo_index, {"account_id": None}),
+    ],
+)
+async def test_without_search_processes_what_only_they_know_is_unavailable(
+    migrated_db: DatabaseConnection, route: Callable[..., Awaitable[object]],
+    arguments: dict[str, Any],
+) -> None:
+    book = await _Book(migrated_db).make()
+    set_search_client(None)
+
+    with (
+        patch.object(contacts_api, "get_db_connection", return_value=migrated_db),
+        pytest.raises(HTTPException) as refused,
+    ):
+        await route(scope=book.scope, **arguments)
+
+    assert (refused.value.status_code, refused.value.detail) == (503, "search_unavailable")

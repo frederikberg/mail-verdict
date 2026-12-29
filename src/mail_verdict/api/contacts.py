@@ -23,9 +23,11 @@ import base64
 import binascii
 import bisect
 import concurrent.futures
+import contextlib
 import json
 import logging
 import uuid
+from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
@@ -71,6 +73,7 @@ from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import DavCollection, DavObject
 from mail_verdict.postimap.actions import create_object, delete_object, replace_object_data
 from mail_verdict.postimap.contract import read_postimap_info, supports_dav
+from mail_verdict.processes.search import SearchUnavailable
 from mail_verdict.search.contacts import contact_groups, contact_photos
 
 logger = logging.getLogger(__name__)
@@ -100,6 +103,15 @@ async def _require_support() -> None:
             status_code=501,
             detail=_UNSUPPORTED_DETAIL.format(version=info.service_version if info else "unknown"),
         )
+
+
+@contextlib.contextmanager
+def _from_search_file() -> Iterator[None]:
+    """503 for what only a search process knows, while none answers."""
+    try:
+        yield
+    except SearchUnavailable as exc:
+        raise HTTPException(status_code=503, detail="search_unavailable") from exc
 
 
 async def _require_writable_book(collection_id: uuid.UUID) -> None:
@@ -339,7 +351,8 @@ async def list_recent_contacts(
     newest first -- by any of a contact's addresses, never one of the
     caller's own."""
     await _require_support()
-    rows = await ContactRepository(get_db_connection()).recent(scope, limit=limit)
+    with _from_search_file():
+        rows = await ContactRepository(get_db_connection()).recent(scope, limit=limit)
     parsed_rows = await _parse_page(
         [(row.contact.id, row.contact.collection_id, row.contact.data) for row in rows]
     )
@@ -439,7 +452,8 @@ async def get_contact_groups(
     books = await _live_address_books(scope)
     if addressbook_id is not None:
         books = [book for book in books if book == addressbook_id]
-    found = await contact_groups(get_db_connection(), scope, books)
+    with _from_search_file():
+        found = await contact_groups(get_db_connection(), scope, books)
     groups = [
         ContactGroupOut(id=f"category:{name}", name=name, kind="category", count=count)
         for name, count in sorted(found.categories.items())
@@ -513,7 +527,9 @@ async def get_photo_index(
     if account_id is not None:
         scope.require_account(account_id)
     db = get_db_connection()
-    photos, catching_up = await contact_photos(db, scope, await _live_address_books(scope))
+    books = await _live_address_books(scope)
+    with _from_search_file():
+        photos, catching_up = await contact_photos(db, scope, books)
     by_email: dict[str, ContactPhotoIndexEntry] = {}
     for photo in photos:
         embedded = photo.kind == "embedded"
