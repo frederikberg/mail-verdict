@@ -148,14 +148,13 @@ def _account_changes(values: dict[str, Any], state: _AccountState) -> list[Field
 
 
 async def _name_taken(ctx: ToolContext, account_id: uuid.UUID, name: str) -> bool:
-    owner = ctx.scope.require_user()
     async with ctx.db.session() as session:
         others = await session.scalars(
             select(Account.name).where(
                 ctx.scope.account_filter(Account.id), Account.id != account_id,
             )
         )
-        return owned_account_name(owner, name) in others
+        return name in others
 
 
 async def _plan_account(ctx: ToolContext, args: ChangeAccountArgs) -> Plan:

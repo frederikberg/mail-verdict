@@ -64,7 +64,7 @@ async def mail_health(db: DatabaseConnection, account_id: uuid.UUID) -> AccountH
         return None
     row, last_full_sync, last_error = found
     return AccountHealth(
-        name=account_display_name(row.name), kind="mail", host=row.imap_host,
+        name=row.name, kind="mail", host=row.imap_host,
         user=row.imap_user, state=row.state, error=row.state_error or last_error,
         ever_connected=last_full_sync is not None, port=row.imap_port,
         smtp_host=row.smtp_host, smtp_port=row.smtp_port, smtp_user=row.smtp_user,

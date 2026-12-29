@@ -850,7 +850,7 @@ async def test_an_account_name_opens_a_chat_as_one_quoted_line(harness: Harness)
     account_id = uuid.uuid4()
     async with harness.session() as session:
         await insert_row(
-            session, Account, id=account_id, name=f"{harness.user_id}/{planted}",
+            session, Account, id=account_id, name=planted,
             imap_host="imap.example.com", imap_port=993, imap_user="u@example.com",
             imap_password="pw", is_active=False,
         )

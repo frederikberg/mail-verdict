@@ -62,9 +62,9 @@ export function AddAccount({ kind, first = false }: { kind: "mail" | "dav"; firs
 
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
 
-  const setupWorks = !!state?.available && !state.setup_unavailable;
+  const setupWorks = !!state?.available;
   if (byHand || !setupWorks) {
-    const notice = !state?.available ? unavailableWords(state?.unavailable_reason) : state.setup_unavailable?.text;
+    const notice = unavailableWords(state?.unavailable_reason);
     return (
       <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
         {!first && <h2 className="text-xl font-semibold">{title}</h2>}

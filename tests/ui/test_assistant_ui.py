@@ -240,7 +240,7 @@ def chats(api_client: httpx.Client, postgres_url: str) -> dict[str, str]:
 def available(page: Page, api_client: httpx.Client) -> None:
     """The assistant reads as available: the server has no provider key."""
     state = api_client.get("/api/assistant").json()
-    state.update(available=True, unavailable_reason=None, setup_unavailable=None)
+    state.update(available=True, unavailable_reason=None)
 
     def answer(route: Route) -> None:
         route.fulfill(status=200, content_type="application/json", body=json.dumps(state))

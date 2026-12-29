@@ -960,9 +960,11 @@ async def _admin_rows(user_ids: list[uuid.UUID] | None = None) -> list[AdminAssi
         User.id, User.display_name, User.assistant_enabled,
         User.assistant_monthly_allowance_tokens,
         User.assistant_api_key.is_not(None).label("own_key"),
-    ).where(User.parked_for.is_(None)).order_by(User.display_name)
-    if user_ids is not None:
-        query = query.where(User.id.in_(user_ids))
+    ).order_by(User.display_name)
+    # A mailbox its person set aside is nobody who chats.
+    query = query.where(
+        User.parked_for.is_(None) if user_ids is None else User.id.in_(user_ids)
+    )
     async with db.session() as session:
         users = (await session.execute(query)).all()
     now = datetime.now(UTC)

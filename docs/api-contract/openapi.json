@@ -1889,7 +1889,7 @@
         "type": "object"
       },
       "AssistantKeyStatus": {
-        "description": "The person's own Anthropic key, never the key itself: whether one is\nstored and its last four characters (null when it is stored but no\nlonger readable, `own_key_unreadable`). `used_eur` is what chats billed\nto it cost this month, priced as AssistantAllowance.used_eur.\n`applies` false means this server's assistant runs on another provider\nthan Anthropic: a stored key is kept but not used, the allowance\napplies, and no key can be added.",
+        "description": "The person's own Anthropic key, never the key itself: whether one is\nstored and its last four characters. `used_eur` is what chats billed\nto it cost this month, priced as AssistantAllowance.used_eur.\n`applies` false means this server's assistant runs on another provider\nthan Anthropic: a stored key is kept but not used, the allowance\napplies, and no key can be added.",
         "properties": {
           "applies": {
             "title": "Applies",
@@ -2013,28 +2013,8 @@
         "title": "AssistantNotesUpdate",
         "type": "object"
       },
-      "AssistantSetupUnavailable": {
-        "description": "Why accounts cannot be added through the assistant on this server\nalthough it answers otherwise. `text` is the notice to show, written\nfor the caller: an admin is told which setting is missing.",
-        "properties": {
-          "reason": {
-            "const": "no_encryption_key",
-            "title": "Reason",
-            "type": "string"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
-          }
-        },
-        "required": [
-          "reason",
-          "text"
-        ],
-        "title": "AssistantSetupUnavailable",
-        "type": "object"
-      },
       "AssistantState": {
-        "description": "What a client needs before it shows the assistant at all.\n\n`available` false means it cannot answer; `unavailable_reason` says\nwhy, and adding an account falls back to the form. `setup_unavailable`\nset means it answers but cannot add or fix accounts, so adding an\naccount falls back to the form as well. `provider` is the\nname of the company the person's words and mail are sent to, for the\nnotice shown before the first chat. `provider_notice_pending` true means\nthat notice is to be shown: the person has not yet acknowledged this\nprovider (the name last acknowledged is the setting\n`provider_notice_acknowledged_provider`, which a client sets to\n`provider` when the person confirms); always false while `provider` is\nnull. `waiting_chats` counts chats with\nan item waiting for the person. `own_key` is the person's own key.",
+        "description": "What a client needs before it shows the assistant at all.\n\n`available` false means it cannot answer; `unavailable_reason` says\nwhy, and adding an account falls back to the form. `provider` is the\nname of the company the person's words and mail are sent to, for the\nnotice shown before the first chat. `provider_notice_pending` true means\nthat notice is to be shown: the person has not yet acknowledged this\nprovider (the name last acknowledged is the setting\n`provider_notice_acknowledged_provider`, which a client sets to\n`provider` when the person confirms); always false while `provider` is\nnull. `waiting_chats` counts chats with\nan item waiting for the person. `own_key` is the person's own key.",
         "properties": {
           "allowance": {
             "$ref": "#/components/schemas/AssistantAllowance"
@@ -2072,24 +2052,13 @@
             "title": "Provider Notice Pending",
             "type": "boolean"
           },
-          "setup_unavailable": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AssistantSetupUnavailable"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "unavailable_reason": {
             "anyOf": [
               {
                 "enum": [
                   "no_provider_key",
                   "provider_unsupported",
-                  "disabled_for_user",
-                  "own_key_unreadable"
+                  "disabled_for_user"
                 ],
                 "type": "string"
               },
@@ -3119,12 +3088,12 @@
         "type": "object"
       },
       "ChatCreateRequest": {
-        "description": "Open a chat. With `text` the assistant starts answering at once;\n`secrets` are stored before it does. A setup chat (`setup_mail`,\n`setup_dav`, `fix_account`) starts at once without `text` too: the\nassistant speaks first, so one request is the whole of \"Add account\".\n`timezone` is the device's IANA zone, which the assistant reads dates\nin. `client_id` is any string unique to this attempt: repeating the\nrequest with it answers with the chat the first one made.",
+        "description": "Open a chat. With `text` the assistant starts answering at once;\n`secrets` are stored before it does. A setup chat (`setup_mail`,\n`setup_dav`, `fix_account`) starts at once without `text` too: the\nassistant speaks first, so one request is the whole of \"Add account\".\n`timezone` is the device's IANA zone, which the assistant reads dates\nin. `client_id` is any id unique to this attempt, a UUID say: repeating\nthe request with it answers with the chat the first one made.",
         "properties": {
           "client_id": {
             "anyOf": [
               {
-                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
                 "type": "string"
               },
               {
@@ -8631,7 +8600,7 @@
           "client_id": {
             "anyOf": [
               {
-                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
                 "type": "string"
               },
               {
@@ -18471,7 +18440,7 @@
         ]
       },
       "post": {
-        "description": "Open a chat from a starter. With `text`, the message is stored and\nthe assistant starts on it; a setup chat starts without one, the\nassistant speaking first. The refusals above apply only when the\nassistant starts, except a setup chat's `no_encryption_key`.",
+        "description": "Open a chat from a starter. With `text`, the message is stored and\nthe assistant starts on it; a setup chat starts without one, the\nassistant speaking first. The refusals above apply only when the\nassistant starts.",
         "operationId": "create_chat_assistant_chats_post",
         "requestBody": {
           "content": {
@@ -18511,7 +18480,7 @@
             "description": "`allowance_exhausted`: this month's allowance is used up (for a setup chat only once the caller's free setup runs of the day are used)"
           },
           "503": {
-            "description": "`assistant_unavailable`: no usable model provider; `no_encryption_key`: a setup chat on a server without an encryption key (`setup_unavailable` in the state)"
+            "description": "`assistant_unavailable`: no usable model provider"
           }
         },
         "summary": "Create Chat",
@@ -19402,9 +19371,6 @@
               }
             },
             "description": "Validation Error"
-          },
-          "503": {
-            "description": "the server has no encryption key to store a secret with"
           }
         },
         "summary": "Set Secret",
@@ -22292,7 +22258,7 @@
         ]
       },
       "put": {
-        "description": "Store the caller's own Anthropic key: their chats are billed to it\nand the monthly allowance no longer applies to them. Anthropic is asked\nfirst whether the key may use the assistant's model; a refused key is\nnot stored (422 `key_refused`, the provider's words in `provider_said`;\na key containing whitespace or a control character is refused the same\nway, `provider_said` null, without asking). 429 `rate_limited` past\n`assistant.own_key_checks_per_minute` checks in a minute. 409\n`own_key_not_used` while the assistant runs on a provider that does not\nuse one (AssistantKeyStatus.applies). 503 `no_encryption_key` without\nthe server's encryption key.",
+        "description": "Store the caller's own Anthropic key: their chats are billed to it\nand the monthly allowance no longer applies to them. Anthropic is asked\nfirst whether the key may use the assistant's model; a refused key is\nnot stored (422 `key_refused`, the provider's words in `provider_said`;\na key containing whitespace or a control character is refused the same\nway, `provider_said` null, without asking). 429 `rate_limited` past\n`assistant.own_key_checks_per_minute` checks in a minute. 409\n`own_key_not_used` while the assistant runs on a provider that does not\nuse one (AssistantKeyStatus.applies).",
         "operationId": "put_assistant_key_me_assistant_key_put",
         "requestBody": {
           "content": {

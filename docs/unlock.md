@@ -54,8 +54,10 @@ answered 423, on every route outside `/api/unlock`: the device unlocks and repea
 An access key limited to calendars or contacts that asks for anything else is answered 403
 `scope_required` ([api.md](api.md#access)) before its agent key is looked at.
 
-An MCP tool of a locked person fails with the same `"detail": "locked"`. An agent key that can
-unlock does so by itself on the call that finds the person locked, and the call is answered.
+An MCP tool of a locked person fails with the same `"detail": "locked"`, with `locked_since` and a
+sentence for the model. An agent key that can unlock does so by itself on the call that finds the
+person locked, and the call is answered, with `catching_up_since` while mail is still being caught
+up with ([api.md](api.md)).
 
 ## Cookies (browsers)
 
@@ -330,7 +332,8 @@ Everything below needs sign-in and device session, and the person unlocked.
   ways in of that time. Look-up fingerprints are not renewed.
 - **Agent keys.** An access key with full access gets an agent key that can unlock
   (`can_unlock: true`). An access key limited to calendars or contacts gets one that cannot: it
-  is answered 423 while the person is locked.
+  is answered 423 while the person is locked, and over MCP, where it connects as ever, by each tool
+  that it is paused.
 
 ### Operator (admin)
 
