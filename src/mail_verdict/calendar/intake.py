@@ -167,7 +167,7 @@ class CalendarIntakeHandler:
             message_id = uuid.UUID(event.id)
             account_id = uuid.UUID(event.account_id)
         except ValueError:
-            logger.warning("Invalid message insert payload: %s", event)
+            logger.warning("Invalid ids in a message insert event")
             return
         await self.process_arrival(message_id, account_id)
 

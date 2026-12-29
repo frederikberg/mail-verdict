@@ -593,7 +593,11 @@ def get_config() -> InfraConfig:
                 model_prices=ModelPricesConfig(**(cfg.get("model_prices") or {})),
             )
         except ValidationError as exc:
-            raise ConfigError(f"Invalid configuration: {exc}") from exc
+            # Not `str(exc)`: that quotes the values, and one of them is a key.
+            wrong = "; ".join(
+                f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()
+            )
+            raise ConfigError(f"Invalid configuration, {exc.title}: {wrong}") from None
 
     return _config_instance
 

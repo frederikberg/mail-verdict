@@ -159,7 +159,7 @@ class RelayClient:
                 response = await client.post(url, json=body)
         except httpx.HTTPError as exc:
             logger.warning(
-                "Push relay unreachable", extra={"subscription_id": str(sub.id), "error": str(exc)},
+                "Push relay unreachable", extra={"subscription_id": str(sub.id), "error": exc},
             )
             return RelayOutcome.FAILED
         return _outcome_for(response, sub)
@@ -243,7 +243,7 @@ def _outcome_for(response: httpx.Response, sub: PushSubscription) -> RelayOutcom
         # 400/413: the request this server built was refused as malformed.
         logger.warning(
             "Push relay rejected the request",
-            extra={"subscription_id": str(sub.id), "status": status, "body": response.text[:200]},
+            extra={"subscription_id": str(sub.id), "status": status},
         )
     return RelayOutcome.FAILED
 

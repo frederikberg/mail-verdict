@@ -277,7 +277,7 @@ async def retry_structured_call(
             delay = retry_config.delay_for_attempt(attempt)
             logger.warning(
                 "LLM structured call failed, retrying",
-                extra={"attempt": attempt + 1, "delay": delay, "error": str(last_error)},
+                extra={"attempt": attempt + 1, "delay": delay, "error": last_error},
             )
             await asyncio.sleep(delay)
 

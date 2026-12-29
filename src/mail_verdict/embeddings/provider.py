@@ -262,12 +262,12 @@ class FallbackEmbeddingProvider(EmbeddingProvider):
         except Exception as exc:
             logger.warning(
                 "Embedding fallback failed too",
-                extra={"model": model, "error": type(exc).__name__},
+                extra={"model": model, "error": exc},
             )
             raise primary_error from None
         logger.warning(
             "Embedded through the fallback endpoint",
-            extra={"model": model, "primary_error": type(primary_error).__name__},
+            extra={"model": model, "primary_error": primary_error},
         )
         return vectors
 

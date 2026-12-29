@@ -296,7 +296,10 @@ async def report_refusal(principal: Principal, refusal: Refusal) -> None:
     from mail_verdict.alerts.access_key_refused import record_refusal
 
     logger.warning(
-        "Scoped key %s refused %s (needs %s)", principal.subject, refusal.what,
-        refusal.scope or "full access",
+        "Refused what a scoped key does not cover",
+        extra={
+            "access_key": principal.subject, "operation": refusal.what.replace(" ", ":"),
+            "needs": refusal.scope or "everything",
+        },
     )
     await record_refusal(principal, refusal)

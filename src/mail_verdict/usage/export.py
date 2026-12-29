@@ -215,7 +215,7 @@ async def export_once(
             sent += delivered
             if error is not None:
                 await _record_outcome(db, last_id=position, error=error)
-                logger.warning("Usage export failed", extra={"error": error, "sent": sent})
+                logger.warning("Usage export failed", extra={"sent": sent})
                 return sent
             await _record_outcome(db, last_id=position, error=None)
             if len(rows) < cfg.batch_size:

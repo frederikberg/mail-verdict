@@ -14,12 +14,14 @@ import asyncio
 import hashlib
 import importlib
 import logging
+import sys
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
 
 from mail_verdict.config.loader import ExtractionConfig
+from mail_verdict.core.logging import log_everything
 from mail_verdict.orders.extract.model import ExtractedDocument
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,18 @@ def child_started(reader_module: str) -> None:
         importlib.import_module(module)
 
 
+def _own_process(log_level: str) -> None:
+    """First thing in a new child: its log carries no content either, and its
+    memory is as closed as that of the process that started it."""
+    from mail_verdict_keeper.memory import harden
+
+    log_everything(log_level)
+    # The server itself refuses to start with remote debugging on; a test
+    # that runs the pool in its own process has it on.
+    if not sys.is_remote_debug_enabled():
+        harden()
+
+
 class ExtractionPool:
     """A one-child process pool that reads documents with a time budget."""
 
@@ -59,7 +73,10 @@ class ExtractionPool:
 
     def _ensure(self) -> ProcessPoolExecutor:
         if self._executor is None:
-            self._executor = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"))
+            self._executor = ProcessPoolExecutor(
+                max_workers=1, mp_context=get_context("spawn"), initializer=_own_process,
+                initargs=(logging.getLevelName(logging.getLogger().getEffectiveLevel()),),
+            )
         return self._executor
 
     def _discard(self) -> None:
@@ -107,7 +124,7 @@ class ExtractionPool:
                 reason = "timeout"
             except BrokenProcessPool:
                 reason = "crash"
-            logger.warning("Extraction of %r failed: %s; replacing the child", filename, reason)
+            logger.warning("Extraction failed; replacing the child", extra={"reason": reason})
             self._discard()
             return ExtractedDocument(
                 filename=filename, content_type=content_type, size_bytes=len(data),

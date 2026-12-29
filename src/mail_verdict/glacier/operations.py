@@ -429,7 +429,7 @@ async def _opens_to(column: Any, sealed: bytes, digest: bytes | None) -> bool:
     try:
         found = await asyncio.to_thread(digest_of_stored, column, sealed)
     except (NotSealed, SealBroken, ForeignValue) as exc:
-        logger.error("A glacier copy does not open", extra={"cause": str(exc)})
+        logger.error("A glacier copy does not open", extra={"error": exc})
         return False
     return digest is not None and hmac.compare_digest(found, digest)
 

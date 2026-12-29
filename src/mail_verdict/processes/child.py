@@ -19,7 +19,7 @@ from typing import cast
 
 from mail_verdict.background.registry import Process
 from mail_verdict.config import get_config
-from mail_verdict.core.logging import setup_logging
+from mail_verdict.core.logging import log_everything
 from mail_verdict.processes.runtime import Runtime
 from mail_verdict.processes.search import SearchServer
 
@@ -74,9 +74,9 @@ def main() -> None:
     """Entry point."""
     from mail_verdict_keeper.memory import harden
 
-    config = get_config()
-    setup_logging(config.server.log_level)
+    log_everything("INFO")
     harden()
+    logging.getLogger().setLevel(get_config().server.log_level.upper())
     process = cast("Process", sys.argv[1])
     if process == "writer":
         os.nice(_LOWEST_PRIORITY)

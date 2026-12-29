@@ -91,7 +91,7 @@ async def apply_folder_defaults_for_event(db: DatabaseConnection, event: Postima
         folder_id = uuid.UUID(event.folder_id) if event.folder_id else uuid.UUID(event.id)
         account_id = uuid.UUID(event.account_id)
     except ValueError:
-        logger.warning("Invalid folder event payload: %s", event)
+        logger.warning("Invalid ids in a folder event")
         return
     async with db.session() as session:
         await apply_folder_defaults(session, account_id=account_id, folder_id=folder_id)
