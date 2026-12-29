@@ -430,6 +430,16 @@ def test_the_new_version_goes_on_from_the_moved_rows(world: World) -> None:
     world.postimap.get_wrapped_container().start()
     wait_postimap_ready(world.postimap)
     world.server.start()
+    # Before anybody used a key: a browser that knows nothing must not be able
+    # to start the owner over. That would leave everything moved without a key.
+    browser = httpx.Client(
+        base_url=world.server.url, timeout=30,
+        headers=bearer(world.old.issuer.mint(OWNER_SUBJECT, expires_in=3600)),
+    )
+    state = browser.get("/api/unlock/state").json()
+    assert state["person"] == "set_up" and state["unfinished"] is False, state
+    refused = browser.post("/api/unlock/setup", json={"kind": "browser", "label": "A browser"})
+    assert refused.status_code == 409, refused.text
     agent = _agent(world)
     # The agent's key unlocks the owner on its first call.
     assert agent.get("/api/accounts").status_code == 200, agent.get("/api/accounts").text
