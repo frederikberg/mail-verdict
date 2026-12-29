@@ -20,7 +20,7 @@ from mail_verdict.database.models import Account, AccountPrefs, Folder, Message
 from mail_verdict.database.msg_key import resolve_by_msg_key
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, msg_key_named
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -59,7 +59,7 @@ async def _seed_ready_message(
             session, Message,
             id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
             thread_id=message_id, message_id=message_id_hdr, subject="Test",
-            from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE, msg_key="resolve-key",
             size_bytes=len(_RAW_SOURCE),
             received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
@@ -76,7 +76,7 @@ async def test_resolves_a_live_message(migrated_db: DatabaseConnection) -> None:
 
     async with migrated_db.session() as session:
         found = await resolve_by_msg_key(
-            session, account_id=account_id, msg_key=message_id_hdr,
+            session, account_id=account_id, msg_key=msg_key_named(account_id, "resolve-key"),
         )
 
     assert found is not None
@@ -101,7 +101,7 @@ async def test_resolves_a_glaciered_message(migrated_db: DatabaseConnection) -> 
             )
         ).scalar_one()
         found = await resolve_by_msg_key(
-            session, account_id=account_id, msg_key=message_id_hdr,
+            session, account_id=account_id, msg_key=msg_key_named(account_id, "resolve-key"),
         )
 
     assert found is not None
@@ -116,7 +116,7 @@ async def test_an_unknown_key_resolves_to_nothing(migrated_db: DatabaseConnectio
 
     async with migrated_db.session() as session:
         found = await resolve_by_msg_key(
-            session, account_id=account_id, msg_key="<never-existed@example.com>",
+            session, account_id=account_id, msg_key=msg_key_named(account_id, "never-existed"),
         )
 
     assert found is None

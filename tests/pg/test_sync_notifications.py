@@ -10,7 +10,6 @@ import uuid
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.event_ring import EventRing
@@ -21,7 +20,7 @@ from mail_verdict.api.notifications import (
     list_notifications,
 )
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account
+from mail_verdict.database.models import Account, SyncNotification
 from mail_verdict.database.repository import SyncNotificationRepository
 from mail_verdict.postimap.actions import acknowledge_all_notifications, acknowledge_notification
 from tests.helpers.mail_rows import insert_row
@@ -39,20 +38,20 @@ async def _seed_account(session: AsyncSession) -> uuid.UUID:
 
 async def _seed_notification(
     session: AsyncSession, *, account_id: uuid.UUID, action: str = "flag_add",
-    error: str = "NO [CANNOT] Invalid flag",
+    error: str = "NO [CANNOT] Invalid flag", error_class: str = "server_refused",
 ) -> int:
-    result = await session.execute(
-        text(
-            "INSERT INTO sync_notifications (account_id, action, error, detail) "
-            "VALUES (:account_id, :action, :error, '{}'::jsonb) RETURNING id"
-        ),
-        {"account_id": account_id, "action": action, "error": error},
+    """A refused change, sealed as PostIMAP would store it: the error text
+    and its readable class are set or unset together (the table's check)."""
+    return await insert_row(
+        session, SyncNotification, account_id=account_id, action=action, error=error,
+        error_class=error_class, detail={},
     )
-    return int(result.scalar_one())
 
 
 @pytest.mark.asyncio
-async def test_repository_lists_newest_first(migrated_db: DatabaseConnection) -> None:
+async def test_repository_lists_newest_first(
+    migrated_db: DatabaseConnection, owner_keys: None,
+) -> None:
     async with migrated_db.session() as session:
         account_id = await _seed_account(session)
         first_id = await _seed_notification(session, account_id=account_id, action="flag_add")
@@ -65,7 +64,9 @@ async def test_repository_lists_newest_first(migrated_db: DatabaseConnection) ->
 
 
 @pytest.mark.asyncio
-async def test_repository_unacknowledged_only_filter(migrated_db: DatabaseConnection) -> None:
+async def test_repository_unacknowledged_only_filter(
+    migrated_db: DatabaseConnection, owner_keys: None,
+) -> None:
     async with migrated_db.session() as session:
         account_id = await _seed_account(session)
         acked_id = await _seed_notification(session, account_id=account_id)
@@ -96,7 +97,9 @@ async def test_acknowledge_all_clears_every_unacknowledged_row(
 
 
 @pytest.mark.asyncio
-async def test_api_list_and_ack_endpoints(migrated_db: DatabaseConnection) -> None:
+async def test_api_list_and_ack_endpoints(
+    migrated_db: DatabaseConnection, owner_keys: None,
+) -> None:
     async with migrated_db.session() as session:
         account_id = await _seed_account(session)
         notification_id = await _seed_notification(
@@ -227,7 +230,9 @@ async def test_acknowledging_ignores_a_notification_of_another_account(
 
 
 @pytest.mark.asyncio
-async def test_listing_several_accounts_names_only_those(migrated_db: DatabaseConnection) -> None:
+async def test_listing_several_accounts_names_only_those(
+    migrated_db: DatabaseConnection, owner_keys: None,
+) -> None:
     async with migrated_db.session() as session:
         mine = await _seed_account(session)
         theirs = await _seed_account(session)
