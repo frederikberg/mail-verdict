@@ -132,8 +132,7 @@ class HasChatHeadline:
     @property
     def title(self) -> str:
         """The chat's name, empty until it has one."""
-        title: str = (self.headline or {}).get("title", "")
-        return title
+        return (self.headline or {}).get("title") or ""
 
     @title.setter
     def title(self, title: str) -> None:
@@ -142,8 +141,7 @@ class HasChatHeadline:
     @property
     def preview(self) -> str:
         """Its latest words."""
-        preview: str = (self.headline or {}).get("preview", "")
-        return preview
+        return (self.headline or {}).get("preview") or ""
 
     @preview.setter
     def preview(self, preview: str) -> None:

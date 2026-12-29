@@ -290,7 +290,7 @@ async def _read_mail(ctx: ToolContext, args: MailIdArgs) -> ToolResult:
         row = (
             await session.execute(
                 select(
-                    table.thread_id, table.message_id, table.to_addrs, table.cc_addrs,
+                    table.thread_id, table.message_id, table.envelope,
                     table.body_text, table.is_answered, table.is_draft, table.keywords,
                     table.is_truncated,
                 ).where(table.id == ref.id)
@@ -309,13 +309,15 @@ async def _read_mail(ctx: ToolContext, args: MailIdArgs) -> ToolResult:
                 ).where(Attachment.message_id == ref.id)
             )
         ).all()
+    envelope = Envelope.of(row.envelope)
     content = {
         "id": str(ref.id), "account_id": str(ref.account_id), "folder_id": str(ref.folder_id),
         "thread_id": str(row.thread_id), "subject": ref.subject, "from_addr": ref.from_addr,
-        "to_addrs": row.to_addrs, "cc_addrs": row.cc_addrs, "message_id": row.message_id,
-        "received_at": ref.received_at, "is_seen": ref.is_seen, "is_flagged": ref.is_flagged,
-        "is_answered": row.is_answered, "is_draft": row.is_draft, "keywords": row.keywords or [],
-        "is_glacier": ref.is_glacier,
+        "to_addrs": envelope.to_addrs, "cc_addrs": envelope.cc_addrs,
+        "message_id": row.message_id, "received_at": ref.received_at,
+        "is_seen": ref.is_seen, "is_flagged": ref.is_flagged,
+        "is_answered": row.is_answered, "is_draft": row.is_draft,
+        "keywords": row.keywords or [], "is_glacier": ref.is_glacier,
         "body_text": clip(row.body_text) if not row.is_truncated else None,
         "body_not_fetched": bool(row.is_truncated),
         "attachments": [
@@ -515,13 +517,9 @@ async def _spam_verdict(ctx: ToolContext, args: MailIdArgs) -> ToolResult:
 async def _list_views(ctx: ToolContext, args: NoArgs) -> ToolResult:
     user_id = ctx.scope.require_user()
     async with ctx.db.session() as session:
-        views = (
-            await session.execute(
-                select(UnifiedView).where(UnifiedView.user_id == user_id).order_by(
-                    UnifiedView.position, UnifiedView.name,
-                )
-            )
-        ).scalars().all()
+        views = sorted((await session.scalars(
+            select(UnifiedView).where(UnifiedView.user_id == user_id)
+        )).all(), key=lambda v: (v.position, v.name))
         members = (
             await session.execute(
                 select(UnifiedViewFolder.view_id, UnifiedViewFolder.folder_id).where(
