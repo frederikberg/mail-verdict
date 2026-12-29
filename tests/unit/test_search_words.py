@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import apsw
 import pytest
 
-from mail_verdict.search import fill, words
+from mail_verdict.correspondents.harvest import Sighting
+from mail_verdict.search import fill, people, words
 from mail_verdict.search.file import _SCHEMA, AccountProgress, store_progress
 from mail_verdict.search.text import snippet_of
 
@@ -18,11 +20,14 @@ _START = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 class _File:
-    def __init__(self) -> None:
-        self.connection = apsw.Connection(":memory:")
+    def __init__(self, path: str = ":memory:") -> None:
+        self.connection = apsw.Connection(path)
         self.connection.execute(_SCHEMA)
         store_progress(self.connection, _ACCOUNT, AccountProgress((1, 1, 1), True))  # type: ignore[arg-type]
         self.names: dict[uuid.UUID, str] = {}
+        # A search process keeps these for as long as the file is open.
+        self.reader: apsw.Connection | None = None
+        self.vocabulary: words.Vocabulary | None = None
 
     def add(self, name: str, subject: str = "", body: str = "", *, sender: str = "",
             at: datetime | None = _START) -> None:
@@ -39,7 +44,7 @@ class _File:
         self, query: str, *, terms: bool = False, limit: int = 100, after: uuid.UUID | None = None,
     ) -> words.Page:
         return words.search(
-            self.connection, words.Vocabulary(),
+            self.reader or self.connection, self.vocabulary or words.Vocabulary(),
             (words.wanted_terms if terms else words.wanted_words)(query),
             words.Reach((_ACCOUNT,)), fields=words.SEARCH_FIELDS, after=after, limit=limit,
         )
@@ -81,6 +86,70 @@ def test_a_lone_letter_is_the_word_it_is_and_two_are_a_beginning() -> None:
     assert file.found("be") == ["beginning"]
 
 
+def test_a_word_inside_a_longer_one_is_found_after_whole_words_and_beginnings() -> None:
+    file = _File()
+    file.add("text", "Hallo", "Ihre Jahresstromrechnungen liegen bei", at=_START + timedelta(1))
+    file.add("subject", "Stromrechnung", at=_START)
+    file.add("beginning", "Hallo", "Der Rechnungsbetrag")
+    file.add("whole", "Hallo", "Die Rechnung")
+    file.add("neither", "Rechnen Sie mit uns")
+    assert file.found("rechnung") == ["whole", "beginning", "subject", "text"]
+
+
+def test_a_mail_that_just_came_is_found_by_a_piece_of_a_word_not_seen_before(
+    tmp_path: Path,
+) -> None:
+    file = _File(str(tmp_path / "file.db"))
+    file.reader, file.vocabulary = apsw.Connection(str(tmp_path / "file.db")), words.Vocabulary()
+    file.add("old", "Vorbestellung")
+    assert file.found("bestellung") == ["old"]
+    file.add("new", "Nachbestellung", at=_START + timedelta(1))
+    assert file.found("bestellung") == ["new", "old"]
+
+
+def test_words_may_be_inside_others_each_on_its_own() -> None:
+    file = _File()
+    file.add("both", "Stromrechnung", "vom Hauptbahnhof")
+    file.add("one", "Stromrechnung")
+    assert file.found("rechnung bahnhof") == ["both"]
+    assert file.found('rechnung -vom', terms=True) == ["one"]
+    assert file.found("bahnhof OR gibtsnicht", terms=True) == ["both"]
+
+
+def test_the_end_of_a_name_and_what_follows_it_find_an_address() -> None:
+    file = _File()
+    file.add("hers", sender="Anna <annabecker@post.example>")
+    file.add("apart", "annabecker", "post.example")
+    file.add("other", sender="Anna <annabecker@mail.example>")
+    assert file.found("becker@post.ex") == ["hers"]
+    assert file.found("ker@mail") == ["other"]
+    file.add("short", sender="paul.petersen43@post.example")
+    assert file.found("aul.petersen43@p") == ["short"]
+
+
+def test_a_slip_in_one_part_of_a_name_does_not_find_the_other_part_alone() -> None:
+    file = _File()
+    file.add("meant", sender="simon.petersen@post.example")
+    file.add("simon", sender="simon.keller@post.example")
+    assert file.found("simon.petrsen") == ["meant"]
+
+
+def test_pages_go_on_from_beginnings_to_longer_words() -> None:
+    file = _File()
+    for number in range(9):
+        at = _START + timedelta(number)
+        file.add(f"n{number}", ["Rechnung", "Rechnungen", "Stromrechnung"][number % 3], at=at)
+    pages, after = [], None
+    while True:
+        page = file.find("rechnung", limit=2, after=after)
+        assert page.total == 9
+        pages += [file.names[i] for i, _ in page.hits]
+        after = page.cursor
+        if after is None:
+            break
+    assert pages == ["n6", "n3", "n0", "n7", "n4", "n1", "n8", "n5", "n2"]
+
+
 def test_more_messages_in_one_second_than_it_has_numbers_are_all_found_in_order() -> None:
     file = _File()
     file.add("next", "swarm", at=_START + timedelta(seconds=2))
@@ -97,6 +166,22 @@ def test_more_messages_in_one_second_than_it_has_numbers_are_all_found_in_order(
             break
     assert len(pages) == len(set(pages)) == page.total == 153
     assert pages[-2:] == ["before", "undated"]
+
+
+def test_people_are_suggested_by_a_piece_of_a_name_or_address_with_or_without_accents() -> None:
+    file = _File()
+    for address, name in (("jörg@büro.example", None), ("x1@post.example", "Zoë Großmann")):
+        fill.see(file.connection, _ACCOUNT, address.encode(), [
+            Sighting(address=address, name=name, at=_START, direction="sent"),
+        ])
+
+    def suggested(typed: str) -> list[str]:
+        return [
+            row[0] for row in people.correspondents(file.connection, [_ACCOUNT], typed, [], 9)
+        ]
+
+    assert suggested("örg@bü") == suggested("org@bu") == ["jörg@büro.example"]
+    assert suggested("mann") == suggested("zoe") == ["x1@post.example"]
 
 
 def test_a_message_id_is_no_cursor() -> None:

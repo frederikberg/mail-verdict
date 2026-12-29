@@ -245,9 +245,10 @@ async def search_mail(
 ) -> dict[str, Any]:
     """
     Search emails by their words (subject, sender, recipients, body). Every
-    word has to be there, as a word or the beginning of one; "a phrase",
-    -without and OR work. When nothing matches, words of subject and sender
-    that are spelled almost the same are tried.
+    word has to be there, as a word, the beginning of one or, from four
+    letters on, a part of one; "a phrase", -without and OR work. When nothing
+    matches, words of subject and sender that are spelled almost the same are
+    tried.
 
     Args:
         query: Search query text

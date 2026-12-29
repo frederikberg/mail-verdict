@@ -1,8 +1,9 @@
 """
 Finding mail by its words, in one person's search file.
 
-Every word asked for has to be there, as a word or as the beginning of one (a
-single letter only as a word).
+Every word asked for has to be there, as a word, as the beginning of one (a
+single letter only as a word), or, from SHORTEST_INSIDE letters on, inside one.
+Something joined by signs, like an address, may begin inside a word.
 Hits are ordered by how well they match, then newest first:
 
     0  every word in the subject
@@ -11,11 +12,14 @@ Hits are ordered by how well they match, then newest first:
     3  otherwise: at least one word is in the text alone
     4-7  the same four, where the message only has longer words beginning like
          one that was asked for
+    8  a word asked for is only inside a longer one, like "Rechnung" in
+       "Stromrechnung"; all are in subject or sender
+    9  ... at least one is in recipients or text alone
 
 A beginning counts as the whole word inside an address: that is an identifier
 somebody is typing part of. When nothing matches at all, the words of subjects
 and senders that are a slip or two away from the ones typed, or contain them,
-are looked up instead (tier 8), newest first.
+are looked up instead (tier 10), newest first.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import re
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import reduce
 from typing import Any, NamedTuple
 
 import apsw
@@ -32,17 +37,22 @@ from numpy.typing import NDArray
 from rapidfuzz import process
 from rapidfuzz.distance import OSA
 
-from mail_verdict.search.file import marks, query
+from mail_verdict.search.file import SHORTEST_END, SHORTEST_INSIDE, marks, query
 from mail_verdict.search.text import words_of
 
 Docs = NDArray[np.int64]
+_NONE: Docs = np.empty(0, np.int64)
 
 SEARCH_FIELDS = frozenset({"subject", "from", "to", "body"})
 _FIELD_TIERS = 4
-FALLBACK_MATCH_TIER = 2 * _FIELD_TIERS
+_INSIDE_TIER = 2 * _FIELD_TIERS
+FALLBACK_MATCH_TIER = _INSIDE_TIER + 2
 
 _COLUMNS = {"subject": "subject", "from": "sender", "to": "recipients", "body": "body"}
 _ALL = tuple(_COLUMNS.values())
+# So many beginnings are looked for at once: every message found is compared with
+# each of them.
+_AT_ONCE = 32
 # Up to this many hits are looked at one by one instead of reading all messages.
 _FEW = 2000
 _SHORT_WORD = 6
@@ -160,19 +170,39 @@ class Page(NamedTuple):
 
 @dataclass
 class Vocabulary:
-    """The distinct words of a file's subjects and senders, kept while it is
-    open; only what was added since is read again."""
+    """The distinct words of a file, kept while it is open: those of subjects
+    and senders, of which only what was added since is read again, and the text
+    of `spelling`, read again when the file has changed."""
 
     last: int = 0
     words: list[str] = field(default_factory=list)
+    spelling: str = ""
+    version: int | None = None
 
-    def like(self, connection: apsw.Connection, typed: str) -> list[str]:
-        """The words a slip or two away from `typed`, nearest first, then
-        those that contain it."""
+    def everywhere(self, connection: apsw.Connection) -> str:
+        """The longer words of all mail, a newline around each."""
+        # Changes with what others write; whoever searches does not write.
+        (version,) = query(connection, "PRAGMA data_version").fetchone()
+        if version != self.version:
+            (text,) = query(connection, "SELECT group_concat(words, '') FROM spelling").fetchone()
+            self.spelling, self.version = text or "", version
+        return self.spelling
+
+    def _read(self, connection: apsw.Connection) -> None:
         for self.last, word in connection.execute(
             "SELECT id, word FROM vocabulary WHERE id > ? ORDER BY id", (self.last,),
         ):
             self.words.append(word)
+
+    def in_front(self, connection: apsw.Connection) -> str:
+        """Those of subjects and senders, a newline around each."""
+        self._read(connection)
+        return "\n".join(["", *self.words, ""])
+
+    def like(self, connection: apsw.Connection, typed: str) -> list[str]:
+        """The words a slip or two away from `typed`, nearest first, then
+        those that contain it."""
+        self._read(connection)
         near = process.extract(
             typed, self.words, scorer=OSA.distance, limit=_ALIKE,
             score_cutoff=1 if len(typed) < _SHORT_WORD else 2,
@@ -198,10 +228,17 @@ def search(
         limit: Hits on a page
     """
     columns = [_COLUMNS[name] for name in fields]
-    found = reach.keep(connection, _matching(connection, wanted, lambda a: _all(a.words, columns)))
+    begin = _matching(connection, wanted, lambda a: _all(a.words, columns))
+    longer, in_front = _inside(connection, vocabulary, wanted, columns)
+    beginning = reach.keep(connection, begin)
+    inside = reach.keep(connection, np.setdiff1d(longer, begin, assume_unique=True))
+    found = np.concatenate((beginning, inside))
     if not len(found):
         return Page([], 0, None) if after else _alike(connection, vocabulary, wanted, reach, limit)
-    tiers = _tiers(connection, wanted, found)
+    tiers = np.concatenate((
+        _tiers(connection, wanted, beginning),
+        np.where(np.isin(inside, in_front, assume_unique=True), _INSIDE_TIER, _INSIDE_TIER + 1),
+    ))
     order = np.lexsort((-found, tiers))
     if after is not None:
         tier, doc = read_cursor(after)
@@ -232,6 +269,90 @@ def _tiers(connection: apsw.Connection, wanted: Wanted, found: Docs) -> NDArray[
     return tiers
 
 
+def _inside(
+    connection: apsw.Connection, vocabulary: Vocabulary, wanted: Wanted, columns: Iterable[str],
+) -> tuple[Docs, Docs]:
+    """The messages that have every word, be it inside a longer one, in these
+    columns, and those that have them all in subject and sender. Both empty
+    where no longer word holds one that was asked for."""
+    typed = set()
+    for word in {word for alternative in wanted for word in alternative.words}:
+        first, *others = words_of(word)
+        if len(first) >= (SHORTEST_END if others else SHORTEST_INSIDE):
+            typed.add(word)
+    if not typed:
+        return _NONE, _NONE
+    spelling = vocabulary.everywhere(connection)
+    longer = {word: _longer(connection, spelling, word) for word in typed}
+    if not any(longer.values()):
+        return _NONE, _NONE
+
+    def all_in(columns: Iterable[str], longer: dict[str, list[str]]) -> Docs:
+        return _union([
+            np.setdiff1d(
+                reduce(np.intersect1d, (
+                    _any(connection, [_beginning(word), *longer.get(word, ())], columns)
+                    for word in alternative.words
+                )),
+                _any(connection, list(map(_quoted, alternative.without)), _ALL),
+            ) for alternative in wanted
+        ])
+
+    short = vocabulary.in_front(connection)
+    return all_in(columns, longer), all_in(
+        _ALL[:2], {word: _longer(connection, short, word) for word in typed if longer[word]},
+    )
+
+
+def _longer(connection: apsw.Connection, spelling: str, typed: str) -> list[str]:
+    """
+    What to ask the index for to find `typed` further into the words of
+    `spelling`: their beginnings up to the end of it, so that Stromrechnung and
+    Stromrechnungen are one. Of something joined by signs, like an address, the
+    first part may be the end of a longer word.
+    """
+    first, *others = words_of(typed)
+    looked_for = f"{first}\n" if others else first
+    found = set()
+    at = spelling.find(looked_for)
+    while at != -1:
+        start = spelling.rfind("\n", 0, at) + 1
+        if start != at:
+            found.add(spelling[start:at + len(first)])
+        at = spelling.find(looked_for, spelling.find("\n", at))
+    # In order, because neighbours lie on the same pages of the index.
+    beginnings = sorted(found)
+    if beginnings and others:
+        # What costs is the beginning at the end of a phrase, for each one again:
+        # it is only asked for where the words before it are in a message that
+        # has the others.
+        there = _docs(connection, f'"{" ".join(others)}"*')
+
+        def lead_there(words: list[str]) -> bool:
+            leads = (_quoted(" ".join((word, *others[:-1]))) for word in words)
+            return bool(np.isin(_docs(connection, " OR ".join(leads)), there).any())
+
+        groups = [beginnings[i:i + _AT_ONCE] for i in range(0, len(beginnings), _AT_ONCE)]
+        beginnings = [
+            " ".join((word, *others)) for group in groups if lead_there(group)
+            for word in group if lead_there([word])
+        ]
+    return [f'"{beginning}"*' for beginning in beginnings]
+
+
+def _any(connection: apsw.Connection, meant: Sequence[str], columns: Iterable[str]) -> Docs:
+    """The messages with any of these in one of these columns."""
+    return _union([
+        _docs(connection, f"{{{' '.join(columns)}}} : ({' OR '.join(meant[i:i + _AT_ONCE])})")
+        for i in range(0, len(meant), _AT_ONCE)
+    ])
+
+
+def _union(parts: Sequence[Docs]) -> Docs:
+    joined: Docs = np.unique(np.concatenate(parts)) if parts else _NONE
+    return joined
+
+
 def _alike(
     connection: apsw.Connection, vocabulary: Vocabulary, wanted: Wanted, reach: Reach, limit: int,
 ) -> Page:
@@ -240,12 +361,14 @@ def _alike(
         for word in alternative.words:
             # Two unrelated addresses of one provider are closer to each other
             # than a slip is: an address is taken as it was typed.
-            meant = [word] if "@" in word else [
-                like for part in words_of(word) for like in vocabulary.like(connection, part)
-            ]
-            if not meant:
-                return None
-            parts.append("(" + " OR ".join(map(_quoted, meant)) + ")")
+            # One or two letters of a longer name are like everything.
+            split = words_of(word)
+            telling = [part for part in split if len(part) >= SHORTEST_END] or split
+            for part in [word] if "@" in word else telling:
+                meant = [part] if "@" in part else vocabulary.like(connection, part)
+                if not meant:
+                    return None
+                parts.append("(" + " OR ".join(map(_quoted, meant)) + ")")
         return "{subject sender} : (" + " AND ".join(parts) + ")"
 
     found = reach.keep(connection, _matching(connection, wanted, expression))[:limit]
@@ -265,25 +388,27 @@ def _matching(
         excluded = " OR ".join(map(_quoted, alternative.without))
         alternatives.append(f"(({positive}) NOT ({excluded}))" if excluded else f"({positive})")
     if not alternatives:
-        return np.empty(0, np.int64)
-    found = _numbers(
-        connection, "SELECT rowid AS n FROM words WHERE words MATCH ?",
-        (" OR ".join(alternatives),),
-    )
-    return np.sort(found)[::-1]
+        return _NONE
+    return np.sort(_docs(connection, " OR ".join(alternatives)))[::-1]
 
 
 def _all(words: Iterable[str], columns: Iterable[str], *, whole: bool = False) -> str:
     """Every word is in one of these columns, whole or as a beginning."""
-    each = " AND ".join(
-        _quoted(word) + ("" if whole or _LETTER.fullmatch(word) else "*") for word in words
-    )
+    each = " AND ".join(_quoted(word) if whole else _beginning(word) for word in words)
     return f"{{{' '.join(columns)}}} : ({each})"
+
+
+def _beginning(word: str) -> str:
+    return _quoted(word) + ("" if _LETTER.fullmatch(word) else "*")
 
 
 def _quoted(word: str) -> str:
     """A word as the index's query language takes any text."""
     return '"{}"'.format(word.replace('"', " ").replace("\0", " "))
+
+
+def _docs(connection: apsw.Connection, expression: str) -> Docs:
+    return _numbers(connection, "SELECT rowid AS n FROM words WHERE words MATCH ?", (expression,))
 
 
 def _numbers(connection: apsw.Connection, select: str, values: Sequence[Any]) -> Docs:
