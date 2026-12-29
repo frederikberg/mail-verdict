@@ -19,13 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.contacts import router as contacts_router
 from mail_verdict.api.image_exceptions import router as image_exceptions_router
-from mail_verdict.calendar import vcard
 from mail_verdict.calendar.repository import CollectionRepository
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, DavAccount, DavCollection, DavObject
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
 from tests.helpers.dav_rows import dav_bodies, mirror
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.search_files import SearchFiles
 
 _TARGET = "mail_verdict.api.contacts.get_db_connection"
 
@@ -850,30 +850,16 @@ class TestThePhotoIndexCoversALargeAddressBook:
         )
         assert body["partial"] is False, f"the scan ran out of budget after {elapsed:.1f}s"
 
-    def test_a_scan_that_runs_out_of_budget_returns_what_it_read(
-        self, client: TestClient, migrated_db: DatabaseConnection,
+    def test_an_index_from_a_file_still_being_filled_says_partial(
+        self, client: TestClient, migrated_db: DatabaseConnection, search_files: SearchFiles,
     ) -> None:
-        addressbook_id = client.portal.call(_seed, migrated_db)
-        tiny_photo = base64.b64encode(b"tiny").decode()
-        client.portal.call(_seed_many_contacts, migrated_db, addressbook_id, 200, tiny_photo)
+        client.portal.call(_seed, migrated_db)
+        search_files.follows = False
 
-        real_detect_photo = vcard.detect_photo
+        with patch(_TARGET, return_value=migrated_db):
+            body = client.get("/contacts/photo-index").json()
 
-        def slow_detect_photo(data: str) -> vcard.ContactPhoto | None:
-            time.sleep(0.005)
-            return real_detect_photo(data)
-
-        with (
-            patch(_TARGET, return_value=migrated_db),
-            patch("mail_verdict.calendar.vcard.detect_photo", slow_detect_photo),
-            patch("mail_verdict.api.contacts._PHOTO_SCAN_BUDGET_SECONDS", 0.3),
-        ):
-            index = client.get("/contacts/photo-index")
-
-        assert index.status_code == 200
-        body = index.json()
         assert body["partial"] is True
-        assert body["by_email"], "a scan that read part of the book returned none of it"
 
 
 class TestListingContactsDoesNotStarveTheServer:

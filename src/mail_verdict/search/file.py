@@ -72,11 +72,10 @@ CREATE TABLE sighting (
 ) WITHOUT ROWID;
 CREATE INDEX sighting_by_key ON sighting (msg_key);
 CREATE TABLE contact (
-    id BLOB PRIMARY KEY, account BLOB NOT NULL, book BLOB NOT NULL, uid TEXT, name TEXT NOT NULL,
+    id BLOB PRIMARY KEY, account BLOB NOT NULL, book BLOB NOT NULL, name TEXT NOT NULL,
     sort TEXT NOT NULL, emails TEXT NOT NULL, is_group INTEGER NOT NULL, members INTEGER NOT NULL,
     categories TEXT NOT NULL, photo TEXT, updated REAL NOT NULL
 ) WITHOUT ROWID;
-CREATE INDEX contact_by_name ON contact (sort, id);
 CREATE TABLE contact_email (
     email TEXT NOT NULL, contact BLOB NOT NULL, PRIMARY KEY (email, contact)
 ) WITHOUT ROWID;

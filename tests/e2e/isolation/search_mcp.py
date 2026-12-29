@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import struct
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,6 +18,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from mail_verdict.database.models import Message, MessageEmbedding
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
+from mail_verdict.embeddings.vectors import pack
 from tests.e2e.isolation import RouteCase, ToolCase, World
 from tests.helpers.mcp_http import McpHttpSession
 from tests.setup.auth import bearer
@@ -61,11 +61,11 @@ def _on_b_account(world: World) -> dict[str, Any]:
 
 ROUTE_CASES: list[RouteCase] = [
     # api/search.py
-    RouteCase("GET /api/search", "own", query=lambda world: {"q": _word(world)}),
+    RouteCase("POST /api/search", "own", body=lambda world: {"q": _word(world)}),
     # api/embeddings.py -- the stack has no embedding provider, so the query
     # cannot be embedded; the check below searches with a stub for one.
     RouteCase(
-        "GET /api/embeddings/search", "own", query=lambda world: {"q": _word(world)},
+        "POST /api/embeddings/search", "own", body=lambda world: {"q": _word(world)},
         also=(503,),
     ),
     # api/unified.py
@@ -150,7 +150,7 @@ async def _embed_b_message(world: World, model: str) -> None:
                     user_id=person.user_id, account_id=uuid.UUID(world.b_account_id),
                     msg_key=msg_key, message_id=uuid.UUID(world.b["message_id"]), model=model,
                     status="done", dimensions=EMBEDDING_DIMENSIONS,
-                    embedding=struct.pack(f"<{EMBEDDING_DIMENSIONS}f", *_VECTOR),
+                    embedding=pack(_VECTOR),
                 ))
     finally:
         await engine.dispose()
@@ -200,10 +200,17 @@ def semantic_search_finds_only_the_callers_mail(client: httpx.Client, world: Wor
             "data": {"provider": "custom", "base_url": base_url, "model": model},
         })
         assert chosen.status_code == 200, chosen.text
+
+        def b_finds_it() -> bool:
+            """B's search moves to the new model once their mail is ready for it."""
+            answer = client.post("/api/embeddings/search", headers=theirs, json={"q": "anything"})
+            return world.b["message_id"] in answer.text
+
+        world.stack.wait_for(b_finds_it, description="B's search on the new model", timeout_s=120)
         for headers, sees in ((theirs, True), (mine, False)):
             for params in ({}, {"account_id": world.b_account_id}):
-                response = client.get(
-                    "/api/embeddings/search", headers=headers, params={"q": "anything", **params},
+                response = client.post(
+                    "/api/embeddings/search", headers=headers, json={"q": "anything", **params},
                 )
                 assert response.status_code == 200, response.text
                 assert (world.b["message_id"] in response.text) is sees, response.text
@@ -227,19 +234,19 @@ def text_search_finds_only_the_callers_mail(client: httpx.Client, world: World) 
     subject = _subject(world)
     mine, theirs = bearer(world.a_token), bearer(world.b_token)
 
-    found = client.get("/api/search", headers=theirs, params={"q": subject})
+    found = client.post("/api/search", headers=theirs, json={"q": subject})
     assert [r["id"] for r in found.json()["results"]] == [world.b["message_id"]]
 
     for params in (
         {"q": subject},
         {"q": subject, "account_id": world.b_account_id},
-        {"q": subject, "folder_ids": world.b["folder_id"]},
+        {"q": subject, "folder_ids": [world.b["folder_id"]]},
     ):
-        response = client.get("/api/search", headers=mine, params=params)
+        response = client.post("/api/search", headers=mine, json=params)
         assert response.status_code == 200, response.text
         assert response.json()["results"] == [], params
-    cursor = client.get(
-        "/api/search", headers=mine, params={"q": subject, "before": world.b["message_id"]},
+    cursor = client.post(
+        "/api/search", headers=mine, json={"q": subject, "before": world.b["message_id"]},
     )
     assert cursor.status_code == 400, cursor.text
 

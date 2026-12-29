@@ -84,6 +84,8 @@ ARCHIVE_CHANNEL = "mail_verdict_archive"
 
 _JOURNAL_BATCH = 200
 _FILL_BATCH = 400
+# A card can be mostly photo.
+_CONTACT_BATCH = 50
 _OPEN_FILES = 8
 
 _POLL_SECONDS = 5.0
@@ -607,7 +609,8 @@ class SearchFileWriter:
         self, scope: Scope, connection: apsw.Connection, account: _Account,
     ) -> None:
         """The next batch of what a comparison found missing."""
-        batch = [account.missing.popleft() for _ in range(min(_FILL_BATCH, len(account.missing)))]
+        size = min(_CONTACT_BATCH if account.is_dav else _FILL_BATCH, len(account.missing))
+        batch = [account.missing.popleft() for _ in range(size)]
         try:
             reached = progress_of(connection)[account.id]._replace(complete=not account.missing)
             if account.is_dav:

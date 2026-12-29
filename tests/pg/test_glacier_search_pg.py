@@ -16,11 +16,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mail_verdict.api.search import search_messages
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, AccountPrefs, Folder, GlacierMessage, Message
 from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.search_files import searched
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -104,7 +104,7 @@ async def test_a_glaciered_message_is_found_scoped_to_its_account(
             subject="Archived quarterly figures", received_at=now - timedelta(days=400),
         )
 
-    page = await search_messages(
+    page = await searched(
         q="quarterly", account_id=account_id, folder_ids=None,
         fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
     )
@@ -132,7 +132,7 @@ async def test_a_glaciered_message_is_found_scoped_to_nothing(
             subject="Unscoped needle findme12345", received_at=now,
         )
 
-    page = await search_messages(
+    page = await searched(
         q="findme12345", account_id=None, folder_ids=None,
         fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
     )
@@ -157,7 +157,7 @@ async def test_search_scoped_to_the_glacier_folder_alone(
             subject="Overlap term abcdefgh", received_at=now,
         )
 
-    page = await search_messages(
+    page = await searched(
         q="abcdefgh", account_id=account_id, folder_ids=[glacier_folder_id],
         fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
     )
@@ -188,7 +188,7 @@ async def test_a_search_cursor_can_land_on_a_glaciered_result(
             subject="Cursor term cursorword oldest", received_at=now - timedelta(days=2),
         )
 
-    first_page = await search_messages(
+    first_page = await searched(
         q="cursorword", account_id=account_id, folder_ids=None,
         fields=["subject"], before=None, limit=2, scope=owner_scope([account_id])
     )
@@ -199,7 +199,7 @@ async def test_a_search_cursor_can_land_on_a_glaciered_result(
             text("UPDATE glacier_messages SET visible_at = NULL WHERE id = :id"),
             {"id": cursor_glacier_id},
         )
-    next_page = await search_messages(
+    next_page = await searched(
         q="cursorword", account_id=account_id, folder_ids=None, fields=["subject"],
         before=uuid.UUID(first_page.next_cursor), limit=50, scope=owner_scope([account_id])
     )
@@ -237,7 +237,7 @@ async def test_default_fields_do_not_crash_once_a_glacier_exists(
     # so a direct call needs the explicit None to get the same behaviour
     # a real request gets) resolves to SEARCH_FIELDS: subject, from, to,
     # body -- the browser's own default search.
-    page = await search_messages(
+    page = await searched(
         q="defaultfield", account_id=account_id, folder_ids=None, fields=None,
         before=None, limit=50, scope=owner_scope([account_id])
     )
@@ -265,7 +265,7 @@ async def test_searching_the_to_field_alone_does_not_crash(
             subject="Also irrelevant", received_at=now,
         )
 
-    page = await search_messages(
+    page = await searched(
         q="nomatch", account_id=account_id, folder_ids=None,
         fields=["to"], before=None, limit=50, scope=owner_scope([account_id])
     )
@@ -290,7 +290,7 @@ async def test_a_real_folder_search_never_reaches_the_glacier(
             subject="Scoped term xyzscoped", received_at=now,
         )
 
-    page = await search_messages(
+    page = await searched(
         q="xyzscoped", account_id=account_id, folder_ids=[live_folder_id],
         fields=["subject"], before=None, limit=50, scope=owner_scope([account_id])
     )

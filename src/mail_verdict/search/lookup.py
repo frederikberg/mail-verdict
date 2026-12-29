@@ -177,21 +177,6 @@ def _books(scope: Scope, arguments: dict[str, Any]) -> list[uuid.UUID]:
     return [uuid.UUID(b) for b in arguments["books"]] if scope.dav_account_ids else []
 
 
-def _contacts(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[str, Any]:
-    after = arguments["after"]
-    return people.contacts(
-        held.connection, _books(scope, arguments), text=arguments["query"],
-        uids=arguments["uids"], category=arguments["category"],
-        after=(after[0], uuid.UUID(after[1])) if after else None, limit=arguments["limit"],
-    )
-
-
-def _contacts_with(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[str, Any]:
-    return {"contacts": people.contacts_with(
-        held.connection, _books(scope, arguments), arguments["addresses"],
-    )}
-
-
 def _contact_groups(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[str, Any]:
     return people.groups(held.connection, _books(scope, arguments))
 
@@ -221,8 +206,8 @@ def _written_to(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[st
 
 
 _OPERATIONS: dict[str, Answer] = {
-    "words": _words, "model": _model, "meaning": _meaning, "contacts": _contacts,
-    "contacts_with": _contacts_with, "contact_groups": _contact_groups,
-    "contact_photos": _contact_photos, "recent_contacts": _recent_contacts,
-    "correspondents": _correspondents, "written_to": _written_to,
+    "words": _words, "model": _model, "meaning": _meaning,
+    "contact_groups": _contact_groups, "contact_photos": _contact_photos,
+    "recent_contacts": _recent_contacts, "correspondents": _correspondents,
+    "written_to": _written_to,
 }

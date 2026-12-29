@@ -6,7 +6,7 @@ GET  /api/embeddings/status    -- coverage for the currently configured model
 POST /api/embeddings/backfill  -- enqueue every message missing a current
                                    embedding, right now, rather than waiting
                                    out the periodic reconciler (admin only)
-GET  /api/embeddings/search    -- semantic search: embeds the query text
+POST /api/embeddings/search    -- semantic search: embeds the query text
                                    and returns the likely hits, then the
                                    less likely ones, each newest first
 
@@ -20,8 +20,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime
-from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -29,6 +27,7 @@ from mail_verdict.api.deps import current_scope, require_admin
 from mail_verdict.api.schemas import (
     EmbeddingStatusResponse,
     SemanticSearchHit,
+    SemanticSearchRequest,
     SemanticSearchResponse,
 )
 from mail_verdict.auth.scope import Scope
@@ -149,7 +148,7 @@ async def trigger_backfill(
     return await _status_response(repo, model=model, account_id=account_id)
 
 
-@router.get(
+@router.post(
     "/search",
     response_model=SemanticSearchResponse,
     responses={
@@ -163,21 +162,7 @@ async def trigger_backfill(
     },
 )
 async def search(
-    q: str = Query(min_length=1),
-    account_id: uuid.UUID | None = Query(default=None),
-    folder_ids: list[uuid.UUID] | None = Query(
-        default=None, description="Restrict to these folders; omit for no restriction",
-    ),
-    # Annotated, not `= Query(default=...)`: see the identical comment in
-    # api/search.py -- keeps a direct call's real default a plain Python
-    # value rather than an unresolved FastAPI descriptor.
-    received_after: Annotated[
-        datetime | None, Query(description="Only messages received at or after this instant"),
-    ] = None,
-    received_before: Annotated[
-        datetime | None, Query(description="Only messages received at or before this instant"),
-    ] = None,
-    scope: Scope = Depends(current_scope),
+    request: SemanticSearchRequest, scope: Scope = Depends(current_scope),
 ) -> SemanticSearchResponse:
     """
     Semantic search: the messages closest in meaning to the query text,
@@ -186,7 +171,7 @@ async def search(
     received_after/received_before window narrows the candidates before
     tiering. Single-page: the tiering bounds the result set naturally.
 
-    Complements full-text search (GET /api/search) rather than replacing
+    Complements full-text search (POST /api/search) rather than replacing
     it -- literal search wins for a known sender or an exact phrase,
     this wins for a half-remembered topic with no exact words in common.
 
@@ -195,8 +180,11 @@ async def search(
     """
     try:
         model, page = await search_by_meaning(
-            get_db_connection(), scope, q,
-            MailFilter(account_id, folder_ids, received_after, received_before),
+            get_db_connection(), scope, request.q,
+            MailFilter(
+                request.account_id, request.folder_ids, request.received_after,
+                request.received_before,
+            ),
         )
     except SemanticUnavailableError:
         # The detail is the code clients match on; the cause is in the log.
@@ -224,5 +212,5 @@ async def search(
             )
             for hit in page.hits
         ],
-        query=q, model=model, catching_up=page.catching_up,
+        query=request.q, model=model, catching_up=page.catching_up,
     )

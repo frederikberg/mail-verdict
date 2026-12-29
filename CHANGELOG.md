@@ -32,8 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Passwords typed into a chat and a person's own Anthropic key are sealed with that person's key instead of `ENCRYPTION_KEY`. `setup_unavailable`, `own_key_unreadable` and the `503 no_encryption_key` answers of the assistant are gone, and `client_id` takes letters, digits, `-` and `_` only
 - An MCP client whose key cannot unlock connects while its person is locked and is told by each tool that it is paused and since when. While mail is being caught up with, every answer over MCP and every reading step of the assistant says since when
 - Search answers from one encrypted file per person (`search.directory`): words, beginnings, typos and meaning over mail and archived mail, with the filters, order and paging as before, and an address found by any of its parts. A separate low-priority process keeps the files up to date and makes lost ones again, newest mail first
-- `catching_up` on `GET /api/search`, `GET /api/embeddings/search` and the MCP search tools says when mail can be missing because a file is not complete. The MCP tools `search_mail` and `semantic_search_mail` answer an object with `results` and `catching_up` instead of a list; `search_mail` takes "a phrase", -without and OR and orders by where a word matches, then by date
-- `before` of `GET /api/search` takes only `next_cursor`, and stays valid when that message is deleted
+- `catching_up` on `POST /api/search`, `POST /api/embeddings/search` and the MCP search tools says when mail can be missing because a file is not complete. The MCP tools `search_mail` and `semantic_search_mail` answer an object with `results` and `catching_up` instead of a list; `search_mail` takes "a phrase", -without and OR and orders by where a word matches, then by date
+- `before` of `POST /api/search` takes only `next_cursor`, and stays valid when that message is deleted
 - Each person's search moves to a newly configured embedding model when their own mail is ready
 - The people written to, recent contacts, contact groups and the photo index come from the search file; `partial` on the last two says that it is not complete yet
 
