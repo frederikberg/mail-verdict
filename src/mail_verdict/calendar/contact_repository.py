@@ -135,7 +135,7 @@ _entries: LruCache[tuple[uuid.UUID, datetime], ContactEntry] = LruCache(_MAX_ENT
 _entries_lock = threading.Lock()
 
 
-def _forget() -> None:
+def _forget(_user_id: uuid.UUID) -> None:
     with _entries_lock:
         _entries.forget()
 

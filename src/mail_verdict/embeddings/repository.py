@@ -6,12 +6,9 @@ coverage status.
 The backfill is a self-advancing set-difference predicate run in batches,
 not a cursor walk -- there is no cursor to persist, it is resumable by
 construction, and "how many remain" is a count over the same predicate
-rather than a separately maintained number that can drift from it. See
-enqueue_missing_batch for the one subtlety a cursor-free predicate runs
-into: msg_key's content-hash fallback for headerless mail cannot be
-expressed in SQL without duplicating database/msg_key.py's algorithm
-there, so headered mail (the overwhelming majority) is filtered in SQL and
-headerless mail is filtered in Python against the same batch.
+rather than a separately maintained number that can drift from it. Nothing here
+but the vector and the reason of a failure is anybody's content, so counting
+and enqueuing need nobody's keys: rows of a locked person wait in the queue.
 
 write_result and fail() are also where the embedding-first gate lives: a
 message becomes eligible for the pipeline queue only once its embedding
@@ -42,6 +39,8 @@ from mail_verdict.database.models import (
     Message,
     MessageEmbedding,
 )
+from mail_verdict.database.owner import owner_of
+from mail_verdict.embeddings.vectors import pack
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -123,8 +122,8 @@ class CutoverReadiness:
     Whether `target_model` is ready to become the model search and the
     classify stage's neighbour hints actually read from, and why not when
     it isn't -- the one predicate embeddings/worker.py's `_maybe_cutover`
-    acts on and `GET /api/embeddings/status` reports, computed in exactly
-    one place (`EmbeddingRepository.cutover_readiness`) so the two can
+    and the search files' writer act on and `GET /api/embeddings/status`
+    reports, computed in exactly one place (`EmbeddingRepository.cutover_readiness`) so the two can
     never disagree.
 
     Coverage alone (`EmbeddingStatus.coverage == 1.0`) can never be
@@ -166,10 +165,8 @@ def _sibling_holds_embedding(model: str) -> Any:
     non-expunged sibling sharing this message's Message-ID header that
     already holds a `model` embedding row?
 
-    Headered mail only -- `sibling.message_id == Message.message_id` never
-    matches when both sides are NULL, the same accepted limitation
-    status()'s own shadowed count and enqueue_missing_batch's docstring
-    already carry for headerless mail's content-hash fallback.
+    Headered mail only: two hashes that are NULL never match, the same
+    accepted limitation status()'s own shadowed count carries.
 
     The one place this predicate is defined: status() reports it as
     `shadowed`, and enqueue_missing_batch excludes it from the SQL
@@ -188,7 +185,7 @@ def _sibling_holds_embedding(model: str) -> Any:
             MessageEmbedding.account_id == Message.account_id,
             MessageEmbedding.model == model,
             sibling.account_id == Message.account_id,
-            sibling.message_id == Message.message_id,
+            sibling.message_id_hash == Message.message_id_hash,
             sibling.id != Message.id,
             sibling.expunged_at.is_(None),
         )
@@ -207,7 +204,7 @@ class EmbeddingRepository:
         self._db = db
 
     async def enqueue_missing_batch(
-        self, *, model: str, batch_size: int, account_id: uuid.UUID | None = None,
+        self, *, model: str, batch_size: int, account_ids: Collection[uuid.UUID] | None = None,
     ) -> EnqueueBatchResult:
         """
         Enqueue one batch of messages missing a current-model embedding.
@@ -216,9 +213,8 @@ class EmbeddingRepository:
         which is exact and cheap for the ordinary case: a message keeps
         the same id for its whole life. After a UIDVALIDITY resync a
         message's id changes but a header it already has does not, so
-        this call also re-checks each SQL candidate's real msg_key in
-        Python (computed the same way database/msg_key.py computes it for
-        every other table) against message_embeddings by
+        this call also re-checks each SQL candidate's msg_key against
+        message_embeddings by
         (account_id, msg_key, model) -- the durable identity -- before
         deciding to insert. A hit under a different message_id updates
         that row's join hint instead of inserting a duplicate, which is
@@ -239,7 +235,7 @@ class EmbeddingRepository:
         Args:
             model: Embedding model this batch is enqueuing for
             batch_size: Maximum SQL candidates to consider this call
-            account_id: Scope to one account, or None for every account
+            account_ids: Only these accounts, or None for every account
 
         Returns:
             (candidates seen, rows actually inserted) -- the caller loops
@@ -276,8 +272,8 @@ class EmbeddingRepository:
                 .order_by(Message.received_at.desc().nulls_last(), Message.id)
                 .limit(batch_size)
             )
-            if account_id is not None:
-                stmt = stmt.where(Message.account_id == account_id)
+            if account_ids is not None:
+                stmt = stmt.where(Message.account_id.in_(account_ids))
 
             candidates = (await session.execute(stmt)).all()
 
@@ -329,6 +325,7 @@ class EmbeddingRepository:
                     found = existing_by_key.get((row.account_id, key))
                     if found is None:
                         to_insert.append({
+                            "user_id": owner_of(row.account_id),
                             "account_id": row.account_id, "msg_key": key,
                             "message_id": row.id, "model": model,
                             "received_at": row.received_at,
@@ -382,11 +379,12 @@ class EmbeddingRepository:
                 .order_by(GlacierMessage.received_at.desc().nulls_last(), GlacierMessage.id)
                 .limit(batch_size)
             )
-            if account_id is not None:
-                glacier_stmt = glacier_stmt.where(GlacierMessage.account_id == account_id)
+            if account_ids is not None:
+                glacier_stmt = glacier_stmt.where(GlacierMessage.account_id.in_(account_ids))
             glacier_candidates = (await session.execute(glacier_stmt)).all()
             for glacier_row in glacier_candidates:
                 to_insert.append({
+                    "user_id": owner_of(glacier_row.account_id),
                     "account_id": glacier_row.account_id, "msg_key": glacier_row.msg_key,
                     "message_id": None, "model": model, "received_at": glacier_row.received_at,
                 })
@@ -472,7 +470,8 @@ class EmbeddingRepository:
                 return False
 
             stmt_ins = pg_insert(MessageEmbedding).values(
-                account_id=account_id, msg_key=key, message_id=message_id,
+                user_id=owner_of(account_id), account_id=account_id, msg_key=key,
+                message_id=message_id,
                 model=model, priority=priority, received_at=row.received_at,
             )
             stmt_ins = stmt_ins.on_conflict_do_nothing(
@@ -525,7 +524,8 @@ class EmbeddingRepository:
                     MessageEmbedding.model == model,
                 )
                 .values(
-                    status="done", embedding=embedding, content_level=content_level,
+                    status="done", embedding=pack(embedding), dimensions=len(embedding),
+                    content_level=content_level,
                     source_hash=source_hash, claimed_by=None, claimed_at=None,
                     lease_expires_at=None, updated_at=datetime.now(timezone.utc),
                 )
@@ -729,7 +729,7 @@ class EmbeddingRepository:
             )).rowcount or 0  # type: ignore[attr-defined]
 
     async def revive_failed(
-        self, *, model: str, account_id: uuid.UUID | None = None,
+        self, *, model: str, account_ids: Collection[uuid.UUID] | None = None,
     ) -> int:
         """
         Put every failed and skipped row back in the queue now, with its
@@ -738,7 +738,7 @@ class EmbeddingRepository:
 
         Args:
             model: Embedding model whose rows to revive
-            account_id: Scope to one account, or None for every account
+            account_ids: Only these accounts, or None for every account
 
         Returns:
             How many rows were put back
@@ -754,12 +754,12 @@ class EmbeddingRepository:
                     status="pending", attempts=0, retry_rounds=0, next_attempt_at=func.now(),
                 )
             )
-            if account_id is not None:
-                stmt = stmt.where(MessageEmbedding.account_id == account_id)
+            if account_ids is not None:
+                stmt = stmt.where(MessageEmbedding.account_id.in_(account_ids))
             return (await session.execute(stmt)).rowcount or 0  # type: ignore[attr-defined]
 
     async def status(
-        self, *, model: str, account_id: uuid.UUID | None = None,
+        self, *, model: str, account_ids: Collection[uuid.UUID] | None = None,
     ) -> EmbeddingStatus:
         """
         Coverage snapshot for one model -- see EmbeddingStatus's docstring
@@ -770,15 +770,12 @@ class EmbeddingRepository:
         shadowed only covers headered mail (a message carrying a
         Message-ID header shares it with a sibling in another folder --
         the actual observed cause), the same limitation
-        enqueue_missing_batch's own docstring already carries for the
-        headerless-mail content-hash fallback: computing that hash for
-        every in-scope message with no embedding would duplicate
-        database/msg_key.py's algorithm in SQL for a case that, absent a
-        header, is vanishingly unlikely to collide in the first place.
+        _sibling_holds_embedding carries: absent a header, two messages are
+        vanishingly unlikely to be the same one in the first place.
 
         Args:
             model: Embedding model to report on
-            account_id: Scope to one account, or None for every account
+            account_ids: Only these accounts, or None for every account
 
         Returns:
             in_scope/encoded/pending/failed/skipped/reachable/unreachable/shadowed
@@ -797,8 +794,8 @@ class EmbeddingRepository:
                     FolderPrefs.pipeline_enabled.is_not(False),
                 )
             )
-            if account_id is not None:
-                scope_stmt = scope_stmt.where(Message.account_id == account_id)
+            if account_ids is not None:
+                scope_stmt = scope_stmt.where(Message.account_id.in_(account_ids))
             in_scope = (await session.execute(scope_stmt)).scalar_one()
 
             # A glaciered message has left `messages` entirely (D2's own
@@ -811,9 +808,9 @@ class EmbeddingRepository:
                 .select_from(GlacierMessage)
                 .where(GlacierMessage.visible_at.is_not(None))
             )
-            if account_id is not None:
+            if account_ids is not None:
                 glacier_scope_stmt = glacier_scope_stmt.where(
-                    GlacierMessage.account_id == account_id
+                    GlacierMessage.account_id.in_(account_ids)
                 )
             in_scope += (await session.execute(glacier_scope_stmt)).scalar_one()
 
@@ -829,8 +826,8 @@ class EmbeddingRepository:
                 .select_from(MessageEmbedding)
                 .where(MessageEmbedding.model == model)
             )
-            if account_id is not None:
-                counts_stmt = counts_stmt.where(MessageEmbedding.account_id == account_id)
+            if account_ids is not None:
+                counts_stmt = counts_stmt.where(MessageEmbedding.account_id.in_(account_ids))
             counts = (await session.execute(counts_stmt)).one()
 
             done_hint_ids_stmt = select(MessageEmbedding.message_id).where(
@@ -838,9 +835,9 @@ class EmbeddingRepository:
                 MessageEmbedding.status == "done",
                 MessageEmbedding.message_id.is_not(None),
             )
-            if account_id is not None:
+            if account_ids is not None:
                 done_hint_ids_stmt = done_hint_ids_stmt.where(
-                    MessageEmbedding.account_id == account_id
+                    MessageEmbedding.account_id.in_(account_ids)
                 )
             done_hint_ids = {
                 row[0]
@@ -863,9 +860,9 @@ class EmbeddingRepository:
                 MessageEmbedding.model == model, MessageEmbedding.status == "done",
                 MessageEmbedding.message_id.is_(None),
             )
-            if account_id is not None:
+            if account_ids is not None:
                 null_hint_keys_stmt = null_hint_keys_stmt.where(
-                    MessageEmbedding.account_id == account_id
+                    MessageEmbedding.account_id.in_(account_ids)
                 )
             null_hint_keys = (await session.execute(null_hint_keys_stmt)).all()
             if null_hint_keys:
@@ -907,13 +904,13 @@ class EmbeddingRepository:
                     Folder.deleted_at.is_(None),
                     Folder.initial_sync_done.is_(True),
                     FolderPrefs.pipeline_enabled.is_not(False),
-                    Message.message_id.is_not(None),
+                    Message.message_id_hash.is_not(None),
                     ~own_embedding_exists,
                     _sibling_holds_embedding(model),
                 )
             )
-            if account_id is not None:
-                shadowed_stmt = shadowed_stmt.where(Message.account_id == account_id)
+            if account_ids is not None:
+                shadowed_stmt = shadowed_stmt.where(Message.account_id.in_(account_ids))
             shadowed = (await session.execute(shadowed_stmt)).scalar_one()
 
             return EmbeddingStatus(
@@ -923,72 +920,18 @@ class EmbeddingRepository:
                 shadowed=shadowed,
             )
 
-    async def status_for_accounts(
-        self, *, model: str, account_ids: Collection[uuid.UUID],
-    ) -> EmbeddingStatus:
-        """
-        status() summed over exactly these accounts -- a person's coverage
-        across their own mail, with nothing of anyone else's in it. No
-        accounts is an empty snapshot (coverage 1.0), not the whole instance.
-        """
-        parts = [await self.status(model=model, account_id=a) for a in sorted(account_ids)]
-        return EmbeddingStatus(
-            model=model,
-            in_scope=sum(p.in_scope for p in parts),
-            encoded=sum(p.encoded for p in parts),
-            pending=sum(p.pending for p in parts),
-            failed=sum(p.failed for p in parts),
-            skipped=sum(p.skipped for p in parts),
-            reachable=sum(p.reachable for p in parts),
-            unreachable=sum(p.unreachable for p in parts),
-            shadowed=sum(p.shadowed for p in parts),
-        )
-
-    async def fill_missing_received_at(self) -> int:
-        """
-        Copy received_at onto embedding rows that lack it although their
-        message has one: rows written by a build that did not set it, between
-        a migration's backfill and that build being replaced. Without it such
-        a row never matches a time window on the index path. Live messages
-        are found through the join hint, glaciered ones through msg_key.
-
-        Returns:
-            How many rows were filled
-        """
-        async with self._db.session() as session:
-            live = await session.execute(
-                update(MessageEmbedding)
-                .where(
-                    MessageEmbedding.received_at.is_(None),
-                    MessageEmbedding.account_id == Message.account_id,
-                    MessageEmbedding.message_id == Message.id,
-                    Message.received_at.is_not(None),
-                )
-                .values(received_at=Message.received_at)
-            )
-            glacier = await session.execute(
-                update(MessageEmbedding)
-                .where(
-                    MessageEmbedding.received_at.is_(None),
-                    MessageEmbedding.message_id.is_(None),
-                    MessageEmbedding.account_id == GlacierMessage.account_id,
-                    MessageEmbedding.msg_key == GlacierMessage.msg_key,
-                    GlacierMessage.received_at.is_not(None),
-                )
-                .values(received_at=GlacierMessage.received_at)
-            )
-        return (live.rowcount or 0) + (glacier.rowcount or 0)  # type: ignore[attr-defined]
-
     async def prune_models_other_than(
-        self, keep: Collection[str], *, batch_size: int = _PRUNE_BATCH_SIZE,
+        self, keep: Collection[str], account_ids: Collection[uuid.UUID], *,
+        batch_size: int = _PRUNE_BATCH_SIZE,
     ) -> int:
         """
-        Delete the embeddings of every model not named in `keep`, in
+        Delete these accounts' embeddings of every model not named in `keep`, in
         batches that each commit on their own. A row a worker currently
         holds a claim on is left for a later call.
 
         Args:
-            keep: The models whose rows stay (the active and the target)
+            keep: The models whose rows stay
+            account_ids: Whose rows
             batch_size: Rows deleted per statement
 
         Returns:
@@ -998,6 +941,7 @@ class EmbeddingRepository:
         while True:
             async with self._db.session() as session:
                 batch = select(MessageEmbedding.id).where(
+                    MessageEmbedding.account_id.in_(account_ids),
                     MessageEmbedding.model.not_in(list(keep)),
                     MessageEmbedding.status != "claimed",
                 ).limit(batch_size)
@@ -1011,6 +955,7 @@ class EmbeddingRepository:
 
     async def cutover_readiness(
         self, *, target_model: str, active_model: str,
+        account_ids: Collection[uuid.UUID] | None = None,
     ) -> CutoverReadiness:
         """
         See CutoverReadiness's own docstring for the predicate.
@@ -1018,13 +963,14 @@ class EmbeddingRepository:
         Args:
             target_model: The model a migration is filling toward
             active_model: The model currently serving search
+            account_ids: Whose mail has to be ready, or None for everybody's
 
         Returns:
             Whether the target is ready, both models' coverage
             snapshots, and the reason when it isn't
         """
-        target = await self.status(model=target_model)
-        active = await self.status(model=active_model)
+        target = await self.status(model=target_model, account_ids=account_ids)
+        active = await self.status(model=active_model, account_ids=account_ids)
         if target.outstanding > 0:
             return CutoverReadiness(
                 ready=False, target=target, active=active,

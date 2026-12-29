@@ -1,10 +1,9 @@
 """
-The embedding queue's worker body and its registration with QueueManager.
+The embedding queue's worker body, and the passes that keep the queue filled.
 
-register_embeddings() is the seam this module hands to whoever composes
-the application lifespan: it wires the queue, the worker body and the
-reconciliation timer together and hands back handles to start and stop,
-without touching the lifespan itself.
+The worker runs in the writer process, beside the search files its vectors go
+into; `reconcile` touches nobody's content and runs in the web process, which
+is the one that changes settings.
 
 The one constraint from the design that is easy to get backwards: a worker
 must not hold a database session across the provider call. Every method on
@@ -18,14 +17,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
-from mail_verdict.config import get_config
+from sqlalchemy import select
+
 from mail_verdict.core.errors import ProviderUnavailableError
 from mail_verdict.core.structured_llm import retry_after_from_exception
-from mail_verdict.database.models import MessageEmbedding
+from mail_verdict.database.models import AccountOwner, MessageEmbedding
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.content import build_embedding_input
 from mail_verdict.embeddings.provider import (
@@ -37,7 +37,6 @@ from mail_verdict.glacier.rows import get_glacier_message_by_key
 from mail_verdict.queue.backoff import compute_backoff
 from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.queue.manager import QueueManager
-from mail_verdict.queue.notify import ReconciliationTimer
 from mail_verdict.queue.worker_loop import run_claimed
 from mail_verdict.usage.recorder import EMBEDDING_PURPOSE, UsageRecorder
 
@@ -60,30 +59,8 @@ POLL_INTERVAL_SECONDS = 2.0
 # that probe.
 PROBE_INTERVAL = timedelta(minutes=5)
 
-# Arbitrary, stable advisory lock key for the backfill reconciler -- must
-# not collide with queue/manager.py's own reclaim-timer key or any other
-# reconciliation timer sharing this database. tests/unit/test_lock_keys.py
-# derives every *_LOCK_KEY constant in the package and asserts they are
-# pairwise distinct, so a future collision fails a test rather than
-# blocking a pause/resume behind an unrelated backfill batch.
-_BACKFILL_LOCK_KEY = 761_034_223
-
-
-class EmbeddingComponents:
-    """Handles the composed lifespan needs to start and stop, once
-    register_embeddings() has wired everything together."""
-
-    def __init__(self, backfill_timer: ReconciliationTimer) -> None:
-        self._backfill_timer = backfill_timer
-
-    async def start(self) -> None:
-        """Start the backfill reconciler. The queue's own worker
-        supervisor is started by QueueManager.start(), not here."""
-        await self._backfill_timer.start()
-
-    async def stop(self) -> None:
-        """Stop the backfill reconciler."""
-        await self._backfill_timer.stop()
+# Told of the account and key of a message whose vector was just stored.
+VectorWritten = Callable[[uuid.UUID, bytes], None]
 
 
 def register_embeddings(
@@ -92,26 +69,19 @@ def register_embeddings(
     cred_repo: ProviderCredentialRepository,
     settings_service: SettingsService,
     *,
-    backfill_interval_seconds: float = 30.0,
-) -> EmbeddingComponents:
+    written: VectorWritten | None = None,
+    runs_here: bool = True,
+) -> None:
     """
-    Register the embedding queue and its backfill reconciler.
-
-    Does not start anything -- the caller composes this into its own
-    lifespan, calling queue_manager.start()/stop() (which now also drives
-    this queue's worker supervisor) and the returned components'
-    start()/stop() around it.
+    Register the embedding queue. Does not start anything.
 
     Args:
         queue_manager: The application's QueueManager
         db: Database connection
         cred_repo: Provider API key repository
         settings_service: Application settings service
-        backfill_interval_seconds: How often the reconciler enqueues one
-            more batch of missing embeddings
-
-    Returns:
-        Handles for the caller's lifespan to start/stop
+        written: Told of each vector stored
+        runs_here: Whether this process runs the workers
     """
     embedding_repo = EmbeddingRepository(db)
     message_repo = MessageRepository(db)
@@ -119,7 +89,7 @@ def register_embeddings(
     async def worker_body(worker_id: str, stop_event: asyncio.Event) -> None:
         await _run_worker(
             queue_manager, worker_id, stop_event, db,
-            embedding_repo, message_repo, cred_repo, settings_service,
+            embedding_repo, message_repo, cred_repo, settings_service, written,
         )
 
     queue_manager.register(
@@ -133,42 +103,35 @@ def register_embeddings(
         circuit_name=lambda: (
             f"{settings_service.get('semantic').get('provider', 'openai')}:semantic"
         ),
+        runs_here=runs_here,
     )
 
-    async def _reconcile() -> None:
-        settings = settings_service.get("semantic")
-        if not settings.get("enabled", True):
-            return
-        model = str(settings["model"])
-        # How many rows this sweep inserts, not how many the worker claims
-        # per iteration -- the worker always claims one row at a time (see
-        # _run_worker), independent of this setting.
-        batch_size = int(settings.get("batch_size", 64))
-        candidates, inserted = await embedding_repo.enqueue_missing_batch(
-            model=model, batch_size=max(batch_size, 1) * 4,
-        )
-        if inserted:
-            logger.info(
-                "Embedding backfill enqueued messages",
-                extra={"model": model, "candidates": candidates, "inserted": inserted},
-            )
-        await heal_failed(embedding_repo, settings, model)
-        # Checked every tick, not only when this sweep inserted something --
-        # coverage can complete purely from rows earlier sweeps already
-        # queued, independent of whether this one found anything new.
-        await _maybe_cutover(embedding_repo, settings_service, model)
-        filled = await embedding_repo.fill_missing_received_at()
-        if filled:
-            logger.info("Filled received_at on embedding rows", extra={"rows": filled})
-        await _maybe_prune(
-            embedding_repo, settings_service, model,
-            enabled=get_config().search.prune_superseded_models,
-        )
 
-    backfill_timer = ReconciliationTimer(
-        db, _BACKFILL_LOCK_KEY, _reconcile, backfill_interval_seconds,
+async def reconcile(db: DatabaseConnection, settings_service: SettingsService) -> None:
+    """One pass: enqueue a batch of messages without a vector, put failed ones
+    back whose wait is over, and finish a change of model."""
+    settings = settings_service.get("semantic")
+    if not settings.get("enabled", True):
+        return
+    embedding_repo = EmbeddingRepository(db)
+    model = str(settings["model"])
+    # How many rows this sweep inserts, not how many the worker claims
+    # per iteration -- the worker always claims one row at a time (see
+    # _run_worker), independent of this setting.
+    batch_size = int(settings.get("batch_size", 64))
+    candidates, inserted = await embedding_repo.enqueue_missing_batch(
+        model=model, batch_size=max(batch_size, 1) * 4,
     )
-    return EmbeddingComponents(backfill_timer)
+    if inserted:
+        logger.info(
+            "Embedding backfill enqueued messages",
+            extra={"model": model, "candidates": candidates, "inserted": inserted},
+        )
+    await heal_failed(embedding_repo, settings, model)
+    # Checked every pass, not only when this sweep inserted something --
+    # coverage can complete purely from rows earlier sweeps already
+    # queued, independent of whether this one found anything new.
+    await _maybe_cutover(db, embedding_repo, settings_service, model)
 
 
 async def heal_failed(
@@ -199,14 +162,17 @@ async def heal_failed(
 
 
 async def _maybe_cutover(
-    embedding_repo: EmbeddingRepository, settings_service: SettingsService, target_model: str,
+    db: DatabaseConnection, embedding_repo: EmbeddingRepository,
+    settings_service: SettingsService, target_model: str,
 ) -> None:
     """
-    Advance `active_model` to `target_model` once `EmbeddingRepository.
-    cutover_readiness` says the target is ready -- see its own docstring
-    for the predicate (never "coverage == 1.0"; a real mailbox always has
-    a few permanently-failed messages, and waiting for exact 1.0 coverage
-    would block cutover forever).
+    Make `target_model` the instance's `active_model` once everybody's mail is
+    ready for it (`EmbeddingRepository.cutover_readiness`; never "coverage ==
+    1.0", which a real mailbox does not reach).
+
+    Each person's search moves over on its own, as soon as their mail is ready
+    (search/writer.py). Until the last one has, how to reach the model before
+    stays in the settings: their searches are embedded with it.
 
     A no-op once the two already match.
     """
@@ -214,13 +180,19 @@ async def _maybe_cutover(
     active_model = resolve_active_embedding_model(current)
     if active_model == target_model:
         return
-    readiness = await embedding_repo.cutover_readiness(
-        target_model=target_model, active_model=active_model,
-    )
-    if not readiness.ready:
+    async with db.session() as session:
+        accounts: dict[uuid.UUID, list[uuid.UUID]] = {}
+        for owner in await session.scalars(select(AccountOwner)):
+            accounts.setdefault(owner.user_id, []).append(owner.account_id)
+    waiting = [
+        readiness for theirs in accounts.values()
+        if not (readiness := await embedding_repo.cutover_readiness(
+            target_model=target_model, active_model=active_model, account_ids=theirs,
+        )).ready
+    ]
+    if waiting:
         logger.info(
-            "Embedding cutover not ready yet",
-            extra={"model": target_model, "reason": readiness.blocked_reason},
+            "Embedding cutover not ready yet", extra={"model": target_model, "count": len(waiting)},
         )
         return
     await settings_service.update(
@@ -239,35 +211,8 @@ async def _maybe_cutover(
     )
     logger.info(
         "Embedding cutover complete -- search now answers from the new model",
-        extra={"model": target_model, "in_scope": readiness.target.in_scope},
+        extra={"model": target_model},
     )
-
-
-async def _maybe_prune(
-    embedding_repo: EmbeddingRepository, settings_service: SettingsService, target_model: str,
-    *, enabled: bool,
-) -> None:
-    """
-    Delete the embeddings of models that are neither the active nor the
-    target one, once the target has taken over (active == target) and
-    config.search.prune_superseded_models says so. While a migration is in
-    flight the active model's rows are what search answers from, so nothing
-    is deleted then.
-
-    Idempotent: it runs on every tick and deletes nothing once the table
-    holds only the two models.
-    """
-    if not enabled:
-        return
-    active_model = resolve_active_embedding_model(settings_service.get("semantic"))
-    if active_model != target_model:
-        return
-    deleted = await embedding_repo.prune_models_other_than({active_model, target_model})
-    if deleted:
-        logger.info(
-            "Pruned embeddings of superseded models",
-            extra={"deleted": deleted, "kept_model": active_model},
-        )
 
 
 async def _run_worker(
@@ -279,6 +224,7 @@ async def _run_worker(
     message_repo: MessageRepository,
     cred_repo: ProviderCredentialRepository,
     settings_service: SettingsService,
+    written: VectorWritten | None,
 ) -> None:
     """
     Claim/process loop for one worker task.
@@ -349,7 +295,7 @@ async def _run_worker(
             work_queue, row, worker_id=worker_id, lease_seconds=LEASE_SECONDS,
             handle_item=lambda opened_row: _handle_one(
                 opened_row, worker_id, work_queue, embedding_repo, message_repo,
-                cred_repo, settings_service, circuit, db,
+                cred_repo, settings_service, circuit, db, written,
             ),
         )
 
@@ -364,6 +310,7 @@ async def _handle_one(
     settings_service: SettingsService,
     circuit: CircuitBreaker,
     db: DatabaseConnection,
+    written: VectorWritten | None = None,
 ) -> None:
     """
     Process one claimed message_embeddings row to a terminal state.
@@ -406,7 +353,7 @@ async def _handle_one(
             message.body_text, message.body_html, message.is_truncated,
         )
     else:
-        msg_key: str = row["msg_key"]
+        msg_key: bytes = row["msg_key"]
         async with db.session() as session:
             glacier_message = await get_glacier_message_by_key(
                 session, account_id=account_id, msg_key=msg_key,
@@ -440,8 +387,8 @@ async def _handle_one(
             usage=UsageRecorder(db, EMBEDDING_PURPOSE),
         )
         vectors = await provider.embed_batch([embedding_input.text], model=model)
-    except ProviderUnavailableError as exc:
-        await circuit.record_unavailable(reason=str(exc), probe_interval=PROBE_INTERVAL)
+    except ProviderUnavailableError:
+        await circuit.record_unavailable(reason="unavailable", probe_interval=PROBE_INTERVAL)
         await work_queue.release_untouched(item_id, worker_id=worker_id)
         return
     except Exception as exc:
@@ -454,7 +401,7 @@ async def _handle_one(
             # own Retry-After when it sent one, rather than a blind 30s
             # guess (core/structured_llm.py's retry_after_from_exception).
             delay = retry_after_from_exception(exc, default=timedelta(seconds=30))
-            await circuit.record_backoff(retry_after=delay, reason=str(exc))
+            await circuit.record_backoff(retry_after=delay, reason="rate_limited")
             await work_queue.release_untouched(item_id, worker_id=worker_id)
         elif _is_retryable(exc):
             # Unlike a throttle, this class of error (a connection drop, a
@@ -462,7 +409,7 @@ async def _handle_one(
             # must reach a terminal state eventually rather than retry
             # forever -- counted against the row's own attempts and capped,
             # mirroring how the pipeline runner caps StageTransient.
-            await circuit.record_backoff(retry_after=timedelta(seconds=30), reason=str(exc))
+            await circuit.record_backoff(retry_after=timedelta(seconds=30), reason="no_answer")
             await _retry_or_fail(
                 item_id, worker_id=worker_id, row=row, error=str(exc),
                 work_queue=work_queue, embedding_repo=embedding_repo,
@@ -486,6 +433,8 @@ async def _handle_one(
             "Embedding computed but claim was lost before it could be written",
             extra={"item_id": str(item_id)},
         )
+    elif written is not None:
+        written(account_id, row["msg_key"])
 
 
 # A rate limit is a shared-resource throttle: every item queued behind it

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import replace
 from datetime import datetime
 from typing import Annotated
 
@@ -23,9 +22,12 @@ from mail_verdict.api.schemas import (
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
-from mail_verdict.database.projection import MessageDisplay, load_display
+from mail_verdict.database.projection import MessageDisplay
 from mail_verdict.database.repository import RowMarks, list_row_marks
-from mail_verdict.processes.search import SearchUnavailable, ask
+from mail_verdict.processes.search import SearchUnavailable
+from mail_verdict.search.client import MailFilter
+from mail_verdict.search.mail import search_mail
+from mail_verdict.search.words import SEARCH_FIELDS, read_cursor
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +75,7 @@ async def search_messages(
         default=None, description="Which parts to search; omit for all four",
     ),
     before: uuid.UUID | None = Query(
-        default=None, description="Cursor: id of the last result in the previous page",
+        default=None, description="Cursor: `next_cursor` of the previous page",
     ),
     limit: int = Query(default=50, ge=1, le=200),
     # Annotated, not `= Query(default=...)` -- the tests in tests/pg call
@@ -96,7 +98,9 @@ async def search_messages(
     scope: Scope = Depends(current_scope),
 ) -> SearchResponse:
     """
-    Search the caller's mail.
+    Search the caller's mail by its words: the ones matching best first
+    (`match_tier`, search/words.py), then newest first. A first page that finds
+    nothing tolerates typos in subject and sender instead.
 
     received_after/received_before are named distinctly from `before` (the
     pagination cursor) deliberately -- both are dates, but one bounds the
@@ -104,23 +108,32 @@ async def search_messages(
 
     Only the caller's own accounts are searched: `account_id` narrows to one
     of them, and one that is not theirs matches nothing -- as does a
-    `folder_ids` or `before` naming another account's folder or message.
+    `folder_ids` naming another account's folder.
+
+    `catching_up` says that the search file does not hold everything yet, so
+    mail can be missing from the answer.
     """
-    # Words of subject and sender, newest first, one page: folders, fields,
-    # dates and paging are the search files' to answer (search/lookup.py).
-    reach = replace(scope, account_ids=scope.narrow(account_id))
+    if before is not None:
+        try:
+            read_cursor(before)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid cursor") from None
+    db = get_db_connection()
     try:
-        found = await ask(reach, "words", query=q)
+        page = await search_mail(
+            db, scope, q,
+            MailFilter(account_id, folder_ids, received_after, received_before, is_seen),
+            fields=fields or SEARCH_FIELDS, after=before, limit=limit,
+        )
     except SearchUnavailable as exc:
         raise HTTPException(status_code=503, detail="search_unavailable") from exc
-    ids = [uuid.UUID(message_id) for message_id in found["ids"]][:limit]
-    async with get_db_connection().session() as session:
-        shown = await load_display(session, ids)
-        marks = await list_row_marks(session, ids)
-    results = [
-        _to_search_result(shown[message_id], shown[message_id].snippet, 0, marks)
-        for message_id in ids if message_id in shown
-    ]
+    async with db.session() as session:
+        marks = await list_row_marks(session, [hit.message.id for hit in page.hits])
     return SearchResponse(
-        results=results, has_more=False, next_cursor=None, query=q, total=len(results),
+        results=[
+            _to_search_result(hit.message, hit.snippet, hit.tier, marks) for hit in page.hits
+        ],
+        has_more=page.cursor is not None,
+        next_cursor=str(page.cursor) if page.cursor else None, query=q, total=page.total,
+        catching_up=page.catching_up,
     )

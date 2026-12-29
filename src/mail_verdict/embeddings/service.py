@@ -1,50 +1,39 @@
 """
 Semantic search as one call: embed the query, find the pool, tier it.
 
-The REST endpoint and the MCP tool both go through here, so they search the
-same way under the same limits.
+The REST endpoint, the MCP tool and the assistant all go through here, so they
+search the same way under the same limits.
 """
 
 from __future__ import annotations
 
-import uuid
-from collections.abc import Collection
-from datetime import datetime
 from typing import TYPE_CHECKING
 
-from mail_verdict.config import get_config
 from mail_verdict.embeddings.query import embed_search_query
-from mail_verdict.embeddings.search import SemanticSearchResult, semantic_search
+from mail_verdict.embeddings.search import SemanticPage, semantic_search
+from mail_verdict.search.client import MailFilter, ask_about_mail
 
 if TYPE_CHECKING:
+    from mail_verdict.auth.scope import Scope
     from mail_verdict.database.connection import DatabaseConnection
 
 
 async def search_by_meaning(
-    db: DatabaseConnection,
-    text: str,
-    *,
-    account_ids: Collection[uuid.UUID],
-    folder_ids: list[uuid.UUID] | None = None,
-    received_after: datetime | None = None,
-    received_before: datetime | None = None,
-) -> tuple[str, list[SemanticSearchResult]]:
+    db: DatabaseConnection, scope: Scope, text: str, narrowed: MailFilter | None = None,
+) -> tuple[str, SemanticPage]:
     """
-    Search the given accounts' mail by the meaning of `text`. `account_ids`
-    is the caller's own accounts (narrowed to the one it named), never
-    "every account".
+    Search the caller's mail by the meaning of `text`.
 
     Returns:
         (the embedding model that served the search, tiered hits)
 
     Raises:
         SemanticUnavailableError: The query could not be embedded in time
+        SearchUnavailable: No search process answered
     """
-    model, query_vector = await embed_search_query(text)
-    hits = await semantic_search(
-        db, query_vector=query_vector, model=model,
-        exact_scan_max_rows=get_config().search.exact_scan_max_rows,
-        account_ids=account_ids, folder_ids=folder_ids,
-        received_after=received_after, received_before=received_before,
+    held = await ask_about_mail(db, scope, "model", MailFilter())
+    model, query_vector = await embed_search_query(
+        text, held.answer["model"] if held.answer else None,
     )
-    return model, hits
+    page = await semantic_search(db, scope, narrowed, query_vector=query_vector, model=model)
+    return model, page

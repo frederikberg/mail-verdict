@@ -38,6 +38,8 @@ from mail_verdict.embeddings.provider import resolve_active_embedding_model
 from mail_verdict.embeddings.query import SemanticUnavailableError
 from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.embeddings.service import search_by_meaning
+from mail_verdict.processes.search import SearchUnavailable
+from mail_verdict.search.client import MailFilter
 from mail_verdict.settings.service import get_settings_service
 
 logger = logging.getLogger(__name__)
@@ -62,6 +64,10 @@ def _current_model() -> str:
     return str(settings["model"])
 
 
+def _only(account_id: uuid.UUID | None) -> list[uuid.UUID] | None:
+    return None if account_id is None else [account_id]
+
+
 async def _status_response(
     repo: EmbeddingRepository, *, model: str, account_id: uuid.UUID | None,
 ) -> EmbeddingStatusResponse:
@@ -78,7 +84,7 @@ async def _status_response(
     """
     semantic_settings = get_settings_service().get("semantic")
     active_model = resolve_active_embedding_model(semantic_settings)
-    status = await repo.status(model=model, account_id=account_id)
+    status = await repo.status(model=model, account_ids=_only(account_id))
     cutover_ready: bool | None = None
     cutover_blocked_reason: str | None = None
     if account_id is None and model != active_model:
@@ -132,10 +138,10 @@ async def trigger_backfill(
     """
     repo = EmbeddingRepository(get_db_connection())
     model = _current_model()
-    await repo.revive_failed(model=model, account_id=account_id)
+    await repo.revive_failed(model=model, account_ids=_only(account_id))
     while True:
         candidates, _ = await repo.enqueue_missing_batch(
-            model=model, batch_size=_BACKFILL_BATCH_SIZE, account_id=account_id,
+            model=model, batch_size=_BACKFILL_BATCH_SIZE, account_ids=_only(account_id),
         )
         if candidates < _BACKFILL_BATCH_SIZE:
             break
@@ -188,16 +194,18 @@ async def search(
     of them, and one that is not theirs matches nothing.
     """
     try:
-        model, hits = await search_by_meaning(
-            get_db_connection(), q, account_ids=scope.narrow(account_id), folder_ids=folder_ids,
-            received_after=received_after, received_before=received_before,
+        model, page = await search_by_meaning(
+            get_db_connection(), scope, q,
+            MailFilter(account_id, folder_ids, received_after, received_before),
         )
     except SemanticUnavailableError:
         # The detail is the code clients match on; the cause is in the log.
         raise HTTPException(status_code=503, detail=SEMANTIC_UNAVAILABLE) from None
+    except SearchUnavailable as exc:
+        raise HTTPException(status_code=503, detail="search_unavailable") from exc
 
     async with get_db_connection().session() as session:
-        marks = await list_row_marks(session, [hit.message.id for hit in hits])
+        marks = await list_row_marks(session, [hit.message.id for hit in page.hits])
     return SemanticSearchResponse(
         results=[
             SemanticSearchHit(
@@ -214,7 +222,7 @@ async def search(
                 tier=hit.tier,
                 is_glacier=hit.message.is_glacier,
             )
-            for hit in hits
+            for hit in page.hits
         ],
-        query=q, model=model,
+        query=q, model=model, catching_up=page.catching_up,
     )
