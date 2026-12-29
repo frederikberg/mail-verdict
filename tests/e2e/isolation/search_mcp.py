@@ -197,7 +197,10 @@ def semantic_search_finds_only_the_callers_mail(client: httpx.Client, world: Wor
     mine, theirs = bearer(world.a_token), bearer(world.b_token)
     with _one_vector_for_everything() as base_url:
         chosen = client.put("/api/settings/semantic", headers=bearer(world.owner_token), json={
-            "data": {"provider": "custom", "base_url": base_url, "model": model},
+            "data": {
+                "provider": "custom", "base_url": base_url, "model": model,
+                "custom_api_key": "of-the-stub",
+            },
         })
         assert chosen.status_code == 200, chosen.text
 
