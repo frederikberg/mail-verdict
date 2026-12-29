@@ -162,7 +162,7 @@ _PARTS = (
             "user_identities": "Each access key",
             "access_key_events": "Changes to an access key",
             "user_settings": "Your settings",
-            "provider_agreements": "AI providers you agreed to",
+            "provider_agreements": "Each AI provider you were asked about",
             "person_keys": "Your keys, themselves locked",
             "account_keys": "The keys of a mailbox, themselves locked",
             "key_holders": "Which version your key has",

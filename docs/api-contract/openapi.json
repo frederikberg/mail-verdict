@@ -1639,6 +1639,142 @@
         "title": "AgentKeyRequest",
         "type": "object"
       },
+      "AiProviderAnswers": {
+        "description": "What the person says to each address they were shown.",
+        "properties": {
+          "answers": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "maxProperties": 20,
+            "minProperties": 1,
+            "propertyNames": {
+              "maxLength": 300
+            },
+            "title": "Answers",
+            "type": "object"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "AiProviderAnswers",
+        "type": "object"
+      },
+      "AiProviderOut": {
+        "description": "An address mail is sent to. `name` is the company behind it where it is\na known one; `agreed` is null while the person has not answered.",
+        "properties": {
+          "address": {
+            "title": "Address",
+            "type": "string"
+          },
+          "agreed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreed"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "purposes": {
+            "items": {
+              "enum": [
+                "spam",
+                "search",
+                "orders",
+                "assistant"
+              ],
+              "type": "string"
+            },
+            "title": "Purposes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "address",
+          "name",
+          "purposes"
+        ],
+        "title": "AiProviderOut",
+        "type": "object"
+      },
+      "AiProviderPreview": {
+        "description": "Settings as they would be saved: changed keys by category.",
+        "properties": {
+          "changes": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changes",
+            "type": "object"
+          }
+        },
+        "required": [
+          "changes"
+        ],
+        "title": "AiProviderPreview",
+        "type": "object"
+      },
+      "AiProviderUsage": {
+        "description": "An address mail is sent to, and how many people have not answered.",
+        "properties": {
+          "address": {
+            "title": "Address",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "purposes": {
+            "items": {
+              "enum": [
+                "spam",
+                "search",
+                "orders",
+                "assistant"
+              ],
+              "type": "string"
+            },
+            "title": "Purposes",
+            "type": "array"
+          },
+          "unanswered": {
+            "title": "Unanswered",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address",
+          "name",
+          "purposes",
+          "unanswered"
+        ],
+        "title": "AiProviderUsage",
+        "type": "object"
+      },
       "AlertBadgeResponse": {
         "description": "The notification badge -- see alerts/badge.py for what it counts.",
         "properties": {
@@ -2014,7 +2150,7 @@
         "type": "object"
       },
       "AssistantState": {
-        "description": "What a client needs before it shows the assistant at all.\n\n`available` false means it cannot answer; `unavailable_reason` says\nwhy, and adding an account falls back to the form. `provider` is the\nname of the company the person's words and mail are sent to, for the\nnotice shown before the first chat. `provider_notice_pending` true means\nthat notice is to be shown: the person has not yet acknowledged this\nprovider (the name last acknowledged is the setting\n`provider_notice_acknowledged_provider`, which a client sets to\n`provider` when the person confirms); always false while `provider` is\nnull. `waiting_chats` counts chats with\nan item waiting for the person. `own_key` is the person's own key.",
+        "description": "What a client needs before it shows the assistant at all.\n\n`available` false means it cannot answer; `unavailable_reason` says\nwhy, and adding an account falls back to the form. `provider` is the\nname of the company the person's words and mail are sent to, for the\nnotice shown before the first chat. `provider_notice_pending` true means\nthat notice is to be shown: the assistant answers once the person agreed\nto this provider, and a message is refused with 409 `provider_not_agreed`\nuntil then. A client agrees through PUT /api/me/ai-providers; writing\n`provider` to the setting `provider_notice_acknowledged_provider` says the\nsame for this one provider. `waiting_chats` counts chats with\nan item waiting for the person. `own_key` is the person's own key.",
         "properties": {
           "allowance": {
             "$ref": "#/components/schemas/AssistantAllowance"
@@ -17650,6 +17786,78 @@
         ]
       }
     },
+    "/admin/ai-providers": {
+      "get": {
+        "description": "Where everybody's mail goes, and how many have not answered.",
+        "operationId": "ai_provider_usage_admin_ai_providers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AiProviderUsage"
+                  },
+                  "title": "Response Ai Provider Usage Admin Ai Providers Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Ai Provider Usage",
+        "tags": [
+          "ai-providers"
+        ]
+      }
+    },
+    "/admin/ai-providers/preview": {
+      "post": {
+        "description": "What saving these settings would mean, before they are saved. An\naddress counts here whether or not its key is stored yet.",
+        "operationId": "preview_ai_provider_usage_admin_ai_providers_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiProviderPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AiProviderUsage"
+                  },
+                  "title": "Response Preview Ai Provider Usage Admin Ai Providers Preview Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Ai Provider Usage",
+        "tags": [
+          "ai-providers"
+        ]
+      }
+    },
     "/admin/assistant/users": {
       "get": {
         "description": "Every user's allowance and what their chats used this month and\nlast. Amounts only.",
@@ -22521,6 +22729,76 @@
         "summary": "List Own Access Keys",
         "tags": [
           "access-keys"
+        ]
+      }
+    },
+    "/me/ai-providers": {
+      "get": {
+        "description": "Where the caller's mail goes, or would go once they agree.",
+        "operationId": "list_ai_providers_me_ai_providers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AiProviderOut"
+                  },
+                  "title": "Response List Ai Providers Me Ai Providers Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Ai Providers",
+        "tags": [
+          "ai-providers"
+        ]
+      },
+      "put": {
+        "description": "Agree to addresses, or say no. Either can be changed at any time. An\nagent has no say here: 403 `person_only`.",
+        "operationId": "answer_ai_providers_me_ai_providers_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiProviderAnswers"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AiProviderOut"
+                  },
+                  "title": "Response Answer Ai Providers Me Ai Providers Put",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Ai Providers",
+        "tags": [
+          "ai-providers"
         ]
       }
     },

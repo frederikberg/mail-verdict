@@ -824,11 +824,11 @@ class AssistantState(BaseModel):
     why, and adding an account falls back to the form. `provider` is the
     name of the company the person's words and mail are sent to, for the
     notice shown before the first chat. `provider_notice_pending` true means
-    that notice is to be shown: the person has not yet acknowledged this
-    provider (the name last acknowledged is the setting
-    `provider_notice_acknowledged_provider`, which a client sets to
-    `provider` when the person confirms); always false while `provider` is
-    null. `waiting_chats` counts chats with
+    that notice is to be shown: the assistant answers once the person agreed
+    to this provider, and a message is refused with 409 `provider_not_agreed`
+    until then. A client agrees through PUT /api/me/ai-providers; writing
+    `provider` to the setting `provider_notice_acknowledged_provider` says the
+    same for this one provider. `waiting_chats` counts chats with
     an item waiting for the person. `own_key` is the person's own key.
     """
 

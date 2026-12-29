@@ -4,8 +4,10 @@ OpenAI client cache.
 Mirrors anthropic_provider.py: one lazily-built AsyncOpenAI client, rebuilt
 only when the caller hands in a different API key or base_url than the one
 it was built with. base_url is what lets the same client class reach a
-"custom" OpenAI-compatible server rather than api.openai.com -- None keeps
-the SDK's own default.
+"custom" OpenAI-compatible server rather than api.openai.com.
+
+A client goes to the address the person agreed to and nowhere else: the address is
+given explicitly, and no redirect is followed.
 
 The assistant (assistant/compatible.py) gets clients of its own, one per
 key and address, so a chat on another server than classification's never
@@ -14,7 +16,9 @@ rebuilds the shared client.
 
 from __future__ import annotations
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
+from mail_verdict.core.provider_address import OPENAI_BASE_URL
 
 # This client is shared by two callers with different leases: the
 # classify stage (pipeline_runs, 120s by default) and the embedding
@@ -43,7 +47,7 @@ def get_openai_client(api_key: str | None, base_url: str | None = None) -> Async
     Args:
         api_key: The resolved API key, or None if none is configured
         base_url: A "custom" provider's compatible-server address, or None
-            to use the SDK's own default (real OpenAI)
+            for real OpenAI
 
     Returns:
         A client, or None if api_key is falsy
@@ -56,8 +60,9 @@ def get_openai_client(api_key: str | None, base_url: str | None = None) -> Async
     identity = (api_key, base_url)
     if _client is None or identity != _client_identity:
         _client = AsyncOpenAI(
-            api_key=api_key, base_url=base_url,
+            api_key=api_key, base_url=base_url or OPENAI_BASE_URL,
             timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0,
+            http_client=DefaultAsyncHttpxClient(follow_redirects=False),
         )
         _client_identity = identity
     return _client
@@ -76,7 +81,10 @@ def get_assistant_openai_client(api_key: str, base_url: str | None) -> AsyncOpen
     identity = (api_key, base_url)
     client = _assistant_clients.pop(identity, None)
     if client is None:
-        client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        client = AsyncOpenAI(
+            api_key=api_key, base_url=base_url or OPENAI_BASE_URL,
+            http_client=DefaultAsyncHttpxClient(follow_redirects=False),
+        )
     _assistant_clients[identity] = client
     while len(_assistant_clients) > _MAX_ASSISTANT_CLIENTS:
         del _assistant_clients[next(iter(_assistant_clients))]

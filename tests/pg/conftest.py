@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Collection, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import cast
@@ -39,6 +39,7 @@ from mail_verdict.processes.search import set_search_client
 from mail_verdict.seal.guard import watch
 from mail_verdict.seal.keeper import KeyService, set_key_service
 from mail_verdict.seal.keys import set_unlocked, unsealed
+from mail_verdict.settings import agreements
 from tests.helpers.orders_pg import ModelStub
 from tests.helpers.sealed_pg import TEST_KEYS, SeededKeyService
 from tests.helpers.search_files import SearchFiles
@@ -111,6 +112,22 @@ async def _connected(url: str) -> AsyncIterator[DatabaseConnection]:
         await close_database()
         reset_config()
     assert not computed_on, f"the database was asked to compute on sealed columns: {computed_on}"
+
+
+@pytest.fixture(autouse=True)
+def everybody_agreed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Everybody agreed to every AI provider: these tests are about what comes
+    after. test_ai_providers_pg.py, which is about the agreement, overrides it."""
+
+    async def agreed(
+        _db: DatabaseConnection, people: Collection[uuid.UUID],
+    ) -> dict[uuid.UUID, agreements.Agreed]:
+        return {
+            person: agreements.Agreed(everything=True)
+            for person in people if TEST_KEYS.vault_of(person) is not None
+        }
+
+    monkeypatch.setattr(agreements, "_agreed", agreed)
 
 
 @pytest.fixture()

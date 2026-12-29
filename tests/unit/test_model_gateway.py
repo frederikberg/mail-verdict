@@ -12,8 +12,9 @@ dead-letter a message a throttle should have kept retrying forever.
 
 from __future__ import annotations
 
+import uuid
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import anthropic
 import httpx
@@ -29,6 +30,7 @@ from mail_verdict.pipeline.contracts import (
     StageTransient,
     StageUnavailable,
 )
+from mail_verdict.settings.agreements import Agreed
 
 
 class RateLimitError(Exception):
@@ -42,7 +44,7 @@ class AuthenticationError(Exception):
 
 
 def _gateway() -> ModelGateway:
-    return ModelGateway(db=None, cred_repo=None, retry_config=None)  # type: ignore[arg-type]
+    return ModelGateway(db=None, cred_repo=None, retry_config=None, user_id=None)  # type: ignore[arg-type]
 
 
 class TestMapAndRaise:
@@ -283,7 +285,9 @@ class TestSuspendedProbe:
 
     @pytest.mark.asyncio
     async def test_the_caller_that_wins_the_probe_slot_makes_the_call(self) -> None:
-        gateway = ModelGateway(db=object(), cred_repo=None, retry_config=None)  # type: ignore[arg-type]
+        gateway = ModelGateway(
+            db=object(), cred_repo=None, retry_config=None, user_id=uuid.uuid4(),  # type: ignore[arg-type]
+        )
         circuit = _ProbingCircuit(probe_free=True)
         reached_the_provider = False
 
@@ -294,6 +298,10 @@ class TestSuspendedProbe:
 
         with (
             patch("mail_verdict.pipeline.context.CircuitBreaker", return_value=circuit),
+            patch(
+                "mail_verdict.pipeline.context.agreements.agreed_by",
+                AsyncMock(return_value=Agreed(everything=True)),
+            ),
             patch("mail_verdict.core.structured_llm.resolve_client", _no_client),
             pytest.raises(StageUnavailable),
         ):
@@ -302,7 +310,9 @@ class TestSuspendedProbe:
 
     @pytest.mark.asyncio
     async def test_every_other_caller_is_turned_away(self) -> None:
-        gateway = ModelGateway(db=object(), cred_repo=None, retry_config=None)  # type: ignore[arg-type]
+        gateway = ModelGateway(
+            db=object(), cred_repo=None, retry_config=None, user_id=uuid.uuid4(),  # type: ignore[arg-type]
+        )
         circuit = _ProbingCircuit(probe_free=False)
 
         async def _no_client(*_a: object, **_k: object) -> None:
@@ -310,6 +320,10 @@ class TestSuspendedProbe:
 
         with (
             patch("mail_verdict.pipeline.context.CircuitBreaker", return_value=circuit),
+            patch(
+                "mail_verdict.pipeline.context.agreements.agreed_by",
+                AsyncMock(return_value=Agreed(everything=True)),
+            ),
             patch("mail_verdict.core.structured_llm.resolve_client", _no_client),
             pytest.raises(StageUnavailable, match="circuit suspended"),
         ):

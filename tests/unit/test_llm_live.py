@@ -109,6 +109,7 @@ def _build_ctx(ai_settings: dict[str, object]) -> RunContext:
         neighbors=_NoNeighbors(),  # type: ignore[arg-type]
         models=ModelGateway(
             db=None, cred_repo=cred_repo, retry_config=RetryConfig.from_settings(retry_settings),
+            user_id=None,
         ),
         log=BoundLog(logger),
         account_spam_enabled=True,
@@ -228,7 +229,9 @@ class _OrdersTasks:
     def _gateway(self) -> ModelGateway:
         cred_repo = ProviderCredentialRepository(db=None, encryption_key="")  # type: ignore[arg-type]
         retry = RetryConfig(max_retries=2, base_delay=1.0, max_delay=5.0, exp_base=2.0)
-        return ModelGateway(db=None, cred_repo=cred_repo, retry_config=retry)  # type: ignore[arg-type]
+        return ModelGateway(
+            db=None, cred_repo=cred_repo, retry_config=retry, user_id=None,  # type: ignore[arg-type]
+        )
 
     async def _call(
         self, category: str, max_tokens: int, schema_name: str, system_prompt: str,

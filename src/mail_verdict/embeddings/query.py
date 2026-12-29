@@ -25,19 +25,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
 import openai
 
 from mail_verdict.config import get_config
-from mail_verdict.core.errors import ProviderUnavailableError
+from mail_verdict.core.errors import ProviderNotAgreed, ProviderUnavailableError
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.embeddings.provider import (
     resolve_active_embedding_model,
     resolve_active_embedding_provider,
     resolve_embedding_provider_for_model,
 )
+from mail_verdict.settings import agreements
 from mail_verdict.settings.credentials import get_provider_credential_repo
 from mail_verdict.settings.service import get_settings_service
 from mail_verdict.usage.recorder import QUERY_EMBEDDING_PURPOSE, UsageRecorder
@@ -124,18 +126,22 @@ async def embed_query_cached(
     return vector
 
 
-async def embed_search_query(text: str, model: str | None = None) -> tuple[str, list[float]]:
+async def embed_search_query(
+    user_id: uuid.UUID, text: str, model: str | None = None,
+) -> tuple[str, list[float]]:
     """
     Embed a search query, returning (model, vector).
 
     Args:
+        user_id: Who searches; what they type goes only where they agreed to
         text: What was typed
         model: The model of the vectors it is compared with, which is the one
             before until all of a person's mail has been embedded with a newly
             configured one; None where there is nothing to compare with yet
 
     Raises:
-        SemanticUnavailableError: The query could not be embedded in time
+        SemanticUnavailableError: The query could not be embedded in time, or
+            the person has not agreed to the provider
     """
     settings = get_settings_service().get("semantic")
     provider_name, base_url = resolve_active_embedding_provider(settings)
@@ -149,9 +155,10 @@ async def embed_search_query(text: str, model: str | None = None) -> tuple[str, 
         provider = resolve_embedding_provider_for_model(
             settings, get_provider_credential_repo(),
             provider_name=provider_name, base_url=base_url, model=model,
+            agreed=await agreements.agreed_by(get_db_connection(), user_id),
             usage=UsageRecorder(get_db_connection(), QUERY_EMBEDDING_PURPOSE),
         )
-    except ValueError as exc:
+    except (ValueError, ProviderNotAgreed) as exc:
         raise SemanticUnavailableError(str(exc)) from exc
     vector = await embed_query_cached(
         provider, provider_name=provider_name, base_url=base_url, model=model, text=text,
