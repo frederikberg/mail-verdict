@@ -47,7 +47,9 @@ function CategoryHint({ area, id }: { area: SettingsArea; id: string }) {
   }
   if (area === "settings" && id === "views" && views) return <span>{views.length}</span>;
   if (area === "settings" && id === "accounts" && accounts) return <span>{accounts.length}</span>;
-  if (area === "admin" && id === "users" && adminUsers) return <span>{adminUsers.length}</span>;
+  if (area === "admin" && id === "users" && adminUsers) {
+    return <span>{adminUsers.filter((user) => user.parked_for === null).length}</span>;
+  }
   if (area === "admin" && id === "providers" && isAdmin) {
     const broken = (providers?.breakers ?? []).some((b) => b.state !== "closed");
     if (broken) {

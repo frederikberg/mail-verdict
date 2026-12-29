@@ -510,7 +510,9 @@ async def pipeline_overview() -> list[AdminPipelineUserOut]:
     db = get_db_connection()
     summaries = {s["user_id"]: s for s in await PipelineRevisionRepository(db).summaries()}
     async with db.session() as session:
-        users = (await session.execute(select(User.id, User.display_name))).all()
+        users = (await session.execute(
+            select(User.id, User.display_name).where(User.parked_at.is_(None))
+        )).all()
         failed = dict(
             (
                 await session.execute(
