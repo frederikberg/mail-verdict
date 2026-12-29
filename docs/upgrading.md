@@ -81,8 +81,8 @@ anybody's mail.
    them. Put the value right in the old version while it runs (a calendar's colour, for example, is
    chosen again) and run `plan` again. A refused row brings those that hang on it, an account its
    folders and mails, so begin with the first line. If the line says that something does not open with
-   the old key, `UPGRADE_FROM_POSTIMAP_KEY` or `UPGRADE_FROM_SERVER_KEY` is wrong. If you do not know what a rule means, stop here and ask; the
-   old version runs on meanwhile.
+   the old key, `UPGRADE_FROM_POSTIMAP_KEY` or `UPGRADE_FROM_SERVER_KEY` is wrong. If you do not know
+   what a rule means, stop here and ask; the old version runs on meanwhile.
 
 2. **Stop the old version, MailVerdict first, then PostIMAP seconds later.** Between the two,
    PostIMAP carries out what still waits for the mail server. Mail that arrives in between is moved,
