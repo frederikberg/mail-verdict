@@ -1176,7 +1176,6 @@ class VerdictRepository:
                 message_id_hdr=message_id_hdr,
                 msg_key=msg_key,
                 from_addr=from_addr,
-                from_hash=from_addr,
                 is_spam=is_spam,
                 source=source,
                 model_used=model_used,

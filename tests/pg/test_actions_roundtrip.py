@@ -51,6 +51,9 @@ from mail_verdict.postimap.contract import (
     supports_draft_edit,
     supports_folder_crud,
 )
+from tests.helpers.sealed_pg import insert_sealed
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
 async def _seed_account_folder_message(
@@ -84,16 +87,10 @@ async def _seed_account_folder_message(
                 "imap_name": imap_name, "special_use": special_use,
             },
         )
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": inbox_id,
-            "thread_id": uuid.uuid4(), "message_id": "<seed-1@example.com>",
-        },
+    await insert_sealed(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=inbox_id, imap_uid=1,
+        thread_id=uuid.uuid4(), message_id="<seed-1@example.com>",
     )
     return account_id, inbox_id, message_id
 
