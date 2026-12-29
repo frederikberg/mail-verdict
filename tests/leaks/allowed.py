@@ -58,7 +58,6 @@ FREE_TEXT = frozenset({
     "device_approvals.copy",
     "device_sessions.tag",
     "device_sessions.token_hash",
-    "glacier_messages.content_sha256",
     "key_holders.key_id",
     "openers.public",
     "openers.tag",
