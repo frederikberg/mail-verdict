@@ -139,7 +139,9 @@ class TestComposeFromControl:
             match = next((r for r in rows if r.get("subject") == subject), None)
             return match["from_addr"] if match else None
 
-        assert wait_for(_sent_from, description=f"Outbox row for {subject!r}") == second_addr
+        assert wait_for(_sent_from, description=f"Outbox row for {subject!r}") == (
+            f"Shared Name <{second_addr}>"
+        )
 
     def test_the_composer_does_not_blur_the_mailbox_behind_it(
         self, page: Page, app_server: str, two_accounts: list[dict[str, Any]],
