@@ -28,7 +28,7 @@ from mail_verdict.api.pipeline import admin_router, router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Account, AccountPrefs, Folder, Message
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
@@ -80,29 +80,15 @@ def _put(client: TestClient, migrated_db: DatabaseConnection, document: dict) ->
 async def _seed_account_and_folder(migrated_db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID]:
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts "
-                "(id, name, imap_host, imap_port, imap_user, imap_password) "
-                "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+            imap_password="pw",
         )
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name) "
-                "VALUES (:id, :account_id, 'INBOX')"
-            ),
-            {"id": folder_id, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
         )
-        await session.execute(
-            text(
-                "INSERT INTO account_prefs (account_id, spam_enabled) "
-                "VALUES (:account_id, true)"
-            ),
-            {"account_id": account_id},
-        )
+        await insert_row(session, AccountPrefs, account_id=account_id, spam_enabled=True)
         await session.commit()
     return account_id, folder_id
 
@@ -139,12 +125,9 @@ async def _configure_fake_ai_provider(migrated_db: DatabaseConnection) -> Settin
 
 async def _seed_junk_folder(migrated_db: DatabaseConnection, account_id: uuid.UUID) -> None:
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account_id, 'Junk', 'junk')"
-            ),
-            {"id": uuid.uuid4(), "account_id": account_id},
+        await insert_row(
+            session, Folder, id=uuid.uuid4(), account_id=account_id, imap_name="Junk",
+            special_use="junk",
         )
         await session.commit()
 

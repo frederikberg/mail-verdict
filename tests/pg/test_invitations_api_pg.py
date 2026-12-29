@@ -22,7 +22,18 @@ from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.invitations import router as invitations_router
 from mail_verdict.calendar import ical
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Attachment, Identity, Message
+from mail_verdict.database.models import (
+    Account,
+    Attachment,
+    CalendarIntake,
+    CalendarPrefs,
+    DavAccount,
+    DavCollection,
+    DavObject,
+    Folder,
+    Identity,
+    Message,
+)
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
 from tests.helpers.mail_rows import insert_row
 
@@ -87,18 +98,11 @@ async def _seed_mail_account_folder_and_identity(
     session: AsyncSession, *, email: str | None,
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID | None]:
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"),
-        {"id": folder_id, "account_id": account_id},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX")
     identity_id = None
     if email is not None:
         identity_id = uuid.uuid4()
@@ -109,20 +113,13 @@ async def _seed_mail_account_folder_and_identity(
 
 async def _seed_dav_calendar(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     dav_account_id, collection_id = uuid.uuid4(), uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-            "VALUES (:id, :account_id, 'calendar', 'work', 'Work')"
-        ),
-        {"id": collection_id, "account_id": dav_account_id},
+    await insert_row(
+        session, DavCollection, id=collection_id, account_id=dav_account_id, kind="calendar",
+        slug="work", display_name="Work",
     )
     return dav_account_id, collection_id
 
@@ -164,12 +161,9 @@ class TestGetInvitation:
                 )
                 assert identity_id is not None
                 _dav_account_id, collection_id = await _seed_dav_calendar(session)
-                await session.execute(
-                    text(
-                        "INSERT INTO calendar_prefs (collection_id, identity_id, intake) "
-                        "VALUES (:c, :i, true)"
-                    ),
-                    {"c": collection_id, "i": identity_id},
+                await insert_row(
+                    session, CalendarPrefs, collection_id=collection_id, identity_id=identity_id,
+                    intake=True,
                 )
                 mail_id = await _seed_message_with_ics(
                     session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
@@ -233,30 +227,16 @@ class TestGetInvitation:
                     session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
                 )
                 object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, uid) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', :data, :uid)"
-                    ),
-                    {
-                        "id": object_id, "account_id": dav_account_id,
-                        "collection_id": collection_id,
-                        "data": ical.strip_method(_request_ics(uid)), "uid": uid,
-                    },
+                await insert_row(
+                    session, DavObject, id=object_id, account_id=dav_account_id,
+                    collection_id=collection_id, kind="calendar",
+                    data=ical.strip_method(_request_ics(uid)), uid=uid,
                 )
-                await session.execute(
-                    text(
-                        "INSERT INTO calendar_intake "
-                        "(account_id, msg_key, ical_uid, method, sequence, dav_account_id, "
-                        " collection_id, object_id, status) "
-                        "VALUES (:account_id, :msg_key, :uid, 'REQUEST', 0, :dav_account_id, "
-                        " :collection_id, :object_id, 'imported')"
-                    ),
-                    {
-                        "account_id": account_id, "msg_key": f"<{mail_id}@example.com>",
-                        "uid": uid, "dav_account_id": dav_account_id,
-                        "collection_id": collection_id, "object_id": object_id,
-                    },
+                await insert_row(
+                    session, CalendarIntake, account_id=account_id,
+                    msg_key=f"<{mail_id}@example.com>", ical_uid=uid, method="REQUEST",
+                    sequence=0, dav_account_id=dav_account_id, collection_id=collection_id,
+                    object_id=object_id, status="imported",
                 )
                 await session.commit()
             return mail_id, collection_id, object_id
@@ -290,16 +270,10 @@ class TestGetInvitation:
                     session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
                 )
                 object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, uid) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', :data, :uid)"
-                    ),
-                    {
-                        "id": object_id, "account_id": dav_account_id,
-                        "collection_id": collection_id,
-                        "data": ical.strip_method(_request_ics(uid)), "uid": uid,
-                    },
+                await insert_row(
+                    session, DavObject, id=object_id, account_id=dav_account_id,
+                    collection_id=collection_id, kind="calendar",
+                    data=ical.strip_method(_request_ics(uid)), uid=uid,
                 )
                 await session.commit()
             return mail_id, collection_id, object_id
@@ -499,31 +473,17 @@ class TestImportInvitation:
                     session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
                 )
                 dead_object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects "
-                        "(id, account_id, collection_id, kind, data, uid, deleted_at) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', :data, :uid, now())"
-                    ),
-                    {
-                        "id": dead_object_id, "account_id": dav_account_id,
-                        "collection_id": collection_id,
-                        "data": ical.strip_method(_request_ics(uid)), "uid": uid,
-                    },
+                await insert_row(
+                    session, DavObject, id=dead_object_id, account_id=dav_account_id,
+                    collection_id=collection_id, kind="calendar",
+                    data=ical.strip_method(_request_ics(uid)), uid=uid,
+                    deleted_at=datetime.now(timezone.utc),
                 )
-                await session.execute(
-                    text(
-                        "INSERT INTO calendar_intake "
-                        "(account_id, msg_key, ical_uid, method, sequence, dav_account_id, "
-                        " collection_id, object_id, status) "
-                        "VALUES (:account_id, :msg_key, :uid, 'REQUEST', 0, :dav_account_id, "
-                        " :collection_id, :object_id, 'imported')"
-                    ),
-                    {
-                        "account_id": account_id, "msg_key": f"<{mail_id}@example.com>",
-                        "uid": uid, "dav_account_id": dav_account_id,
-                        "collection_id": collection_id, "object_id": dead_object_id,
-                    },
+                await insert_row(
+                    session, CalendarIntake, account_id=account_id,
+                    msg_key=f"<{mail_id}@example.com>", ical_uid=uid, method="REQUEST",
+                    sequence=0, dav_account_id=dav_account_id, collection_id=collection_id,
+                    object_id=dead_object_id, status="imported",
                 )
                 await session.commit()
             return mail_id, collection_id
@@ -574,16 +534,10 @@ class TestImportInvitation:
                     session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
                 )
                 object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, uid) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', :data, :uid)"
-                    ),
-                    {
-                        "id": object_id, "account_id": dav_account_id,
-                        "collection_id": existing_collection_id,
-                        "data": ical.strip_method(_request_ics(uid)), "uid": uid,
-                    },
+                await insert_row(
+                    session, DavObject, id=object_id, account_id=dav_account_id,
+                    collection_id=existing_collection_id, kind="calendar",
+                    data=ical.strip_method(_request_ics(uid)), uid=uid,
                 )
                 await session.commit()
             return mail_id, existing_collection_id, other_collection_id, object_id
@@ -625,15 +579,10 @@ class TestImportInvitation:
                 session, account_id=account_id, folder_id=folder_id, data=data,
             )
             object_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, uid) "
-                    "VALUES (:id, :account_id, :collection_id, 'calendar', :data, :uid)"
-                ),
-                {
-                    "id": object_id, "account_id": dav_account_id, "collection_id": collection_id,
-                    "data": ical.strip_method(_request_ics(uid)), "uid": uid,
-                },
+            await insert_row(
+                session, DavObject, id=object_id, account_id=dav_account_id,
+                collection_id=collection_id, kind="calendar",
+                data=ical.strip_method(_request_ics(uid)), uid=uid,
             )
             await session.commit()
         return mail_id, collection_id, object_id
@@ -755,16 +704,10 @@ class TestImportInvitation:
                     session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
                 )
                 object_id = uuid.uuid4()
-                await session.execute(
-                    text(
-                        "INSERT INTO dav_objects (id, account_id, collection_id, kind, data, uid) "
-                        "VALUES (:id, :account_id, :collection_id, 'calendar', :data, :uid)"
-                    ),
-                    {
-                        "id": object_id, "account_id": dav_account_id,
-                        "collection_id": collection_id,
-                        "data": ical.strip_method(_request_ics(uid)), "uid": uid,
-                    },
+                await insert_row(
+                    session, DavObject, id=object_id, account_id=dav_account_id,
+                    collection_id=collection_id, kind="calendar",
+                    data=ical.strip_method(_request_ics(uid)), uid=uid,
                 )
                 await session.commit()
             return mail_id, collection_id, object_id

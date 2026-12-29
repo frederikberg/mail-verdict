@@ -18,6 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     EMBEDDING_DIMENSIONS,
+    Account,
+    AccountPrefs,
+    Folder,
     GlacierMessage,
     Message,
     MessageEmbedding,
@@ -47,26 +50,18 @@ def _unique_model() -> str:
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password, is_active) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), false)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw", is_active=False,
     )
     return account_id
 
 
 async def _enable_glacier(session: AsyncSession, account_id: uuid.UUID) -> uuid.UUID:
     glacier_folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-            "VALUES (:account_id, true, :glacier_folder_id)"
-        ),
-        {"account_id": account_id, "glacier_folder_id": glacier_folder_id},
+    await insert_row(
+        session, AccountPrefs, account_id=account_id, glacier_enabled=True,
+        glacier_folder_id=glacier_folder_id,
     )
     return glacier_folder_id
 
@@ -388,12 +383,9 @@ async def test_missing_received_at_is_filled_from_the_live_and_the_glacier_messa
             received_at=glacier_at,
         )
         folder_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, initial_sync_done) "
-                "VALUES (:id, :a, 'INBOX', true)"
-            ),
-            {"id": folder_id, "a": account_id},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
+            initial_sync_done=True,
         )
         live_id, dateless_id = uuid.uuid4(), uuid.uuid4()
         for message_id, received in ((live_id, live_at), (dateless_id, None)):

@@ -539,9 +539,9 @@ async def list_accounts() -> list[dict[str, Any]]:
     db = get_db_connection()
     async with db.session() as session:
         result = await session.execute(
-            select(Account).where(scope.account_filter(Account.id)).order_by(Account.name)
+            select(Account).where(scope.account_filter(Account.id))
         )
-        accounts = list(result.scalars().all())
+        accounts = sorted(result.scalars(), key=lambda a: a.name)
 
     return [
         {

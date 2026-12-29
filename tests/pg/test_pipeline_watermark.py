@@ -25,7 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Account, Folder, Message
 from mail_verdict.pipeline.enqueue import record_folder_watermark
 from mail_verdict.postimap.listener import PostimapEvent
 from tests.helpers.mail_rows import insert_row
@@ -35,23 +35,17 @@ async def _seed_account_and_folder(
     session: AsyncSession, *, initial_sync_done: bool,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"watermark-race-{account_id.hex[:8]}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"watermark-race-{account_id.hex[:8]}",
+        imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+        imap_password="pw",
     )
     # last_synced_at mirrors what PostIMAP's updateFolderState writes just
     # before the initial_sync_done flip in the same fullSync call --
     # ordinary folder creation stands in for that here.
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, initial_sync_done, last_synced_at) "
-            "VALUES (:id, :account_id, 'INBOX', :done, now())"
-        ),
-        {"id": folder_id, "account_id": account_id, "done": initial_sync_done},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
+        initial_sync_done=initial_sync_done, last_synced_at=datetime.now(timezone.utc),
     )
     return account_id, folder_id
 

@@ -21,7 +21,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, Order, OrderFact, OrderJob, OrderMail
+from mail_verdict.database.models import (
+    Account,
+    AccountPrefs,
+    Folder,
+    Message,
+    Order,
+    OrderFact,
+    OrderJob,
+    OrderMail,
+)
 from mail_verdict.orders import repository
 from mail_verdict.orders.intake import enqueue_thread_follow_up
 from mail_verdict.orders.lookup import OrderLookup
@@ -34,7 +43,7 @@ from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, set_owner
 
 pytestmark = pytest.mark.asyncio
 
@@ -53,25 +62,14 @@ async def _seed_account(
     session: AsyncSession, *, orders_enabled: bool | None, owner_id: uuid.UUID = OWNER_USER_ID,
 ) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO account_owners (account_id, user_id) VALUES (:id, :owner)"),
-        {"id": account_id, "owner": owner_id},
-    )
+    await set_owner(session, account_id, owner_id)
     if orders_enabled is not None:
-        await session.execute(
-            text(
-                "INSERT INTO account_prefs (account_id, orders_enabled) "
-                "VALUES (:id, :enabled)"
-            ),
-            {"id": account_id, "enabled": orders_enabled},
+        await insert_row(
+            session, AccountPrefs, account_id=account_id, orders_enabled=orders_enabled,
         )
     return account_id
 
@@ -80,15 +78,9 @@ async def _seed_folder(
     session: AsyncSession, *, account_id: uuid.UUID, special_use: str | None = None,
 ) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, :name, :special_use)"
-        ),
-        {
-            "id": folder_id, "account_id": account_id,
-            "name": special_use or "INBOX", "special_use": special_use,
-        },
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=special_use or "INBOX",
+        special_use=special_use,
     )
     return folder_id
 

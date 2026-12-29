@@ -16,7 +16,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS, Message
+from mail_verdict.database.models import (
+    EMBEDDING_DIMENSIONS,
+    Account,
+    Folder,
+    Message,
+    MessageEmbedding,
+    Verdict,
+)
 from mail_verdict.pipeline.neighbors import NeighborService
 from tests.helpers.mail_rows import insert_row
 
@@ -38,23 +45,13 @@ async def _seed_account_and_folder(
     session: AsyncSession, *, special_use: str | None = None, imap_name: str = "INBOX",
 ) -> tuple[uuid.UUID, uuid.UUID]:
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, :imap_name, :special_use)"
-        ),
-        {
-            "id": folder_id, "account_id": account_id, "imap_name": imap_name,
-            "special_use": special_use,
-        },
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name,
+        special_use=special_use,
     )
     return account_id, folder_id
 
@@ -73,13 +70,9 @@ async def _seed_message_with_embedding(
         from_addr=from_addr, subject=subject, body_text="Body.",
         received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024,
     )
-    await session.execute(
-        text(
-            "INSERT INTO message_embeddings "
-            "(account_id, msg_key, message_id, model, status, embedding) "
-            "VALUES (:a, :k, :m, :model, 'done', :vector)"
-        ),
-        {"a": account_id, "k": msg_key, "m": mail_id, "model": model, "vector": str(vector)},
+    await insert_row(
+        session, MessageEmbedding, account_id=account_id, msg_key=msg_key, message_id=mail_id,
+        model=model, status="done", embedding=str(vector),
     )
     return mail_id, msg_key
 
@@ -88,15 +81,9 @@ async def _record_verdict(
     session: AsyncSession, *, account_id: uuid.UUID, mail_id: uuid.UUID, msg_key: str,
     is_spam: bool, source: str,
 ) -> None:
-    await session.execute(
-        text(
-            "INSERT INTO verdicts (mail_id, account_id, msg_key, is_spam, source, reasoning) "
-            "VALUES (:mail_id, :account_id, :msg_key, :is_spam, :source, 'test')"
-        ),
-        {
-            "mail_id": mail_id, "account_id": account_id, "msg_key": msg_key,
-            "is_spam": is_spam, "source": source,
-        },
+    await insert_row(
+        session, Verdict, mail_id=mail_id, account_id=account_id, msg_key=msg_key,
+        is_spam=is_spam, source=source, reasoning="test",
     )
 
 

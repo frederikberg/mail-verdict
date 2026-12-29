@@ -17,7 +17,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mails import list_message_page
@@ -29,7 +28,7 @@ from mail_verdict.api.unified import (
     set_folder_views,
 )
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import GlacierMessage, Message
+from mail_verdict.database.models import Account, AccountPrefs, Folder, GlacierMessage, Message
 from tests.helpers.auth import owner_owns_everything as _owner_scope
 from tests.helpers.mail_rows import insert_row
 
@@ -78,38 +77,27 @@ async def _seed_account(session: AsyncSession, *, is_active: bool = False) -> uu
     # in a view needs is_active=True regardless of what PostIMAP then
     # does with a fake host in the background.
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password, is_active) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), :is_active)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}", "is_active": is_active},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw", is_active=is_active,
     )
     return account_id
 
 
 async def _enable_glacier(session: AsyncSession, account_id: uuid.UUID) -> uuid.UUID:
     glacier_folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-            "VALUES (:account_id, true, :glacier_folder_id)"
-        ),
-        {"account_id": account_id, "glacier_folder_id": glacier_folder_id},
+    await insert_row(
+        session, AccountPrefs, account_id=account_id, glacier_enabled=True,
+        glacier_folder_id=glacier_folder_id,
     )
     return glacier_folder_id
 
 
 async def _seed_folder(session: AsyncSession, account_id: uuid.UUID) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use, initial_sync_done) "
-            "VALUES (:id, :account_id, 'INBOX', NULL, true)"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX", special_use=None,
+        initial_sync_done=True,
     )
     return folder_id
 

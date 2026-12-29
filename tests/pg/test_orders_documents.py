@@ -353,12 +353,9 @@ class TestTheWriteCallStoresKindAndFacts:
                 session, order_id, kind="invoice_number", value="RE-2026-0042",
             )
             for source, value in (("ai", "Old station"), ("user", "Typed by hand")):
-                await session.execute(
-                    text(
-                        "INSERT INTO order_facts (order_id, kind, label, value, source) "
-                        "VALUES (:o, 'place', 'Place', :v, :s)"
-                    ),
-                    {"o": order_id, "v": value, "s": source},
+                await insert_row(
+                    session, OrderFact, order_id=order_id, kind="place", label="Place",
+                    value=value, source=source,
                 )
 
         await _run_write(migrated_db, service, order_id)
@@ -597,13 +594,10 @@ class TestARewriteRepairsAnOldOrder:
                 ),
                 {"o": order_id, "h": number, "d": ticket_pdf(number), "user": OWNER_USER_ID},
             )).scalar_one()
-            await session.execute(
-                text(
-                    "INSERT INTO order_documents (order_id, source, file_id, filename, "
-                    "content_type, size_bytes, method, extractor_version) VALUES "
-                    "(:o, 'file', :f, 'ticket.pdf', 'application/pdf', 1000, 'failed', :v)"
-                ),
-                {"o": order_id, "f": file_id, "v": EXTRACTOR_VERSION},
+            await insert_row(
+                session, OrderDocument, order_id=order_id, source="file", file_id=file_id,
+                filename="ticket.pdf", content_type="application/pdf", size_bytes=1000,
+                method="failed", extractor_version=EXTRACTOR_VERSION,
             )
             await repository.recompute_aggregates(session, order_id)
 

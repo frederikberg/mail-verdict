@@ -22,7 +22,8 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from mail_verdict.database.models import AccountOwner, MailTag, TagSource, Verdict, VerdictSource
+from mail_verdict.database.models import MailTag, TagSource, Verdict, VerdictSource
+from mail_verdict.database.owner import owner_of
 from mail_verdict.pipeline.contracts import (
     Effect,
     EnqueueOrder,
@@ -403,9 +404,7 @@ async def _record_verdict(db: DatabaseConnection, view: MessageView, effect: Rec
     async with db.session() as session:
         result = await session.execute(
             pg_insert(Verdict).values(
-                user_id=select(AccountOwner.user_id).where(
-                    AccountOwner.account_id == view.account_id
-                ).scalar_subquery(),
+                user_id=owner_of(view.account_id),
                 mail_id=view.message_id, account_id=view.account_id, msg_key=view.msg_key,
                 from_addr=view.from_addr or None, is_spam=effect.is_spam,
                 model_used=effect.model, reasoning=effect.reasoning, source=VerdictSource.AI,

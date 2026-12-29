@@ -65,27 +65,17 @@ async def _seed_account_folder_message(
     junk_id = uuid.uuid4()
     message_id = uuid.uuid4()
 
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     for folder_id, imap_name, special_use in (
         (inbox_id, "INBOX", None),
         (junk_id, "Junk", "junk"),
     ):
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account_id, :imap_name, :special_use)"
-            ),
-            {
-                "id": folder_id, "account_id": account_id,
-                "imap_name": imap_name, "special_use": special_use,
-            },
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name,
+            special_use=special_use,
         )
     await insert_row(
         session, Message,

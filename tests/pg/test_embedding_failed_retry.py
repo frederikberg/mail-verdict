@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import mail_verdict.embeddings.worker as worker_module
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, MessageEmbedding
+from mail_verdict.database.models import Account, Folder, Message, MessageEmbedding
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.provider import FakeEmbeddingProvider
 from mail_verdict.embeddings.repository import EmbeddingRepository
@@ -70,20 +70,13 @@ async def _seed_row(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, str]:
 async def _insert_message(
     session: AsyncSession, account_id: uuid.UUID, folder_id: uuid.UUID, mail_id: uuid.UUID,
 ) -> None:
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, initial_sync_done) "
-            "VALUES (:id, :account_id, 'INBOX', true)"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
+        initial_sync_done=True,
     )
     await insert_row(
         session, Message,

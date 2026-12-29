@@ -10,7 +10,8 @@ bound; the keys are the ones `sealed_pg.TEST_KEYS` holds.
 How content is stored lives here and nowhere else in the tests. A mail is
 seeded by naming its parts -- `subject=`, `from_addr=`, `to_addrs=` -- and the
 sealed envelope and `msg_key` are made from them; an account by `name=` with
-the optional `imap_host=`, `imap_user=` and so on.
+the optional `imap_host=`, `imap_user=` and so on. An account belongs to its
+`key_holder_id`, the owner unless a test names another person.
 """
 
 from __future__ import annotations
@@ -63,13 +64,19 @@ async def insert_row(session: AsyncSession, model: type[Base], **values: Any) ->
         await _hold_keys(session, person)
         _seal_connection(model, values)
         account_id = values.setdefault("id", uuid.uuid4())
+        TEST_KEYS.account_key(account_id)
     else:
         account_id = await _account_of(session, model, values)
-    with unsealed(TEST_KEYS.ring_of_everything(person), account_id):
+        if "user_id" in model.__mapper__.columns:
+            values.setdefault("user_id", person)
+    with unsealed(TEST_KEYS.seeding_ring(person), account_id):
         if model in (Message, GlacierMessage):
             _fold_mail(values, TEST_KEYS.account_key(account_id) if account_id else None)
         elif model is DavObject:
             _fold_dav_object(values)
+        elif isinstance(named := values.get("msg_key"), str):
+            assert account_id is not None
+            values["msg_key"] = msg_key_named(account_id, named)
         table = model.__table__
         assert isinstance(table, Table)
         if account_id is not None:
@@ -77,19 +84,26 @@ async def insert_row(session: AsyncSession, model: type[Base], **values: Any) ->
         # The mapped names, so that `references` is written as msg_references.
         columns = {model.__mapper__.columns[name]: value for name, value in values.items()}
         await session.execute(insert(table).values(columns))
+    if model is Account:
+        await set_owner(session, account_id, person)
+    elif model is DavAccount:
+        await set_owner(session, account_id, person, DavAccountOwner)
 
 
 async def read_row(
     session: AsyncSession, model: type[Base], row_id: Any, *columns: str,
+    user_id: uuid.UUID = OWNER_USER_ID,
 ) -> Row[Any]:
     """Select `columns` of the one row of `model` whose id is `row_id`, opened.
+
+    Columns of the person's own open with the keys of `user_id`.
 
     Returns the result Row: read a column by attribute (`row.envelope`), by
     position, or through `row._mapping["envelope"]`. Raises when the id
     matches no row or more than one.
     """
     table = model.__table__
-    with unsealed(TEST_KEYS.ring_of_everything()):
+    with unsealed(TEST_KEYS.seeding_ring(user_id)):
         result = await session.execute(
             select(*(model.__mapper__.columns[name] for name in columns)).where(
                 table.c.id == row_id
@@ -98,7 +112,7 @@ async def read_row(
         return result.one()
 
 
-async def own_account(
+async def set_owner(
     session: AsyncSession, account_id: uuid.UUID, user_id: uuid.UUID = OWNER_USER_ID,
     model: type[AccountOwner] | type[DavAccountOwner] = AccountOwner,
 ) -> None:
@@ -109,6 +123,11 @@ async def own_account(
         .values(**{column: account_id, "user_id": user_id})
         .on_conflict_do_update(index_elements=[column], set_={"user_id": user_id})
     )
+
+
+def msg_key_named(account_id: uuid.UUID, name: str) -> bytes:
+    """The key `insert_row` gives a row whose `msg_key` a test names in text."""
+    return TEST_KEYS.account_key(account_id).blind_hash(name, _MSG_KEY)
 
 
 async def _hold_keys(session: AsyncSession, person: uuid.UUID) -> None:
@@ -194,5 +213,8 @@ def _fold_mail(values: dict[str, Any], key: Any) -> None:
 def _fold_dav_object(values: dict[str, Any]) -> None:
     """Make a DAV object's envelope from the parts a test named."""
     parts = {name: values.pop(name, None) for name in _DAV_ENVELOPE}
+    if parts["uid"] is not None:
+        key = TEST_KEYS.account_key(values["account_id"])
+        values.setdefault("uid_hash", key.blind_hash(parts["uid"], "dav_object.uid"))
     if "envelope" not in values:
         values["envelope"] = parts

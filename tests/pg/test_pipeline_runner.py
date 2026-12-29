@@ -29,16 +29,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, PipelineRun
+from mail_verdict.database.models import Account, Folder, Message, PipelineRun
 from mail_verdict.database.repository import AccountPrefsRepository, VerdictRepository
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository, build_migrated_definition
 from mail_verdict.pipeline.runner import QUEUE_NAME, PipelineRunner
 from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.queue.manager import QueueManager
+from mail_verdict.queue.worker_loop import run_claimed
 from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, set_owner
 from tests.helpers.pipeline_pg import insert_user, own_account
 from tests.helpers.sealed_pg import TEST_KEYS
 
@@ -55,28 +56,14 @@ async def _seed_account_and_folders(
     inbox_id = uuid.uuid4()
     junk_id = uuid.uuid4()
 
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO account_owners (account_id, user_id) VALUES (:id, :owner)"),
-        {"id": account_id, "owner": OWNER_USER_ID},
-    )
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"),
-        {"id": inbox_id, "account_id": account_id},
-    )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'Junk', 'junk')"
-        ),
-        {"id": junk_id, "account_id": account_id},
+    await set_owner(session, account_id, OWNER_USER_ID)
+    await insert_row(session, Folder, id=inbox_id, account_id=account_id, imap_name="INBOX")
+    await insert_row(
+        session, Folder, id=junk_id, account_id=account_id, imap_name="Junk", special_use="junk",
     )
     return account_id, inbox_id, junk_id
 
@@ -126,20 +113,17 @@ async def _runner_without_documents(db: DatabaseConnection) -> PipelineRunner:
 
 async def _enqueue_and_run(
     runner: PipelineRunner, db: DatabaseConnection,
-    *, account_id: uuid.UUID, mail_id: uuid.UUID, msg_key: str, origin: str = "live",
+    *, account_id: uuid.UUID, mail_id: uuid.UUID, msg_key: str | bytes, origin: str = "live",
 ) -> dict[str, object]:
     """Insert a pipeline_runs row and drive it through claim + handle,
     bypassing postimap_events (pipeline/enqueue.py is exercised
     separately) -- this is the runner's own contract under test."""
+    run_id = uuid.uuid4()
     async with db.session() as session:
-        result = await session.execute(
-            text(
-                "INSERT INTO pipeline_runs (account_id, msg_key, message_id, dedup_key, origin) "
-                "VALUES (:account_id, :msg_key, :message_id, 'live', :origin) RETURNING id"
-            ),
-            {"account_id": account_id, "msg_key": msg_key, "message_id": mail_id, "origin": origin},
+        await insert_row(
+            session, PipelineRun, id=run_id, account_id=account_id, msg_key=msg_key,
+            message_id=mail_id, dedup_key="live", origin=origin,
         )
-        run_id = result.scalar_one()
 
     # Claim until this row comes back, rather than assuming it is the only
     # claimable one. The whole pg layer shares a database for the invocation,
@@ -159,7 +143,10 @@ async def _enqueue_and_run(
             ours = claimed[0]
             break
     assert ours is not None, f"pipeline run {run_id} was never claimable"
-    await runner._handle_item(ours)
+    await run_claimed(
+        runner._work_queue, ours, worker_id="test", lease_seconds=30,
+        handle_item=runner._handle_item,
+    )
     return dict(ours)
 
 

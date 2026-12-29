@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.outbox import router as outbox_router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, Outbox, PendingSend
+from mail_verdict.database.models import Account, Folder, Message, Outbox, PendingSend
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
@@ -52,20 +52,13 @@ async def _seed_account_with_draft(session: AsyncSession) -> tuple[uuid.UUID, uu
     account_id = uuid.uuid4()
     drafts_id = uuid.uuid4()
     draft_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-            "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), false)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw", is_active=False,
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'Drafts', 'drafts')"
-        ),
-        {"id": drafts_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=drafts_id, account_id=account_id, imap_name="Drafts",
+        special_use="drafts",
     )
     await insert_row(
         session, Message,

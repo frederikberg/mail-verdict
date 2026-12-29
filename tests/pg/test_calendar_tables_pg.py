@@ -17,18 +17,21 @@ from sqlalchemy import insert, select, text
 from sqlalchemy.exc import IntegrityError
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import CalendarIntake, CalendarPrefs, CalendarReply, Identity
+from mail_verdict.database.models import (
+    Account,
+    CalendarIntake,
+    CalendarPrefs,
+    CalendarReply,
+    Identity,
+)
+from tests.helpers.mail_rows import insert_row
 
 
 async def _seed_account(session, imap_user: str = "user@example.com") -> uuid.UUID:  # type: ignore[no-untyped-def]
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, :imap_user, "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}", "imap_user": imap_user},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user=imap_user, imap_password="pw",
     )
     return account_id
 

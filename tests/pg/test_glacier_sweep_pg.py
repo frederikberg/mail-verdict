@@ -30,7 +30,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.accounts import get_account
 from mail_verdict.config.loader import GlacierConfig
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import GlacierMessage, Message
+from mail_verdict.database.models import (
+    Account,
+    AccountPrefs,
+    Folder,
+    GlacierMessage,
+    Message,
+    SyncNotification,
+)
 from mail_verdict.glacier.sweep import _sweep_account_once, _sweep_guard_reason, sweep_once
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_owns_everything
@@ -84,21 +91,14 @@ async def _seed_sweepable_account(
     # PostIMAP's own connect attempt blocks for its full timeout
     # instead -- long enough that a guard check run immediately after
     # _activate always wins.
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password, is_active, state) "
-            "VALUES (:id, :name, '192.0.2.1', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), false, 'active')"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="192.0.2.1",
+        imap_port=993, imap_user="user@example.com", imap_password="pw", is_active=False,
+        state="active",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use, initial_sync_done) "
-            "VALUES (:id, :account_id, 'Archive', 'archive', true)"
-        ),
-        {"id": archive_folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=archive_folder_id, account_id=account_id, imap_name="Archive",
+        special_use="archive", initial_sync_done=True,
     )
     await session.execute(
         text(
@@ -107,15 +107,9 @@ async def _seed_sweepable_account(
         ),
         {"account_id": account_id},
     )
-    await session.execute(
-        text(
-            "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id, "
-            "glacier_auto_days) VALUES (:account_id, true, :glacier_folder_id, :auto_days)"
-        ),
-        {
-            "account_id": account_id, "glacier_folder_id": uuid.uuid4(),
-            "auto_days": auto_days,
-        },
+    await insert_row(
+        session, AccountPrefs, account_id=account_id, glacier_enabled=True,
+        glacier_folder_id=uuid.uuid4(), glacier_auto_days=auto_days,
     )
     received_at = datetime.now(timezone.utc) - timedelta(days=archive_received_days_ago)
     for _ in range(archive_message_count):
@@ -365,12 +359,9 @@ async def test_an_unacknowledged_sync_failure_refuses(migrated_db: DatabaseConne
     await _skip_unless_append_capable(migrated_db)
     async with migrated_db.session() as session:
         account_id, _ = await _seed_sweepable_account(session)
-        await session.execute(
-            text(
-                "INSERT INTO sync_notifications (account_id, action, error) "
-                "VALUES (:account_id, 'delete', 'server refused')"
-            ),
-            {"account_id": account_id},
+        await insert_row(
+            session, SyncNotification, account_id=account_id, action="delete",
+            error="server refused",
         )
         await session.commit()
 

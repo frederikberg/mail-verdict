@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import ColumnElement, and_, false, or_, select, update
 
 from mail_verdict.auth.scope import ADMIN_RING_KEY, Scope
-from mail_verdict.database.models import AccountOwner, Alert
+from mail_verdict.database.models import Alert
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,16 +58,6 @@ def alert_visible_to(scope: Scope) -> ColumnElement[bool]:
     if not scope.is_admin:
         return own
     return or_(own, and_(Alert.user_id.is_(None), Alert.account_id.is_(None)))
-
-
-def account_owner_of(account_id: uuid.UUID) -> ColumnElement[uuid.UUID]:
-    """SQL: the owner of an account, for stamping an alert's user_id in the
-    statement that writes it."""
-    return (
-        select(AccountOwner.user_id)
-        .where(AccountOwner.account_id == account_id)
-        .scalar_subquery()
-    )
 
 
 async def audiences_of(db: DatabaseConnection, alert_ids: Collection[uuid.UUID]) -> set[str]:

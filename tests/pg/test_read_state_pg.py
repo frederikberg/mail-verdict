@@ -431,7 +431,10 @@ class TestEachOwnersSettingDecides:
         async with migrated_db.session() as session:
             for user in (keeps_unread, marks_read):
                 await session.execute(
-                    text("INSERT INTO users (id, display_name) VALUES (:id, :name)"),
+                    text(
+                        "INSERT INTO users (id, display_name, content_version) "
+                        "VALUES (:id, :name, 1)"
+                    ),
                     {"id": user, "name": f"user-{user}"},
                 )
         settings = await _settings(migrated_db)

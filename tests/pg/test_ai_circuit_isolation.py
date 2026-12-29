@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, OrderJob
+from mail_verdict.database.models import Account, AccountPrefs, Folder, Message, OrderJob
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.embeddings.worker import register_embeddings
 from mail_verdict.orders import repository as orders_repository
@@ -36,7 +36,7 @@ from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, set_owner
 
 pytestmark = pytest.mark.asyncio
 
@@ -47,26 +47,13 @@ _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
 async def _seed_account_and_folder(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"),
-        {"id": folder_id, "account_id": account_id},
-    )
-    await session.execute(
-        text("INSERT INTO account_prefs (account_id, orders_enabled) VALUES (:id, true)"),
-        {"id": account_id},
-    )
-    await session.execute(
-        text("INSERT INTO account_owners (account_id, user_id) VALUES (:id, :owner)"),
-        {"id": account_id, "owner": OWNER_USER_ID},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX")
+    await insert_row(session, AccountPrefs, account_id=account_id, orders_enabled=True)
+    await set_owner(session, account_id, OWNER_USER_ID)
     return account_id, folder_id
 
 

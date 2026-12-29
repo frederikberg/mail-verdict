@@ -27,11 +27,24 @@ from mail_verdict.api.invitations import import_invitation
 from mail_verdict.api.schemas import EventInstanceOut, ImportInvitationRequest
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert, Attachment, DavObject, Identity, Message
+from mail_verdict.database.models import (
+    Account,
+    Alert,
+    Attachment,
+    CalendarIntake,
+    CalendarPrefs,
+    DavAccount,
+    DavAccountOwner,
+    DavCollection,
+    DavObject,
+    Folder,
+    Identity,
+    Message,
+)
 from mail_verdict.database.repository import PushSubscriptionRepository
 from mail_verdict.postimap.actions import delete_object, replace_object_data
 from mail_verdict.push.send import PushContent
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, set_owner
 from tests.helpers.pipeline_pg import insert_user, own_account
 
 _LEAD_DAYS = 14
@@ -59,24 +72,14 @@ async def _person(
     user_id = await insert_user(db)
     dav_account_id, calendar_id = uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password) "
-                "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+        await insert_row(
+            session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+            url="https://dav.example.com/", username="user@example.com", password="pw",
         )
-        await session.execute(
-            text("INSERT INTO dav_account_owners (dav_account_id, user_id) VALUES (:d, :u)"),
-            {"d": dav_account_id, "u": user_id},
-        )
-        await session.execute(
-            text(
-                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-                "VALUES (:id, :account_id, 'calendar', 'home', 'Home')"
-            ),
-            {"id": calendar_id, "account_id": dav_account_id},
+        await set_owner(session, dav_account_id, user_id, DavAccountOwner)
+        await insert_row(
+            session, DavCollection, id=calendar_id, account_id=dav_account_id, kind="calendar",
+            slug="home", display_name="Home",
         )
     repo = PushSubscriptionRepository(db)
     device = await repo.upsert(
@@ -394,12 +397,8 @@ class TestDelivery:
         )
         await _sync(migrated_db, person, _utc("2026-12-21T13:00:00+00:00"))
         async with migrated_db.session() as session:
-            await session.execute(
-                text(
-                    "INSERT INTO calendar_prefs (collection_id, notify_reminders) "
-                    "VALUES (:c, false)"
-                ),
-                {"c": person.calendar_id},
+            await insert_row(
+                session, CalendarPrefs, collection_id=person.calendar_id, notify_reminders=False,
             )
 
         sent = await _deliver(migrated_db, person, _utc("2026-12-21T13:45:02+00:00"), delivered)
@@ -434,19 +433,15 @@ async def _link_identity(db: DatabaseConnection, person: _Person, email: str) ->
     the events API knows their own answer."""
     account_id, identity_id = uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, :email, "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}", "email": email},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user=email, imap_password="pw",
+            is_active=False,
         )
         session.add(Identity(id=identity_id, account_id=account_id, email=email))
         await session.flush()
-        await session.execute(
-            text("INSERT INTO calendar_prefs (collection_id, identity_id) VALUES (:c, :i)"),
-            {"c": person.calendar_id, "i": identity_id},
+        await insert_row(
+            session, CalendarPrefs, collection_id=person.calendar_id, identity_id=identity_id,
         )
     await own_account(db, account_id, person.user_id)
 
@@ -491,28 +486,21 @@ async def _mailbox(db: DatabaseConnection, person: _Person) -> _Mailbox:
     answer and their invitation mails are theirs."""
     box = _Mailbox(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'sam@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": box.account_id, "name": f"acct-{box.account_id}"},
+        await insert_row(
+            session, Account, id=box.account_id, name=f"acct-{box.account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="sam@example.com",
+            imap_password="pw", is_active=False,
         )
         for folder_id, name, role in ((box.inbox_id, "INBOX", None), (box.junk_id, "Junk", "junk")):
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                    "VALUES (:id, :account_id, :name, :role)"
-                ),
-                {"id": folder_id, "account_id": box.account_id, "name": name, "role": role},
+            await insert_row(
+                session, Folder, id=folder_id, account_id=box.account_id, imap_name=name,
+                special_use=role,
             )
         identity_id = uuid.uuid4()
         session.add(Identity(id=identity_id, account_id=box.account_id, email="sam@example.com"))
         await session.flush()
-        await session.execute(
-            text("INSERT INTO calendar_prefs (collection_id, identity_id) VALUES (:c, :i)"),
-            {"c": person.calendar_id, "i": identity_id},
+        await insert_row(
+            session, CalendarPrefs, collection_id=person.calendar_id, identity_id=identity_id,
         )
     await own_account(db, box.account_id, person.user_id)
     return box
@@ -576,16 +564,10 @@ async def _organizer_mail(
             id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
             content_type="text/calendar", data=data.encode(),
         )
-        await session.execute(
-            text(
-                "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, "
-                "sequence, dav_account_id, collection_id, object_id, status) VALUES "
-                "(:id, :a, :k, :u, :m, 1, :d, :c, :o, 'pending_review')"
-            ),
-            {
-                "id": uuid.uuid4(), "a": box.account_id, "k": header, "u": uid, "m": method,
-                "d": person.dav_account_id, "c": person.calendar_id, "o": object_id,
-            },
+        await insert_row(
+            session, CalendarIntake, id=uuid.uuid4(), account_id=box.account_id, msg_key=header,
+            ical_uid=uid, method=method, sequence=1, dav_account_id=person.dav_account_id,
+            collection_id=person.calendar_id, object_id=object_id, status="pending_review",
         )
     return message_id
 

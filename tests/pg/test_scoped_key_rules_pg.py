@@ -28,9 +28,11 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import ical, vcard
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import DavAccount, DavCollection
 from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 _EVENTS = "mail_verdict.api.calendar_events.get_db_connection"
 _CONTACTS = "mail_verdict.api.contacts.get_db_connection"
@@ -57,23 +59,13 @@ async def _seed_collection(db: DatabaseConnection, kind: str) -> tuple[uuid.UUID
     """A DAV account with one collection of `kind`; returns (account, collection)."""
     account_id, collection_id = uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password) "
-                "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": account_id, "name": f"dav-{account_id}"},
+        await insert_row(
+            session, DavAccount, id=account_id, name=f"dav-{account_id}",
+            url="https://dav.example.com/", username="user@example.com", password="pw",
         )
-        await session.execute(
-            text(
-                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-                "VALUES (:id, :account, :kind, :slug, 'Collection')"
-            ),
-            {
-                "id": collection_id, "account": account_id, "kind": kind,
-                "slug": f"c-{collection_id}",
-            },
+        await insert_row(
+            session, DavCollection, id=collection_id, account_id=account_id, kind=kind,
+            slug=f"c-{collection_id}", display_name="Collection",
         )
     return account_id, collection_id
 

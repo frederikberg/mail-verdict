@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import GlacierMessage, Message
+from mail_verdict.database.models import Account, AccountPrefs, Folder, GlacierMessage, Message
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_owns_everything
 from tests.helpers.mail_rows import insert_row
@@ -51,26 +51,18 @@ async def mcp_client(migrated_db: DatabaseConnection) -> AsyncIterator[Client]:
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password, is_active) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), false)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw", is_active=False,
     )
     return account_id
 
 
 async def _enable_glacier(session: AsyncSession, account_id: uuid.UUID) -> uuid.UUID:
     glacier_folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-            "VALUES (:account_id, true, :glacier_folder_id)"
-        ),
-        {"account_id": account_id, "glacier_folder_id": glacier_folder_id},
+    await insert_row(
+        session, AccountPrefs, account_id=account_id, glacier_enabled=True,
+        glacier_folder_id=glacier_folder_id,
     )
     return glacier_folder_id
 
@@ -128,12 +120,9 @@ class TestGetThreadAcrossBothTables:
             account_id = await _seed_account(session)
             glacier_folder_id = await _enable_glacier(session, account_id)
             live_folder_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use, "
-                    "initial_sync_done) VALUES (:id, :account_id, 'INBOX', NULL, true)"
-                ),
-                {"id": live_folder_id, "account_id": account_id},
+            await insert_row(
+                session, Folder, id=live_folder_id, account_id=account_id, imap_name="INBOX",
+                special_use=None, initial_sync_done=True,
             )
             newest_id = uuid.uuid4()
             await insert_row(
@@ -271,12 +260,9 @@ class TestMoveMailRestoresAGlacieredMessage:
             account_id = await _seed_account(session)
             glacier_folder_id = await _enable_glacier(session, account_id)
             inbox_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use, "
-                    "initial_sync_done) VALUES (:id, :account_id, 'INBOX', NULL, true)"
-                ),
-                {"id": inbox_id, "account_id": account_id},
+            await insert_row(
+                session, Folder, id=inbox_id, account_id=account_id, imap_name="INBOX",
+                special_use=None, initial_sync_done=True,
             )
             glacier_id = await _seed_glacier_message(
                 session, account_id=account_id, glacier_folder_id=glacier_folder_id,

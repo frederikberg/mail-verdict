@@ -136,9 +136,8 @@ async def list_accounts(scope: Scope = Depends(current_scope)) -> list[AccountRe
             select(Account, AccountPrefs)
             .outerjoin(AccountPrefs, Account.id == AccountPrefs.account_id)
             .where(scope.account_filter(Account.id))
-            .order_by(Account.name)
         )
-        rows = list(result.all())
+        rows = sorted(result.all(), key=lambda row: row[0].name)
     return [_build_account_response(acct, prefs) for acct, prefs in rows]
 
 

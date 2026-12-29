@@ -19,7 +19,15 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Attachment, GlacierAttachment, GlacierMessage, Message
+from mail_verdict.database.models import (
+    Account,
+    Attachment,
+    Folder,
+    GlacierAttachment,
+    GlacierMessage,
+    Message,
+    SyncNotification,
+)
 from mail_verdict.glacier.operations import (
     confirm_or_withdraw_removing,
     copy_message,
@@ -40,14 +48,9 @@ _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
 async def _seed_account(session: AsyncSession, *, is_active: bool = True) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password, is_active) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), :is_active)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}", "is_active": is_active},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw", is_active=is_active,
     )
     return account_id
 
@@ -57,15 +60,9 @@ async def _seed_folder(
     initial_sync_done: bool = True,
 ) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use, initial_sync_done) "
-            "VALUES (:id, :account_id, 'Archive', :special_use, :initial_sync_done)"
-        ),
-        {
-            "id": folder_id, "account_id": account_id, "special_use": special_use,
-            "initial_sync_done": initial_sync_done,
-        },
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="Archive",
+        special_use=special_use, initial_sync_done=initial_sync_done,
     )
     return folder_id
 
@@ -100,8 +97,9 @@ async def _enable_glacier(session: AsyncSession, account_id: uuid.UUID) -> uuid.
     glacier_folder_id = uuid.uuid4()
     await session.execute(
         text(
-            "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-            "VALUES (:account_id, true, :glacier_folder_id) "
+            "INSERT INTO account_prefs (user_id, account_id, glacier_enabled, glacier_folder_id) "
+            "VALUES ('00000000-0000-0000-0000-000000000001', "
+            ":account_id, true, :glacier_folder_id) "
             "ON CONFLICT (account_id) DO UPDATE SET "
             "glacier_enabled = true, glacier_folder_id = :glacier_folder_id"
         ),
@@ -621,19 +619,11 @@ async def _insert_delete_notification(
     session: AsyncSession, *, account_id: uuid.UUID, origin_message_id: uuid.UUID,
     created_at: datetime, acknowledged: bool, reverted: bool,
 ) -> None:
-    await session.execute(
-        text(
-            "INSERT INTO sync_notifications "
-            "(account_id, action, message_id, error, acknowledged_at, reverted_at, created_at) "
-            "VALUES (:account_id, 'delete', :origin_id, 'NO [CANNOT] deleted flag rejected', "
-            ":acknowledged_at, :reverted_at, :created_at)"
-        ),
-        {
-            "account_id": account_id, "origin_id": origin_message_id,
-            "acknowledged_at": datetime.now(timezone.utc) if acknowledged else None,
-            "reverted_at": datetime.now(timezone.utc) if reverted else None,
-            "created_at": created_at,
-        },
+    await insert_row(
+        session, SyncNotification, account_id=account_id, action="delete",
+        message_id=origin_message_id, error="NO [CANNOT] deleted flag rejected",
+        acknowledged_at=datetime.now(timezone.utc) if acknowledged else None,
+        reverted_at=datetime.now(timezone.utc) if reverted else None, created_at=created_at,
     )
 
 

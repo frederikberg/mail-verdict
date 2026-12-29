@@ -18,7 +18,14 @@ from mail_verdict.api.accounts import list_folders as api_list_folders
 from mail_verdict.assistant.tools import accounts, mail
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal
 from mail_verdict.core.folder_roles import role_folder, set_folder_role
-from mail_verdict.database.models import AccountPrefs, Identity, UnifiedView, UnifiedViewFolder
+from mail_verdict.database.models import (
+    AccountPrefs,
+    Folder,
+    Identity,
+    UnifiedView,
+    UnifiedViewFolder,
+)
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_assistant_tools_pg import World, world
 
 __all__ = ["world"]
@@ -27,12 +34,9 @@ __all__ = ["world"]
 async def _folder(world: World, name: str, role: str | None) -> uuid.UUID:
     folder_id = uuid.uuid4()
     async with world.db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account, :name, :role)"
-            ),
-            {"id": folder_id, "account": world.account, "name": name, "role": role},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=world.account, imap_name=name,
+            special_use=role,
         )
     return folder_id
 
@@ -165,7 +169,9 @@ async def test_creating_the_archive_of_an_account_that_sweeps_to_the_glacier_wai
     async with world.db.session() as session:
         await session.execute(
             text(
-                "INSERT INTO account_prefs (account_id, glacier_auto_days) VALUES (:a, 90) "
+                "INSERT INTO account_prefs (user_id, account_id, glacier_auto_days) "
+                "VALUES ('00000000-0000-0000-0000-000000000001', "
+                ":a, 90) "
                 "ON CONFLICT (account_id) DO UPDATE SET glacier_auto_days = 90"
             ),
             {"a": world.account},

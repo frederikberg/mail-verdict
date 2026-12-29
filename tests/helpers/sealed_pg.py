@@ -37,12 +37,21 @@ class SeededKeys(Unlocked):
         if user_id in self._locked:
             return None
         if super().vault_of(user_id) is None:
-            person, search = self._persons.setdefault(
-                user_id, (KeySet(SealKey.generate()), os.urandom(32)),
-            )
-            self.hold(user_id, Vault(person, self._accounts, search))
+            self.hold(user_id, self._new_vault(user_id))
             self.set_ready(user_id)
         return super().vault_of(user_id)
+
+    def _new_vault(self, user_id: uuid.UUID) -> Vault:
+        person, search = self._persons.setdefault(
+            user_id, (KeySet(SealKey.generate()), os.urandom(32)),
+        )
+        return Vault(person, self._accounts, search)
+
+    def seeding_ring(self, user_id: uuid.UUID) -> KeyRing:
+        """What rows are seeded and read back with: PostIMAP's and the test's
+        own view, which a locked person does not change."""
+        self.vault_of(user_id)
+        return KeyRing(self._new_vault(user_id), _AnyAccount())
 
     def ready_people(self) -> list[uuid.UUID]:
         """Everybody a test has seeded something for, and the owner."""

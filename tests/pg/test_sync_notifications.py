@@ -21,20 +21,18 @@ from mail_verdict.api.notifications import (
     list_notifications,
 )
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account
 from mail_verdict.database.repository import SyncNotificationRepository
 from mail_verdict.postimap.actions import acknowledge_all_notifications, acknowledge_notification
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     return account_id
 

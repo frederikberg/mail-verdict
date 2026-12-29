@@ -49,7 +49,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.envelope import Envelope
-from mail_verdict.database.models import AccountOwner, Message, PipelineRun
+from mail_verdict.database.models import Message, PipelineRun
+from mail_verdict.database.owner import owner_of
 from mail_verdict.pipeline.scope import FOLDER_IN_PIPELINE_SCOPE_SQL
 from mail_verdict.queue.notify import WorkQueueNotifier
 from mail_verdict.seal.keys import sealing_for
@@ -92,9 +93,7 @@ async def _insert_live_run(
     row = {
         "account_id": account_id, "msg_key": msg_key, "message_id": message_id,
         "from_addr": Envelope.of(envelope).from_addr,
-        "user_id": select(AccountOwner.user_id).where(
-            AccountOwner.account_id == account_id
-        ).scalar_subquery(),
+        "user_id": owner_of(account_id),
         "dedup_key": "live", "origin": "live", "apply": True, "priority": 0,
     }
     insert = pg_insert(PipelineRun).values(**row)

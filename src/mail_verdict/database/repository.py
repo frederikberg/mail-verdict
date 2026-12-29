@@ -29,12 +29,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from mail_verdict.alerts.audience import account_owner_of, alert_visible_to
+from mail_verdict.alerts.audience import alert_visible_to
 from mail_verdict.auth.scope import ADMIN_RING_KEY, Scope, admin_user_ids
 from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     Account,
-    AccountOwner,
     AccountPrefs,
     Alert,
     Attachment,
@@ -49,6 +48,7 @@ from mail_verdict.database.models import (
     Verdict,
     VerdictSource,
 )
+from mail_verdict.database.owner import owner_of, owner_of_folder
 from mail_verdict.push.channels import channel_for_kind
 
 if TYPE_CHECKING:
@@ -126,7 +126,9 @@ class AccountPrefsRepository:
             if prefs is not None:
                 return prefs
 
-            prefs = AccountPrefs(account_id=account_id)
+            prefs = AccountPrefs(
+                account_id=account_id, user_id=owner_of(account_id),
+            )
             session.add(prefs)
             await session.flush()
             await session.refresh(prefs)
@@ -153,7 +155,7 @@ class AccountPrefsRepository:
             # Upsert: insert defaults then update on conflict
             stmt = (
                 pg_insert(AccountPrefs)
-                .values(account_id=account_id, **kwargs)
+                .values(account_id=account_id, user_id=owner_of(account_id), **kwargs)
                 .on_conflict_do_update(
                     index_elements=["account_id"],
                     set_=kwargs,
@@ -214,7 +216,7 @@ class FolderPrefsRepository:
             if prefs is not None:
                 return prefs
 
-            prefs = FolderPrefs(folder_id=folder_id)
+            prefs = FolderPrefs(folder_id=folder_id, user_id=owner_of_folder(folder_id))
             session.add(prefs)
             await session.flush()
             await session.refresh(prefs)
@@ -241,7 +243,7 @@ class FolderPrefsRepository:
         async with self._db.session() as session:
             stmt = (
                 pg_insert(FolderPrefs)
-                .values(folder_id=folder_id, **kwargs)
+                .values(folder_id=folder_id, user_id=owner_of_folder(folder_id), **kwargs)
                 .on_conflict_do_update(
                     index_elements=["folder_id"],
                     set_=kwargs,
@@ -288,10 +290,6 @@ class FolderPrefsRepository:
             return list(result.scalars().all())
 
 
-# The four scopeable parts of a search-page query. "to" matches to_addrs as
-# a whole -- each element is already a "Name <addr>" string (see from_addr),
-# so casting the JSONB array to text and matching against that finds a hit
-# in either the name or the address of any recipient, without unnesting.
 class MessageRepository:
     """
     Repository for Message read operations.
@@ -461,9 +459,7 @@ class VerdictRepository:
                 select(Message.msg_key, Message.envelope).where(Message.id == mail_id)
             )).one_or_none()
             verdict = Verdict(
-                user_id=select(AccountOwner.user_id).where(
-                    AccountOwner.account_id == account_id
-                ).scalar_subquery(),
+                user_id=owner_of(account_id),
                 mail_id=mail_id,
                 account_id=account_id,
                 # The message can be gone (expunged and purged) by the time a
@@ -1170,7 +1166,7 @@ class AlertRepository:
                     url=f"/?message={message_id}",
                     dedupe_key=dedupe_key,
                     account_id=account_id,
-                    user_id=account_owner_of(account_id),
+                    user_id=owner_of(account_id),
                     message_id=message_id,
                     folder_id=folder_id,
                 )
@@ -1262,7 +1258,7 @@ class AlertRepository:
                     body=body,
                     dedupe_key=dedupe_key,
                     account_id=account_id,
-                    user_id=account_owner_of(account_id),
+                    user_id=owner_of(account_id),
                 )
                 .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
                 .returning(Alert)
@@ -1365,7 +1361,7 @@ class AlertRepository:
                     url=f"/?message={message_id}",
                     dedupe_key=f"glacier-conflict:{message_id}",
                     account_id=account_id,
-                    user_id=account_owner_of(account_id),
+                    user_id=owner_of(account_id),
                     message_id=message_id,
                 )
                 .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")
@@ -1404,7 +1400,7 @@ class AlertRepository:
                     url=f"/?message={message_id}" if message_id is not None else None,
                     dedupe_key=dedupe_key,
                     account_id=account_id,
-                    user_id=account_owner_of(account_id),
+                    user_id=owner_of(account_id),
                     message_id=message_id,
                 )
                 .on_conflict_do_nothing(constraint="uq_alerts_dedupe_key")

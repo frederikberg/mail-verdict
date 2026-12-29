@@ -3,8 +3,7 @@ pg-layer fixtures: a database with PostIMAP's tables and this server's own,
 zero accounts. `migrated_db` has no PostIMAP running beside it -- nothing
 syncs, sends or changes an account's state behind a test's back; a test of
 the two services together takes `synced_db`. Every test under tests/pg/ is
-auto-marked `pg` by the root
-conftest's pytest_collection_modifyitems.
+auto-marked `pg` by the root conftest's pytest_collection_modifyitems.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 
 from mail_verdict.auth.bootstrap import ensure_owner
-from mail_verdict.config.loader import reset_config
+from mail_verdict.config.loader import DatabaseConfig, reset_config
 from mail_verdict.database.connection import DatabaseConnection, close_database, init_database
 from mail_verdict.orders import model_calls
 from mail_verdict.orders.documents import close_extraction_pool
@@ -68,6 +67,14 @@ def tables_url(postgres_url: str) -> str:
         await admin.dispose()
         await install_postimap_schema(url)
         await run_migrations(url)
+        # On an engine of its own: a test that drives a TestClient runs the
+        # global pool on another loop, so nothing may have used it before.
+        db = DatabaseConnection(
+            DatabaseConfig(url=url, pool_size=1, max_overflow=0, reserved_for_requests=0)
+        )
+        await db.init()
+        await ensure_owner(db, [])
+        await db.close()
 
     asyncio.run(install())
     return url
@@ -95,7 +102,6 @@ async def synced_db(
 @asynccontextmanager
 async def _connected(url: str) -> AsyncIterator[DatabaseConnection]:
     db = await init_database_for_url(url)
-    await ensure_owner(db, [])
     set_unlocked(TEST_KEYS)
     computed_on: list[str] = []
     watch(db.engine.sync_engine, lambda offence, _statement: computed_on.append(offence))
@@ -117,8 +123,6 @@ def owner_keys() -> Iterator[None]:
 
 async def init_database_for_url(database_url: str) -> DatabaseConnection:
     """Initialize the global DatabaseConnection against a specific URL."""
-    from mail_verdict.config.loader import DatabaseConfig
-
     return await init_database(
         DatabaseConfig(url=database_url, pool_size=5, max_overflow=0, reserved_for_requests=0)
     )
@@ -150,8 +154,6 @@ async def restricted_db(
 
         await session.execute(text(f"GRANT postimap_app TO {_RESTRICTED_ROLE}"))
         await session.commit()
-
-    from mail_verdict.config.loader import DatabaseConfig
 
     host = postgres_container.get_container_host_ip()
     port = postgres_container.get_exposed_port(5432)

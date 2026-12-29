@@ -15,15 +15,16 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from mail_verdict.api.mails import account_router, router
 from mail_verdict.auth.ownership import set_account_owner
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Folder, Message
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders, _seed_messages
 
 
@@ -69,15 +70,9 @@ async def _seed_account_with_archive(
         for folder_id, imap_name, special_use in (
             (archive_id, "Archive", "archive"), (trash_id, "Trash", "trash"),
         ):
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                    "VALUES (:id, :account_id, :imap_name, :special_use)"
-                ),
-                {
-                    "id": folder_id, "account_id": account_id,
-                    "imap_name": imap_name, "special_use": special_use,
-                },
+            await insert_row(
+                session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name,
+                special_use=special_use,
             )
         await session.commit()
     return account_id, inbox_id, junk_id, archive_id, trash_id

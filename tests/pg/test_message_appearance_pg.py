@@ -15,13 +15,12 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from mail_verdict.api.mails import router as mails_router
 from mail_verdict.core.image_sanitizer import strip_remote_images
 from mail_verdict.core.sanitizer import sanitize_email_html
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Account, Folder, Message
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
 
@@ -44,20 +43,14 @@ async def _seed(migrated_db: DatabaseConnection, bodies: list[str | None]) -> li
     """One thread on an inactive account, one message per body."""
     async with migrated_db.session() as session:
         account_id, folder_id, thread_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, "
-                "imap_password, is_active) VALUES (:id, :name, 'imap.example.com', 993, "
-                "'user@example.com', '\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+            imap_password="pw", is_active=False,
         )
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account_id, 'INBOX', NULL)"
-            ),
-            {"id": folder_id, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
+            special_use=None,
         )
         ids = []
         for uid, body_html in enumerate(bodies, start=1):

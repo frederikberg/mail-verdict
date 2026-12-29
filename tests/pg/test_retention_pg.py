@@ -24,7 +24,7 @@ import pytest
 from sqlalchemy import select, text
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Folder, Message
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.postimap.actions import move_message
 from mail_verdict.retention.sweep import _sweep_retention_once
@@ -51,12 +51,9 @@ async def _seed_role_folder(
     session, account_id: uuid.UUID, *, role: str, imap_name: str,
 ) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, :imap_name, :role)"
-        ),
-        {"id": folder_id, "account_id": account_id, "imap_name": imap_name, "role": role},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name,
+        special_use=role,
     )
     return folder_id
 

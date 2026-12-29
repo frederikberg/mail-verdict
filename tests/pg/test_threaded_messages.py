@@ -14,12 +14,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mails import _list_messages_threaded
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Account, Folder, Message
 from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
@@ -31,20 +30,12 @@ async def _seed_account_and_inbox(session: AsyncSession) -> tuple[uuid.UUID, uui
     """Insert a minimal account + one inbox folder, return their ids."""
     account_id = uuid.uuid4()
     inbox_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'INBOX', NULL)"
-        ),
-        {"id": inbox_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=inbox_id, account_id=account_id, imap_name="INBOX", special_use=None,
     )
     return account_id, inbox_id
 
@@ -154,12 +145,9 @@ async def test_thread_count_is_scoped_to_the_filtered_folder(
     async with migrated_db.session() as session:
         account_id, inbox_id = await _seed_account_and_inbox(session)
         other_folder_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account_id, 'Sent', 'sent')"
-            ),
-            {"id": other_folder_id, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=other_folder_id, account_id=account_id, imap_name="Sent",
+            special_use="sent",
         )
         thread_id = uuid.uuid4()
 

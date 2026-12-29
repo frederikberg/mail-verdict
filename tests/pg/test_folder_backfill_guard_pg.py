@@ -24,13 +24,14 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.folder_management import folder_prefs_router
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Folder
+from mail_verdict.database.models import Account, Folder
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 
 @pytest.fixture()
@@ -44,13 +45,9 @@ def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     return account_id
 
@@ -64,16 +61,9 @@ async def _seed_folder(
     initial_sync_done: bool,
 ) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders "
-            "(id, account_id, imap_name, special_use, backfill_total, initial_sync_done) "
-            "VALUES (:id, :account_id, :imap_name, 'archive', :backfill_total, :done)"
-        ),
-        {
-            "id": folder_id, "account_id": account_id, "imap_name": imap_name,
-            "backfill_total": backfill_total, "done": initial_sync_done,
-        },
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name,
+        special_use="archive", backfill_total=backfill_total, initial_sync_done=initial_sync_done,
     )
     return folder_id
 

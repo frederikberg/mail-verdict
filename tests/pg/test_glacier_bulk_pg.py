@@ -24,7 +24,7 @@ from mail_verdict.api.mails import bulk_action as _bulk_action
 from mail_verdict.api.schemas import BulkActionRequest, BulkActionScope
 from mail_verdict.config.loader import GlacierConfig
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import GlacierMessage, Message
+from mail_verdict.database.models import Account, AccountPrefs, Folder, GlacierMessage, Message
 from mail_verdict.glacier.operations import ManualOutcome
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from tests.helpers.auth import owner_scope
@@ -58,28 +58,17 @@ async def _seed_account_with_messages(
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
     glacier_folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use, "
-            "initial_sync_done) VALUES (:id, :account_id, 'Archive', 'archive', true)"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="Archive",
+        special_use="archive", initial_sync_done=True,
     )
-    await session.execute(
-        text(
-            "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-            "VALUES (:account_id, true, :glacier_folder_id)"
-        ),
-        {"account_id": account_id, "glacier_folder_id": glacier_folder_id},
+    await insert_row(
+        session, AccountPrefs, account_id=account_id, glacier_enabled=True,
+        glacier_folder_id=glacier_folder_id,
     )
     message_ids = [uuid.uuid4() for _ in range(count)]
     for message_id in message_ids:

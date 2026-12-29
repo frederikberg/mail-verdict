@@ -15,7 +15,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS, Message, MessageEmbedding
+from mail_verdict.database.models import (
+    EMBEDDING_DIMENSIONS,
+    Account,
+    Folder,
+    Message,
+    MessageEmbedding,
+)
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.provider import FakeEmbeddingProvider
 from mail_verdict.embeddings.repository import EmbeddingRepository, EmbeddingStatus
@@ -45,18 +51,11 @@ async def _seed_account_and_folder(
     """Insert a minimal account + folder, return (account_id, folder_id)."""
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"),
-        {"id": folder_id, "account_id": account_id},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX")
     if synced:
         await session.execute(
             text("UPDATE folders SET initial_sync_done = true WHERE id = :id"),
@@ -852,12 +851,9 @@ async def test_duplicate_header_pair_does_not_oscillate_and_is_reported_shadowed
     async with migrated_db.session() as session:
         account_id, folder_a = await _seed_account_and_folder(session)
         folder_b = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, initial_sync_done) "
-                "VALUES (:id, :account_id, 'Archive', true)"
-            ),
-            {"id": folder_b, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=folder_b, account_id=account_id, imap_name="Archive",
+            initial_sync_done=True,
         )
         twin_a = await _seed_message(
             session, account_id=account_id, folder_id=folder_a, message_id_hdr=header,
@@ -907,12 +903,9 @@ async def test_enqueue_one_does_not_oscillate_a_duplicate_header_pair(
     async with migrated_db.session() as session:
         account_id, folder_a = await _seed_account_and_folder(session)
         folder_b = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, initial_sync_done) "
-                "VALUES (:id, :account_id, 'Archive', true)"
-            ),
-            {"id": folder_b, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=folder_b, account_id=account_id, imap_name="Archive",
+            initial_sync_done=True,
         )
         twin_a = await _seed_message(
             session, account_id=account_id, folder_id=folder_a, message_id_hdr=header,
@@ -968,12 +961,9 @@ async def test_backfill_reaches_older_mail_past_a_window_full_of_shadow_twins(
     async with migrated_db.session() as session:
         account_id, folder_a = await _seed_account_and_folder(session)
         folder_b = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, initial_sync_done) "
-                "VALUES (:id, :account_id, 'Archive', true)"
-            ),
-            {"id": folder_b, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=folder_b, account_id=account_id, imap_name="Archive",
+            initial_sync_done=True,
         )
 
         # Newer, permanently-unresolvable duplicate-header pairs: twin_a
@@ -992,17 +982,10 @@ async def test_backfill_reaches_older_mail_past_a_window_full_of_shadow_twins(
                 session, account_id=account_id, folder_id=folder_b,
                 message_id_hdr=header, received_at=received_at,
             )
-            await session.execute(
-                text(
-                    "INSERT INTO message_embeddings "
-                    "(account_id, msg_key, message_id, model, status, embedding) "
-                    "VALUES (:account_id, :msg_key, :message_id, :model, 'done', "
-                    "CAST(:vec AS vector))"
-                ),
-                {
-                    "account_id": account_id, "msg_key": header, "message_id": twin_a,
-                    "model": target_model, "vec": str([0.1] * EMBEDDING_DIMENSIONS),
-                },
+            await insert_row(
+                session, MessageEmbedding, account_id=account_id, msg_key=header,
+                message_id=twin_a, model=target_model, status="done",
+                embedding=str([0.1] * EMBEDDING_DIMENSIONS),
             )
 
         # Older, ordinary mail -- must eventually be offered a turn.

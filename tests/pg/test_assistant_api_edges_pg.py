@@ -13,11 +13,12 @@ from datetime import datetime, timezone
 
 import httpx
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 
 from mail_verdict.assistant.model import fake_text, fake_tool_calls
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
+    Account,
     AssistantAttachment,
     AssistantChat,
     GlacierMessage,
@@ -87,13 +88,10 @@ async def _glaciered_mail(db: DatabaseConnection, user_id: uuid.UUID) -> uuid.UU
     Returns its id."""
     account_id, glacier_folder_id, mail_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, "
-                "imap_password, is_active) VALUES (:id, :name, 'imap.example.com', 993, "
-                "'user@example.com', '\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+            imap_password="pw", is_active=False,
         )
         now = datetime.now(timezone.utc)
         await insert_row(

@@ -21,7 +21,14 @@ from sqlalchemy import text
 from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.calendars import router as calendars_router
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity, Message
+from mail_verdict.database.models import (
+    Account,
+    DavAccount,
+    DavCollection,
+    Folder,
+    Identity,
+    Message,
+)
 from mail_verdict.postimap.actions import create_object
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
@@ -56,20 +63,13 @@ def client(app: FastAPI, migrated_db: DatabaseConnection) -> Iterator[TestClient
 async def _seed_calendar(db: DatabaseConnection, *, read_only: bool = False) -> dict[str, Any]:
     dav_account_id, calendar_id = uuid.uuid4(), uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password) "
-                "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+        await insert_row(
+            session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+            url="https://dav.example.com/", username="user@example.com", password="pw",
         )
-        await session.execute(
-            text(
-                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name, read_only) "
-                "VALUES (:id, :account_id, 'calendar', 'work', 'Work', :read_only)"
-            ),
-            {"id": calendar_id, "account_id": dav_account_id, "read_only": read_only},
+        await insert_row(
+            session, DavCollection, id=calendar_id, account_id=dav_account_id, kind="calendar",
+            slug="work", display_name="Work", read_only=read_only,
         )
         await session.commit()
     return {"dav_account_id": dav_account_id, "calendar_id": calendar_id}
@@ -87,20 +87,14 @@ async def _seed_mailbox(
     account_id, folder_id, message_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     header = f"<{message_id}@example.com>"
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+            imap_password="pw", is_active=False,
         )
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account_id, 'Mail', :role)"
-            ),
-            {"id": folder_id, "account_id": account_id, "role": folder_role},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name="Mail",
+            special_use=folder_role,
         )
         await insert_row(
             session, Message,

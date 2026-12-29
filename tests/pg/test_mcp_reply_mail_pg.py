@@ -13,12 +13,20 @@ from unittest.mock import patch
 import pytest
 import pytest_asyncio
 from fastmcp import Client
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Attachment, Identity, Message, Outbox, OutboxAttachment
+from mail_verdict.database.models import (
+    Account,
+    Attachment,
+    Folder,
+    Identity,
+    Message,
+    Outbox,
+    OutboxAttachment,
+)
 from tests.helpers.auth import owner_owns_everything
 from tests.helpers.mail_rows import insert_row
 
@@ -65,20 +73,12 @@ async def _seed_message(
     account_id = uuid.uuid4()
     folder_id = uuid.uuid4()
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'me@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="me@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'INBOX', NULL)"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX", special_use=None,
     )
     await insert_row(
         session, Message,

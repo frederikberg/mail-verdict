@@ -28,7 +28,7 @@ from mail_verdict.api.event_ring import EventRing
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert, Message
+from mail_verdict.database.models import Alert, Folder, Message, PipelineRun
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.postimap.actions import move_message
 from mail_verdict.push.vapid import VapidKeyRepository
@@ -75,12 +75,9 @@ async def _seed_message(
 
 async def _seed_archive_folder(session, account_id: uuid.UUID) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'Archive', 'archive')"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="Archive",
+        special_use="archive",
     )
     return folder_id
 
@@ -92,10 +89,7 @@ async def _seed_plain_folder(session, account_id: uuid.UUID, imap_name: str) -> 
     folder itself makes the pipeline dead" as the reason a staged alert
     gets delivered."""
     folder_id = uuid.uuid4()
-    await session.execute(
-        text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, :name)"),
-        {"id": folder_id, "account_id": account_id, "name": imap_name},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name)
     return folder_id
 
 
@@ -156,16 +150,9 @@ async def _seed_pipeline_run(
 ) -> None:
     """A pipeline_runs row in a given status -- 'pending'/'claimed' are
     not terminal, everything else (done/failed/skipped) is."""
-    await session.execute(
-        text(
-            "INSERT INTO pipeline_runs "
-            "(account_id, msg_key, message_id, dedup_key, origin, apply, status) "
-            "VALUES (:account_id, :msg_key, :message_id, 'live', 'live', true, :status)"
-        ),
-        {
-            "account_id": account_id, "msg_key": f"key-{uuid.uuid4()}",
-            "message_id": message_id, "status": status,
-        },
+    await insert_row(
+        session, PipelineRun, account_id=account_id, msg_key=f"key-{uuid.uuid4()}",
+        message_id=message_id, dedup_key="live", origin="live", apply=True, status=status,
     )
 
 

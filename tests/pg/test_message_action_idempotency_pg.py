@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.mails import account_router, router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, MessageActionSubmission
+from mail_verdict.database.models import Account, Folder, Message, MessageActionSubmission
 from mail_verdict.mail_actions.submissions import prune_submissions_once, scoped_key
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
@@ -51,21 +51,14 @@ async def _seed(session: AsyncSession) -> dict[str, uuid.UUID]:
         "account": uuid.uuid4(), "source": uuid.uuid4(), "target": uuid.uuid4(),
         "archive": uuid.uuid4(), "message": uuid.uuid4(),
     }
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-            "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), false)"
-        ),
-        {"id": ids["account"], "name": f"acct-{ids['account']}"},
+    await insert_row(
+        session, Account, id=ids["account"], name=f"acct-{ids['account']}",
+        imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+        imap_password="pw", is_active=False,
     )
     for key, name in (("source", "Projects"), ("target", "Receipts"), ("archive", "Kept")):
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name) "
-                "VALUES (:id, :account_id, :name)"
-            ),
-            {"id": ids[key], "account_id": ids["account"], "name": name},
+        await insert_row(
+            session, Folder, id=ids[key], account_id=ids["account"], imap_name=name,
         )
     await insert_row(
         session, Message,
