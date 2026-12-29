@@ -64,14 +64,11 @@ class TestAdminCategoriesUi:
 
 
 class TestProviderKeyFormUi:
-    def test_a_key_can_be_entered_and_the_missing_encryption_key_error_is_named(
-        self, page: Page, app_server: str,
+    def test_a_key_can_be_entered_and_is_stored(
+        self, page: Page, app_server: str, api_client: httpx.Client,
     ) -> None:
-        """There was no control anywhere in the application to set a
-        provider key -- only the API directly. This proves the form
-        exists and reaches PUT /api/settings/ai, and that a save refused
-        for lacking ENCRYPTION_KEY (the test stack's own state, same as a
-        fresh install) names that reason rather than failing silently."""
+        """The form reaches PUT /api/settings/ai, and the row says that a key
+        is there."""
         page.goto(f"{app_server}/admin/providers")
 
         row = page.locator('[data-testid="provider-row"][data-provider="anthropic"]')
@@ -87,11 +84,13 @@ class TestProviderKeyFormUi:
 
         key_input.fill("sk-test-not-a-real-key")
         expect(save_button).to_be_enabled()
-        save_button.click()
-
-        expect(
-            page.get_by_text("ENCRYPTION_KEY must be configured", exact=False)
-        ).to_be_visible(timeout=8_000)
+        try:
+            save_button.click()
+            expect(row.get_by_text("not configured")).not_to_be_visible(timeout=8_000)
+            stored = api_client.get("/api/settings/providers").json()["providers"]["anthropic"]
+            assert stored["configured"] is True
+        finally:
+            api_client.put("/api/settings/ai", json={"data": {"anthropic_api_key": ""}})
 
 
 class TestDefaultCalendarSettingUi:

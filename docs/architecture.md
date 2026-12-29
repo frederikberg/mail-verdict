@@ -1916,6 +1916,14 @@ it and commits its answers; `api/unlock.py` is the routes.
   device, a new Mail Key, a new agent key and changing all locks take the calling device's
   secret again; a sign-in with a session is not enough. A step elsewhere that needs the same
   takes `Depends(proven("<purpose>"))` (`api/unlock.py`).
+- **The web client** sends every request through one door (`ui/src/lib/unlock/access.ts`): refused
+  with 423 or `device_required`, it unlocks with the browser's cookie, once for however many
+  requests are waiting, and sends them again. Only the answer `refused` ends a browser's way in;
+  a proxy's own 403, a server that is starting or no network never do. A stream that breaks asks
+  `GET /api/unlock/state` before it reconnects, since a browser does not say why a stream was
+  refused. `ui/src/components/user-gate.tsx` renders the mailbox only for a browser that is in, of a
+  person who is unlocked, so a locked mailbox is never drawn as an empty one. On a visit everything
+  the client keeps goes into the tab's own storage (`personStorage()` in `ui/src/lib/user-storage.ts`).
 - **Unlocking needs no sign-in**, since the secret is the proof: a notification extension or a
   service worker does it in the background. Sessions are issued there and nowhere else, one per
   way in.

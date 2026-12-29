@@ -223,7 +223,7 @@ its audiences) is refused whatever else it carries: that is how an app that used
 ever issued at once.
 
 The identity provider decides who someone is; MailVerdict decides which of their sign-ins may
-still be used. It lists every signed-in phone, a person's browsers, and every machine client (an
+still be used. It lists every signed-in phone, every browser, and every machine client (an
 agent or script with its own token), with the name a phone gives itself and when each was last
 seen. Anyone can sign out one of their own phones or browsers in *Settings*; an admin can revoke any
 sign-in, and sign a person out everywhere at once. A revoked phone stays signed out until it signs

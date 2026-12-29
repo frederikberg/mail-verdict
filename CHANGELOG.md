@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Passwords typed into a chat and a person's own Anthropic key are sealed with that person's key instead of `ENCRYPTION_KEY`. `setup_unavailable`, `own_key_unreadable` and the `503 no_encryption_key` answers of the assistant are gone, and `client_id` takes letters, digits, `-` and `_` only
 - An MCP client whose key cannot unlock connects while its person is locked and is told by each tool that it is paused and since when. While mail is being caught up with, every answer over MCP and every reading step of the assistant says since when
 
+- What is searched for on the web is no part of the page's address that a server sees (`/search#q=`)
+- Why a mail was skipped and what a provider lacks are sentences on the web; the operator's list of people leaves out mailboxes set aside and shows them beside their person
+- The browser tests run on the shared stack of the e2e tests
+
 ### Removed
 - `correspondents` and `correspondent_cursors`: the list of people written to is derived from mail and belongs in the person's search file
 - The `vector` and `pg_trgm` extensions, full-text columns and every search index
@@ -39,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The web app sets a person up with their Mail Key, unlocks the server by itself inside whatever request finds it locked and from its service worker, lets a new browser in by two digits or the Mail Key, keeps nothing of a visit on a borrowed computer, and starts over. *Settings → Security* has the ways back in, the one list of devices, agent keys beside the access keys, what the operator can see and the unlocks after outages; it replaces *Signed-in devices*
+- `GET /api/unlock/state` answers `unfinished` when no device ever came back after the set-up, so that another one can offer to set the person up anew
+- API answers that say nothing about caching are `no-store`, and signing out clears the browser's cache of this server
 - After a total outage the server wakes people's devices so that they unlock it: a silent push, a quiet notification after 90 seconds, one ordinary one after 15 minutes (`docs/unlock.md`, *Wake pushes*)
 - A device asking to be let in is pushed to the person's other devices (`device_approval`), and taken back once it was answered
 - The keeper (`keeper/`): a small separate service that holds people's unlocked keys in memory,
