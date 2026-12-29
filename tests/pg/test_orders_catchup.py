@@ -23,9 +23,9 @@ from mail_verdict.database.models import Account, Folder, Message, OrderJob, Ord
 from mail_verdict.orders import repository
 from mail_verdict.orders.catch_up import run_catch_up
 from mail_verdict.settings.service import SettingsService
-from tests.helpers.mail_rows import insert_row
+from tests.helpers.mail_rows import insert_row, msg_key_named
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
 _imap_uid_counter = itertools.count(1)
 _NOW = datetime.now(timezone.utc)
@@ -53,17 +53,18 @@ async def _seed_account_and_folder(session: AsyncSession) -> tuple[uuid.UUID, uu
 async def _seed_message(
     session: AsyncSession, *, account_id: uuid.UUID, folder_id: uuid.UUID,
     subject: str, received_at: datetime,
-) -> tuple[uuid.UUID, str]:
+) -> tuple[uuid.UUID, bytes]:
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
     await insert_row(
         session, Message,
         id=mail_id, account_id=account_id, folder_id=folder_id,
         imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
-        message_id=header, from_addr="shop@example.com", subject=subject,
+        message_id=header, msg_key=header, from_addr="shop@example.com",
+        subject=subject,
         body_text="body", received_at=received_at, size_bytes=512, is_seen=False,
     )
-    return mail_id, header
+    return mail_id, msg_key_named(account_id, header)
 
 
 async def test_dry_run_counts_without_creating_anything(migrated_db: DatabaseConnection) -> None:
