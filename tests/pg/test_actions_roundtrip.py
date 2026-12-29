@@ -16,6 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
@@ -51,6 +52,7 @@ from mail_verdict.postimap.contract import (
     supports_draft_edit,
     supports_folder_crud,
 )
+from mail_verdict.seal.keeper import get_key_service
 from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
@@ -99,25 +101,31 @@ class TestCreateAccount:
     """Tests for postimap/actions.create_account against a real accounts table."""
 
     @pytest.mark.asyncio
-    async def test_password_lands_with_format_prefix(self, migrated_db: DatabaseConnection) -> None:
-        """The account row's imap_password is 0x00-prefixed, not bare UTF-8."""
+    async def test_the_connection_is_stored_as_the_contract_names_it(
+        self, migrated_db: DatabaseConnection, owner_keys: None,
+    ) -> None:
+        keys = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4())
         async with migrated_db.session() as session:
-            account = await create_account(
-                session,
-                name=f"test-{uuid.uuid4()}",
-                imap_host="imap.example.com",
-                imap_port=993,
-                imap_user="user@example.com",
-                imap_password="hunter2",
-            )
+            with keys.unsealed():
+                account = await create_account(
+                    session, keys, owner=OWNER_USER_ID,
+                    name=f"test-{uuid.uuid4()}",
+                    imap_host="imap.example.com",
+                    imap_port=993,
+                    imap_user="user@example.com",
+                    imap_password="hunter2",
+                )
             await session.commit()
 
         async with migrated_db.session() as session:
             result = await session.execute(select(Account).where(Account.id == account.id))
             row = result.scalar_one()
 
-        assert row.imap_password[0:1] == b"\x00"
-        assert row.imap_password[1:] == b"hunter2"
+        assert row.connection == {
+            "imap": {"host": "imap.example.com", "port": 993, "user": "user@example.com",
+                     "password": "hunter2"},
+            "smtp": None,
+        }
 
 
 class TestMoveMessage:
@@ -373,7 +381,7 @@ class TestForceReconnect:
 
     @pytest.mark.asyncio
     async def test_bounces_back_to_active_and_actually_writes(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
         """After force_reconnect, an account that was active ends up active again,
         and updated_at moved -- proving a write happened rather than a no-op that
@@ -383,16 +391,18 @@ class TestForceReconnect:
         need a live postimap_events listener, out of scope for the pg layer) -- only
         that force_reconnect issues at least one real UPDATE.
         """
+        keys = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4())
         async with migrated_db.session() as session:
-            account = await create_account(
-                session,
-                name=f"reconnect-{uuid.uuid4()}",
-                imap_host="imap.example.com",
-                imap_port=993,
-                imap_user="user@example.com",
-                imap_password="hunter2",
-                is_active=True,
-            )
+            with keys.unsealed():
+                account = await create_account(
+                    session, keys, owner=OWNER_USER_ID,
+                    name=f"reconnect-{uuid.uuid4()}",
+                    imap_host="imap.example.com",
+                    imap_port=993,
+                    imap_user="user@example.com",
+                    imap_password="hunter2",
+                    is_active=True,
+                )
             await session.commit()
             before_updated_at = account.updated_at
 
@@ -412,14 +422,16 @@ class TestForceReconnectDavAccount:
 
     @pytest.mark.asyncio
     async def test_bounces_back_to_active_and_actually_writes(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
+        keys = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4(), dav=True)
         async with migrated_db.session() as session:
-            account = await create_dav_account(
-                session, name=f"dav-reconnect-{uuid.uuid4()}",
-                url="https://dav.example.com/", username="user@example.com",
-                password="hunter2", is_active=True,
-            )
+            with keys.unsealed():
+                account = await create_dav_account(
+                    session, keys, owner=OWNER_USER_ID, name=f"dav-reconnect-{uuid.uuid4()}",
+                    url="https://dav.example.com/", username="user@example.com",
+                    password="hunter2", is_active=True,
+                )
             await session.commit()
             before_updated_at = account.updated_at
 
@@ -620,7 +632,7 @@ class TestInsertOutboxAttachmentContentId:
 
     @pytest.mark.asyncio
     async def test_a_three_tuple_attachment_still_works_with_no_content_id(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
         """Every caller of insert_outbox predating this column still
         passes a plain (filename, content_type, data) tuple -- it must
@@ -646,7 +658,7 @@ class TestInsertOutboxAttachmentContentId:
 
     @pytest.mark.asyncio
     async def test_a_four_tuple_attachment_carries_its_content_id(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
         async with migrated_db.session() as session:
             account_id, _inbox_id, _message_id = await _seed_account_folder_message(session)

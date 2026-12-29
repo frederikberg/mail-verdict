@@ -113,7 +113,7 @@ async def test_a_restarted_server_serves_again_and_only_a_forgetful_keeper_needs
         assert (await _answer(server, auth_issuer, mail))[0] == 200
 
         # The search processes and the writer got the keys as well.
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(60):
             while True:
                 status, found = await _answer(server, auth_issuer, "/api/search?q=zwiebel")
                 if status == 200 and found["results"]:

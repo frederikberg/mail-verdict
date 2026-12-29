@@ -13,8 +13,13 @@ from __future__ import annotations
 import os
 import uuid
 
+from sqlalchemy.dialects.postgresql import insert
+
 from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.database.connection import get_db_connection
+from mail_verdict.database.models import AccountKey, KeyHolder
 from mail_verdict.seal.codec import SealKey
+from mail_verdict.seal.keeper import NewAccount
 from mail_verdict.seal.keys import KeyRing, KeySet, Unlocked, Vault
 
 
@@ -91,3 +96,29 @@ class _AnyAccount(frozenset[uuid.UUID]):
 
 
 TEST_KEYS = SeededKeys()
+
+
+class SeededKeyService:
+    """The part of the key service that makes a new account's keys, with no
+    keeper behind it: they are `TEST_KEYS`'s, and what would be wrapped is not
+    a key at all. Every `migrated_db` test runs with it."""
+
+    async def new_account(
+        self, user_id: uuid.UUID, account_id: uuid.UUID, *, dav: bool = False,
+    ) -> NewAccount:
+        """As `KeyService.new_account`; the person becomes a key holder."""
+        async with get_db_connection().session() as session:
+            await session.execute(
+                insert(KeyHolder).values(id=user_id, generation=1, key_id=user_id.hex)
+                .on_conflict_do_nothing()
+            )
+        key = TEST_KEYS.account_key(account_id)
+        vault = TEST_KEYS.vault_of(user_id)
+        assert vault is not None
+        column = "dav_account_id" if dav else "account_id"
+        rows = [
+            AccountKey(**{column: account_id}, purpose=purpose, key_id=key_id,
+                       wrap_id=f"{purpose}-{uuid.uuid4()}", wrapped=os.urandom(60))
+            for purpose, key_id in (("seal", key.key_id), ("lookup", None))
+        ]
+        return NewAccount(account_id, rows, KeyRing(vault, frozenset({account_id})))
