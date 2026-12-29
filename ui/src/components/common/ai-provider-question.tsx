@@ -9,17 +9,19 @@ import { usePathname } from "next/navigation";
 import { Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { useAiProviders, useAnswerAiProviders } from "@/hooks/use-ai-providers";
+import { useAnswerAiProviders, useOpenAiProviders } from "@/hooks/use-ai-providers";
 import { questionText } from "@/lib/ai-provider-words";
+import type { AiProvider } from "@/types/ai-providers";
 
 export function AiProviderQuestion() {
-  const { data: providers } = useAiProviders();
+  const open = useOpenAiProviders();
   const answer = useAnswerAiProviders();
   const pathname = usePathname();
-  const open = providers?.filter((p) => p.agreed === null) ?? [];
 
-  // The assistant's own page asks where its answer would be.
-  if (open.length === 0 || pathname.startsWith("/assistant")) return null;
+  // The assistant's own page asks where its answer would be, and the Security
+  // page has the switches.
+  if (open.length === 0) return null;
+  if (pathname.startsWith("/assistant") || pathname.startsWith("/settings/security")) return null;
   return <Question providers={open} answer={answer} />;
 }
 
@@ -27,7 +29,7 @@ export function Question({
   providers,
   answer,
 }: {
-  providers: NonNullable<ReturnType<typeof useAiProviders>["data"]>;
+  providers: AiProvider[];
   answer: ReturnType<typeof useAnswerAiProviders>;
 }) {
   const say = (agreed: boolean) => answer.mutate({ providers, agreed });

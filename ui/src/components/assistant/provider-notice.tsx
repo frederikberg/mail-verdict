@@ -10,7 +10,7 @@ import { Info } from "lucide-react";
 
 import { Question } from "@/components/common/ai-provider-question";
 import { Button } from "@/components/ui/button";
-import { useAiProviders, useAnswerAiProviders } from "@/hooks/use-ai-providers";
+import { useAiProviders, useAnswerAiProviders, useOpenAiProviders } from "@/hooks/use-ai-providers";
 import { useAssistantState } from "@/hooks/use-assistant";
 import { providerLabel } from "@/lib/ai-provider-words";
 import { unavailableWords } from "@/lib/assistant/words";
@@ -18,6 +18,7 @@ import { unavailableWords } from "@/lib/assistant/words";
 export function ProviderNotice() {
   const { data: state } = useAssistantState();
   const { data: providers } = useAiProviders();
+  const open = useOpenAiProviders();
   const answer = useAnswerAiProviders();
 
   if (state && !state.available) {
@@ -28,7 +29,6 @@ export function ProviderNotice() {
       </div>
     );
   }
-  const open = providers?.filter((p) => p.agreed === null) ?? [];
   if (open.some((p) => p.purposes.includes("assistant"))) {
     return <Question providers={open} answer={answer} />;
   }
