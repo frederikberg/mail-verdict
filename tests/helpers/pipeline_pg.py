@@ -10,6 +10,8 @@ from sqlalchemy import text
 
 from mail_verdict.content import CURRENT_VERSION
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.seal.keys import bind_keys
+from tests.helpers.sealed_pg import TEST_KEYS
 
 
 async def insert_user(db: DatabaseConnection, *, role: str = "user") -> uuid.UUID:
@@ -27,6 +29,13 @@ async def insert_user(db: DatabaseConnection, *, role: str = "user") -> uuid.UUI
             },
         )
     return user_id
+
+
+def act_for(user_id: uuid.UUID) -> None:
+    """Have the rest of an asynchronous test work with this person's keys, on
+    any account. (A synchronous test shares its context with the next one: it
+    takes the `owner_keys` fixture or `keys_of`.)"""
+    bind_keys(TEST_KEYS.ring_of_everything(user_id))
 
 
 async def own_account(db: DatabaseConnection, account_id: uuid.UUID, user_id: uuid.UUID) -> None:

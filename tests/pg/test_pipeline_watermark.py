@@ -1,17 +1,11 @@
 """
-record_folder_watermark: the watermark a folder's first sync completing
-writes into pipeline_folder_state, and specifically that it is taken from
-PostIMAP's own clock rather than from now() read at handler time.
+record_folder_watermark: since when a folder is watched, written when its
+first sync completes, and specifically that it is that moment by PostIMAP's
+clock rather than now() read when the line is handled.
 
-This handler runs asynchronously off a NOTIFY -- listener dispatch queue
-latency, and PostIMAP's four concurrent dispatch workers processing
-events out of order -- so a wall-clock read here is always later than
-the moment PostIMAP actually finished the backfill, by whatever that gap
-happens to be. Any message inserted in that gap gets a created_at earlier
-than such a watermark and is permanently excluded, since both
-enqueue_pipeline_run_if_live_eligible and _reconcile_once compare against
-the same stored value and it is never moved once set (see the ON
-CONFLICT ... COALESCE in the handler itself).
+A line can wait for days, while its person is locked. A wall-clock read here
+is later than the first sync by that long, and mail from before the watermark
+is taken for old mail somebody brought into the folder.
 """
 
 from __future__ import annotations
@@ -24,6 +18,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Folder, Message
 from mail_verdict.pipeline.enqueue import record_folder_watermark
@@ -200,10 +195,10 @@ async def test_a_resync_never_moves_the_watermark_backward(
         )
         await session.execute(
             text(
-                "INSERT INTO pipeline_folder_state (folder_id, account_id, "
-                "backfill_completed_at) VALUES (:f, :a, now() - interval '1 day')"
+                "INSERT INTO pipeline_folder_state (folder_id, account_id, user_id, "
+                "backfill_completed_at) VALUES (:f, :a, :u, now() - interval '1 day')"
             ),
-            {"f": folder_id, "a": account_id},
+            {"f": folder_id, "a": account_id, "u": OWNER_USER_ID},
         )
         await session.commit()
 

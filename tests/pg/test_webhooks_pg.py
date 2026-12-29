@@ -20,27 +20,31 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.config.loader import WebhooksConfig
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account, Folder, Message, WebhookDelivery
+from mail_verdict.database.models import Account, Alert, Folder, Message, WebhookDelivery
 from mail_verdict.pipeline.contracts import StageDefinition, Webhook
 from mail_verdict.pipeline.effect_codec import parse_effect
 from mail_verdict.pipeline.effects import apply_effects
 from mail_verdict.pipeline.message_view import load_message_view
 from mail_verdict.queue.work_queue import WorkQueue
+from mail_verdict.queue.worker_loop import run_claimed
 from mail_verdict.settings.secret_store import SecretRepository
 from mail_verdict.webhooks import repository
 from mail_verdict.webhooks.backfill import BACKFILL_PRIORITY, backfill_webhook
 from mail_verdict.webhooks.oauth import ClientTokenCache
 from mail_verdict.webhooks.worker import fail_exhausted_deliveries, handle_delivery
+from tests.helpers.auth import owner_scope
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.pipeline_pg import act_for, insert_user, own_account
+from tests.helpers.sealed_pg import TEST_KEYS
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
-_KEY = "0123456789abcdef" * 4
 _TOKEN = "tok-NOT-A-REAL-TOKEN-1234"
 _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
 _uid = itertools.count(1)
@@ -134,7 +138,7 @@ async def _seed_message(
     session: AsyncSession, account_id: uuid.UUID, folder_id: uuid.UUID, *,
     subject: str = "Guten Appetit", received_at: datetime = _NOW,
     raw: bytes | None = _RAW,
-) -> tuple[uuid.UUID, str]:
+) -> tuple[uuid.UUID, bytes]:
     message_id, header = uuid.uuid4(), f"<{uuid.uuid4()}@example.com>"
     await insert_row(
         session, Message,
@@ -143,12 +147,14 @@ async def _seed_message(
         subject=subject, body_text="Schnitzel", received_at=received_at, size_bytes=512,
         is_seen=False, raw_source=raw,
     )
-    return message_id, header
+    msg_key = await session.scalar(select(Message.msg_key).where(Message.id == message_id))
+    assert msg_key is not None
+    return message_id, msg_key
 
 
 async def _setup(
     db: DatabaseConnection, *, raw: bytes | None = _RAW,
-) -> tuple[uuid.UUID, uuid.UUID, str]:
+) -> tuple[uuid.UUID, uuid.UUID, bytes]:
     async with db.session() as session:
         account_id = await _seed_account(session)
         folder_id = await _seed_folder(session, account_id)
@@ -158,7 +164,7 @@ async def _setup(
 
 async def _enqueue(
     db: DatabaseConnection, effect: Webhook, account_id: uuid.UUID, message_id: uuid.UUID,
-    header: str,
+    header: bytes,
 ) -> bool:
     async with db.session() as session:
         return await repository.enqueue_delivery(
@@ -178,7 +184,12 @@ async def _drain(
         worker_id="t", batch_size=1, lease_seconds=60, max_attempts=cfg.max_attempts,
     ):
         for row in rows:
-            await handle_delivery(row, "t", queue, db, secrets, cfg, None, None, tokens)
+            await run_claimed(
+                queue, row, worker_id="t", lease_seconds=60,
+                handle_item=lambda opened_row: handle_delivery(
+                    opened_row, "t", queue, db, secrets, cfg, None, None, tokens,
+                ),
+            )
             handled += 1
     return handled
 
@@ -186,8 +197,8 @@ async def _drain(
 async def _row(db: DatabaseConnection, account_id: uuid.UUID) -> Any:
     async with db.session() as session:
         return (
-            await session.execute(
-                text("SELECT * FROM webhook_deliveries WHERE account_id = :a"), {"a": account_id},
+            await session.scalars(
+                select(WebhookDelivery).where(WebhookDelivery.account_id == account_id)
             )
         ).one()
 
@@ -197,19 +208,19 @@ async def _alerts(db: DatabaseConnection, account_id: uuid.UUID) -> list[Any]:
         return list(
             (
                 await session.execute(
-                    text("SELECT kind, title, body FROM alerts WHERE account_id = :a"),
-                    {"a": account_id},
+                    select(Alert.kind, Alert.title, Alert.body)
+                    .where(Alert.account_id == account_id)
                 )
             ).all()
         )
 
 
 async def _secrets(db: DatabaseConnection, *, set_token: bool = True) -> SecretRepository:
-    repo = SecretRepository(db, _KEY)
+    repo = SecretRepository(db)
     if set_token:
-        await repo.put("CANTEEN_TOKEN", _TOKEN)
+        await repo.put(OWNER_USER_ID, "CANTEEN_TOKEN", _TOKEN)
     else:
-        await repo.delete("CANTEEN_TOKEN")
+        await repo.delete(OWNER_USER_ID, "CANTEEN_TOKEN")
     return repo
 
 
@@ -268,7 +279,7 @@ async def test_an_oauth_header_carries_a_token_fetched_once_for_several_deliveri
     endpoint = _TokenEndpoint(200, {"access_token": "at-live", "expires_in": 3600})
     try:
         secrets = await _secrets(migrated_db)
-        await secrets.put("RECEIVER", _client_document(endpoint.url))
+        await secrets.put(OWNER_USER_ID, "RECEIVER", _client_document(endpoint.url))
         cfg = _cfg()
         tokens = ClientTokenCache(
             request_timeout_seconds=cfg.request_timeout_seconds,
@@ -304,7 +315,7 @@ async def test_a_refused_client_fails_the_delivery_with_an_alert_that_names_no_v
     endpoint = _TokenEndpoint(401, {"error": "invalid_client", "echo": _TOKEN})
     try:
         secrets = await _secrets(migrated_db)
-        await secrets.put("RECEIVER", _client_document(endpoint.url))
+        await secrets.put(OWNER_USER_ID, "RECEIVER", _client_document(endpoint.url))
         cfg = _cfg()
         tokens = ClientTokenCache(
             request_timeout_seconds=cfg.request_timeout_seconds,
@@ -331,7 +342,7 @@ async def test_an_oauth_header_without_client_support_fails_instead_of_sending_i
 ) -> None:
     receiver = stub_factory([201])
     secrets = await _secrets(migrated_db)
-    await secrets.put("RECEIVER", _client_document("http://127.0.0.1:9/token"))
+    await secrets.put(OWNER_USER_ID, "RECEIVER", _client_document("http://127.0.0.1:9/token"))
     account_id, message_id, header = await _setup(migrated_db)
     await _enqueue(migrated_db, _oauth_effect(receiver.url), account_id, message_id, header)
 
@@ -401,9 +412,10 @@ async def test_a_4xx_is_not_retried_and_raises_an_alert_then_can_be_requeued(
     assert len(stub.requests) == 1
     row = await _row(migrated_db, account_id)
     assert (row.status, row.http_status, row.last_error) == ("failed", 400, "HTTP 400")
+    assert row.error_class == "http_400"
     alerts = await _alerts(migrated_db, account_id)
     assert [a.kind for a in alerts] == ["webhook_failed"]
-    assert "HTTP 400" in alerts[0].body
+    assert "HTTP 400" in alerts[0].body and "Guten Appetit" in alerts[0].title
     assert _TOKEN not in alerts[0].title + alerts[0].body
 
     # A failed row still blocks the rule from queueing the same mail again.
@@ -583,7 +595,10 @@ async def test_a_delivery_left_pending_at_its_last_attempt_is_failed_and_alerted
         )
 
     assert await _drain(migrated_db, secrets, _cfg(max_attempts=3)) == 0
-    assert (await fail_exhausted_deliveries(migrated_db, _cfg(max_attempts=3), None, None)) >= 1
+    owner = owner_scope()
+    assert (
+        await fail_exhausted_deliveries(migrated_db, owner, _cfg(max_attempts=3), None, None)
+    ) >= 1
 
     assert stub.requests == []
     row = await _row(migrated_db, account_id)
@@ -591,7 +606,9 @@ async def test_a_delivery_left_pending_at_its_last_attempt_is_failed_and_alerted
     assert "gave up after 3 attempts" in row.last_error
     assert [a.kind for a in await _alerts(migrated_db, account_id)] == ["webhook_failed"]
     # Once failed it is not swept again.
-    assert await fail_exhausted_deliveries(migrated_db, _cfg(max_attempts=3), None, None) == 0
+    assert (
+        await fail_exhausted_deliveries(migrated_db, owner, _cfg(max_attempts=3), None, None)
+    ) == 0
     assert len(await _alerts(migrated_db, account_id)) == 1
 
 
@@ -842,3 +859,56 @@ async def test_backfill_never_reaches_mail_beyond_the_given_accounts(
             if r.account_id in (mine, other)
         ]
     assert [r.message_id for r in queued] == [own_mail]
+
+
+async def test_a_delivery_carries_its_own_persons_secret(
+    migrated_db: DatabaseConnection, stub_factory: Any,
+) -> None:
+    """Two people use one webhook name and one secret name; each of their mails
+    goes out with their own value, and a value is no plain text in its row."""
+    stub = stub_factory([201])
+    repo = SecretRepository(migrated_db)
+    sent: dict[str, uuid.UUID] = {}
+    for _ in range(2):
+        person = await insert_user(migrated_db, role="admin")
+        act_for(person)
+        token = f"tok-{person.hex}"
+        await repo.put(person, "CANTEEN_TOKEN", token)
+        account_id, message_id, key = await _setup(migrated_db)
+        await own_account(migrated_db, account_id, person)
+        assert await _enqueue(migrated_db, _effect(stub.url), account_id, message_id, key)
+        sent[f"Bearer {token}"] = account_id
+
+    await _drain(migrated_db, repo, _cfg())
+
+    assert {r["headers"]["Authorization"] for r in stub.requests} == set(sent)
+    async with migrated_db.session() as session:
+        stored = await session.scalar(text("SELECT string_agg(s::text, '') FROM secrets s"))
+    assert all(token.removeprefix("Bearer ").encode().hex() not in stored for token in sent)
+
+
+async def test_a_locked_persons_delivery_waits_and_goes_out_once(
+    migrated_db: DatabaseConnection, stub_factory: Any,
+) -> None:
+    stub = stub_factory([201])
+    person = await insert_user(migrated_db, role="admin")
+    act_for(person)
+    repo = SecretRepository(migrated_db)
+    await repo.put(person, "CANTEEN_TOKEN", _TOKEN)
+    account_id, message_id, key = await _setup(migrated_db)
+    await own_account(migrated_db, account_id, person)
+    await _enqueue(migrated_db, _effect(stub.url), account_id, message_id, key)
+
+    TEST_KEYS.lock(person)
+    try:
+        await _drain(migrated_db, repo, _cfg())
+        assert stub.requests == []
+    finally:
+        TEST_KEYS.unlock(person)
+    act_for(person)
+    assert (await _row(migrated_db, account_id)).attempts == 0
+
+    await _drain(migrated_db, repo, _cfg())
+    await _drain(migrated_db, repo, _cfg())
+
+    assert [r["body"] for r in stub.requests] == [_RAW]

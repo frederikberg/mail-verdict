@@ -124,7 +124,7 @@ export function RunDetailSheet({
               </div>
 
               {run.skip_reason && (
-                <p className="text-sm text-muted-foreground">Skipped: {run.skip_reason}</p>
+                <p className="text-sm text-muted-foreground">Skipped: {run.skip_reason.replaceAll("_", " ")}</p>
               )}
               {run.last_error && (
                 <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm text-destructive">

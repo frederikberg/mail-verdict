@@ -1,5 +1,6 @@
 """
-Secret store API (admin only). Values are write-only: nothing here returns one.
+Secret store API (admin only): the caller's own named secrets. Values are
+write-only: nothing here returns one.
 
 GET    /api/secrets          -- names and timestamps
 PUT    /api/secrets/{name}   -- create or replace; body {"value": "..."}
@@ -19,8 +20,8 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
-from mail_verdict.api.deps import require_admin
-from mail_verdict.settings.credentials import EncryptionUnavailableError
+from mail_verdict.api.deps import current_scope, require_admin
+from mail_verdict.auth.scope import Scope
 from mail_verdict.settings.secret_store import get_secret_repo
 
 router = APIRouter(
@@ -54,31 +55,31 @@ class SecretWriteResult(BaseModel):
 
 
 @router.get("", response_model=list[SecretOut])
-async def list_secrets() -> list[SecretOut]:
-    """Every stored secret's name and timestamps, by name."""
+async def list_secrets(scope: Scope = Depends(current_scope)) -> list[SecretOut]:
+    """The caller's stored secrets, name and timestamps, by name."""
     return [
         SecretOut(name=s.name, created_at=s.created_at, updated_at=s.updated_at)
-        for s in await get_secret_repo().list_all()
+        for s in await get_secret_repo().list_all(scope.require_user())
     ]
 
 
 @router.put("/{name}", response_model=SecretWriteResult)
-async def put_secret(name: str, request: SecretWrite) -> SecretWriteResult:
+async def put_secret(
+    name: str, request: SecretWrite, scope: Scope = Depends(current_scope),
+) -> SecretWriteResult:
     """Create a secret or replace its value."""
     if len(request.value) > _MAX_VALUE_CHARS:
         raise HTTPException(status_code=400, detail="value is too long")
     try:
-        created = await get_secret_repo().put(name, request.value)
-    except EncryptionUnavailableError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        created = await get_secret_repo().put(scope.require_user(), name, request.value)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return SecretWriteResult(name=name, created=created)
 
 
 @router.delete("/{name}", status_code=204)
-async def delete_secret(name: str) -> Response:
+async def delete_secret(name: str, scope: Scope = Depends(current_scope)) -> Response:
     """Remove a secret."""
-    if not await get_secret_repo().delete(name):
+    if not await get_secret_repo().delete(scope.require_user(), name):
         raise HTTPException(status_code=404, detail="no such secret")
     return Response(status_code=204)

@@ -11,14 +11,15 @@ history.
 from __future__ import annotations
 
 import asyncio
-import uuid
 
 import pytest
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository, StaleRevisionError
 from mail_verdict.pipeline.template import current_or_template, template_document
-from tests.helpers.pipeline_pg import insert_user
+from mail_verdict.seal.errors import ForeignValue
+from mail_verdict.seal.keys import bind_keys
+from tests.helpers.pipeline_pg import act_for, insert_user
 
 _EMPTY_DOCUMENT = {"enabled": True, "stages": []}
 
@@ -29,6 +30,7 @@ async def test_append_with_no_expectation_writes_unconditionally(
 ) -> None:
     repo = PipelineRevisionRepository(migrated_db)
     user = await insert_user(migrated_db)
+    act_for(user)
     first = await repo.append(user, _EMPTY_DOCUMENT, note="baseline")
     second = await repo.append(user, _EMPTY_DOCUMENT, note="unconditional")
     assert second > first
@@ -40,6 +42,7 @@ async def test_append_with_a_correct_expectation_succeeds(
 ) -> None:
     repo = PipelineRevisionRepository(migrated_db)
     user = await insert_user(migrated_db)
+    act_for(user)
     baseline = await repo.append(user, _EMPTY_DOCUMENT, note="baseline")
     written = await repo.append(
         user, _EMPTY_DOCUMENT, note="matches base", expected_base_revision=baseline,
@@ -51,6 +54,7 @@ async def test_append_with_a_correct_expectation_succeeds(
 async def test_append_with_a_stale_expectation_raises(migrated_db: DatabaseConnection) -> None:
     repo = PipelineRevisionRepository(migrated_db)
     user = await insert_user(migrated_db)
+    act_for(user)
     baseline = await repo.append(user, _EMPTY_DOCUMENT, note="baseline")
     moved_on = await repo.append(user, _EMPTY_DOCUMENT, note="a concurrent writer moved on")
 
@@ -77,6 +81,7 @@ async def test_two_concurrent_writers_on_the_same_base_do_not_both_win(
     """
     repo = PipelineRevisionRepository(migrated_db)
     user = await insert_user(migrated_db)
+    act_for(user)
     baseline = await repo.append(user, _EMPTY_DOCUMENT, note="baseline")
 
     results = await asyncio.gather(
@@ -108,15 +113,22 @@ async def test_each_user_has_their_own_history_and_current(
 ) -> None:
     repo = PipelineRevisionRepository(migrated_db)
     a, b = await insert_user(migrated_db), await insert_user(migrated_db)
+    act_for(a)
     a_rev = await repo.append(a, {"enabled": True, "stages": []}, note="a")
+    act_for(b)
     b_rev = await repo.append(b, {"enabled": False, "stages": []}, note="b")
+    b_current = await repo.current(b)
 
-    a_current, b_current = await repo.current(a), await repo.current(b)
+    act_for(a)
+    a_current = await repo.current(a)
     assert a_current is not None and a_current.revision == a_rev and a_current.enabled
     assert b_current is not None and b_current.revision == b_rev and not b_current.enabled
     assert [r["revision"] for r in await repo.list_revisions(a)] == [a_rev]
     # A revision number is instance-wide, but only its author can read it.
     assert await repo.get(a, b_rev) is None
+    with pytest.raises(ForeignValue):
+        await repo.current(b)
+    act_for(b)
     assert (await repo.get(b, b_rev)) is not None
 
 
@@ -127,8 +139,11 @@ async def test_a_base_revision_is_compared_with_the_authors_own_latest(
     """Another user writing in between is not a conflict."""
     repo = PipelineRevisionRepository(migrated_db)
     a, b = await insert_user(migrated_db), await insert_user(migrated_db)
+    act_for(a)
     base = await repo.append(a, _EMPTY_DOCUMENT, note="base")
+    act_for(b)
     await repo.append(b, _EMPTY_DOCUMENT, note="someone else")
+    act_for(a)
     await repo.append(a, _EMPTY_DOCUMENT, note="mine", expected_base_revision=base)
 
 
@@ -138,6 +153,7 @@ async def test_a_user_with_no_document_gets_the_template_once(
 ) -> None:
     repo = PipelineRevisionRepository(migrated_db)
     user = await insert_user(migrated_db)
+    act_for(user)
     assert await repo.current(user) is None
 
     first, second = await asyncio.gather(
@@ -155,18 +171,16 @@ async def test_a_user_with_no_document_gets_the_template_once(
 
 
 @pytest.mark.asyncio
-async def test_the_summaries_are_counts_per_user(migrated_db: DatabaseConnection) -> None:
+async def test_the_summaries_open_nothing(migrated_db: DatabaseConnection) -> None:
+    """What the admin overview is made of is there while everybody is locked."""
     repo = PipelineRevisionRepository(migrated_db)
     user = await insert_user(migrated_db)
-    stage = {"type": "match", "config": {"when": {}, "effects": []}}
-    revision = await repo.append(user, {
-        "enabled": False, "stages": [
-            {"stage_id": "a", **stage}, {"stage_id": "b", "enabled": False, **stage},
-        ],
-    }, note="x")
+    act_for(user)
+    await repo.append(user, _EMPTY_DOCUMENT, note="first")
+    revision = await repo.append(user, _EMPTY_DOCUMENT, note="second")
 
+    bind_keys(None)
     summary = next(s for s in await repo.summaries() if s["user_id"] == user)
 
     assert summary["revision"] == revision
-    assert (summary["enabled"], summary["stages"], summary["enabled_stages"]) == (False, 2, 1)
-    assert uuid.UUID(str(summary["user_id"])) == user
+    assert set(summary) == {"user_id", "revision", "changed_at"}

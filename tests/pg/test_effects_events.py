@@ -15,17 +15,28 @@ import uuid
 import pytest
 
 from mail_verdict.api.event_ring import EventRing
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.pipeline.context import FolderResolver
 from mail_verdict.pipeline.contracts import RecordVerdict, Tag
 from mail_verdict.pipeline.effects import apply_effects
 from mail_verdict.pipeline.message_view import FolderView, MessageView
+from tests.helpers.pipeline_pg import own_account
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
+
+async def _account(db: DatabaseConnection) -> uuid.UUID:
+    """An account of the owner's: what a rule writes belongs to its person."""
+    account_id = uuid.uuid4()
+    await own_account(db, account_id, OWNER_USER_ID)
+    return account_id
 
 
 def _view(message_id: uuid.UUID, account_id: uuid.UUID) -> MessageView:
     return MessageView(
         message_id=message_id,
-        msg_key=f"<{uuid.uuid4()}@example.com>",
+        msg_key=uuid.uuid4().bytes,
         account_id=account_id,
         folder=FolderView(id=uuid.uuid4(), imap_name="INBOX", special_use=None),
         subject="hello",
@@ -54,7 +65,7 @@ async def test_a_recorded_ai_verdict_announces_itself_over_the_event_stream(
     migrated_db: DatabaseConnection,
 ) -> None:
     message_id = uuid.uuid4()
-    account_id = uuid.uuid4()
+    account_id = await _account(migrated_db)
     view = _view(message_id, account_id)
     event_ring = EventRing()
     # replay_from(0, ...) reads as "gap too large" on a ring whose oldest
@@ -91,7 +102,7 @@ async def test_a_duplicate_verdict_the_durability_index_absorbs_announces_nothin
     apply_effects call here reports "not applied" for the same reason,
     and must not tell a viewer a verdict changed when nothing did."""
     message_id = uuid.uuid4()
-    account_id = uuid.uuid4()
+    account_id = await _account(migrated_db)
     view = _view(message_id, account_id)
     event_ring = EventRing()
 
@@ -119,7 +130,7 @@ async def test_a_tag_that_actually_changes_announces_itself(
     migrated_db: DatabaseConnection,
 ) -> None:
     message_id = uuid.uuid4()
-    account_id = uuid.uuid4()
+    account_id = await _account(migrated_db)
     view = _view(message_id, account_id)
     event_ring = EventRing()
     await event_ring.add(account_id, "connected", {})
@@ -149,7 +160,7 @@ async def test_a_tag_effect_that_changes_nothing_announces_nothing(
     proving new_tags stays equal to current.tags is what keeps that from
     still pushing an event."""
     message_id = uuid.uuid4()
-    account_id = uuid.uuid4()
+    account_id = await _account(migrated_db)
     view = _view(message_id, account_id)
     event_ring = EventRing()
     await event_ring.add(account_id, "connected", {})

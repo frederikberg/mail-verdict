@@ -1731,7 +1731,7 @@ class CalendarResponse(BaseModel):
 class CalendarCreateRequest(BaseModel):
     dav_account_id: uuid.UUID
     display_name: str
-    color: str | None = None
+    color: str | None = Field(default=None, pattern="^#[0-9A-Fa-f]{3,8}$")
 
 
 class CalendarUpdateRequest(BaseModel):

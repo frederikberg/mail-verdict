@@ -22,8 +22,10 @@ from sqlalchemy import select
 from mail_verdict.core.errors import ModelRefused, ProviderUnavailableError
 from mail_verdict.core.folder_roles import role_folder
 from mail_verdict.database.models import Folder, Verdict, VerdictSource
+from mail_verdict.database.repository import VerdictRepository
 from mail_verdict.orders.lookup import OrderLookup
 from mail_verdict.pipeline.contracts import (
+    NO_ANSWER,
     JsonValue,
     StageOutcome,
     StageThrottled,
@@ -277,7 +279,7 @@ class ModelGateway:
             client = await resolve_client(provider, self._cred_repo, base_url=base_url)
         except ProviderUnavailableError as exc:
             await self._circuit.record_unavailable(
-                reason=str(exc), probe_interval=_SUSPENDED_PROBE_INTERVAL,
+                reason=exc.code, probe_interval=_SUSPENDED_PROBE_INTERVAL,
             )
             raise StageUnavailable(str(exc)) from exc
 
@@ -339,24 +341,30 @@ class ModelGateway:
         name = type(cause).__name__
         exhausted = exhaustion_reason(cause)
         if exhausted is not None or name in ("AuthenticationError", "PermissionDeniedError"):
-            reason = (
-                f"{provider} {exhausted}" if exhausted
-                else f"{provider} rejected the API key"
-            )
+            code = exhausted or "api_key_rejected"
             await self._circuit.record_unavailable(
-                reason=reason, probe_interval=_SUSPENDED_PROBE_INTERVAL,
+                reason=code, probe_interval=_SUSPENDED_PROBE_INTERVAL,
             )
-            raise StageUnavailable(reason) from exc
+            raise StageUnavailable(f"{provider}: {code.replace('_', ' ')}") from exc
         if isinstance(cause, ModelRefused):
             raise StageRefused(str(cause)) from exc
         if name == "RateLimitError":
             delay = retry_after_from_exception(cause, default=timedelta(seconds=30))
-            await self._circuit.record_backoff(retry_after=delay, reason=f"{provider} rate limited")
+            await self._circuit.record_backoff(retry_after=delay, reason="rate_limited")
             raise StageThrottled(f"{provider} rate limited", retry_after=delay) from exc
-        await self._circuit.record_backoff(
-            retry_after=timedelta(seconds=30), reason=f"{provider} call failed: {exc}",
-        )
-        raise StageTransient(str(exc)) from exc
+        code = NO_ANSWER if _is_no_answer(cause) else "call_failed"
+        await self._circuit.record_backoff(retry_after=timedelta(seconds=30), reason=code)
+        raise StageTransient(str(exc), code=code) from exc
+
+
+def _is_no_answer(cause: BaseException) -> bool:
+    """Whether a call failed because the provider was not reached or could not
+    answer, whatever was asked. By class name, as above: the SDKs are imported
+    where a provider needs them."""
+    status = getattr(cause, "status_code", None)
+    return isinstance(cause, TimeoutError) or type(cause).__name__ in (
+        "APIConnectionError", "APITimeoutError",
+    ) or (isinstance(status, int) and status >= 500)
 
 
 @dataclass
@@ -408,49 +416,25 @@ def _replace(ctx: RunContext, **changes: object) -> RunContext:
 async def current_verdict_for_mail(
     db: DatabaseConnection, mail_id: uuid.UUID,
 ) -> VerdictView | None:
-    """
-    The verdict a run should treat as current: latest user_feedback if one
-    exists, otherwise latest ai/rule verdict, by created_at.
-
-    Args:
-        db: Database connection
-        mail_id: The message's current row id
-
-    Returns:
-        VerdictView, or None if no verdict has ever been recorded
-    """
-    async with db.session() as session:
-        feedback_result = await session.execute(
-            select(Verdict)
-            .where(Verdict.mail_id == mail_id, Verdict.source == VerdictSource.USER_FEEDBACK)
-            .order_by(Verdict.created_at.desc())
-            .limit(1)
-        )
-        row = feedback_result.scalar_one_or_none()
-        if row is None:
-            other_result = await session.execute(
-                select(Verdict)
-                .where(Verdict.mail_id == mail_id, Verdict.source != VerdictSource.USER_FEEDBACK)
-                .order_by(Verdict.created_at.desc())
-                .limit(1)
-            )
-            row = other_result.scalar_one_or_none()
-        if row is None:
-            return None
-        return VerdictView(
-            is_spam=row.is_spam, source=row.source, reasoning=row.reasoning,
-            created_at=row.created_at,
-        )
+    """The verdict a run should treat as current for a message
+    (`VerdictRepository.get_current_verdict`), or None if there is none."""
+    row = await VerdictRepository(db).get_current_verdict(mail_id)
+    if row is None:
+        return None
+    return VerdictView(
+        is_spam=row.is_spam, source=row.source, reasoning=row.reasoning,
+        created_at=row.created_at,
+    )
 
 
 async def history_for_msg_key(
-    db: DatabaseConnection, *, account_id: uuid.UUID, msg_key: str, from_addr: str | None,
+    db: DatabaseConnection, *, account_id: uuid.UUID, msg_key: bytes,
 ) -> MessageHistory:
     """
-    Whether an AI verdict already exists for this (account, msg_key,
-    from_addr) -- the never-classify-twice gate, keyed on the durable
-    identity rather than on mail_id so it survives retention purge and a
-    UIDVALIDITY resync.
+    Whether an AI verdict already exists for this (account, msg_key) -- the
+    never-classify-twice gate, keyed on the durable identity rather than on
+    mail_id so it survives retention purge and a UIDVALIDITY resync. The key
+    covers the sender, so a forged mail reusing a known Message-ID is judged.
     """
     async with db.session() as session:
         result = await session.execute(
@@ -459,7 +443,6 @@ async def history_for_msg_key(
                 Verdict.account_id == account_id,
                 Verdict.msg_key == msg_key,
                 Verdict.source == VerdictSource.AI,
-                Verdict.from_addr == from_addr if from_addr else Verdict.from_addr.is_(None),
             )
             .limit(1)
         )

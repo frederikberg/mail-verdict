@@ -5,6 +5,7 @@ the test's own.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -27,9 +28,12 @@ from mail_verdict.push import relay, wake
 from mail_verdict.push.relay import RelayClient
 from mail_verdict.push.vapid import VapidKeyRepository
 from mail_verdict.push.wake import WakeLadder
+from mail_verdict.seal.keeper import KeyService
 from mail_verdict.seal.keys import unsealed
+from tests.helpers.enrolment import enrol, key_service
 from tests.helpers.pipeline_pg import insert_user
 from tests.helpers.sealed_pg import TEST_KEYS
+from tests.setup.keeper import RunningKeeper
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("instance_key")]
 
@@ -225,3 +229,37 @@ async def test_a_browser_hears_from_the_second_step_and_nothing_it_is_sent_names
     async with world.db.session() as session:
         asked = await session.scalar(select(User.asked_to_open_at).where(User.id == ada))
     assert asked is not None
+
+
+async def test_with_the_real_key_service_an_outage_starts_the_ladder_and_an_unlock_ends_it(
+    world: _World, keeper: RunningKeeper, tables_url: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keeper forgets everybody and the server restarts with it."""
+    ada = await insert_user(world.db)
+    ticket = await world.phone(ada)
+    async with key_service(world.db, tables_url, keeper) as (service, _):
+        way_in = await enrol(service, ada)
+        await service.refresh()
+        assert ada not in (service.without_keys or ())
+    keeper.forget()
+    async with key_service(world.db, tables_url, keeper) as (service, held):
+        monkeypatch.setattr(wake, "get_key_service", lambda: service)
+        monkeypatch.setattr(wake, "unlocked", lambda: held)
+        await _until_told(service, ada, missing=True)
+        await world.at(100)
+        mine = [_step(push) for push in world.sent if push["ticket"] == ticket]
+        assert mine == [None, "quiet"]
+        await service.unlock(ada, way_in.opener_id, way_in.secret)
+        await _until_told(service, ada, missing=False)
+        await world.at(2000)
+        mine = [push["type"] for push in world.sent if push["ticket"] == ticket]
+        assert mine == ["background"], "taken back, and no further step"
+
+
+async def _until_told(service: KeyService, user_id: uuid.UUID, *, missing: bool) -> None:
+    for _ in range(120):
+        await service.refresh()
+        if service.without_keys is not None and (user_id in service.without_keys) is missing:
+            return
+        await asyncio.sleep(0.5)
+    raise AssertionError("the key service never noticed")

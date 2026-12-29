@@ -119,7 +119,7 @@ export function PipelineTestDialog({
             {!stageId && whole && (
               <p className="text-sm">
                 Result: <span className="font-medium">{whole.status}</span>
-                {whole.skip_reason ? ` — ${whole.skip_reason}` : ""}
+                {whole.skip_reason ? ` — ${whole.skip_reason.replaceAll("_", " ")}` : ""}
               </p>
             )}
             {entries.map((entry, i) => (

@@ -118,6 +118,7 @@ async def list_spam_review(
 
         latest_per_mail = (
             select(Verdict)
+            .where(scope.account_filter(Verdict.account_id))
             .distinct(Verdict.mail_id)
             .order_by(Verdict.mail_id, desc(Verdict.created_at), desc(Verdict.id))
             .subquery("latest_per_mail")
