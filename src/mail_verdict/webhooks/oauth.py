@@ -25,12 +25,21 @@ import asyncio
 import hashlib
 import json
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
+from mail_verdict.push.endpoint_guard import NoPublicAddress
+
+# Said of a request that was not made. The same for a name that does not
+# resolve, which may be a slip of the pen or a name server that is away.
+NOT_PUBLIC = (
+    "no public address was found for the host; only an administrator's webhooks may go to "
+    "addresses inside the server's own network"
+)
 _RETRYABLE_STATUSES = frozenset({408, 429})
 
 
@@ -83,46 +92,52 @@ class ClientTokenCache:
     def __init__(
         self, *, request_timeout_seconds: float, refresh_margin_seconds: float,
         clock: Callable[[], float] = time.monotonic,
-        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._timeout = request_timeout_seconds
         self._margin = refresh_margin_seconds
         self._clock = clock
-        self._transport = transport
-        self._tokens: dict[tuple[str, str], tuple[str, float]] = {}
+        self._tokens: dict[tuple[uuid.UUID, str, str], tuple[str, float]] = {}
         self._lock = asyncio.Lock()
 
     def forget(self) -> None:
         """Drop every token, as when somebody whose secret one came from is locked."""
         self._tokens = {}
 
-    async def token(self, name: str, document: str) -> str:
-        """The access token of the client the secret `name` describes.
+    async def token(
+        self, owner: uuid.UUID, name: str, document: str,
+        transport: httpx.AsyncBaseTransport | None,
+    ) -> str:
+        """The access token of the client the secret `name` of `owner` describes.
+        `transport` is the way requests of this person take (webhooks/worker.py).
 
         Raises:
             ClientTokenError: the document is unusable, the provider refused
                 the client, or it could not be reached
         """
-        key = (name, hashlib.sha256(document.encode()).hexdigest())
+        key = (owner, name, hashlib.sha256(document.encode()).hexdigest())
         async with self._lock:
             cached = self._tokens.get(key)
             if cached is not None and self._clock() < cached[1]:
                 return cached[0]
             # A replaced document leaves its old token behind otherwise.
-            self._tokens = {k: v for k, v in self._tokens.items() if k[0] != name}
-            token, lifetime = await self._fetch(name, _parse_client(name, document))
+            self._tokens = {k: v for k, v in self._tokens.items() if k[:2] != key[:2]}
+            token, lifetime = await self._fetch(
+                name, _parse_client(name, document), transport,
+            )
             refresh_in = lifetime - min(self._margin, lifetime / 2)
             self._tokens[key] = (token, self._clock() + refresh_in)
             return token
 
-    async def _fetch(self, name: str, client: _Client) -> tuple[str, float]:
+    async def _fetch(
+        self, name: str, client: _Client, transport: httpx.AsyncBaseTransport | None,
+    ) -> tuple[str, float]:
         form = {"grant_type": "client_credentials"}
         if client.scope:
             form["scope"] = client.scope
         try:
             async with httpx.AsyncClient(
                 follow_redirects=False, timeout=httpx.Timeout(self._timeout),
-                transport=self._transport,
+                transport=transport,
             ) as http:
                 response = await asyncio.wait_for(
                     http.post(
@@ -133,6 +148,10 @@ class ClientTokenCache:
         except asyncio.TimeoutError:
             raise ClientTokenError(
                 f"token request for {name} timed out", permanent=False,
+            ) from None
+        except NoPublicAddress:
+            raise ClientTokenError(
+                f"token request for {name}: {NOT_PUBLIC}", permanent=False,
             ) from None
         except httpx.HTTPError as exc:
             raise ClientTokenError(

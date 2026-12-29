@@ -13,6 +13,12 @@ This worker owns the request, and the outcome of each response class:
   - any other response (a 4xx, a redirect): failed at once. The receiver has
     said the request itself is wrong; sending it again changes nothing.
 
+Where a request may go depends on whose webhook it is, asked for each attempt.
+A person without the admin role reaches public addresses only
+(push/endpoint_guard.py), the token request of an `{{oauth:NAME}}` header
+included; an administrator's webhook may also go to an address only the server
+reaches. No redirect is ever followed.
+
 `webhooks.request_timeout_seconds` bounds every phase of the request and the
 whole of it, so a receiver that works for longer than httpx's own default
 before answering is waited for rather than retried into duplicates.
@@ -47,9 +53,11 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 from sqlalchemy import select, text, update
 
+from mail_verdict.auth.scope import Scope
 from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import GlacierMessage, Message, WebhookDelivery
 from mail_verdict.database.repository import AlertRepository
+from mail_verdict.push.endpoint_guard import NoPublicAddress, PublicOnlyTransport
 from mail_verdict.queue.backoff import compute_backoff
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.queue.worker_loop import default_worker_loop
@@ -57,7 +65,7 @@ from mail_verdict.seal.keys import when_locked
 from mail_verdict.seal.types import open_stored
 from mail_verdict.seal.types import stored as as_stored
 from mail_verdict.settings.secret_store import SecretUnavailableError
-from mail_verdict.webhooks.oauth import ClientTokenCache, ClientTokenError
+from mail_verdict.webhooks.oauth import NOT_PUBLIC, ClientTokenCache, ClientTokenError
 from mail_verdict.webhooks.repository import QUEUE_NAME
 from mail_verdict.webhooks.spec import (
     referenced_oauth_clients,
@@ -69,7 +77,6 @@ if TYPE_CHECKING:
     from sqlalchemy import Table
 
     from mail_verdict.api.event_ring import EventRing
-    from mail_verdict.auth.scope import Scope
     from mail_verdict.config.loader import WebhooksConfig
     from mail_verdict.database.connection import DatabaseConnection
     from mail_verdict.push.vapid import VapidKeyRepository
@@ -158,7 +165,10 @@ async def handle_delivery(
                 "permanent", "the message is no longer in the mirror or a glacier", "message_gone",
             )
         else:
-            outcome = await _attempt(row, source, secret_repo, cfg, tokens)
+            outcome = await _attempt(
+                row, source, secret_repo, cfg, tokens,
+                public_only=not (await Scope.for_user(db, row["user_id"])).is_admin,
+            )
     except Exception as exc:  # noqa: BLE001 -- anything unexpected is retried, then failed
         outcome = _Outcome("transient", f"unexpected {type(exc).__name__}", "internal")
         logger.warning(
@@ -232,8 +242,11 @@ async def fail_exhausted_deliveries(
 
 async def _attempt(
     row: Mapping[str, Any], source: _Source, secret_repo: SecretRepository, cfg: WebhooksConfig,
-    tokens: ClientTokenCache | None,
+    tokens: ClientTokenCache | None, *, public_only: bool,
 ) -> _Outcome:
+    def way() -> PublicOnlyTransport | None:
+        return PublicOnlyTransport() if public_only else None
+
     config: Mapping[str, Any] = row["config"]
     if source.raw is None:
         return _Outcome(
@@ -260,7 +273,9 @@ async def _attempt(
             return _Outcome("permanent", "no OAuth2 client support is configured", "no_token")
         for oauth_client in clients:
             try:
-                access_tokens[oauth_client] = await tokens.token(oauth_client, stored[oauth_client])
+                access_tokens[oauth_client] = await tokens.token(
+                    row["user_id"], oauth_client, stored[oauth_client], way(),
+                )
             except ClientTokenError as exc:
                 return _Outcome(
                     "permanent" if exc.permanent else "transient", exc.detail, "no_token",
@@ -279,13 +294,17 @@ async def _attempt(
 
     try:
         timeout = httpx.Timeout(cfg.request_timeout_seconds)
-        async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+        async with httpx.AsyncClient(
+            follow_redirects=False, timeout=timeout, transport=way(),
+        ) as client:
             response = await asyncio.wait_for(
                 client.request(config["method"], url, headers=headers, content=source.raw),
                 timeout=cfg.request_timeout_seconds,
             )
     except asyncio.TimeoutError:
         return _Outcome("transient", "request timed out", "timed_out")
+    except NoPublicAddress:
+        return _Outcome("transient", NOT_PUBLIC, "not_public")
     except httpx.HTTPError as exc:
         return _Outcome("transient", f"request failed: {type(exc).__name__}", "no_answer")
 

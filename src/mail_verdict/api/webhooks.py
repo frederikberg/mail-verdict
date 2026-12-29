@@ -1,8 +1,8 @@
 """
-Webhook delivery API (admin only): what a rule's webhook action has queued, retrying a
+Webhook delivery API: what a rule's webhook action has queued, retrying a
 failed delivery, and the backfill over existing mail. Each covers the caller's
-own mail only: a delivery carries the message it was queued for, so another
-admin's deliveries are neither listed nor sent anywhere by a retry.
+own mail only: a delivery carries the message it was queued for, so somebody
+else's deliveries are neither listed nor sent anywhere by a retry.
 
 GET  /api/webhooks/deliveries               -- newest first; ?name= &status= &limit=
 POST /api/webhooks/deliveries/{id}/retry    -- re-queue a failed delivery
@@ -14,11 +14,9 @@ nothing here makes a request to a webhook's URL. A delivery shows its
 status and the last HTTP status or error class, never a header value or a
 response body.
 
-The URL a webhook posts to is whatever the rule says. The application has
-no authentication of its own, so anyone who can reach it can create a rule
-and make the server send a request -- including to addresses only the
-server can reach. Keep it behind the authenticating proxy the README
-describes.
+The URL a webhook posts to is whatever the rule says. Where it may lead is
+decided when the request is made (webhooks/worker.py): to public addresses,
+and for an administrator's rule also to those only the server can reach.
 """
 
 from __future__ import annotations
@@ -31,7 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from mail_verdict.api.deps import current_scope, require_admin
+from mail_verdict.api.deps import current_scope
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import WebhookDelivery
@@ -45,9 +43,7 @@ from mail_verdict.webhooks.backfill import (
     find_webhook,
 )
 
-router = APIRouter(
-    prefix="/webhooks", tags=["webhooks"], dependencies=[Depends(require_admin)],
-)
+router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 _MAX_BACKFILL_MESSAGES = 5000
 

@@ -1,5 +1,5 @@
 """
-Secret store API (admin only): the caller's own named secrets. Values are
+Secret store API: the caller's own named secrets. Values are
 write-only: nothing here returns one.
 
 GET    /api/secrets          -- names and timestamps
@@ -20,13 +20,11 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
-from mail_verdict.api.deps import current_scope, require_admin
+from mail_verdict.api.deps import current_scope
 from mail_verdict.auth.scope import Scope
 from mail_verdict.settings.secret_store import get_secret_repo
 
-router = APIRouter(
-    prefix="/secrets", tags=["secrets"], dependencies=[Depends(require_admin)],
-)
+router = APIRouter(prefix="/secrets", tags=["secrets"])
 
 _MAX_VALUE_CHARS = 8192
 

@@ -34,7 +34,7 @@ Fields = Mapping[str, Any]
 SHOWN = 10
 # Columns of the new side that hold what several columns of the old side held.
 _RESHAPED = frozenset({
-    "content_type", "color",
+    "content_type", "color", "recurrence_id", "starter_kind", "supported_components",
     "envelope", "connection", "draft", "meta", "headline", "content", "snapshot", "name",
     "keywords", "references", "embedding",
 })
@@ -157,6 +157,17 @@ _KIND_OR_NONE = (
     "ELSE 'application/octet-stream' END"
 )
 _TYPED = frozenset({"content_type"})
+# A date of a repeating event is kept as digits with T and Z alone.
+_DATE = "nullif(left(regexp_replace(t.recurrence_id, '[^0-9TZ]', '', 'g'), 20), '')"
+_COMPONENTS = (
+    "CASE WHEN t.supported_components IS NOT NULL THEN ARRAY(SELECT c FROM "
+    "unnest(t.supported_components) WITH ORDINALITY AS u(c, n) WHERE c = ANY("
+    "'{VEVENT,VTODO,VJOURNAL,VFREEBUSY,VAVAILABILITY,VPOLL,VALARM,VTIMEZONE}') ORDER BY n) END"
+)
+_STARTER = (
+    "CASE WHEN t.starter_kind IN ('blank', 'mail', 'rule', 'setup_mail', 'setup_dav', "
+    "'fix_account') THEN t.starter_kind ELSE 'blank' END"
+)
 
 
 def _kind(row: Any) -> Fields:
@@ -202,8 +213,9 @@ KINDS: tuple[Kind, ...] = (
     Kind("dav_collections", m.DavCollection, bucket=("t.account_id", "account_id"),
          skip=frozenset({"total_count", "sync_error", "updated_at", "color",
                          "supported_components"}),
-         old={"colour": "CASE WHEN btrim(t.color) ~ '^#[0-9A-Fa-f]{3,8}$' THEN btrim(t.color) END"},
-         new=lambda row: {"colour": row.color}),
+         old={"colour": "CASE WHEN btrim(t.color) ~ '^#[0-9A-Fa-f]{3,8}$' THEN btrim(t.color) END",
+              "components": _COMPONENTS},
+         new=lambda row: {"colour": row.color, "components": row.supported_components}),
     Kind("dav_objects", m.DavObject, bucket=("t.collection_id", "collection_id"),
          skip=frozenset({"updated_at"}),
          old={"uid": "t.uid", "summary": "t.summary", "tz": "t.dtstart_tz",
@@ -236,10 +248,13 @@ KINDS: tuple[Kind, ...] = (
     Kind("webhook_deliveries", m.WebhookDelivery, skip=frozenset({"msg_key"})),
     Kind("pending_sends", m.PendingSend, old=_DRAFT, new=_draft),
     Kind("pending_send_attachments", m.PendingSendAttachment, old=_META, new=_meta),
-    Kind("alerts", m.Alert, skip=frozenset({"dedupe_key"}), alive="t.user_id IS NOT NULL"),
+    Kind("alerts", m.Alert, skip=frozenset({"dedupe_key", "recurrence_id"}),
+         alive="t.user_id IS NOT NULL", old={"which_date": _DATE},
+         new=lambda row: {"which_date": row.recurrence_id}),
     Kind("push_subscriptions", m.PushSubscription,
          skip=frozenset({"endpoint", "p256dh", "auth", "encrypted_relay_ticket"})),
-    Kind("calendar_intake", m.CalendarIntake, skip=frozenset({"msg_key"})),
+    Kind("calendar_intake", m.CalendarIntake, skip=frozenset({"msg_key", "recurrence_id"}),
+         old={"which_date": _DATE}, new=lambda row: {"which_date": row.recurrence_id}),
     Kind("calendar_event_sources", m.CalendarEventSource, key=("object_id",),
          skip=frozenset({"msg_key"})),
     Kind("orders", m.Order,
@@ -260,9 +275,12 @@ KINDS: tuple[Kind, ...] = (
     Kind("order_jobs", m.OrderJob, skip=frozenset({"msg_key"}),
          alive="t.account_id IS NULL OR EXISTS "
                "(SELECT 1 FROM account_owners o WHERE o.account_id = t.account_id)"),
-    Kind("assistant_chats", m.AssistantChat,
-         old={"title": "t.title", "preview": "t.preview"},
-         new=lambda row: {name: (row.headline or {}).get(name) for name in ("title", "preview")}),
+    Kind("assistant_chats", m.AssistantChat, skip=frozenset({"starter_kind"}),
+         old={"title": "t.title", "preview": "t.preview", "opened_from": _STARTER},
+         new=lambda row: {
+             **{name: (row.headline or {}).get(name) for name in ("title", "preview")},
+             "opened_from": row.starter_kind,
+         }),
     Kind("assistant_items", m.AssistantItem),
     Kind("assistant_model_messages", m.AssistantModelMessage),
     Kind("assistant_runs", m.AssistantRun),

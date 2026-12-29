@@ -15,23 +15,24 @@ yet may still be correct.
 
 A document is its author's own, so validation also holds it to what the
 author may do: a stage names only accounts the author owns
-(`foreign_account`), and only an admin writes a `webhook` effect
-(`effect_not_allowed`) -- a webhook sends mail content to a URL, and may
-carry stored secrets in its headers.
+(`foreign_account`), and a `webhook` effect whose URL names an address inside
+the server's own network is an admin's alone (`internal_address`). That refusal
+is only the early word for what can be seen in the URL; what counts is the check
+at the moment of the call (webhooks/worker.py).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from mail_verdict.auth.scope import Scope
 from mail_verdict.pipeline.contracts import StageDefinition, StageMisconfigured
 from mail_verdict.pipeline.registry import build_stage
+from mail_verdict.push.endpoint_guard import is_public_address
 from mail_verdict.rules.conditions import COMPOSITE_CONDITION_KEYS, KNOWN_CONDITION_TYPES
-
-# Effect kinds only an admin may put in a document.
-ADMIN_ONLY_EFFECTS = frozenset({"webhook"})
 
 
 class DocumentValidationError(ValueError):
@@ -50,7 +51,7 @@ def validate_document(document: dict[str, Any], *, scope: Scope) -> list[StageDe
     Args:
         document: The document as the API received it
         scope: The author -- whose accounts a stage may name, and whether
-            admin-only effects are allowed
+            their webhooks may go to internal addresses
 
     Returns:
         Parsed, individually construction-checked stage definitions, in
@@ -112,7 +113,7 @@ def validate_document(document: dict[str, Any], *, scope: Scope) -> list[StageDe
             problems.append(str(exc))
             continue
 
-        problems.extend(_validate_effect_rights(definition, scope=scope))
+        problems.extend(_validate_webhook_addresses(definition, scope=scope))
 
         when = definition.config.get("when") if isinstance(definition.config, dict) else None
         if when:
@@ -125,22 +126,32 @@ def validate_document(document: dict[str, Any], *, scope: Scope) -> list[StageDe
     return definitions
 
 
-def _validate_effect_rights(definition: StageDefinition, *, scope: Scope) -> list[str]:
-    """Reject the effect kinds the author may not write. build_stage has
-    already accepted the config, so every effect is a one-key object."""
+def _validate_webhook_addresses(definition: StageDefinition, *, scope: Scope) -> list[str]:
+    """Reject a webhook URL that visibly names an internal address, for anyone
+    but an admin. build_stage has already accepted the config, so every effect
+    is a one-key object."""
     if scope.is_admin or not isinstance(definition.config, dict):
         return []
-    kinds = {
-        kind
+    hosts = [
+        urlsplit(effect["webhook"]["url"]).hostname or ""
         for effect in definition.config.get("effects", [])
-        if isinstance(effect, dict)
-        for kind in effect
-    }
-    return [
-        f"stage {definition.stage_id!r}: effect_not_allowed -- only an administrator may use "
-        f"the {kind!r} effect"
-        for kind in sorted(kinds & ADMIN_ONLY_EFFECTS)
+        if isinstance(effect, dict) and "webhook" in effect
     ]
+    return [
+        f"stage {definition.stage_id!r}: internal_address -- {host} is inside the server's own "
+        f"network; only an administrator's webhook may go there"
+        for host in hosts if _names_internal_address(host)
+    ]
+
+
+def _names_internal_address(host: str) -> bool:
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    return not is_public_address(host)
 
 
 def _validate_condition_tree(condition: Any, *, stage_id: str) -> list[str]:

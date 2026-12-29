@@ -140,14 +140,17 @@ class TestStageAccountsAreTheAuthors:
         assert len(validate_document(_stage([]), scope=scope)) == 1
 
 
-class TestWebhookIsAdminOnly:
-    def test_user_rejected(self) -> None:
-        with pytest.raises(DocumentValidationError) as exc_info:
-            validate_document(_stage([_WEBHOOK]), scope=user_scope(uuid.uuid4()))
-        assert "effect_not_allowed" in str(exc_info.value)
+class TestWebhookAddress:
+    def test_anybody_may_aim_a_webhook_at_the_public_internet(self) -> None:
+        assert len(validate_document(_stage([_WEBHOOK]), scope=user_scope(uuid.uuid4()))) == 1
 
-    def test_admin_accepted(self) -> None:
-        assert len(validate_document(_stage([_WEBHOOK]), scope=owner_scope())) == 1
+    @pytest.mark.parametrize("host", ["10.0.0.5", "localhost", "[fd00::1]", "169.254.169.254"])
+    def test_an_address_that_is_visibly_internal_is_an_admins(self, host: str) -> None:
+        inside = {"webhook": {**_WEBHOOK["webhook"], "url": f"http://{host}:8080/in"}}
+        with pytest.raises(DocumentValidationError) as exc_info:
+            validate_document(_stage([inside]), scope=user_scope(uuid.uuid4()))
+        assert "internal_address" in str(exc_info.value)
+        assert len(validate_document(_stage([inside]), scope=owner_scope())) == 1
 
     def test_user_keeps_the_other_effects_expunge_included(self) -> None:
         effects = [
@@ -158,10 +161,11 @@ class TestWebhookIsAdminOnly:
         assert len(validate_document(_stage(effects), scope=user_scope(uuid.uuid4()))) == 1
 
     def test_problems_of_several_stages_are_collected(self) -> None:
-        document = _stage([_WEBHOOK], [uuid.uuid4()])
+        inside = {"webhook": {"name": "n", "url": "http://10.0.0.5/in"}}
+        document = _stage([inside], [uuid.uuid4()])
         document["stages"].append({
             "stage_id": "s2", "type": "match",
-            "config": {"when": {"subject_contains": "x"}, "effects": [_WEBHOOK]},
+            "config": {"when": {"subject_contains": "x"}, "effects": [inside]},
         })
         with pytest.raises(DocumentValidationError) as exc_info:
             validate_document(document, scope=user_scope(uuid.uuid4()))

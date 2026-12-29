@@ -96,6 +96,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An event another program saved in an unreadable form answers 422 instead of failing
 - `python -m upgrade.from_v10`: carries a version 10.9 database into this version's. Mail keeps its ids, so nothing is fetched or handled again; the owner gets a Mail Key and an agent key, everybody else is placed in custody; a separate check compares both databases item by item. `docs/upgrading.md` has the steps
 
+### Fixed
+
+- While the search processes are down, address suggestions still offer the address book, and recent contacts, contact groups and contact photos say that search is unavailable instead of failing
+
 ## [10.9.2] - 2026-12-27
 
 ### Security

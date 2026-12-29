@@ -4,7 +4,9 @@ credentials, kept until shortly before they expire, never echoed in an error."""
 from __future__ import annotations
 
 import json
+import uuid
 from base64 import b64decode
+from collections.abc import Callable
 from urllib.parse import parse_qs
 
 import httpx
@@ -44,11 +46,22 @@ class _Provider:
         return httpx.Response(status, json=body)
 
 
-def _cache(provider: _Provider, clock: _Clock) -> ClientTokenCache:
-    return ClientTokenCache(
-        request_timeout_seconds=5, refresh_margin_seconds=60, clock=clock,
-        transport=httpx.MockTransport(provider),
-    )
+class _Tokens:
+    """The cache as one person's deliveries use it."""
+
+    def __init__(self, answer: Callable[[httpx.Request], httpx.Response], clock: _Clock) -> None:
+        self.cache = ClientTokenCache(
+            request_timeout_seconds=5, refresh_margin_seconds=60, clock=clock,
+        )
+        self.transport = httpx.MockTransport(answer)
+        self.owner = uuid.uuid4()
+
+    async def token(self, name: str, document: str) -> str:
+        return await self.cache.token(self.owner, name, document, self.transport)
+
+
+def _cache(provider: _Provider, clock: _Clock) -> _Tokens:
+    return _Tokens(provider, clock)
 
 
 def _ok(token: str, lifetime: int = 43200) -> tuple[int, dict[str, object]]:
@@ -144,10 +157,7 @@ class TestFailures:
         def refuse(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError(f"cannot connect, sent {request.headers['authorization']}")
 
-        cache = ClientTokenCache(
-            request_timeout_seconds=5, refresh_margin_seconds=60,
-            transport=httpx.MockTransport(refuse),
-        )
+        cache = _Tokens(refuse, _Clock())
         with pytest.raises(ClientTokenError) as raised:
             await cache.token("RECEIVER", _DOCUMENT)
 

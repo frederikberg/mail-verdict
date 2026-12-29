@@ -1,5 +1,5 @@
 """
-The webhook routes (admin only) read the rules of the caller: the webhook a
+The webhook and secret routes read the rules of the caller: the webhook a
 retry or a backfill names is looked up in the caller's own pipeline document,
 and a listing, a retry or a backfill reaches only the caller's accounts.
 """
@@ -17,12 +17,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, text
 
+from mail_verdict.api.secrets import router as secrets_router
 from mail_verdict.api.webhooks import router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import WebhookDelivery
 from mail_verdict.pipeline.contracts import Webhook
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository
+from mail_verdict.settings.secret_store import SecretRepository
 from mail_verdict.webhooks import repository
 from tests.helpers.auth import act_as, owner_scope, user_scope
 from tests.helpers.orders_pg import keys_of
@@ -36,6 +38,7 @@ pytestmark = pytest.mark.usefixtures("owner_keys")
 def client() -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(router)
+    app.include_router(secrets_router)
     act_as(app, owner_scope())
     with TestClient(app) as c:
         yield c
@@ -69,7 +72,7 @@ def test_a_backfill_uses_the_callers_document_and_accounts(
     with patch("mail_verdict.api.webhooks.get_db_connection", return_value=migrated_db):
         act_as(client.app, owner_scope([mine]))  # type: ignore[arg-type]
         own = client.post(f"/webhooks/{name}/backfill", json=body)
-        act_as(client.app, user_scope(stranger, is_admin=True))  # type: ignore[arg-type]
+        act_as(client.app, user_scope(stranger))  # type: ignore[arg-type]
         foreign = client.post(f"/webhooks/{name}/backfill", json=body)
 
     assert own.status_code == 200, own.text
@@ -177,3 +180,23 @@ def test_another_admins_deliveries_are_neither_listed_nor_resent_to_the_callers_
     assert one.status_code == 403
     assert every.json() == {"requeued": 1}
     assert states == [("failed", owners_url), ("pending", others_url)]
+
+
+def test_two_people_each_have_secrets_of_their_own_under_one_name(
+    client: TestClient, migrated_db: DatabaseConnection,
+) -> None:
+    anna, ben = (client.portal.call(insert_user, migrated_db) for _ in range(2))
+    repo = SecretRepository(migrated_db)
+
+    with patch("mail_verdict.api.secrets.get_secret_repo", return_value=repo):
+        for person, value in ((anna, "of-anna"), (ben, "of-ben")):
+            act_as(client.app, user_scope(person))  # type: ignore[arg-type]
+            assert client.put("/secrets/TOKEN", json={"value": value}).status_code == 200
+        assert client.delete("/secrets/TOKEN").status_code == 204
+        assert client.get("/secrets").json() == []
+
+        act_as(client.app, user_scope(anna))  # type: ignore[arg-type]
+        assert [s["name"] for s in client.get("/secrets").json()] == ["TOKEN"]
+    with keys_of(anna):
+        kept = client.portal.call(repo.resolve_many, anna, ["TOKEN"])
+    assert kept == {"TOKEN": "of-anna"}

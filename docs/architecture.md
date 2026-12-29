@@ -283,7 +283,7 @@ once get a `409` rather than one silently clobbering the other), `POST`/`PATCH`/
 Pydantic model `pipeline/registry.py` validates a write against, so it cannot drift from what
 actually gets accepted. Validation itself splits in two: an unknown stage type, unknown effect,
 unknown condition type, duplicate stage name, a stage naming an account its author does not own
-(`foreign_account`) or a `webhook` effect from a non-admin (`effect_not_allowed`) can never become
+(`foreign_account`) or a `webhook` aimed at an internal address by a non-admin (`internal_address`) can never become
 valid later and are rejected outright; an unresolved folder reference is accepted, since folders appear asynchronously as
 PostIMAP discovers them, and is reported instead as a warning on every document response and
 through `GET /api/pipeline/health`. `POST /api/pipeline/test` (and `.../stages/:id/test`) dry-run
@@ -1527,8 +1527,8 @@ concurrent delivery by default) makes the request.
   `webhook_failed` alert and stays in the table, still blocking a re-enqueue until it is
   re-queued explicitly (`POST /api/webhooks/deliveries/{id}/retry`, or `POST
   /api/webhooks/{name}/retry-failed` for all of one webhook), which re-reads the rule's current URL,
-  method and headers. The delivery routes are admin-only and cover the caller's own accounts: a
-  delivery carries its message, so another admin's are neither listed nor re-aimed at the caller's
+  method and headers. The delivery routes cover the caller's own accounts: a
+  delivery carries its message, so somebody else's are neither listed nor re-aimed at the caller's
   URL by a retry. `webhooks.request_timeout_seconds` bounds the whole request. A timeout, or a
   crash after the receiver processed the request, is retried and can reach a receiver without its
   own de-duplication twice. A delivery whose worker died on its last attempt is failed, with the
@@ -1552,9 +1552,15 @@ concurrent delivery by default) makes the request.
 - **Backfill.** `webhooks/backfill.py` evaluates the named webhook's rule conditions against mail
   received since a date, in every folder but Drafts, Trash and Junk (unlike a live pass, Archive and Sent are included; the glacier is not scanned), and queues the matches behind live mail, ordered by received time. A call looks at most `limit` messages
   and returns a cursor to continue after the last one.
-- **Reach.** The URL is whatever the rule says, so a request goes wherever the server can reach;
-  only an admin may write a `webhook` effect, so only an admin decides where the server sends
-  requests. The retry and backfill routes read the webhook from the caller's own document, and a
+- **Reach.** Everybody may write a `webhook` effect, and the server stands next to its database and
+  other internal services. So a person without the admin role reaches public addresses only,
+  decided for every attempt by the role they have then (`push/endpoint_guard.py`): the host is
+  resolved once, every address of the answer has to be public, and the connection goes to one of
+  them, with the name kept for the receiver's certificate. The token request of an
+  `{{oauth:NAME}}` header takes the same way. An administrator's webhook may also go to an internal
+  address. A host that does not resolve is refused in the same words as an internal one, so nobody
+  can look for internal names, and is tried again like any failure. Writing a rule whose URL
+  visibly names an internal address is refused at once. The retry and backfill routes read the webhook from the caller's own document, and a
   backfill reaches only the caller's accounts, whatever the rule's own `accounts` say.
 
 ## The assistant

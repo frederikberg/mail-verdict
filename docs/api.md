@@ -236,7 +236,7 @@ accepts an optional `base_revision`: supply the revision your edit was computed 
 agent editing at the same time, most notably. Omit it to write unconditionally.
 
 A write is rejected with `400` when a stage's `accounts` names an account the caller does not own
-(`foreign_account`) or a non-admin writes a `webhook` effect (`effect_not_allowed`). A message
+(`foreign_account`) or somebody without the admin role aims a `webhook` effect at an internal address (`internal_address`). A message
 named in a test must be on one of the caller's accounts, else `403`, and a
 revision number belonging to another user restores as `404`. `GET /api/admin/pipeline/overview`
 (admin) lists every user with their document's revision number, when it last changed and how many
@@ -341,7 +341,9 @@ Both answers carry `catching_up`. It is true while the search does not hold ever
 while after a longer outage or during a mailbox's first sync: mail can be missing, older mail first,
 so a client says so beside the results instead of "nothing found". The MCP tools `search_mail` and
 `semantic_search_mail` answer `{"results": [...], "catching_up": false}`. When no search process
-answers, both routes give `503` with the detail `search_unavailable`.
+answers, both routes give `503` with the detail `search_unavailable`, and so do
+`/contacts/recent`, `/contacts/groups` and `/contacts/photo-index`; `POST /contacts/search` then
+offers the address book alone.
 
 Semantic search is single-page and has no tuning parameters. When the query cannot be embedded
 in time (the provider rate-limits twice, errors, times out, or none is configured) it answers `503`
