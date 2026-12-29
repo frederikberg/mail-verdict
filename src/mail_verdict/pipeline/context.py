@@ -56,6 +56,11 @@ class VerdictView:
     reasoning: str | None
     created_at: object
 
+    @property
+    def by_person(self) -> bool:
+        """Whether it is a person's own ruling, which nothing overrides."""
+        return self.source is VerdictSource.USER_FEEDBACK
+
 
 @dataclass(frozen=True)
 class MessageHistory:
@@ -399,12 +404,6 @@ class RunContext:
         return _replace(
             self, trace=(*self.trace, outcome), facts={**self.facts, **outcome.facts},
         )
-
-    def with_verdict(self, verdict: VerdictView) -> RunContext:
-        """A copy with a freshly recorded verdict projected in, so a later
-        stage in the same run (the move-spam match stage, most notably)
-        sees it without a re-read."""
-        return _replace(self, verdict=verdict)
 
 
 def _replace(ctx: RunContext, **changes: object) -> RunContext:

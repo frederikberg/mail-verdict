@@ -137,7 +137,7 @@ class TestExhaustedProviders:
         )
         with pytest.raises(StageUnavailable, match="credit balance exhausted"):
             await gateway._map_and_raise("anthropic", exc)
-        assert circuit.unavailable == ["anthropic credit balance exhausted"]
+        assert circuit.unavailable == ["credit_balance_exhausted"]
 
     @pytest.mark.asyncio
     async def test_a_billing_error_body_suspends_the_provider(self) -> None:
@@ -147,7 +147,7 @@ class TestExhaustedProviders:
         )
         with pytest.raises(StageUnavailable):
             await gateway._map_and_raise("anthropic", exc)
-        assert circuit.unavailable == ["anthropic credit balance exhausted"]
+        assert circuit.unavailable == ["credit_balance_exhausted"]
 
     @pytest.mark.asyncio
     async def test_permission_denied_suspends_the_provider(self) -> None:
@@ -155,9 +155,9 @@ class TestExhaustedProviders:
         exc = _anthropic_error(
             anthropic.PermissionDeniedError, 403, "permission_error", "Not allowed.",
         )
-        with pytest.raises(StageUnavailable, match="rejected the API key"):
+        with pytest.raises(StageUnavailable, match="api key rejected"):
             await gateway._map_and_raise("anthropic", exc)
-        assert circuit.unavailable == ["anthropic rejected the API key"]
+        assert circuit.unavailable == ["api_key_rejected"]
 
     @pytest.mark.asyncio
     async def test_an_ordinary_bad_request_is_not_a_suspension(self) -> None:
@@ -181,8 +181,29 @@ class TestExhaustedProviders:
         exc = openai.RateLimitError("maximum_token_reached", response=response, body=body)
         with pytest.raises(StageUnavailable, match="token allowance spent"):
             await gateway._map_and_raise("custom", exc)
-        assert circuit.unavailable == ["custom token allowance spent"]
+        assert circuit.unavailable == ["token_allowance_spent"]
         assert circuit.backoffs == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("cause", "code"), [
+        (openai.APIConnectionError(request=httpx.Request("POST", "https://x.test")), "no_answer"),
+        (_anthropic_error(anthropic.InternalServerError, 529, "overloaded_error", "x"),
+         "no_answer"),
+        (_anthropic_error(anthropic.BadRequestError, 400, "invalid_request_error", "Dear Ada"),
+         "call_failed"),
+    ])
+    async def test_what_the_breaker_stores_is_a_code_and_tells_an_outage_apart(
+        self, cause: Exception, code: str,
+    ) -> None:
+        """An outage is worth trying again for days, a refused request is not;
+        the provider's own words may quote the mail and go no further."""
+        gateway, circuit = _recording_gateway()
+        wrapped = RuntimeError("LLM structured call failed after 6 attempts")
+        wrapped.__cause__ = cause
+        with pytest.raises(StageTransient) as raised:
+            await gateway._map_and_raise("anthropic", wrapped)
+        assert raised.value.code == code
+        assert circuit.backoffs == [code]
 
     @pytest.mark.asyncio
     async def test_a_plain_429_stays_a_throttle(self) -> None:

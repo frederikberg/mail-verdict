@@ -29,7 +29,7 @@ from mail_verdict.database.models import AssistantChat
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository, definition_to_document
 from mail_verdict.rules.proposals import RuleEdit, RuleProposalRefused
 from tests.helpers.auth import user_scope
-from tests.helpers.pipeline_pg import insert_user, own_account
+from tests.helpers.pipeline_pg import act_for, insert_user, own_account
 from tests.pg.test_pipeline_api import _seed_account_and_folder, _seed_message
 
 _LIST, _PROPOSE = TOOLS[0], TOOLS[1]
@@ -65,7 +65,7 @@ class _Setup:
     async def chat_on_mail(self) -> uuid.UUID:
         async with self.db.session() as session:
             chat = AssistantChat(
-                user_id=self.user, starter_kind="rule",
+                user_id=self.user, headline={}, starter_kind="rule",
                 starter={"kind": "rule", "message_id": str(self.mail)},
             )
             session.add(chat)
@@ -76,6 +76,7 @@ class _Setup:
 @pytest_asyncio.fixture()
 async def setup(migrated_db: DatabaseConnection) -> AsyncIterator[_Setup]:
     user = await insert_user(migrated_db)
+    act_for(user)
     account, folder = await _seed_account_and_folder(migrated_db)
     await own_account(migrated_db, account, user)
     mail = await _seed_message(migrated_db, account_id=account, folder_id=folder)

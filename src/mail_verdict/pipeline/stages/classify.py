@@ -162,6 +162,8 @@ class ClassifyStage:
             return StageOutcome(matched=False, detail="spam detection disabled for this account")
         if ctx.history.has_ai_verdict:
             return StageOutcome(matched=False, detail="already classified for this message key")
+        if ctx.verdict is not None and ctx.verdict.by_person:
+            return StageOutcome(matched=False, detail="already ruled on by a person")
 
         ai_settings = ctx.settings.get("ai", {})
         provider = str(ai_settings.get("provider", "openai")).lower()

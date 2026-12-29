@@ -199,7 +199,7 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   a rule the form cannot show exactly (a webhook, an unusual condition) opens as JSON instead of
   being simplified. A rule that deletes permanently asks for a confirmation when saved.
 - **Webhooks:** the message's raw source is posted to a URL, with a header that can take its value
-  from a named secret stored encrypted in the database (set under Admin → Secrets, never shown again),
+  from a named secret of the person's own, stored encrypted (set under Admin → Secrets, never shown again),
   or a short-lived access token that MailVerdict fetches with a stored OAuth2 client's credentials. A
   delivery is queued, retried when the receiver is unavailable, never repeated once it succeeded,
   and raises an alert when it gives up. Mail that predates a rule can be sent once, oldest first,
@@ -583,8 +583,8 @@ mail client: a `mailto:` link opens the composer filled in from the link.
   write permission only with that limit named, so for another person's key, whose calendars the
   list cannot show, only a write permission it already has is kept), Models (one row per
   AI task with provider, model, reasoning effort and token budget), Providers & keys, Processing
-  (queues as compact tiles with their controls in a menu, failed runs, and each user's rule set as
-  counts only), Secrets and System (usage export, semantic index coverage, queue tuning). Anyone else who opens
+  (queues as compact tiles with their controls in a menu, failed runs, and for each user when their
+  rules last changed), Secrets and System (usage export, semantic index coverage, queue tuning). Anyone else who opens
   an Admin address is told it is for administrators.
 
 ## Keyboard shortcuts

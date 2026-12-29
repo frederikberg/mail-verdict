@@ -36,7 +36,7 @@ from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.filing.read_state import Cursors, mark_read_on_landing, reconcile_read_state_once
 from mail_verdict.glacier.sweep import _claim_archive_candidates
-from mail_verdict.pipeline.enqueue import enqueue_live_arrival
+from mail_verdict.pipeline.enqueue import enqueue_live_arrival, note_arrival
 from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.providers import apply_folder_defaults, apply_folder_defaults_for_event
 from mail_verdict.queue.work_queue import WorkQueue
@@ -164,6 +164,7 @@ async def test_mail_in_the_inbox_is_classified_when_its_embedding_sits_on_the_al
         all_mail_id = await _add_folder(session, account_id, "[Gmail]/All Mail", special_use="all")
         inbox_mail = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
         archive_mail = await _copy_of(session, inbox_mail, all_mail_id)
+        await note_arrival(session, account_id=account_id, message_id=archive_mail)
         await session.commit()
 
     assert await embedding_repo.enqueue_one(

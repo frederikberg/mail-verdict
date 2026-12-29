@@ -38,7 +38,7 @@ from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_row, set_owner
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
 _EMBEDDINGS_QUEUE_NAME = "embeddings"
 _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -61,21 +61,22 @@ async def _seed_order_mail_job(
     session: AsyncSession, *, account_id: uuid.UUID, folder_id: uuid.UUID,
 ) -> dict[str, object]:
     mail_id = uuid.uuid4()
-    header = f"<{uuid.uuid4()}@example.com>"
     await insert_row(
         session, Message,
         id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
-        thread_id=uuid.uuid4(), message_id=header, from_addr="shop@example.com",
+        thread_id=uuid.uuid4(), message_id=f"<{mail_id}@example.com>", from_addr="shop@example.com",
         subject="Order NK-1 confirmed", body_text="Thanks for your order.",
         received_at=_NOW, size_bytes=512, is_seen=False,
     )
+    msg_key = await session.scalar(select(Message.msg_key).where(Message.id == mail_id))
+    assert msg_key is not None
     await orders_repository.enqueue_mail_job(
-        session, account_id=account_id, msg_key=header, message_id=mail_id,
+        session, account_id=account_id, msg_key=msg_key, message_id=mail_id,
         origin="live", priority=0, filter_reason="subject", next_attempt_at=_NOW,
     )
     row = (
         await session.execute(
-            select(OrderJob).where(OrderJob.account_id == account_id, OrderJob.msg_key == header)
+            select(OrderJob).where(OrderJob.account_id == account_id, OrderJob.msg_key == msg_key)
         )
     ).scalar_one()
     return {

@@ -148,9 +148,9 @@ async def retry_delivery(
         if account_id is None:
             raise HTTPException(status_code=409, detail="no failed delivery with that id")
         scope.require_account(account_id)
-        name = await session.scalar(
+        name = (await session.execute(
             select(WebhookDelivery.name).where(WebhookDelivery.id == delivery_id)
-        )
+        )).scalar_one()
     effect = await _current_effect(scope, name)
     async with get_db_connection().session() as session:
         if not await repository.requeue_failed(session, delivery_id, effect=effect):

@@ -1287,7 +1287,7 @@
         "type": "object"
       },
       "AdminPipelineUserOut": {
-        "description": "One user's pipeline document as counts -- never a rule, a condition or\na folder name.",
+        "description": "What can be said about somebody's rules without opening them.",
         "properties": {
           "changed_at": {
             "anyOf": [
@@ -1305,21 +1305,6 @@
             "title": "Display Name",
             "type": "string"
           },
-          "enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enabled"
-          },
-          "enabled_stages": {
-            "title": "Enabled Stages",
-            "type": "integer"
-          },
           "failed_runs": {
             "title": "Failed Runs",
             "type": "integer"
@@ -1335,10 +1320,6 @@
             ],
             "title": "Revision"
           },
-          "stages": {
-            "title": "Stages",
-            "type": "integer"
-          },
           "user_id": {
             "format": "uuid",
             "title": "User Id",
@@ -1349,9 +1330,6 @@
           "user_id",
           "display_name",
           "revision",
-          "enabled",
-          "stages",
-          "enabled_stages",
           "changed_at",
           "failed_runs"
         ],
@@ -17182,7 +17160,7 @@
     },
     "/admin/pipeline/overview": {
       "get": {
-        "description": "Every user's document as counts, with how many pipeline runs on that\nuser's accounts ended failed. A user whose document does not exist yet\n(they have not used rules) appears with a null revision.",
+        "description": "Every user's current revision and how many of their pipeline runs\nfailed. A user whose document does not exist yet (they have not used rules)\nappears with a null revision.",
         "operationId": "pipeline_overview_admin_pipeline_overview_get",
         "responses": {
           "200": {
@@ -24805,7 +24783,7 @@
     },
     "/secrets": {
       "get": {
-        "description": "Every stored secret's name and timestamps, by name.",
+        "description": "The caller's stored secrets, name and timestamps, by name.",
         "operationId": "list_secrets_secrets_get",
         "responses": {
           "200": {

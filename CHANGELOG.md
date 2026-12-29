@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - New tables for a person's ways in: `person_keys`, `openers`, `device_sessions`, `device_approvals`, `unlock_history`; `provider_agreements` for the provider addresses a person agreed to; and `journal_cursors` for reading PostIMAP's journal
 - Webhook secrets and webhook deliveries belong to a person; an alert for whoever runs the server carries a code instead of text
 - `seal_vectors.json` holds values the Python and the Node implementation of sealing both reproduce
+- Mail that arrived during a pause is classified, filed and sorted into orders afterwards, however long the pause was; old mail that appears again (a folder switched on later, renumbered, moved by another client, restored or imported) sets nothing off. The setting `pipeline.live_max_age_days` is gone
+- A person's ruling on a mail is never overruled by a spam check that runs later, and follows the mail to its new row when the mail server renumbers it
+- Rules, their history, pipeline runs, webhook deliveries and named secrets are sealed with their person's key. The admin overview says who has rules and since when, no longer how many
+- A run's `skip_reason`, `msg_key` and a circuit breaker's `reason` are codes in the API
+- A spam check the provider did not answer is tried again every hour for three days instead of failing for good
 
 - Calendars and contacts work on sealed rows. Contacts are ordered the way a person reads names, with accents and case set aside, and one created here is in its place and found before it reached the server
 - `state_problem` of a calendar server says the kind of failure PostIMAP names, and `state` can be `locked`; `color_override` of a calendar takes a hex colour only
