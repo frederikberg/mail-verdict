@@ -14,6 +14,7 @@ import pytest
 from mail_verdict.assistant.tools import mail
 from mail_verdict.assistant.tools.common import ToolRefusal
 from mail_verdict.assistant.tools.mail_store import MailRef, StoredDraft
+from mail_verdict.embeddings.search import SemanticPage
 from tests.helpers.assistant_tools import context
 
 ACCOUNT = uuid.uuid4()
@@ -341,8 +342,8 @@ async def test_a_draft_plan_names_who_it_goes_to_and_the_mail_it_answers(
 async def test_a_search_by_meaning_is_marked_as_leaving_the_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def nothing(*args: Any, **kwargs: Any) -> tuple[str, list[Any]]:
-        return "model", []
+    async def nothing(*args: Any, **kwargs: Any) -> tuple[str, SemanticPage]:
+        return "model", SemanticPage([], False)
 
     monkeypatch.setattr("mail_verdict.embeddings.service.search_by_meaning", nothing)
     result = await mail._search_meaning(

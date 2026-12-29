@@ -17,8 +17,8 @@ from mail_verdict.assistant.tools.base import ToolContext
 from mail_verdict.assistant.tools.common import NOT_FOUND, ToolRefusal, refusing
 from mail_verdict.calendar.contact_repository import live_contacts
 from mail_verdict.core.folder_names import folder_display_name, name_columns
-from mail_verdict.database.envelope import Envelope
 from mail_verdict.correspondents.index import written_to
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     Account,
     AccountPrefs,
