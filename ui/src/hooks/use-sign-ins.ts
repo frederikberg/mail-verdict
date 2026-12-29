@@ -1,21 +1,15 @@
-/** TanStack Query hooks for signed-in phones, browsers and machine clients. */
+/** TanStack Query hooks for access keys, and for an administrator everyone's sign-ins. */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type { AccessKeyUpdateRequest, AddSubjectRequest, SignIn } from "@/types/api";
 
 export const signInKeys = {
-  own: ["sign-ins", "own"] as const,
   ownKeys: ["sign-ins", "access-keys"] as const,
   adminKeys: ["admin", "access-keys"] as const,
   admin: (filter: { userId?: string; kind?: SignIn["kind"] }) =>
     ["admin", "sign-ins", filter.userId ?? "", filter.kind ?? ""] as const,
 };
-
-/** The caller's own sign-ins. */
-export function useOwnSignIns() {
-  return useQuery({ queryKey: signInKeys.own, queryFn: () => api.me.signIns(), staleTime: 15_000 });
-}
 
 /** The caller's own access keys, read-only. */
 export function useOwnAccessKeys() {

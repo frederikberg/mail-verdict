@@ -95,6 +95,22 @@ async def _one(db: DatabaseConnection, sql: str, **values: Any) -> Any:
         return result.scalar() if result.returns_rows else None
 
 
+async def test_a_set_up_nobody_came_back_from_can_be_made_anew_on_another_device(
+    server: ServerProcess, somebody: str,
+) -> None:
+    closed_too_early, other = Browser(server.url, somebody), Browser(server.url, somebody)
+    assert (await _state(other))["unfinished"] is False, "nothing was begun"
+    assert (await closed_too_early.set_up()).status_code == 200
+
+    state = await _state(other)
+    assert (state["person"], state["unfinished"]) == ("set_up", True)
+
+    assert (await other.set_up()).status_code == 200
+    await _until_reads(other)
+    assert (await _state(other))["unfinished"] is False
+    assert (await closed_too_early.set_up()).json() == {"detail": "already_set_up"}
+
+
 async def test_first_set_up_gives_a_session_and_a_mail_key_that_counts_once_proven(
     server: ServerProcess, somebody: str,
 ) -> None:

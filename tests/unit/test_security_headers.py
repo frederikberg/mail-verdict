@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from starlette.applications import Starlette
+from starlette.requests import Request
 from starlette.responses import PlainTextResponse, StreamingResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
@@ -211,3 +212,21 @@ class TestCspExemptionMatchesWholePaths:
         assert _is_csp_exempt("/api/redoc")
         assert not _is_csp_exempt("/api/docs-export")
         assert not _is_csp_exempt("/api/redocument")
+
+
+class TestAnswersAreNotKept:
+    """A borrowed computer keeps no answer of the API on its disk."""
+
+    def test_an_answer_without_a_word_about_caching_is_not_stored(self) -> None:
+        async def mail(_request: Request) -> PlainTextResponse:
+            return PlainTextResponse("mail")
+
+        async def photo(_request: Request) -> PlainTextResponse:
+            return PlainTextResponse("", headers={"Cache-Control": "private, max-age=60"})
+
+        client = TestClient(SecurityHeadersMiddleware(
+            Starlette(routes=[Route("/api/mail", mail), Route("/api/photo", photo)]),
+            content_security_policy="default-src 'self'",
+        ))
+        assert client.get("/api/mail").headers.get_list("cache-control") == ["no-store"]
+        assert client.get("/api/photo").headers.get_list("cache-control") == ["private, max-age=60"]

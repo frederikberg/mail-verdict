@@ -434,7 +434,8 @@ async def state(principal: Principal = Depends(require_principal)) -> dict[str, 
             "custody": person == "custody",
         }
     return {
-        "user_id": user_id, "person": person, "locked": locked,
+        "user_id": user_id, "person": person,
+        "unfinished": rows is not None and rows.is_unfinished, "locked": locked,
         "wanted": rows is not None and ways_in.wanted(user_id),
         "locked_since": ways_in.locked_since(user_id) if locked else None,
         "device": own, "ways_in": counts,
@@ -702,6 +703,8 @@ async def sign_out(response: Response, scope: Scope = Depends(current_scope)) ->
     await get_ways_in().end_session(scope.require_user(), device.session_id)
     if device.opener_id is not None:
         _forget(response, device.opener_id, secret=False)
+    # A photo or a document may lie in the browser's cache for a day.
+    response.headers["Clear-Site-Data"] = '"cache"'
 
 
 @router.post("/mail-key")
