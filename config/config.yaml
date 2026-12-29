@@ -444,7 +444,8 @@ glacier:
   # EXPUNGE, so a large manual selection is refused in favour of turning
   # on the automatic sweep instead.
   max_manual_batch: 200
-  # How long a restore (the APPEND syncing back as a live message) may
-  # take before it is treated as failed, with an alert raised and the
-  # glacier copy left intact for a retry.
+  # How long after a restored message was put on the server its folder has
+  # to have been compared without finding it before the restore counts as
+  # failed. The mail then stays in the glacier, can be put back again, and
+  # leaves it after all if the message turns up.
   restore_timeout_seconds: 1800

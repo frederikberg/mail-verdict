@@ -355,7 +355,8 @@ async def resolve_duplicate(
     one. Restricting to 'verified'/'removing'/'glaciered' also refuses a row
     still 'restoring' -- a restore that has landed but not yet been
     confirmed, which must never be treated as a confirmed duplicate and
-    expunged again.
+    expunged again. The row stays locked until the removal is asked for, so
+    that no restore is reopened on it meanwhile (reopen_arrived_restores).
 
     Args:
         db: Database connection
@@ -372,7 +373,8 @@ async def resolve_duplicate(
                 text(
                     "SELECT account_id, message_id_hash, raw_source_digest, size_bytes, "
                     "received_at FROM glacier_messages "
-                    "WHERE id = :gid AND state IN ('verified', 'removing', 'glaciered')"
+                    "WHERE id = :gid AND state IN ('verified', 'removing', 'glaciered') "
+                    "FOR UPDATE"
                 ),
                 {"gid": existing_glacier_id},
             )
