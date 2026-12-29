@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from mail_verdict.core.encryption import encrypt
+from mail_verdict.core.encryption import EncryptionError, decrypt, encrypt
 from mail_verdict.database import models as m
 from mail_verdict.embeddings.vectors import pack
 from mail_verdict.push.browser import endpoint_hash
@@ -141,8 +141,8 @@ class Context:
     owner_id: uuid.UUID
     table: str = ""
     uncertain: Counter[str] = field(default_factory=Counter)
-    # Which people a secret of the instance goes to (plan.secret_owners).
-    secret_owners: dict[str, list[uuid.UUID]] = field(default_factory=dict)
+    # For a table of the instance's: the row that is there under the same key.
+    current: Any = None
 
     def msg_key(
         self, row: Row, *, account: str = "account_id", key: str = "msg_key",
@@ -444,10 +444,19 @@ def _again(column: str) -> Shape:
     def shape(ctx: Context, row: Row, values: Values) -> Values:
         plain = ctx.source.server_secret(row[column])
         assert plain is not None
-        values[column] = encrypt(plain, ctx.instance_key)
+        # Encrypted twice, one value gives two different rows of bytes.
+        same = ctx.current is not None and _opens_to(ctx.current[column], ctx.instance_key, plain)
+        values[column] = ctx.current[column] if same else encrypt(plain, ctx.instance_key)
         return values
 
     return shape
+
+
+def _opens_to(stored: bytes, key: str, plain: str) -> bool:
+    try:
+        return decrypt(bytes(stored), key) == plain
+    except EncryptionError:
+        return False
 
 
 def _secret(ctx: Context, row: Row, values: Values) -> Values:

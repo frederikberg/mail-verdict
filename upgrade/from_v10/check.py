@@ -12,6 +12,7 @@ Printed are tables, ids and counts. No content, and no fingerprint.
 
 from __future__ import annotations
 
+import enum
 import hashlib
 import json
 from collections import Counter
@@ -39,15 +40,29 @@ _RESHAPED = frozenset({
 
 
 def fingerprint(fields: Fields) -> bytes:
-    """What stands for an item's content: equal content, equal bytes."""
-    return hashlib.sha256(
-        json.dumps(_plain(dict(fields)), sort_keys=True, ensure_ascii=False).encode()
-    ).digest()[:16]
+    """What stands for an item's content: four bytes per field, in the order
+    of the field names, so that a difference can be named by field."""
+    return b"".join(
+        hashlib.sha256(
+            json.dumps(_plain(fields[name]), sort_keys=True, ensure_ascii=False).encode()
+        ).digest()[:4]
+        for name in sorted(fields)
+    )
+
+
+def differing(names: Iterable[str], one: bytes, other: bytes) -> list[str]:
+    """The fields in which two fingerprints of one kind differ."""
+    return [
+        name for at, name in enumerate(sorted(names))
+        if one[4 * at:4 * at + 4] != other[4 * at:4 * at + 4]
+    ]
 
 
 def _plain(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return "bytes:" + hashlib.sha256(bytes(value)).hexdigest()
+    if isinstance(value, enum.Enum):
+        return value.value
     if isinstance(value, datetime):
         return value.astimezone(timezone.utc).isoformat()
     if isinstance(value, Mapping):
@@ -105,9 +120,14 @@ def _envelope(row: Any) -> Fields:
     }
 
 
+def _listed(column: str) -> str:
+    """Recipients of a message to send: nobody is an empty list on both sides."""
+    return f"CASE WHEN {column} IS NULL OR {column} = 'null' THEN '[]' ELSE {column} END"
+
+
 _DRAFT = {
-    "from": "t.from_addr", "to": "coalesce(t.to_addrs, '[]')", "cc": "coalesce(t.cc_addrs, '[]')",
-    "bcc": "coalesce(t.bcc_addrs, '[]')", "subject": "t.subject", "body_text": "t.body_text",
+    "from": "t.from_addr", "to": _listed("t.to_addrs"), "cc": _listed("t.cc_addrs"),
+    "bcc": _listed("t.bcc_addrs"), "subject": "t.subject", "body_text": "t.body_text",
     "body_html": "t.body_html", "in_reply_to": "t.in_reply_to",
     "references": "coalesce(to_jsonb(t.\"references\"), '[]')",
 }
@@ -250,7 +270,9 @@ class Difference:
         return not (self.changed or self.only_old or self.only_new)
 
 
-async def _old_side(source: Source, kind: Kind, columns: Iterable[str]) -> dict[str, bytes]:
+async def _old_side(
+    source: Source, kind: Kind, columns: Iterable[str],
+) -> tuple[dict[str, bytes], list[str]]:
     names = [name for name in columns if name not in kind.skip]
     extra = "".join(f', {expr} AS "x_{name}"' for name, expr in (kind.old or {}).items())
     query = (
@@ -267,7 +289,7 @@ async def _old_side(source: Source, kind: Kind, columns: Iterable[str]) -> dict[
         if "_name" in fields:
             fields["_name"] = fields["_name"].partition("/")[2] or fields["_name"]
         found["|".join(str(row[name]) for name in kind.key)] = fingerprint(fields)
-    return found
+    return found, [*names, *(kind.old or {})]
 
 
 async def _rows_of(people: People, kind: Kind, names: list[str]) -> AsyncIterator[Any]:
@@ -320,7 +342,7 @@ async def run(source: Source, people: People, say: Say) -> int:
         table = kind.model.__table__
         # Same-named columns only: a column one side lacks is in `old`/`new` or skipped.
         shared = [name for name in columns[kind.name] if name in table.c]
-        old = await _old_side(source, kind, shared)
+        old, names = await _old_side(source, kind, shared)
         new = await _new_side(people, kind, shared)
         found = Difference(
             equal=sum(1 for key, value in old.items() if new.get(key) == value),
@@ -336,7 +358,10 @@ async def run(source: Source, people: People, say: Say) -> int:
             for what, ids in (("changed", found.changed), ("only in the old database",
                               found.only_old), ("only in the new database", found.only_new)):
                 for row_id in (ids or [])[:SHOWN]:
-                    say(f"  {kind.name} {row_id}: {what}")
+                    where = ""
+                    if what == "changed":
+                        where = " in " + ", ".join(differing(names, old[row_id], new[row_id]))
+                    say(f"  {kind.name} {row_id}: {what}{where}")
         if kind.bucket is not None:
             await _per_bucket(source, people, kind, say)
     failed = await _archive_bytes(source, people, say) or failed
@@ -376,7 +401,7 @@ async def _archive_bytes(source: Source, people: People, say: Say) -> bool:
     )
     new = 0
     for model, column in ((m.GlacierMessage, "raw_source"), (m.GlacierAttachment, "data")):
-        kind = Kind(model.__tablename__, model if column == "raw_source" else "")
+        kind = Kind(model.__tablename__, model)
         async for row in _rows_of(people, kind, [column]):
             new += len(getattr(row, column) or b"")
     say(f"archive: {old} bytes old, {new} bytes new")

@@ -351,7 +351,14 @@ class Copy:
         key_columns = [target.c[name] for name in table.key]
         async with self.people.db.session() as session:
             there = {tuple(row) for row in await session.execute(select(*key_columns))}
-        counted.there = 0 if table.replace else len(there)
+        counted.there = len(there)
+        current: dict[tuple[Any, ...], Any] = {}
+        if table.replace:
+            async with self.people.db.session() as session:
+                current = {
+                    tuple(row[name] for name in table.key): row
+                    for row in (await session.execute(select(target))).mappings()
+                }
         query, args = await self._select(table), await self._arguments(table, ctx)
         # Rows that are there are not read again where the database can tell.
         in_old = table.key[0] in (await self._old_columns())[table.name]
@@ -374,13 +381,19 @@ class Copy:
             if "user_id" in names and row["_user"] is not None:
                 values["user_id"] = row["_user"]
             if table.shape is not None:
+                ctx.current = current.get(tuple(row[n] for n in table.key)) if current else None
                 shaped = table.shape(ctx, row, values)
                 if shaped is None:
                     counted.left_out += 1
                     continue
                 values = shaped
-            if not table.replace and tuple(values[name] for name in table.key) in there:
+            key = tuple(values[name] for name in table.key)
+            if key in there and not table.replace:
                 continue
+            if key in current and all(current[key][name] == v for name, v in values.items()):
+                continue
+            if key in current:
+                counted.there -= 1
             batch.append((row["_user"], row["_account"], values))
             size += sum(len(v) for v in values.values() if isinstance(v, (bytes, str)))
             if len(batch) >= BATCH_ROWS or size >= BATCH_BYTES:
@@ -442,8 +455,6 @@ class Copy:
 
     async def _same_number(self, table: Table, counted: Counted) -> None:
         """Every row counted as written is there."""
-        if table.replace:
-            return
         async with self.people.db.session() as session:
             now = await session.scalar(select(func.count()).select_from(table.model.__table__))
         if now != counted.there + counted.written:
