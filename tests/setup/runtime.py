@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import socket
 import sys
@@ -199,10 +200,16 @@ def sweep_orphaned_containers() -> list[str]:
 
 
 def free_port() -> int:
-    """A port of this machine nobody listens on."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
+    """A port of this machine nobody listens on, below the ones the system hands
+    out by itself (32768 and up): a service that restarts leaves its port free
+    for seconds, and any other program asking for "a port" could get it."""
+    while True:
+        port = random.randrange(15000, 32000)  # noqa: S311 -- no secret
+        with socket.socket() as s:
+            try:
+                s.bind(("0.0.0.0", port))  # noqa: S104 -- as Docker binds it
+            except OSError:
+                continue
         return port
 
 
