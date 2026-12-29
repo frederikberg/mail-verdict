@@ -51,6 +51,10 @@ A mail client is mostly the same everywhere. MailVerdict adds what the usual one
 - **Mail that behaves.** Undo send held on the server, every action sent exactly once even across a
   flaky connection and a reload, Ctrl+Z for the last few actions, and keyboard shortcuts for the
   everyday ones.
+- **Private from whoever runs the server.** What a person would recognise as theirs is encrypted with
+  their own keys before it reaches the database, and a sign-in alone opens nothing. Whoever runs the
+  server cannot casually read anybody's mail
+  ([what that covers and what it does not](docs/operating.md#what-it-protects-and-what-it-does-not)).
 - **Built to be driven by an agent.** A REST API with worked examples, and an MCP server that
   searches, reads, files and sends mail and edits calendars and contacts.
 
@@ -63,21 +67,26 @@ Every feature, area by area: [docs/features.md](docs/features.md).
 ## How it fits together
 
 ```
-browser, iPhone app, MCP client
+browser, phone app, MCP client
               │
               ▼
          MailVerdict  →  PostgreSQL  ←  PostIMAP  →  IMAP, SMTP, CalDAV, CardDAV
+              │                             │
+              └──────────→ keeper ←─────────┘
+                  people's keys, in memory
 ```
 
 MailVerdict does not speak IMAP. [PostIMAP](https://github.com/frederikberg/postimap) mirrors your
 mailboxes, calendars and address books into PostgreSQL in both directions, and MailVerdict is an
 ordinary Postgres-backed web app on top of that mirror. Marking a message read is an `UPDATE`;
-PostIMAP carries it to the mail server. [docs/architecture.md](docs/architecture.md) explains the
+PostIMAP carries it to the mail server. Content is encrypted before either of them writes it. The
+[keeper](keeper/README.md) holds the keys of the people the server is working for, so that updating
+the others locks nobody. [docs/architecture.md](docs/architecture.md) explains the
 split and everything built on it.
 
 ## What you need
 
-- A container runtime (Podman or Docker with compose), or a Kubernetes cluster.
+- Docker with Compose, or a Kubernetes cluster.
 - One or more mail accounts reachable over IMAP and SMTP. Calendars and contacts need a CalDAV or
   CardDAV server, for example Nextcloud.
 - An API key for at least one model provider: OpenAI, Anthropic, or any OpenAI-compatible server.
@@ -87,18 +96,30 @@ split and everything built on it.
 
 ## Run your own
 
-With compose, which brings up MailVerdict, PostIMAP and PostgreSQL together:
+With compose, on one machine:
 
 ```bash
-cp .prod.env.example .prod.env      # fill in the secrets, see Configuration
-podman compose --env-file .prod.env up -d
+cp .prod.env.example .prod.env             # fill in the secrets and your sign-in service
+export COMPOSE_ENV_FILES=.prod.env
+docker compose up -d
 ```
 
-The UI is then on <http://localhost:8080>, behind the authenticating proxy that signs a browser in
-and forwards its token ([Access](#access)). A person with no mail account is asked for their email address on the
-mail screen, and the assistant sets the account up from there (*Settings → Accounts* adds more);
-PostIMAP starts syncing it right away and mail appears as it arrives. An administrator then sets a provider key
-and picks the models under *Admin → Providers & keys* and *Admin → Models*.
+The app then listens on `https://localhost:8080`, for the proxy that signs a browser in and hands its
+token on. On Kubernetes, two Helm charts do the same, this one with the keeper and
+[PostIMAP's](https://github.com/frederikberg/postimap/tree/main/charts/postimap): the
+[chart README](charts/mail-verdict/README.md) has the steps, with files for CloudNativePG and
+Traefik.
+
+**[docs/operating.md](docs/operating.md) is the guide for running it**: what it protects and what it
+does not, the proxy in front, inviting people, updating without locking anybody, backing up and
+restoring. Read *Backing up* before anybody relies on your server: a backup alone opens nobody's
+mail, each person needs a device or their Mail Key.
+
+At the first sign-in the app shows your *Mail Key*, once. Save it: it sets up a new device when no
+other is at hand. A person with no mail account is then asked for their email address on the mail
+screen, and the assistant sets the account up from there (*Settings → Accounts* adds more); mail
+appears as it arrives. An administrator sets a provider key and picks the models under *Admin →
+Providers & keys* and *Admin → Models*.
 
 ### Gmail and iCloud
 
@@ -130,16 +151,6 @@ All Mail is not the Archive: it holds the inbox and Sent as well, so keeping it 
 to the glacier would reach new mail too. The Archive button files into the account's Archive
 folder; an account without one (Gmail has none of its own) files into All Mail, which is what
 archiving in Gmail's own apps does. The assistant's account setup creates an Archive label.
-
-On Kubernetes, a Helm chart is published with every release:
-
-```bash
-helm install mail-verdict oci://ghcr.io/frederikberg/charts/mail-verdict --version <version>
-```
-
-It expects an external PostgreSQL shared with PostIMAP. The
-[chart README](charts/mail-verdict/README.md) walks through the three steps — database, PostIMAP,
-then MailVerdict — with a CloudNativePG example and the access setup.
 
 For development — hot reload, plus a throwaway mail server and SMTP sink — see
 [docs/development.md](docs/development.md).
@@ -192,14 +203,15 @@ fallback for a deployment that would rather not put a key in the database:
 |----------|---------|
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `CUSTOM_AI_API_KEY` / `EMBEDDING_FALLBACK_API_KEY` / `ELASTIC_USAGE_API_KEY` | Fallback provider, embedding fallback and usage export keys, used only when nothing is stored via the Settings API |
 | `MAIL_VERDICT_DATABASE_URL` | PostgreSQL connection, shared with PostIMAP |
-| `POSTGRES_PASSWORD` | Database password, used by compose |
-| `ENCRYPTION_KEY` | Encrypts provider keys stored via the Settings API, PostIMAP's own credential-at-rest encryption, and this server's Web Push signing key (generated on first use, never provisioned) — one key shared by all three. Optional; without it, provider keys can only come from the env vars above, and push notifications are unavailable |
+| `POSTGRES_PASSWORD` / `APP_DB_PASSWORD` | The database's two passwords, PostIMAP's and the app's, used by compose |
+| `ENCRYPTION_KEY` | The instance key, 64 hex characters: encrypts what belongs to no person (provider keys, the key push messages are signed with, devices' push addresses) and the server's own way in to somebody set up by the operator who has not come yet. It opens nobody else's mail. [Keep a copy](docs/operating.md#backing-up) |
 
 ## Access
 
-Every request to the API and the MCP server needs an OpenID Connect token, which MailVerdict
-validates against your identity provider's published keys: an ID token for a browser, forwarded by
-an authenticating proxy in front of the web UI (oauth2-proxy, for example, which also handles the
+Every request to the API and the MCP server needs two things: an OpenID Connect token, which says who
+is calling, and a device that person set up (or, for an agent, its key), without which a sign-in
+opens nothing ([docs/unlock.md](docs/unlock.md)). MailVerdict validates the token against your
+identity provider's published keys: an ID token for a browser, forwarded by an authenticating proxy in front of the web UI (oauth2-proxy, for example, which also handles the
 sign-in), or an access token a native app or an agent sends itself. MailVerdict keeps no sessions
 and no passwords of its own. Set the `auth:` section of
 [`config/config.yaml`](config/config.yaml): the issuer, its key set, the audiences to accept, and
@@ -232,14 +244,15 @@ closed to them. Attaching, narrowing, widening and removing a key takes effect w
 Several people can share one instance. Each person sees only the mail, calendars and contacts of
 the accounts they added. The owner is the first admin and owns whatever existed before there were
 users; `auth.owner_subjects` signs them in on a new instance, and after that their subjects are
-ordinary entries an admin adds and removes like anyone's. Admins manage users, their subjects and
-who owns which account through `/api/admin`; no admin screen shows another person's mail. A new
+ordinary entries an admin adds and removes like anyone's. Admins manage users and their subjects
+through `/api/admin`; no admin screen shows another person's mail. A new
 person becomes a user the first time they sign in, unless `auth.auto_provision` is off, in which
 case an admin adds them first. The chart README has a worked example.
 
-Like any server-side mail client, MailVerdict is not end-to-end encrypted: whoever runs the server
-can technically reach the mail it stores, and so can an admin, who can give any account to
-themselves.
+Whoever runs the server cannot casually read anybody's mail, and an admin cannot move an account to
+themselves. Somebody who controls the machine and sets out to can still get at mail while the server
+works with it: [docs/operating.md](docs/operating.md#what-it-protects-and-what-it-does-not) says how
+far the protection goes.
 
 ## On a phone
 
@@ -282,6 +295,10 @@ to those relays.
 
 - [docs/features.md](docs/features.md): every feature, area by area, and what reaches the model
   provider
+- [docs/operating.md](docs/operating.md): running it for other people, from installing to restoring a
+  backup, and what it protects
+- [docs/unlock.md](docs/unlock.md): devices, Mail Key and unlocking, the contract clients build on
+- [keeper/README.md](keeper/README.md): the service that holds the unlocked keys
 - [docs/architecture.md](docs/architecture.md): how MailVerdict and PostIMAP divide the work, live
   updates, the message pipeline, orders, glacier storage, calendars
 - [docs/api.md](docs/api.md): the REST API with worked examples, live updates, and the MCP server
@@ -304,6 +321,8 @@ FastMCP for the tool interface.
   asks for confirmation naming the message count.
 - **Accounts sign in with a password.** Providers that accept only OAuth, such as Google Workspace,
   cannot be connected.
+- **Nobody can reset a lost key.** A person without any device and without their Mail Key starts over
+  with what is still at their mail provider.
 - No offline mode, no PGP.
 
 ## License
