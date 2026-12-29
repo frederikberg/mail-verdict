@@ -100,6 +100,10 @@ async def box(migrated_db: DatabaseConnection) -> AsyncIterator[_Box]:
     await settings.load()
     with (await Scope.for_user(migrated_db, person)).unsealed():
         await settings.load_user(person)
+        # Nothing here runs a pipeline an alert could wait for.
+        await settings.update_for_user(
+            "mail", person, {"notify_wait_seconds": 0.0}, is_admin=False,
+        )
     made = _Box(migrated_db, person, account, settings)
     async with migrated_db.session() as session:
         await insert_row(session, Account, id=account, name="Post", key_holder_id=person)
