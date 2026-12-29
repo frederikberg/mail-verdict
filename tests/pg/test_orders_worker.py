@@ -43,9 +43,9 @@ from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
-from tests.helpers.mail_rows import insert_row, set_owner
+from tests.helpers.mail_rows import insert_row, msg_key_named, set_owner
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
 _imap_uid_counter = itertools.count(1)
 _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -90,21 +90,21 @@ async def _seed_message(
     subject: str, from_addr: str = "shop@example.com", received_at: datetime = _NOW,
     thread_id: uuid.UUID | None = None,
     body_text: str = "Thanks for your order. See you soon.",
-) -> tuple[uuid.UUID, str]:
+) -> tuple[uuid.UUID, bytes]:
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
     await insert_row(
         session, Message,
         id=mail_id, account_id=account_id, folder_id=folder_id,
         imap_uid=next(_imap_uid_counter), thread_id=thread_id or uuid.uuid4(),
-        message_id=header, from_addr=from_addr, subject=subject,
+        message_id=header, msg_key=header, from_addr=from_addr, subject=subject,
         body_text=body_text, received_at=received_at, size_bytes=512, is_seen=False,
     )
-    return mail_id, header
+    return mail_id, msg_key_named(account_id, header)
 
 
 async def _enqueue_mail_job(
-    session: AsyncSession, *, account_id: uuid.UUID, message_id: uuid.UUID, msg_key: str,
+    session: AsyncSession, *, account_id: uuid.UUID, message_id: uuid.UUID, msg_key: bytes,
     origin: str = "live", filter_reason: str = "subject",
 ) -> dict[str, object]:
     await repository.enqueue_mail_job(
@@ -294,7 +294,7 @@ def _view(
     *, subject: str, account_id: uuid.UUID, thread_id: uuid.UUID | None,
 ) -> MessageView:
     return MessageView(
-        message_id=uuid.uuid4(), msg_key="<thread-bypass-test@example.com>",
+        message_id=uuid.uuid4(), msg_key=b"<thread-bypass-test@example.com>",
         account_id=account_id,
         folder=FolderView(id=uuid.uuid4(), imap_name="INBOX", special_use=None),
         subject=subject, from_addr="shop@example.com", to_addrs=("me@example.com",), cc_addrs=(),
@@ -319,7 +319,7 @@ class TestThreadBypassJoinsAnOrdersConversation:
             thread_id = uuid.uuid4()
             await repository.attach_mail(
                 session, order_id=order_id, account_id=account_id,
-                msg_key="<original@example.com>", message_id=None, thread_id=thread_id,
+                msg_key=b"<original@example.com>", message_id=None, thread_id=thread_id,
                 subject="Order NK-1 confirmed", from_addr="shop@example.com",
                 received_at=_NOW, attached_by="ai",
             )
@@ -353,7 +353,7 @@ class TestThreadBypassJoinsAnOrdersConversation:
             thread_id = uuid.uuid4()
             await repository.attach_mail(
                 session, order_id=order_id, account_id=account_id,
-                msg_key="<original2@example.com>", message_id=None, thread_id=thread_id,
+                msg_key=b"<original2@example.com>", message_id=None, thread_id=thread_id,
                 subject="Order NK-2 confirmed", from_addr="shop@example.com",
                 received_at=_NOW, attached_by="ai",
             )
@@ -415,12 +415,12 @@ class TestIdentifierBackstop:
             ).scalar_one()
             identifiers = (
                 await session.execute(
-                    select(OrderFact.kind, OrderFact.value).where(
+                    select(OrderFact.kind, OrderFact.content).where(
                         OrderFact.order_id == order_id,
                     )
                 )
             ).all()
-        assert ("tracking_number", "1Z999BP34567") in identifiers
+        assert ("tracking_number", "1Z999BP34567") in [(k, c["value"]) for k, c in identifiers]
 
     async def test_the_backstop_never_runs_when_the_model_already_answered(
         self, migrated_db: DatabaseConnection,
@@ -453,12 +453,12 @@ class TestIdentifierBackstop:
             ).scalar_one()
             identifiers = (
                 await session.execute(
-                    select(OrderFact.kind, OrderFact.value).where(
+                    select(OrderFact.kind, OrderFact.content).where(
                         OrderFact.order_id == order_id,
                     )
                 )
             ).all()
-        assert [(k, v) for k, v in identifiers] == [("order_number", "NK-48213")]
+        assert [(k, c["value"]) for k, c in identifiers] == [("order_number", "NK-48213")]
 
 
 class TestTasksChooseTheirOwnProvider:
