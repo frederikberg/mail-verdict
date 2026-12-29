@@ -174,7 +174,8 @@ class TestTimers:
             ran.clear()
             TEST_KEYS.unlock(locked)
             await _until(lambda: _is(locked in ran))
-            assert ran == [locked]
+            # Everybody else is unlocked too, whom the tests before this one left.
+            assert [person for person in ran if person in two_people] == [locked]
         finally:
             await timer.stop()
 
