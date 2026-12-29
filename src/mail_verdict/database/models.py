@@ -62,7 +62,10 @@ from mail_verdict.database.envelope import (
     HasDavEnvelope,
     HasDraft,
     HasEnvelope,
+    HasFactContent,
     HasFileMeta,
+    HasHeadline,
+    HasSnapshot,
 )
 from mail_verdict.seal.classify import instance_key, readable, wrapped
 from mail_verdict.seal.types import (
@@ -2616,7 +2619,7 @@ class UsageExportState(Base):
 # --- orders and tickets --------------------------------------------------------------
 
 
-class Order(Base):
+class Order(HasHeadline, Base):
     """One purchase, ticket or booking of a person's, bundled from the mails
     about it. `headline` is what a list row shows: merchant, subject, status
     and the first words of the summary."""
@@ -2698,7 +2701,7 @@ class Order(Base):
     )
 
 
-class OrderMail(Base):
+class OrderMail(HasSnapshot, Base):
     """One mail attached to one order, by the mail's durable key. `snapshot`
     is its subject and sender as they were when it was attached."""
 
@@ -2736,7 +2739,7 @@ class OrderMail(Base):
     )
 
 
-class OrderFact(Base):
+class OrderFact(HasFactContent, Base):
     """One typed fact of an order. `content` is its label, value and carrier.
     For the identifier kinds `value_hash` is the hash of the normalised
     value, which a later mail's numbers are matched against."""

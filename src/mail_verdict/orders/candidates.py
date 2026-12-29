@@ -384,7 +384,7 @@ def rank_orders(
         ranked.append(
             Candidate(
                 order_id=order_id, merchant=order.merchant, subject=order.subject,
-                status=order.status, is_open=order.is_open, summary=order.summary,
+                status=order.status, is_open=order.is_open, summary=order.summary or "",
                 mail_count=order.mail_count, first_mail_at=order.first_mail_at,
                 last_mail_at=order.last_mail_at, numbers=numbers,
                 reasons=tuple(reasons), latest_mails=latest, rank=best_rank,
@@ -415,14 +415,14 @@ async def _load_identifiers(
     session: AsyncSession, order_ids: list[uuid.UUID],
 ) -> dict[uuid.UUID, list[tuple[str, str, str]]]:
     result = await session.execute(
-        select(
-            OrderFact.order_id, OrderFact.kind, OrderFact.value, OrderFact.value_norm,
-        ).where(OrderFact.order_id.in_(order_ids), OrderFact.value_norm.is_not(None))
+        select(OrderFact.order_id, OrderFact.kind, OrderFact.content).where(
+            OrderFact.order_id.in_(order_ids), OrderFact.value_hash.is_not(None),
+        )
     )
     out: dict[uuid.UUID, list[tuple[str, str, str]]] = defaultdict(list)
-    for order_id, kind, value, value_norm in result.all():
-        assert value_norm is not None  # filtered in the query
-        out[order_id].append((kind, value, value_norm))
+    for order_id, kind, content in result.all():
+        value = content["value"]
+        out[order_id].append((kind, value, normalize_identifier(value)))
     return out
 
 
@@ -439,19 +439,21 @@ async def _load_mails(
     newest 3 mails, oldest first, for the candidate text (orders/
     prompts.py)."""
     result = await session.execute(
-        select(OrderMail.order_id, OrderMail.from_addr, OrderMail.subject, OrderMail.received_at)
+        select(OrderMail.order_id, OrderMail.snapshot, OrderMail.received_at)
         .where(OrderMail.order_id.in_(order_ids))
         .order_by(OrderMail.order_id, OrderMail.received_at.desc())
     )
     froms_by_order: dict[uuid.UUID, list[str]] = defaultdict(list)
     latest_desc_by_order: dict[uuid.UUID, list[CandidateMail]] = defaultdict(list)
-    for order_id, from_addr, subject, received_at in result.all():
-        froms_by_order[order_id].append(from_addr or "")
+    for order_id, snapshot, received_at in result.all():
+        from_addr = (snapshot or {}).get("from") or ""
+        froms_by_order[order_id].append(from_addr)
         latest = latest_desc_by_order[order_id]
         if len(latest) < 3:
             latest.append(
                 CandidateMail(
-                    received_at=received_at, from_addr=from_addr or "", subject=subject or "",
+                    received_at=received_at, from_addr=from_addr,
+                    subject=(snapshot or {}).get("subject") or "",
                 )
             )
     return {

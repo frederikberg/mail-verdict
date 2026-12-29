@@ -21,6 +21,11 @@ a second replica runs, not merely a consequence of concurrency 1. The
 automatic close (orders/auto_close.py) takes the same lock, so a close
 never interleaves with a mail being attached.
 
+That transaction writes nothing until the last model call has answered: a
+transaction that has written holds up every journal reader for as long as it
+stays open. What a write job reads out of attachments beforehand is stored
+and committed on a session of its own.
+
 Never processed twice: a `mail` job whose (account_id, msg_key) already
 has a row is refused at insert (uq_order_jobs_mail, see orders/
 repository.py's enqueue_mail_job); one that is somehow re-claimed and
@@ -236,7 +241,7 @@ async def _fail_file(
             await session.execute(
                 select(
                     OrderFile.order_id, OrderFile.filename, OrderFile.content_type,
-                    OrderFile.size_bytes, OrderFile.sha256,
+                    OrderFile.size_bytes,
                 ).where(OrderFile.id == file_id)
             )
         ).one_or_none()
@@ -246,7 +251,7 @@ async def _fail_file(
             session, order_id=file_row.order_id, read=documents.ReadDocument(
                 None, file_id, ExtractedDocument(
                     filename=file_row.filename, content_type=file_row.content_type,
-                    size_bytes=file_row.size_bytes, sha256=file_row.sha256, method="failed",
+                    size_bytes=file_row.size_bytes, sha256="", method="failed",
                     error=error[:500],
                 ),
             ),
@@ -282,12 +287,13 @@ async def _settle_failed_write(
         ).scalar_one_or_none()
         first_mail = (
             await session.execute(
-                select(OrderMail.subject).where(OrderMail.order_id == order_id)
+                select(OrderMail.snapshot).where(OrderMail.order_id == order_id)
                 .order_by(OrderMail.received_at).limit(1)
             )
         ).scalar_one_or_none()
+        first_subject = (first_mail or {}).get("subject")
         await repository.write_order_text(
-            session, order_id, merchant="", subject=first_file or first_mail or "Untitled",
+            session, order_id, merchant="", subject=first_file or first_subject or "Untitled",
             status="Needs a look", is_open=True, icon="receipt", model=None,
             summary=_UNWRITTEN_SUMMARY,
         )
@@ -363,7 +369,7 @@ async def _handle_mail_job(
     order broadcasts nothing until its first write (see 6.4 in the
     design this mirrors: "created" is sent only once an order has text)."""
     account_id: uuid.UUID = row["account_id"]
-    msg_key: str = row["msg_key"]
+    msg_key: bytes = row["msg_key"]
     message_id: uuid.UUID | None = row["message_id"]
     origin: str = row["origin"]
     filter_reason: str = row.get("filter_reason") or ""
@@ -655,7 +661,7 @@ async def _handle_write_job(
 
         order_result = await session.execute(
             select(
-                Order.merchant, Order.subject, Order.status, Order.summary, Order.written_at,
+                Order.headline, Order.summary, Order.written_at,
                 Order.mail_count, Order.file_count, Order.user_id,
             ).where(Order.id == order_id)
         )
@@ -671,7 +677,7 @@ async def _handle_write_job(
         mails_result = await session.execute(
             select(
                 OrderMail.account_id, OrderMail.msg_key, OrderMail.message_id,
-                OrderMail.subject, OrderMail.from_addr, OrderMail.received_at,
+                OrderMail.snapshot, OrderMail.received_at,
             )
             .where(OrderMail.order_id == order_id)
             .order_by(OrderMail.received_at)
@@ -687,26 +693,33 @@ async def _handle_write_job(
         # Every mail of the order, not only those the prompt shows: a code on
         # an older mail's ticket is still a fact of the entry.
         mails: list[dict[str, Any]] = []
+        async with db.session() as healing:
+            for mail_row in mail_rows:
+                found = await load_order_mail(
+                    session, account_id=mail_row.account_id, msg_key=mail_row.msg_key,
+                    message_id=mail_row.message_id, include_glacier=True,
+                )
+                if found is not None:
+                    await documents.heal_mail_documents(
+                        healing, order_id=order_id, account_id=mail_row.account_id,
+                        msg_key=mail_row.msg_key, attachments=found.attachments,
+                        read_image=read_image,
+                    )
+            await documents.heal_file_documents(healing, order_id, read_image)
         for mail_row in mail_rows:
             content = await load_order_mail(
                 session, account_id=mail_row.account_id, msg_key=mail_row.msg_key,
                 message_id=mail_row.message_id, include_glacier=True,
             )
-            if content is not None:
-                await documents.heal_mail_documents(
-                    session, order_id=order_id, account_id=mail_row.account_id,
-                    msg_key=mail_row.msg_key, attachments=content.attachments,
-                    read_image=read_image,
-                )
             if (mail_row.account_id, mail_row.msg_key) in included_keys:
+                snapshot = mail_row.snapshot or {}
                 mails.append({
                     "account_id": mail_row.account_id, "msg_key": mail_row.msg_key,
                     "received_at": _isoformat(mail_row.received_at),
-                    "from_addr": content.from_addr if content else (mail_row.from_addr or ""),
-                    "subject": content.subject if content else (mail_row.subject or ""),
+                    "from_addr": content.from_addr if content else snapshot.get("from") or "",
+                    "subject": content.subject if content else snapshot.get("subject") or "",
                     "body": content.body.text if content else "",
                 })
-        await documents.heal_file_documents(session, order_id, read_image)
         write_input = documents.assemble_write_input(
             mails, await documents.load_stored_documents(session, order_id),
         )
@@ -714,8 +727,9 @@ async def _handle_write_job(
         current_text = None
         if order_row.written_at is not None:
             current_text = {
-                "merchant": order_row.merchant, "subject": order_row.subject,
-                "status": order_row.status, "summary": order_row.summary,
+                "merchant": order_row.headline["merchant"],
+                "subject": order_row.headline["subject"],
+                "status": order_row.headline["status"], "summary": order_row.summary or "",
             }
 
         if model_calls.is_fake(settings_service, "write"):

@@ -117,15 +117,13 @@ async def run_catch_up(
             mail_ids = [row.id for row in rows]
             spam_ids = await _spam_mail_ids(session, mail_ids)
 
-            keys = {
-                row.id: row.msg_key
-                for row in rows
-            }
-            already_queued = await _already_queued_keys(session, account_id, set(keys.values()))
+            already_queued = await _already_queued_keys(
+                session, account_id, {row.msg_key for row in rows},
+            )
 
             candidates = [
                 row for row in rows
-                if row.id not in spam_ids and keys[row.id] not in already_queued
+                if row.id not in spam_ids and row.msg_key not in already_queued
             ]
 
             def _filter_batch() -> list[Any]:
@@ -149,7 +147,8 @@ async def run_catch_up(
                     insert_stmt = (
                         pg_insert(OrderJob)
                         .values(
-                            kind="mail", account_id=account_id, msg_key=keys[row.id],
+                            kind="mail", user_id=user_id, account_id=account_id,
+                            msg_key=row.msg_key,
                             message_id=row.id, origin="catchup", priority=_CATCHUP_PRIORITY,
                             next_attempt_at=row.received_at,
                         )
@@ -162,6 +161,9 @@ async def run_catch_up(
                     if result.rowcount:  # type: ignore[attr-defined]
                         queued += 1
                 await WorkQueueNotifier.notify(session, "orders")
+                # A transaction that has written holds up every journal
+                # reader: one per batch, not one per sweep.
+                await session.commit()
 
     return CatchUpResult(considered=considered, passed=passed, queued=queued)
 
@@ -186,8 +188,8 @@ async def _spam_mail_ids(session: AsyncSession, mail_ids: list[uuid.UUID]) -> se
 
 
 async def _already_queued_keys(
-    session: AsyncSession, account_id: uuid.UUID, msg_keys: set[str],
-) -> set[str]:
+    session: AsyncSession, account_id: uuid.UUID, msg_keys: set[bytes],
+) -> set[bytes]:
     if not msg_keys:
         return set()
     result = await session.execute(

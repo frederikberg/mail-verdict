@@ -12,6 +12,9 @@ orders.auto_close_days = 0 turns the whole sweep off; a grace of 0 closes
 as soon as the date has passed. Both settings are each user's own: an order
 is judged by its owner's.
 
+It runs for each unlocked person (orders/background.py): their settings are
+theirs to read only then.
+
 Skipped: an order a person opened or closed (open_set_by <> 'ai' -- a
 reopen stays open until the next mail hands the decision back to the
 model), an order never written, and an order whose text is stale (its
@@ -23,13 +26,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 
-from mail_verdict.database.models import Order
 from mail_verdict.orders.announce import announce
 from mail_verdict.orders.repository import OPEN_SET_BY_AUTO, OPEN_SET_BY_MODEL
 from mail_verdict.orders.worker import ORDERS_LOCK_KEY
-from mail_verdict.queue.notify import ReconciliationTimer
 
 if TYPE_CHECKING:
     import uuid
@@ -39,13 +40,6 @@ if TYPE_CHECKING:
     from mail_verdict.settings.service import SettingsService
 
 logger = logging.getLogger(__name__)
-
-# test_lock_keys.py asserts every *_LOCK_KEY constant in the package is
-# pairwise distinct.
-_CLOSE_LOCK_KEY = 761_035_300
-
-# A closing that is a day late costs nothing, so hourly is plenty.
-_CLOSE_INTERVAL_SECONDS = 3600.0
 
 
 async def close_overdue_orders(
@@ -88,38 +82,21 @@ async def close_overdue_orders(
         return [row[0] for row in result.all()]
 
 
-async def auto_close_once(
+async def auto_close(
     db: DatabaseConnection, settings_service: SettingsService, event_ring: EventRing | None,
+    *, user_id: uuid.UUID,
 ) -> None:
-    """One pass: for each user with an open order, close what is overdue
-    under that user's settings (nothing when theirs is 0) and announce each
-    closed order to them."""
-    async with db.session() as session:
-        owners = (
-            await session.execute(select(Order.user_id).where(Order.is_open.is_(True)).distinct())
-        ).scalars().all()
-    for user_id in (owner for owner in owners if owner is not None):
-        settings = settings_service.get_for_user("orders", user_id)
-        days = int(settings["auto_close_days"])
-        if days <= 0:
-            continue
-        closed = await close_overdue_orders(
-            db, user_id=user_id, days=days, grace_days=int(settings["auto_close_grace_days"]),
-        )
-        if not closed:
-            continue
-        logger.info("Closed %d overdue orders of one user", len(closed))
-        for order_id in closed:
-            await announce(event_ring, user_id, order_id, "updated")
-
-
-def build_auto_close_timer(
-    db: DatabaseConnection, settings_service: SettingsService, event_ring: EventRing | None,
-) -> ReconciliationTimer:
-    """The advisory-locked hourly pass that closes overdue orders -- one
-    per process, safe with more than one replica."""
-
-    async def _callback() -> None:
-        await auto_close_once(db, settings_service, event_ring)
-
-    return ReconciliationTimer(db, _CLOSE_LOCK_KEY, _callback, _CLOSE_INTERVAL_SECONDS)
+    """One person's pass: close what is overdue under their own settings
+    (nothing when theirs is 0) and announce each closed order to them."""
+    settings = settings_service.get_for_user("orders", user_id)
+    days = int(settings["auto_close_days"])
+    if days <= 0:
+        return
+    closed = await close_overdue_orders(
+        db, user_id=user_id, days=days, grace_days=int(settings["auto_close_grace_days"]),
+    )
+    if not closed:
+        return
+    logger.info("Closed %d overdue orders of one user", len(closed))
+    for order_id in closed:
+        await announce(event_ring, user_id, order_id, "updated")
