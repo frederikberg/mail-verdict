@@ -42,7 +42,8 @@ helm install mail-verdict oci://ghcr.io/frederikberg/charts/mail-verdict --versi
 ```
 
 **4. The way in.** [`traefik-access.yaml`](examples/traefik-access.yaml) has the two Traefik objects
-the values refer to; the sign-in proxy itself is installed with its own chart. What any proxy in
+the values refer to; the sign-in proxy itself is installed with its own chart, and the certificate for
+your host name goes into the Secret `mail-verdict-tls`. What any proxy in
 front has to get right: [The sign-in in front](../../docs/operating.md#the-sign-in-in-front).
 
 The order of 2 and 3 does not matter: each waits for the other.
