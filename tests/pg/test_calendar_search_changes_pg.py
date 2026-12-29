@@ -60,9 +60,9 @@ class Person:
 
 
 @pytest.fixture(autouse=True)
-def config(monkeypatch: pytest.MonkeyPatch, postgres_url: str) -> Iterator[None]:
+def config(monkeypatch: pytest.MonkeyPatch, tables_url: str) -> Iterator[None]:
     """The configuration the changes feed reads its oldest token from."""
-    monkeypatch.setenv("MAIL_VERDICT_DATABASE_URL", postgres_url)
+    monkeypatch.setenv("MAIL_VERDICT_DATABASE_URL", tables_url)
     reset_config()
     yield
     reset_config()

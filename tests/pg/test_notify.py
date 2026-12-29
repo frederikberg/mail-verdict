@@ -20,9 +20,9 @@ from mail_verdict.queue.notify import ReconciliationTimer, WorkQueueNotifier, wa
 class TestWorkQueueNotifier:
     @pytest.mark.asyncio
     async def test_notify_wakes_the_registered_event(
-        self, migrated_db: DatabaseConnection, postgres_url: str,
+        self, migrated_db: DatabaseConnection, tables_url: str,
     ) -> None:
-        notifier = WorkQueueNotifier(parse_dsn_from_sqlalchemy_url(postgres_url))
+        notifier = WorkQueueNotifier(parse_dsn_from_sqlalchemy_url(tables_url))
         await notifier.start()
         try:
             event = notifier.event_for("pipeline")
@@ -37,9 +37,9 @@ class TestWorkQueueNotifier:
 
     @pytest.mark.asyncio
     async def test_notify_for_a_different_queue_does_not_wake_this_one(
-        self, migrated_db: DatabaseConnection, postgres_url: str,
+        self, migrated_db: DatabaseConnection, tables_url: str,
     ) -> None:
-        notifier = WorkQueueNotifier(parse_dsn_from_sqlalchemy_url(postgres_url))
+        notifier = WorkQueueNotifier(parse_dsn_from_sqlalchemy_url(tables_url))
         await notifier.start()
         try:
             pipeline_event = notifier.event_for("pipeline")
@@ -147,14 +147,14 @@ class TestReconciliationTimer:
 
     @pytest.mark.asyncio
     async def test_timers_firing_together_never_starve_each_others_callbacks(
-        self, postgres_url: str, migrated_db: DatabaseConnection,
+        self, tables_url: str, migrated_db: DatabaseConnection,
     ) -> None:
         """Every timer starts at once when the server does. On a pool smaller
         than the number of timers, each timer holding a pooled connection for
         its lock would leave its callback waiting for a connection the other
         timers hold -- until the pool's own timeout."""
         small = DatabaseConnection(
-            DatabaseConfig(url=postgres_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
+            DatabaseConfig(url=tables_url, pool_size=2, max_overflow=0, reserved_for_requests=0)
         )
         await small.init()
         completed = 0
