@@ -16,8 +16,8 @@ useful for generating volume, occasionally surprising.
 
 Each delivery is stamped with the current date and a fresh Message-ID, so the corpus
 arrives as mail that just landed rather than as mail from the year the fixture was
-written. Both matter downstream: the pipeline refuses to classify anything older than
-`pipeline.live_max_age_days`, and a repeated Message-ID resolves to a message already
+written. Both matter downstream: the pipeline refuses to classify mail from before its
+folder was first synced, and a repeated Message-ID resolves to a message already
 carrying a verdict, so a second run would add messages that are silently never
 classified. Pass --keep-dates for the fixtures byte-for-byte.
 

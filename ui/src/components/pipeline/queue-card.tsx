@@ -22,9 +22,9 @@ import { formatFullDate } from "@/lib/format";
 import { usePatchQueue } from "@/hooks/use-queues";
 import type { QueueResponse } from "@/types/api";
 
-const STATUS_ORDER = ["pending", "claimed", "failed", "done", "skipped", "cancelled"];
+const STATUS_ORDER = ["waiting", "pending", "claimed", "failed", "done", "skipped", "cancelled"];
 /** Statuses worth a chip; finished work is history, not state. */
-const SHOWN = new Set(["pending", "claimed", "failed"]);
+const SHOWN = new Set(["waiting", "pending", "claimed", "failed"]);
 
 function orderedDepth(depth: Record<string, number>): [string, number][] {
   const known = STATUS_ORDER.filter((s) => s in depth && SHOWN.has(s)).map(

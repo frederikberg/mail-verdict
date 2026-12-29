@@ -65,7 +65,7 @@ class _Setup:
     async def chat_on_mail(self) -> uuid.UUID:
         async with self.db.session() as session:
             chat = AssistantChat(
-                user_id=self.user, starter_kind="rule",
+                user_id=self.user, headline={}, starter_kind="rule",
                 starter={"kind": "rule", "message_id": str(self.mail)},
             )
             session.add(chat)
