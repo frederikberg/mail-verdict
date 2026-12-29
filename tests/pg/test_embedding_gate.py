@@ -26,12 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
-    EMBEDDING_DIMENSIONS,
     Account,
     Folder,
     Message,
     MessageEmbedding,
 )
+from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.pipeline.enqueue import enqueue_live_arrival, reconcile_once
 from mail_verdict.postimap.listener import PostimapEvent
