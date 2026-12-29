@@ -141,7 +141,6 @@ async def create_image_exception(
         value = request.value.lower().strip()
 
         exc = ImageException(
-            user_id=owner_of(account_id),
             account_id=account_id,
             user_id=owner_of(account_id),
             exception_type=exc_type,
