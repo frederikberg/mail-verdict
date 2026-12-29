@@ -8,10 +8,11 @@ Callers (api/, rules/, spam/) never construct this SQL themselves.
 
 from __future__ import annotations
 
+import copy
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import LargeBinary, any_, delete, insert, or_, text, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +30,10 @@ from mail_verdict.database.models import (
     OutboxAttachment,
     SyncNotification,
 )
+from mail_verdict.seal.keys import sealing_for
+
+if TYPE_CHECKING:
+    from mail_verdict.seal.keeper import NewAccount
 
 _CREDENTIAL_FORMAT_PLAINTEXT = b"\x00"
 
@@ -55,7 +60,9 @@ def format_credential(plaintext: str) -> bytes:
 
 async def create_account(
     session: AsyncSession,
+    keys: NewAccount,
     *,
+    owner: uuid.UUID,
     name: str,
     imap_host: str,
     imap_port: int,
@@ -68,43 +75,51 @@ async def create_account(
     is_active: bool = True,
 ) -> Account:
     """
-    Insert a new account row.
+    Insert a new account and its keys. Runs inside `with keys.unsealed():`.
 
     PostIMAP detects the insert via postimap_events and starts syncing
     without a restart.
 
     Args:
         session: Active AsyncSession (caller commits)
-        name: Unique display name
+        keys: What `KeyService.new_account` made for it
+        owner: Whose keys open it
+        name: What the account is called
         imap_host: IMAP server hostname
         imap_port: IMAP server port
         imap_user: IMAP login username
-        imap_password: IMAP password, plaintext (encoded here per contract)
+        imap_password: IMAP password
         smtp_host: SMTP server hostname, optional (required for sending)
         smtp_port: SMTP server port, optional
         smtp_user: SMTP login username, optional
-        smtp_password: SMTP password, plaintext, optional
+        smtp_password: SMTP password, optional
         is_active: Whether PostIMAP should sync this account
 
     Returns:
         The inserted Account row (flushed, not yet committed)
     """
     account = Account(
+        id=keys.account_id,
+        key_holder_id=owner,
         name=name,
-        imap_host=imap_host,
-        imap_port=imap_port,
-        imap_user=imap_user,
-        imap_password=format_credential(imap_password),
-        smtp_host=smtp_host,
-        smtp_port=smtp_port,
-        smtp_user=smtp_user,
-        smtp_password=format_credential(smtp_password) if smtp_password else None,
+        connection={
+            "imap": _server(imap_host, imap_port, imap_user, imap_password),
+            "smtp": _server(smtp_host, smtp_port, smtp_user, smtp_password) if smtp_host else None,
+        },
         is_active=is_active,
     )
     session.add(account)
     await session.flush()
+    session.add_all(keys.rows)
+    await session.flush()
     await session.refresh(account)
     return account
+
+
+def _server(
+    host: str | None, port: int | None, user: str | None, password: str | None,
+) -> dict[str, Any]:
+    return {"host": host, "port": port, "user": user, "password": password}
 
 
 async def update_account(
@@ -113,22 +128,32 @@ async def update_account(
     **fields: Any,
 ) -> None:
     """
-    Update account fields, encoding imap_password/smtp_password if present.
+    Update an account's name, connection or is_active; what has the value
+    asked for already is not written.
 
     Args:
         session: Active AsyncSession (caller commits)
         account_id: Account to update
-        **fields: Any writable Account column; imap_password and
-            smtp_password are given as plaintext strings and encoded here
+        **fields: name, is_active, and any part of the connection as
+            imap_host, imap_user, smtp_password and so on
     """
-    values = dict(fields)
-    if values.get("imap_password"):
-        values["imap_password"] = format_credential(values["imap_password"])
-    if values.get("smtp_password"):
-        values["smtp_password"] = format_credential(values["smtp_password"])
-    if not values:
-        return
-    await session.execute(update(Account).where(Account.id == account_id).values(**values))
+    account = await session.get_one(Account, account_id, with_for_update=True)
+    connection = copy.deepcopy(account.connection)
+    for field, value in fields.items():
+        half, _, part = field.partition("_")
+        if half in ("imap", "smtp"):
+            server = connection[half] or _server(None, None, None, None)
+            connection[half] = {**server, part: value}
+    if connection["smtp"] is not None and not connection["smtp"]["host"]:
+        connection["smtp"] = None
+    wanted = {k: v for k, v in fields.items() if k in ("name", "is_active")}
+    wanted["connection"] = connection
+    changed = {k: v for k, v in wanted.items() if getattr(account, k) != v}
+    if changed:
+        with sealing_for(account_id):
+            await session.execute(
+                update(Account).where(Account.id == account_id).values(**changed)
+            )
 
 
 async def delete_account(session: AsyncSession, account_id: uuid.UUID) -> None:
@@ -799,34 +824,36 @@ async def insert_outbox(
         id=id if id is not None else uuid.uuid4(),
         account_id=account_id,
         kind=kind,
-        from_addr=from_addr,
-        to_addrs=to_addrs,
-        cc_addrs=cc_addrs,
-        bcc_addrs=bcc_addrs,
-        subject=subject,
-        body_text=body_text,
-        body_html=body_html,
-        in_reply_to=in_reply_to,
-        msg_references=references,
+        draft={
+            "from": from_addr,
+            "to": to_addrs or [],
+            "cc": cc_addrs or [],
+            "bcc": bcc_addrs or [],
+            "subject": subject,
+            "body_text": body_text,
+            "body_html": body_html,
+            "in_reply_to": in_reply_to,
+            "references": references or [],
+        },
         replaces_message_id=replaces_message_id,
     )
-    session.add(outbox)
-    await session.flush()
-
-    for attachment in attachments or []:
-        filename, content_type, data, *rest = attachment
-        session.add(
-            OutboxAttachment(
-                outbox_id=outbox.id,
-                filename=filename,
-                content_type=content_type,
-                data=data,
-                content_id=rest[0] if rest else None,
+    with sealing_for(account_id):
+        session.add(outbox)
+        await session.flush()
+        for attachment in attachments or []:
+            filename, content_type, data, *rest = attachment
+            session.add(
+                OutboxAttachment(
+                    outbox_id=outbox.id,
+                    meta={
+                        "filename": filename, "content_type": content_type,
+                        "content_id": rest[0] if rest else None,
+                    },
+                    data=data,
+                )
             )
-        )
-
-    await session.flush()
-    await session.refresh(outbox)
+        await session.flush()
+        await session.refresh(outbox)
     return outbox
 
 
@@ -839,7 +866,9 @@ async def insert_outbox(
 
 async def create_dav_account(
     session: AsyncSession,
+    keys: NewAccount,
     *,
+    owner: uuid.UUID,
     name: str,
     url: str,
     username: str,
@@ -847,27 +876,33 @@ async def create_dav_account(
     is_active: bool = True,
 ) -> DavAccount:
     """
-    Insert a new dav_accounts row -- adding a CalDAV/CardDAV server.
+    Insert a new dav_accounts row and its keys -- adding a CalDAV/CardDAV
+    server. Runs inside `with keys.unsealed():`.
 
     PostIMAP detects the insert via postimap_events and starts discovery
     and backfill without a restart, the same as create_account().
 
     Args:
         session: Active AsyncSession (caller commits)
-        name: Unique display name
+        keys: What `KeyService.new_account(..., dav=True)` made for it
+        owner: Whose keys open it
+        name: What the account is called
         url: The discovery URL, e.g. https://cloud.example.org/remote.php/dav/
         username: Login username
-        password: Password (or app password), plaintext (encoded here per contract)
+        password: Password (or app password)
         is_active: Whether PostIMAP should sync this account
 
     Returns:
         The inserted DavAccount row (flushed, not yet committed)
     """
     account = DavAccount(
-        name=name, url=url, username=username,
-        password=format_credential(password), is_active=is_active,
+        id=keys.account_id, key_holder_id=owner, name=name,
+        connection={"url": url, "username": username, "password": password},
+        is_active=is_active,
     )
     session.add(account)
+    await session.flush()
+    session.add_all(keys.rows)
     await session.flush()
     await session.refresh(account)
     return account
@@ -879,22 +914,24 @@ async def update_dav_account(
     **fields: Any,
 ) -> None:
     """
-    Update dav_accounts fields, encoding password if present.
+    Update a DAV account's name, password or is_active; what has the value
+    asked for already is not written.
 
     Args:
         session: Active AsyncSession (caller commits)
         dav_account_id: DAV account to update
-        **fields: Any of name, password, is_active -- password given as a
-            plaintext string and encoded here
+        **fields: Any of name, password, is_active
     """
-    values = dict(fields)
-    if values.get("password"):
-        values["password"] = format_credential(values["password"])
-    if not values:
-        return
-    await session.execute(
-        update(DavAccount).where(DavAccount.id == dav_account_id).values(**values)
-    )
+    account = await session.get_one(DavAccount, dav_account_id, with_for_update=True)
+    wanted = {k: v for k, v in fields.items() if k in ("name", "is_active")}
+    if "password" in fields:
+        wanted["connection"] = {**account.connection, "password": fields["password"]}
+    changed = {k: v for k, v in wanted.items() if getattr(account, k) != v}
+    if changed:
+        with sealing_for(dav_account_id):
+            await session.execute(
+                update(DavAccount).where(DavAccount.id == dav_account_id).values(**changed)
+            )
 
 
 async def delete_dav_account(session: AsyncSession, dav_account_id: uuid.UUID) -> None:

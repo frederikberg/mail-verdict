@@ -129,14 +129,14 @@ class NewAccount:
     owner row, and `rows` after them.
     """
 
+    account_id: uuid.UUID
     rows: Sequence[AccountKey]
     _ring: KeyRing
-    _account_id: uuid.UUID
 
     @contextmanager
     def unsealed(self) -> Iterator[None]:
         """Act as the person with the new account in reach, writing for it."""
-        with unsealed(self._ring, self._account_id):
+        with unsealed(self._ring, self.account_id):
             yield
 
 
@@ -340,11 +340,12 @@ class KeyService:
         vault.take_over(holds)
         column = "dav_account_id" if dav else "account_id"
         return NewAccount(
+            account_id,
             [
                 AccountKey(**{column: account_id}, **row)
                 for row in key_rows(names, reply["wrapped"])
             ],
-            KeyRing(vault, frozenset({account_id})), account_id,
+            KeyRing(vault, frozenset({account_id})),
         )
 
     async def _sealed_secret(self, person: str, opener: str, secret: bytes) -> dict[str, Any]:

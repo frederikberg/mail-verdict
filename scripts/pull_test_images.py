@@ -7,7 +7,8 @@ message names a missing image rather than a failed pull, so it reads like a
 configuration error. Pulling up front turns that into an obvious, retried step.
 
 Image tags come from ``tests/setup/images.py`` so this cannot drift from what
-the suite actually starts.
+the suite actually starts. The images the suite builds itself
+(``tests/setup/built_images.py``) are built here too, for the same reason.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests.setup import images  # noqa: E402
+from tests.setup.built_images import keeper_image, postimap_image  # noqa: E402
 
 ATTEMPTS = 3
 BACKOFF_SECONDS = 5
@@ -45,7 +47,7 @@ def image_tags() -> list[str]:
     return sorted(
         value
         for name, value in vars(images).items()
-        if name.endswith("_IMAGE") and isinstance(value, str)
+        if name.endswith("_IMAGE") and isinstance(value, str) and value
     )
 
 
@@ -82,6 +84,7 @@ def main() -> int:
         print(f"\nCould not pull: {', '.join(failed)}", file=sys.stderr)
         return 1
     print(f"\nPulled {len(tags)} images.")
+    print(f"Built or found {keeper_image()} and {postimap_image()}.")
     return 0
 
 

@@ -35,6 +35,7 @@ from mail_verdict.postimap.actions import (
     update_dav_account,
 )
 from mail_verdict.postimap.probes import ProbeResult, wait_for_sign_in_probe
+from mail_verdict.seal.keeper import get_key_service
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -193,11 +194,13 @@ async def add_dav_account(
     """
     password = await _value(db, chat_id, password_secret)
     try:
+        keys = await get_key_service().new_account(owner, uuid.uuid4(), dav=True)
         async with db.session() as session:
-            account = await create_dav_account(
-                session, name=owned_account_name(owner, display_name), url=url,
-                username=username, password=password,
-            )
+            with keys.unsealed():
+                account = await create_dav_account(
+                    session, keys, owner=owner, name=owned_account_name(owner, display_name),
+                    url=url, username=username, password=password,
+                )
             account_id = account.id
             await set_dav_account_owner(session, account_id, owner)
     except Exception:

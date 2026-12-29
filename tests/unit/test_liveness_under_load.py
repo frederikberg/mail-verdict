@@ -40,6 +40,7 @@ from fastapi import FastAPI
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
+from mail_verdict.api.events import init_event_ring
 from mail_verdict.config.loader import reset_config
 from tests.helpers.config_factory import make_config
 
@@ -182,6 +183,9 @@ async def test_lifespan_starts_liveness_before_database_init() -> None:
             liveness_server = server_module._liveness_server
             liveness_thread = server_module._liveness_thread
         finally:
+            # The aborted start-up had installed its event ring already; later
+            # tests in this process must not find one without a database.
+            init_event_ring(None)  # type: ignore[arg-type]
             if liveness_server is not None and liveness_thread is not None:
                 from mail_verdict.server import stop_liveness_server
 
