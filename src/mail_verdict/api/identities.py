@@ -64,9 +64,9 @@ async def _locked_identities(session: AsyncSession, account_id: uuid.UUID) -> li
     The account's identities, oldest first, with everybody else's changes to
     them held off until this transaction ends.
 
-    Addresses are sealed, so the database cannot keep them unique: whoever
-    writes one compares it with these, and the lock keeps two requests from
-    both finding it free. It keeps the default single in the same way.
+    Whoever writes an address compares it with these, and the lock keeps two
+    requests from both finding it free, or each making its own the default.
+    The database's unique indexes refuse what slips past.
     """
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtext('identities'), hashtext(:account))"),
