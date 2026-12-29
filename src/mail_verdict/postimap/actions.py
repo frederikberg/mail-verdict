@@ -42,39 +42,18 @@ from mail_verdict.database.models import (
     OutboxAttachment,
     PendingSend,
     PendingSendAttachment,
+    SignInProbe,
     SyncNotification,
 )
 from mail_verdict.seal.keys import sealing_for
 
 if TYPE_CHECKING:
-    from mail_verdict.seal.keeper import NewAccount
+    from mail_verdict.seal.keeper import NewAccount, NewProbe
 
 # Notifications about a message that did go out: some of its recipients were
 # refused, or its copy did not reach the Sent folder. They say nothing about
 # whether the mirror matches the server.
 WENT_OUT_ACTIONS = ("recipients", "sent_copy")
-
-_CREDENTIAL_FORMAT_PLAINTEXT = b"\x00"
-
-
-def format_credential(plaintext: str) -> bytes:
-    """
-    Encode a plaintext password in the contract's consumer-write format.
-
-    A consumer always writes format 0x00 (plaintext); PostIMAP is the only
-    party that ever produces format 0x01 (its own AES-256-GCM encryption),
-    rewriting the credential itself once the account starts syncing. The
-    0x00 prefix is mandatory -- a bare-UTF-8 password has its first byte
-    misread as the format byte and fails much later, inside the sync
-    engine, not at insert time.
-
-    Args:
-        plaintext: The IMAP or SMTP password in plaintext
-
-    Returns:
-        The 0x00-prefixed bytes value to write to imap_password/smtp_password
-    """
-    return _CREDENTIAL_FORMAT_PLAINTEXT + plaintext.encode("utf-8")
 
 
 async def create_account(
@@ -254,58 +233,36 @@ async def force_reconnect_dav_account(db: DatabaseConnection, dav_account_id: uu
 # site on postimap.contract.supports_sign_in_probe() first: the table does
 # not exist before it. Reading a probe's result is postimap/probes.py.
 
-# The columns a probe may be inserted with, per half; the password columns
-# are insert-only, cleared by PostIMAP when it claims the row.
-_PROBE_HALVES: dict[str, tuple[str, ...]] = {
-    "imap": ("imap_host", "imap_port", "imap_user", "imap_password"),
-    "smtp": ("smtp_host", "smtp_port", "smtp_user", "smtp_password"),
-    "dav": ("dav_url", "dav_username", "dav_password"),
-}
-
-
 async def create_sign_in_probe(
     session: AsyncSession,
+    probe: NewProbe,
     *,
     imap: tuple[str, int, str, str] | None = None,
     smtp: tuple[str, int, str, str] | None = None,
     dav: tuple[str, str, str] | None = None,
-) -> uuid.UUID:
+) -> None:
     """
     Insert a sign_in_probes row asking PostIMAP to sign in with these
-    credentials, without creating an account.
-
-    Each half is optional; a given half names every column of it. The
-    passwords are written in the credential format an account uses.
+    credentials, without creating an account. The request is sealed with the
+    probe's own key.
 
     Args:
         session: Active AsyncSession (caller commits; PostIMAP sees the row
             only then)
+        probe: The row's id and key (`KeyService.new_probe`)
         imap: (host, port, user, password) of the incoming server
         smtp: (host, port, user, password) of the outgoing server
         dav: (url, username, password) of a CalDAV/CardDAV server
-
-    Returns:
-        The probe's id
     """
-    values: dict[str, Any] = {}
-    halves: tuple[tuple[str, tuple[Any, ...] | None], ...] = (
-        ("imap", imap), ("smtp", smtp), ("dav", dav),
-    )
-    for half, given in halves:
-        if given is None:
-            continue
-        columns = _PROBE_HALVES[half]
-        for column, value in zip(columns, given, strict=True):
-            values[column] = format_credential(value) if column.endswith("password") else value
-    if not values:
+    if imap is None and smtp is None and dav is None:
         raise ValueError("a sign-in probe needs at least one half")
-    names = ", ".join(values)
-    params = ", ".join(f":{name}" for name in values)
-    probe_id = await session.scalar(
-        text(f"INSERT INTO sign_in_probes ({names}) VALUES ({params}) RETURNING id"),  # noqa: S608 -- column names come from _PROBE_HALVES
-        values,
-    )
-    return cast(uuid.UUID, probe_id)
+    server = ("host", "port", "user", "password")
+    with probe.unsealed():
+        await session.execute(insert(SignInProbe).values(**probe.columns, request={
+            "imap": dict(zip(server, imap, strict=True)) if imap else None,
+            "smtp": dict(zip(server, smtp, strict=True)) if smtp else None,
+            "dav": dict(zip(("url", "username", "password"), dav, strict=True)) if dav else None,
+        }))
 
 
 async def delete_sign_in_probe(session: AsyncSession, probe_id: uuid.UUID) -> None:

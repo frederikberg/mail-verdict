@@ -19,7 +19,7 @@ from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import AccountKey, KeyHolder
 from mail_verdict.seal.codec import SealKey
-from mail_verdict.seal.keeper import NewAccount
+from mail_verdict.seal.keeper import NewAccount, NewProbe
 from mail_verdict.seal.keys import KeyRing, KeySet, Unlocked, Vault
 
 
@@ -71,7 +71,7 @@ class SeededKeys(Unlocked):
         """What rows are seeded and read back with: PostIMAP's and the test's
         own view, which a locked person does not change."""
         self.vault_of(user_id)
-        return KeyRing(self._new_vault(user_id), _AnyAccount())
+        return KeyRing(self._new_vault(user_id), AnyAccount())
 
     def ready_people(self) -> list[uuid.UUID]:
         """Everybody a test has seeded something for, and the owner."""
@@ -93,10 +93,10 @@ class SeededKeys(Unlocked):
         """A ring that reaches each account seeded before or after this call."""
         vault = self.vault_of(user_id)
         assert vault is not None
-        return KeyRing(vault, _AnyAccount())
+        return KeyRing(vault, AnyAccount())
 
 
-class _AnyAccount(frozenset[uuid.UUID]):
+class AnyAccount(frozenset[uuid.UUID]):
     """An account set that contains whatever it is asked about."""
 
     def __contains__(self, item: object) -> bool:
@@ -111,15 +111,27 @@ class SeededKeyService:
     keeper behind it: they are `TEST_KEYS`'s, and what would be wrapped is not
     a key at all. Every `migrated_db` test runs with it."""
 
-    async def new_account(
-        self, user_id: uuid.UUID, account_id: uuid.UUID, *, dav: bool = False,
-    ) -> NewAccount:
-        """As `KeyService.new_account`; the person becomes a key holder."""
+    async def new_probe(self, user_id: uuid.UUID) -> NewProbe:
+        """As `KeyService.new_probe`; the person becomes a key holder."""
+        await self._hold_keys(user_id)
+        probe_id, key = uuid.uuid4(), SealKey.generate()
+        return NewProbe(probe_id, {
+            "id": probe_id, "key_holder_id": user_id, "key_id": key.key_id,
+            "wrap_id": f"probe-{probe_id}", "wrapped": os.urandom(60),
+        }, KeySet(key))
+
+    async def _hold_keys(self, user_id: uuid.UUID) -> None:
         async with get_db_connection().session() as session:
             await session.execute(
                 insert(KeyHolder).values(id=user_id, generation=1, key_id=user_id.hex)
                 .on_conflict_do_nothing()
             )
+
+    async def new_account(
+        self, user_id: uuid.UUID, account_id: uuid.UUID, *, dav: bool = False,
+    ) -> NewAccount:
+        """As `KeyService.new_account`; the person becomes a key holder."""
+        await self._hold_keys(user_id)
         key = TEST_KEYS.account_key(account_id)
         vault = TEST_KEYS.vault_of(user_id)
         assert vault is not None

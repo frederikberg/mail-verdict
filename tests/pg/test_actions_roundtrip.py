@@ -37,7 +37,6 @@ from mail_verdict.postimap.actions import (
     expunge,
     force_reconnect,
     force_reconnect_dav_account,
-    format_credential,
     insert_outbox,
     move_message,
     set_flags,
@@ -85,16 +84,6 @@ async def _seed_account_folder_message(
         thread_id=uuid.uuid4(), message_id="<seed-1@example.com>",
     )
     return account_id, inbox_id, message_id
-
-
-class TestFormatCredential:
-    """Tests for the contract's consumer credential format."""
-
-    def test_writes_plaintext_format_byte(self) -> None:
-        """The written bytes start with the 0x00 plaintext format prefix."""
-        result = format_credential("hunter2")
-        assert result[0:1] == b"\x00"
-        assert result[1:] == b"hunter2"
 
 
 class TestCreateAccount:

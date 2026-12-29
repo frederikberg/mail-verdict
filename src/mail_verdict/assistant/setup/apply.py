@@ -91,7 +91,7 @@ async def _half(
 
 
 async def _probe(
-    db: DatabaseConnection, *,
+    db: DatabaseConnection, owner: uuid.UUID, *,
     imap: tuple[str, int, str, str] | None = None,
     smtp: tuple[str, int, str, str] | None = None,
     dav: tuple[str, str, str] | None = None,
@@ -99,19 +99,21 @@ async def _probe(
     """Insert a probe, wait for its result and delete its row, whatever
     came of it: a row PostIMAP never claimed still holds the passwords."""
     try:
+        probe = await get_key_service().new_probe(owner)
         async with db.session() as session:
-            probe_id = await create_sign_in_probe(session, imap=imap, smtp=smtp, dav=dav)
+            await create_sign_in_probe(session, probe, imap=imap, smtp=smtp, dav=dav)
     except Exception:
         raise ApplyFailed("write_failed") from None
     try:
-        return await wait_for_sign_in_probe(db, probe_id, wait_seconds=PROBE_WAIT_SECONDS)
+        return await wait_for_sign_in_probe(db, probe, wait_seconds=PROBE_WAIT_SECONDS)
     finally:
         async with db.session() as session:
-            await delete_sign_in_probe(session, probe_id)
+            await delete_sign_in_probe(session, probe.probe_id)
 
 
 async def probe_mail(
-    db: DatabaseConnection, *, chat_id: uuid.UUID, imap: MailServer, smtp: MailServer | None,
+    db: DatabaseConnection, *, owner: uuid.UUID, chat_id: uuid.UUID, imap: MailServer,
+    smtp: MailServer | None,
 ) -> ProbeResult | None:
     """
     Test a mail account's sign-in, incoming and outgoing, without creating
@@ -125,12 +127,13 @@ async def probe_mail(
         ApplyFailed: A secret is missing, or the probe could not be written
     """
     return await _probe(
-        db, imap=await _half(db, chat_id, imap), smtp=await _half(db, chat_id, smtp),
+        db, owner, imap=await _half(db, chat_id, imap), smtp=await _half(db, chat_id, smtp),
     )
 
 
 async def probe_dav(
-    db: DatabaseConnection, *, chat_id: uuid.UUID, url: str, username: str, password_secret: str,
+    db: DatabaseConnection, *, owner: uuid.UUID, chat_id: uuid.UUID, url: str, username: str,
+    password_secret: str,
 ) -> ProbeResult | None:
     """
     Test a CalDAV/CardDAV sign-in without creating the account.
@@ -141,7 +144,7 @@ async def probe_dav(
     Raises:
         ApplyFailed: The secret is missing, or the probe could not be written
     """
-    return await _probe(db, dav=(url, username, await _value(db, chat_id, password_secret)))
+    return await _probe(db, owner, dav=(url, username, await _value(db, chat_id, password_secret)))
 
 
 async def add_mail_account(

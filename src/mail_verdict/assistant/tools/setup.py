@@ -145,7 +145,9 @@ async def _drop_refused(
     """Drop every secret a server refused at sign-in and that signed in
     nowhere else in the same test, so the chat shows it as refused and a
     new value is asked for under its name. Returns what to tell the model."""
-    refused = {name for name, half in halves if half is not None and half.result == "auth_failed"}
+    refused = {
+        name for name, half in halves if half is not None and half.result == "sign_in_refused"
+    }
     worked = {name for name, half in halves if half is not None and half.signed_in}
     dropped = sorted(refused - worked)
     for name in dropped:
@@ -406,7 +408,10 @@ async def _test_mail_account(
         return ToolResult(content=text, is_error=True)
 
     try:
-        result = await apply.probe_mail(ctx.db, chat_id=ctx.chat_id, imap=imap, smtp=smtp)
+        result = await apply.probe_mail(
+            ctx.db, owner=ctx.scope.require_user(), chat_id=ctx.chat_id, imap=imap,
+            smtp=smtp,
+        )
     except apply.ApplyFailed as exc:
         return await failed_here("The sign-in could not be tested.", exc)
 
@@ -574,7 +579,8 @@ async def _test_dav_account(
 
     try:
         result = await apply.probe_dav(
-            ctx.db, chat_id=ctx.chat_id, url=args.url, username=args.username,
+            ctx.db, owner=ctx.scope.require_user(), chat_id=ctx.chat_id,
+            url=args.url, username=args.username,
             password_secret=args.password_secret,
         )
     except apply.ApplyFailed as exc:
@@ -759,10 +765,14 @@ async def _replace_password(
 
     try:
         if imap is not None:
-            result = await apply.probe_mail(ctx.db, chat_id=ctx.chat_id, imap=imap, smtp=smtp)
+            result = await apply.probe_mail(
+                ctx.db, owner=ctx.scope.require_user(), chat_id=ctx.chat_id, imap=imap,
+                smtp=smtp,
+            )
         else:
             result = await apply.probe_dav(
-                ctx.db, chat_id=ctx.chat_id, url=health.host, username=health.user,
+                ctx.db, owner=ctx.scope.require_user(), chat_id=ctx.chat_id,
+                url=health.host, username=health.user,
                 password_secret=args.password_secret,
             )
     except apply.ApplyFailed as exc:

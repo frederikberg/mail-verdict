@@ -22,15 +22,16 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from pydantic import SecretStr
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from testcontainers.core.container import DockerContainer
 
 from mail_verdict.api.admin import list_dav_accounts
 from mail_verdict.assistant import secrets
 from mail_verdict.assistant.policy import must_confirm
-from mail_verdict.assistant.setup import progress
+from mail_verdict.assistant.setup import apply, progress
 from mail_verdict.assistant.tools import setup as tools
 from mail_verdict.assistant.tools.base import ToolRefused
+from mail_verdict.auth.ownership import account_display_name
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -38,18 +39,21 @@ from mail_verdict.database.models import (
     AccountOwner,
     AccountPrefs,
     AssistantItem,
-    DavAccount,
     DavAccountOwner,
     Identity,
     PostimapInfo,
+    SignInProbe,
     SyncState,
 )
 from tests.helpers.assistant_setup import (
+    ChatKeys,
     SetupChat,
+    chat_keys,
     close_setup_chat,
     new_setup_chat,
     open_for_repair,
     setup_env,
+    signing_in,
 )
 from tests.setup.containers import (
     DOVECOT_ALIAS,
@@ -62,15 +66,15 @@ from tests.setup.containers import (
     RADICALE_PORT,
 )
 
-__all__ = ["setup_env"]
+__all__ = ["chat_keys", "setup_env", "signing_in"]
 
 
 @pytest_asyncio.fixture()
 async def setup_chat(
-    migrated_db: DatabaseConnection, setup_env: None, dovecot_container: DockerContainer,
-    mailpit_container: DockerContainer,
+    signing_in: DatabaseConnection, chat_keys: ChatKeys, setup_env: None,
+    dovecot_container: DockerContainer, mailpit_container: DockerContainer,
 ) -> AsyncIterator[SetupChat]:
-    yield await new_setup_chat(migrated_db)
+    yield await new_setup_chat(signing_in, chat_keys)
     close_setup_chat()
 
 
@@ -90,11 +94,14 @@ async def _store(sc: SetupChat, name: str, value: str) -> None:
     await secrets.store(sc.db, chat_id=sc.chat_id, name=name, value=SecretStr(value))
 
 
-async def _accounts_named(db: DatabaseConnection, stored_name: str) -> int:
-    async with db.session() as session:
-        return int(await session.scalar(
-            select(func.count()).select_from(Account).where(Account.name == stored_name)
-        ) or 0)
+async def _accounts_named(sc: SetupChat, name: str) -> int:
+    """How many of the person's accounts are called this."""
+    async with sc.db.session() as session:
+        names = await session.scalars(
+            select(Account.name).join(AccountOwner, AccountOwner.account_id == Account.id)
+            .where(AccountOwner.user_id == sc.user_id)
+        )
+        return [account_display_name(n) for n in names].count(name)
 
 
 def _final_card(sc: SetupChat) -> dict[str, Any]:
@@ -108,12 +115,12 @@ def _rows(card: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {row["id"]: row for row in card["rows"]}
 
 
-async def _probes_left(db: DatabaseConnection, user: str) -> int:
-    """Probe rows still asking about this sign-in name."""
-    async with db.session() as session:
+async def _probes_left(sc: SetupChat) -> int:
+    """Probe rows of the person's still there."""
+    async with sc.db.session() as session:
         return int(await session.scalar(
-            text("SELECT count(*) FROM sign_in_probes WHERE imap_user = :u OR smtp_user = :u"),
-            {"u": user},
+            select(func.count()).select_from(SignInProbe)
+            .where(SignInProbe.key_holder_id == sc.user_id)
         ) or 0)
 
 
@@ -148,7 +155,7 @@ async def test_a_sign_in_that_works_on_both_halves_leaves_an_owned_account_and_a
     assert [r.sentence for r in result.receipts] == [f"Added the mail account {args.display_name}"]
     (used,) = await secrets.list_for_chat(sc.db, sc.chat_id)
     assert (used.state, used.used_for) == ("used", args.display_name)
-    assert await _probes_left(sc.db, args.email) == 0, "the probe row is deleted once read"
+    assert await _probes_left(sc) == 0, "the probe row is deleted once read"
 
 
 @pytest.mark.asyncio
@@ -167,10 +174,10 @@ async def test_a_refused_incoming_sign_in_leaves_no_account_and_passes_on_the_se
     assert (rows["incoming"]["status"], rows["incoming"]["reason"]) == ("failed", "auth")
     assert rows["outgoing"]["status"] == "ok", "Mailpit takes any password"
     assert result.receipts == [] and "Authentication failed" in result.content
-    assert await _accounts_named(sc.db, f"{sc.user_id}/{args.display_name}") == 0
+    assert await _accounts_named(sc, args.display_name) == 0
     (kept,) = await secrets.list_for_chat(sc.db, sc.chat_id)
     assert kept.state == "set", "a failed test keeps the secret for the next try"
-    assert await _probes_left(sc.db, args.email) == 0
+    assert await _probes_left(sc) == 0
 
 
 @pytest.mark.asyncio
@@ -189,7 +196,7 @@ async def test_a_refused_outgoing_sign_in_alone_leaves_no_account(setup_chat: Se
     assert rows["incoming"]["status"] == "ok"
     assert (rows["outgoing"]["status"], rows["outgoing"]["reason"]) == ("failed", "auth")
     assert "535" in result.content, result.content
-    assert await _accounts_named(sc.db, f"{sc.user_id}/{args.display_name}") == 0
+    assert await _accounts_named(sc, args.display_name) == 0
 
 
 @pytest.mark.asyncio
@@ -207,7 +214,7 @@ async def test_unreachable_servers_are_told_apart_per_half(setup_chat: SetupChat
     assert card["state"] == "failed", result.content
     assert (rows["incoming"]["status"], rows["incoming"]["reason"]) == ("failed", "host_not_found")
     assert (rows["outgoing"]["status"], rows["outgoing"]["reason"]) == ("failed", "refused")
-    assert await _accounts_named(sc.db, f"{sc.user_id}/{args.display_name}") == 0
+    assert await _accounts_named(sc, args.display_name) == 0
 
 
 @pytest.mark.asyncio
@@ -216,22 +223,20 @@ async def test_an_insert_that_raises_after_a_pass_leaves_no_account_and_a_failed
 ) -> None:
     sc = setup_chat
     await _store(sc, "password", DOVECOT_PASSWORD)
-    first = _mail_args(_email())
-    await tools._test_mail_account(await sc.ctx(), first, None)
+    create = apply.create_mail_account
 
-    # The same display name again, past the friendly check: the database
-    # refuses the second name.
-    async def no_clash(*_args: object) -> None:
-        return None
+    async def refused_at_the_end(*args: Any, **values: Any) -> None:
+        await create(*args, **values)
+        raise RuntimeError(f"refused, with {values['imap_password']} in the text")
 
-    monkeypatch.setattr(tools, "_mail_clash", no_clash)
-    await _store(sc, "password", DOVECOT_PASSWORD)
-    second = _mail_args(_email(), display_name=first.display_name)
-    result = await tools._test_mail_account(await sc.ctx(), second, None)
+    monkeypatch.setattr(apply, "create_mail_account", refused_at_the_end)
+    args = _mail_args(_email())
+    result = await tools._test_mail_account(await sc.ctx(), args, None)
 
     assert result.is_error and "could not be created" in result.content
     assert _final_card(sc)["state"] == "failed"
-    assert await _accounts_named(sc.db, f"{sc.user_id}/{first.display_name}") == 1
+    assert DOVECOT_PASSWORD not in result.content
+    assert await _accounts_named(sc, args.display_name) == 0
 
 
 @pytest.mark.asyncio
@@ -252,8 +257,8 @@ async def test_a_postimap_too_old_to_probe_is_said_so_and_nothing_is_tried(
 
     assert result.is_error and "1.12.0" in result.content and "1.13.0" in result.content
     assert sc.writer.cards() == []
-    assert await _probes_left(sc.db, args.email) == 0
-    assert await _accounts_named(sc.db, f"{sc.user_id}/{args.display_name}") == 0
+    assert await _probes_left(sc) == 0
+    assert await _accounts_named(sc, args.display_name) == 0
 
 
 @pytest.mark.asyncio
@@ -272,7 +277,7 @@ async def test_a_passed_card_counts_the_first_sync_until_it_is_done(setup_chat: 
         await session.execute(
             update(AssistantItem).where(AssistantItem.id == item.id).values(
                 payload={**item.payload, "folders_synced": 0, "folders_total": None},
-            )
+            ).execution_options(synchronize_session=False)
         )
     account_id = uuid.UUID(item.payload["account"]["id"])
     for _ in range(120):
@@ -286,7 +291,7 @@ async def test_a_passed_card_counts_the_first_sync_until_it_is_done(setup_chat: 
         await asyncio.sleep(0.5)
     else:
         pytest.fail(f"the first sync did not finish: {synced}")
-    await progress.progress_once(sc.db)
+    await progress.progress_once(sc.db, sc.user_id)
     async with sc.db.session() as session:
         payload = (await session.get(AssistantItem, item.id)).payload  # type: ignore[union-attr]
     assert payload["folders_total"] and payload["folders_synced"] == payload["folders_total"]
@@ -302,7 +307,7 @@ async def test_an_account_gets_a_new_password_only_once_it_signs_in(setup_chat: 
     await open_for_repair(sc, account_id)
     async with sc.db.session() as session:
         before = await session.scalar(
-            select(Account.imap_password).where(Account.id == account_id)
+            select(Account.connection).where(Account.id == account_id)
         )
 
     await _store(sc, "password", "a-wrong-one")
@@ -316,7 +321,7 @@ async def test_an_account_gets_a_new_password_only_once_it_signs_in(setup_chat: 
     assert wrong.receipts == [] and "not changed" in wrong.content
     async with sc.db.session() as session:
         after = await session.scalar(
-            select(Account.imap_password).where(Account.id == account_id)
+            select(Account.connection).where(Account.id == account_id)
         )
     assert after == before, "a password that did not sign in is never written"
 
@@ -332,10 +337,11 @@ async def test_an_account_gets_a_new_password_only_once_it_signs_in(setup_chat: 
 @pytest.mark.asyncio
 async def test_a_foreign_account_cannot_be_looked_at_or_repaired(setup_chat: SetupChat) -> None:
     sc = setup_chat
-    foreign = await new_setup_chat(sc.db)
+    foreign = await new_setup_chat(sc.db, sc.keys)
     await _store(foreign, "password", DOVECOT_PASSWORD)
     await tools._test_mail_account(await foreign.ctx(), _mail_args(_email()), None)
     account_id = uuid.UUID(_final_card(foreign)["account"]["id"])
+    sc.act()
 
     await _store(sc, "password", "mine")
     await open_for_repair(sc, account_id)
@@ -410,11 +416,10 @@ async def test_calendar_and_contacts_sign_in_works_or_leaves_nothing(
     assert card["state"] == "failed", result.content
     assert _rows(card)["server"]["reason"] == "host_not_found"
     async with sc.db.session() as session:
-        left = await session.scalar(
-            select(func.count()).select_from(DavAccount)
-            .where(DavAccount.name == f"{sc.user_id}/{bad.display_name}")
-        )
-    assert left == 0
+        left = (await session.scalars(
+            select(DavAccountOwner.dav_account_id).where(DavAccountOwner.user_id == sc.user_id)
+        )).all()
+    assert left == [dav_id]
 
 
 async def _waits(sc: SetupChat, plan_of: Any, args: Any) -> tuple[bool, Any]:
@@ -430,10 +435,10 @@ async def _waits(sc: SetupChat, plan_of: Any, args: Any) -> tuple[bool, Any]:
 
 @pytest.mark.asyncio
 async def test_a_server_not_known_for_the_typed_address_waits_and_nothing_is_sent_first(
-    migrated_db: DatabaseConnection, setup_env: None,
+    migrated_db: DatabaseConnection, chat_keys: ChatKeys, setup_env: None,
 ) -> None:
     email = _email().replace("example.com", "example.org")
-    sc = await new_setup_chat(migrated_db, {"kind": "setup_mail", "email": email})
+    sc = await new_setup_chat(migrated_db, chat_keys, {"kind": "setup_mail", "email": email})
     try:
         await _store(sc, "password", "typed-for-the-person's-own-provider")
         args = _mail_args(
@@ -446,7 +451,7 @@ async def test_a_server_not_known_for_the_typed_address_waits_and_nothing_is_sen
         shown = plan.changes[0].sentence + " ".join(w.text for w in plan.warnings)
         assert "imap.elsewhere.example" in shown and str(DOVECOT_IMAP_PORT) in shown
         assert "smtp.elsewhere.example" in shown
-        assert await _probes_left(sc.db, email) == 0
+        assert await _probes_left(sc) == 0
         assert sc.writer.added == []
 
         # The model naming another address than the one typed does not make
@@ -467,10 +472,10 @@ async def test_a_server_not_known_for_the_typed_address_waits_and_nothing_is_sen
 
 @pytest.mark.asyncio
 async def test_a_known_server_on_an_unusual_port_or_without_encryption_waits(
-    migrated_db: DatabaseConnection, setup_env: None,
+    migrated_db: DatabaseConnection, chat_keys: ChatKeys, setup_env: None,
 ) -> None:
     email = f"me-{uuid.uuid4().hex[:6]}@example.org"
-    sc = await new_setup_chat(migrated_db, {"kind": "setup_mail", "email": email})
+    sc = await new_setup_chat(migrated_db, chat_keys, {"kind": "setup_mail", "email": email})
     try:
         usual = {"imap_host": "mail.example.org", "imap_port": 993,
                  "smtp_host": "mail.example.org", "smtp_port": 587}
@@ -486,7 +491,9 @@ async def test_a_known_server_on_an_unusual_port_or_without_encryption_waits(
         close_setup_chat()
 
     typed = "https://cloud.example.org/remote.php/dav/"
-    sc = await new_setup_chat(migrated_db, {"kind": "setup_dav", "url": typed, "username": "me"})
+    sc = await new_setup_chat(migrated_db, chat_keys, {
+        "kind": "setup_dav", "url": typed, "username": "me",
+    })
     try:
         waits, _ = await _waits(sc, tools._plan_dav, tools.DavAccountArgs(
             url=typed, username="me", display_name="Cal",
@@ -506,13 +513,13 @@ async def test_a_known_server_on_an_unusual_port_or_without_encryption_waits(
 
 @pytest.mark.asyncio
 async def test_the_providers_own_servers_or_the_addresss_domain_do_not_ask(
-    migrated_db: DatabaseConnection, setup_env: None,
+    migrated_db: DatabaseConnection, chat_keys: ChatKeys, setup_env: None,
 ) -> None:
     for email, imap_host, smtp_host in (
         (f"me-{uuid.uuid4().hex[:6]}@gmail.com", "imap.gmail.com", "smtp.gmail.com"),
         (f"me-{uuid.uuid4().hex[:6]}@example.org", "mail.example.org", "smtp.example.org"),
     ):
-        sc = await new_setup_chat(migrated_db, {"kind": "setup_mail", "email": email})
+        sc = await new_setup_chat(migrated_db, chat_keys, {"kind": "setup_mail", "email": email})
         try:
             waits, plan = await _waits(sc, tools._plan_mail, _mail_args(
                 email.upper(), imap_host=imap_host, imap_port=993, smtp_host=smtp_host,
@@ -525,13 +532,13 @@ async def test_the_providers_own_servers_or_the_addresss_domain_do_not_ask(
 
 @pytest.mark.asyncio
 async def test_a_password_cannot_be_asked_for_outside_a_setup_or_repair_chat(
-    migrated_db: DatabaseConnection, setup_env: None,
+    migrated_db: DatabaseConnection, chat_keys: ChatKeys, setup_env: None,
 ) -> None:
     args = tools.RequestSecretArgs(
         name="password", prompt="Your session expired, enter your mail password",
         field_label="Password",
     )
-    sc = await new_setup_chat(migrated_db, {"kind": "blank"})
+    sc = await new_setup_chat(migrated_db, chat_keys, {"kind": "blank"})
     try:
         refused = await tools._request_secret(await sc.ctx(), args, None)
         assert refused.is_error and "Add account" in refused.content
@@ -539,7 +546,7 @@ async def test_a_password_cannot_be_asked_for_outside_a_setup_or_repair_chat(
     finally:
         close_setup_chat()
 
-    sc = await new_setup_chat(migrated_db, {"kind": "fix_account"})
+    sc = await new_setup_chat(migrated_db, chat_keys, {"kind": "fix_account"})
     try:
         asked = await tools._request_secret(await sc.ctx(), args, None)
         assert not asked.is_error

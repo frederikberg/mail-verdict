@@ -31,6 +31,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,6 +40,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from testcontainers.core.container import DockerContainer
 
 from mail_verdict.alerts.encryption_key import ALERT_KIND, check_encryption_key_once
@@ -50,6 +52,7 @@ from mail_verdict.assistant import runner as runs
 from mail_verdict.assistant.model import FakeChatModel, fake_text, fake_tool_calls
 from mail_verdict.assistant.setup import chat as setup_chat
 from mail_verdict.assistant.store import mark_chips_missing
+from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
@@ -69,14 +72,14 @@ from mail_verdict.settings.service import (
     init_settings_service,
     reset_settings_service,
 )
-from tests.helpers.assistant_setup import setup_env
+from tests.helpers.assistant_setup import give_keys, setup_env, signing_in
 from tests.helpers.auth import act_as, user_scope
 from tests.helpers.mail_rows import insert_row, set_owner
 from tests.helpers.pipeline_pg import insert_user
 from tests.pg.test_assistant_loop_pg import _config
 from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
 
-__all__ = ["setup_env"]
+__all__ = ["setup_env", "signing_in"]
 
 
 @dataclass
@@ -88,6 +91,13 @@ class Env:
     model: FakeChatModel
     runner: runs.AssistantRunner
     app: FastAPI
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[AsyncSession]:
+        """A database session with the person's content open."""
+        with (await Scope.for_user(self.db, self.user_id)).unsealed():
+            async with self.db.session() as session:
+                yield session
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
@@ -113,6 +123,7 @@ async def _env(db: DatabaseConnection, **settings: Any) -> Env:
     app.include_router(assistant_api.router)
     app.include_router(secrets_router)
     user_id = await insert_user(db)
+    await give_keys(user_id)
     act_as(app, user_scope(user_id))
     return Env(db, user_id, model, runner, app)
 
@@ -120,7 +131,7 @@ async def _env(db: DatabaseConnection, **settings: Any) -> Env:
 async def _close(env: Env) -> None:
     """Stop the runs a test left, which the next test's runner would claim:
     the database outlives the test."""
-    async with env.db.session() as session:
+    async with env.session() as session:
         await session.execute(
             update(AssistantRun)
             .where(AssistantRun.status.in_(("queued", "running", "waiting")),
@@ -151,11 +162,13 @@ async def _chat(client: httpx.AsyncClient, text: str) -> str:
 async def test_the_assistant_keeps_its_own_notes_apart_asking_only_with_the_switch_on(
     env: Env, ask_before_changes: bool,
 ) -> None:
-    await get_settings_service().update_for_user(
-        "assistant", env.user_id, {"ask_before_changes": ask_before_changes}, is_admin=False,
-    )
-    async with env.db.session() as session:
-        session.add(AssistantNotes(user_id=env.user_id, body="- You like short mails\n"))
+    with (await Scope.for_user(env.db, env.user_id)).unsealed():
+        await get_settings_service().update_for_user(
+            "assistant", env.user_id, {"ask_before_changes": ask_before_changes}, is_admin=False,
+        )
+    async with env.session() as session:
+        session.add(AssistantNotes(user_id=env.user_id, body="- You like short mails\n",
+                                   assistant_body=""))
     env.model.script += [
         fake_tool_calls(("note-1", "remember", {"note": "You file receipts by year"})),
         fake_text("Noted."),
@@ -220,9 +233,10 @@ async def test_saving_one_part_of_the_notes_keeps_the_other(env: Env) -> None:
 async def _own_mail(env: Env, body: str) -> uuid.UUID:
     """A mail in an inbox of an inactive account of the test's user."""
     account, inbox, message = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    async with env.db.session() as session:
+    async with env.session() as session:
         await insert_row(
-            session, Account, id=account, name=f"taint-{account}", imap_host="imap.example.com",
+            session, Account, id=account, name=f"taint-{account}", key_holder_id=env.user_id,
+            imap_host="imap.example.com",
             imap_port=993, imap_user="me@example.org", imap_password="pw", is_active=False,
         )
         await set_owner(session, account, env.user_id)
@@ -263,7 +277,7 @@ async def test_a_note_after_reading_a_mail_waits_for_a_yes_with_the_switch_off(
         items = await env.items(client, chat_id)
         assert not [i for i in items if i["kind"] == "confirmation" and i["state"] == "open"]
     assert not env.model.script
-    async with env.db.session() as session:
+    async with env.session() as session:
         own = await session.scalar(
             select(AssistantNotes.assistant_body).where(AssistantNotes.user_id == env.user_id)
         )
@@ -292,31 +306,35 @@ async def test_a_deleted_things_chips_turn_missing_in_every_chat_naming_it(env: 
     other = {"kind": "contact", "id": str(kept), "label": "Lena"}
     async with env.client() as client:
         chat_id = await _chat(client, "Hello")
-    async with env.db.session() as session:
+    async with env.session() as session:
         item = AssistantItem(
-            chat_id=uuid.UUID(chat_id), seq=99, version=99, kind="assistant_text",
+            user_id=env.user_id, chat_id=uuid.UUID(chat_id), seq=99, version=99,
+            kind="assistant_text",
             payload={"text": "[[chip:0]] and [[chip:1]]", "chips": [chip, other]},
         )
         session.add(item)
     stranger = await insert_user(env.db)
-    async with env.db.session() as session:
+    theirs_open = Env(env.db, stranger, env.model, env.runner, env.app)
+    async with theirs_open.session() as session:
         foreign_chat = AssistantChat(user_id=stranger, starter_kind="blank")
         session.add(foreign_chat)
         await session.flush()
         foreign = AssistantItem(
-            chat_id=foreign_chat.id, seq=1, version=1, kind="assistant_text",
+            user_id=stranger, chat_id=foreign_chat.id, seq=1, version=1, kind="assistant_text",
             payload={"text": "[[chip:0]]", "chips": [chip]},
         )
         session.add(foreign)
 
-    await mark_chips_missing(env.db, env.user_id, "contact", gone)
+    with (await Scope.for_user(env.db, env.user_id)).unsealed():
+        await mark_chips_missing(env.db, env.user_id, "contact", gone)
 
-    async with env.db.session() as session:
+    async with env.session() as session:
         mine = await session.get(AssistantItem, item.id)
+    async with theirs_open.session() as session:
         theirs = await session.get(AssistantItem, foreign.id)
     assert mine is not None and theirs is not None
     assert [c.get("missing", False) for c in mine.payload["chips"]] == [True, False]
-    async with env.db.session() as session:
+    async with env.session() as session:
         chat_version = await session.scalar(
             select(AssistantChat.version).where(AssistantChat.id == uuid.UUID(chat_id))
         )
@@ -354,9 +372,9 @@ async def test_a_missing_encryption_key_alerts_once_per_time_it_goes_missing(
 
 @pytest_asyncio.fixture()
 async def setup_run(
-    migrated_db: DatabaseConnection, setup_env: None, dovecot_container: DockerContainer,
+    signing_in: DatabaseConnection, setup_env: None, dovecot_container: DockerContainer,
 ) -> AsyncIterator[Env]:
-    made = await _env(migrated_db)
+    made = await _env(signing_in)
     yield made
     await _close(made)
 
@@ -431,7 +449,7 @@ async def test_a_mail_account_is_set_up_from_its_address_alone(setup_run: Env) -
     assert wrong not in json.dumps(env.model.requests)
     tests = [i for i in items if i["kind"] == "connection_test"]
     assert [t["state"] for t in tests] == ["failed", "passed"]
-    async with env.db.session() as session:
+    async with env.session() as session:
         owner = await session.scalar(
             select(AccountOwner.user_id)
             .join(Account, Account.id == AccountOwner.account_id)
