@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+import zlib
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
@@ -19,13 +20,18 @@ import numpy as np
 
 from mail_verdict.correspondents.harvest import Sighting
 from mail_verdict.embeddings.vectors import signs_of
-from mail_verdict.search.file import DOCS_PER_SECOND, doc_base, marks, query
-from mail_verdict.search.text import fold, words_of
+from mail_verdict.search.file import DOCS_PER_SECOND, SHORTEST_END, doc_base, marks, query
+from mail_verdict.search.text import distinct_words, fold, words_of
 
 _FIRST = datetime.min.replace(tzinfo=UTC)
 _CHUNK = 512
 _MERGE_PAGES = 200
 _VOCABULARY_LENGTHS = range(3, 41)
+# Longer ones are what links and signatures are made of.
+_SPELLING_LENGTHS = range(SHORTEST_END + 1, 41)
+# So many that a large mailbox has about a kilobyte in each: a new mail reads one
+# for every word.
+_SPELLING_PARTS = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +123,9 @@ def add_mail(connection: apsw.Connection, entries: Iterable[MailEntry]) -> int:
             if len(word) in _VOCABULARY_LENGTHS
         })),
     )
+    _add_spelling(connection, distinct_words(
+        text for _, e in docs for text in (e.subject, e.sender, e.recipients, e.body)
+    ))
     _add_vectors(connection, [(doc, e.vector) for doc, e in docs if e.vector is not None])
     for _, entry in docs:
         see(connection, entry.account_id, entry.msg_key, entry.sightings)
@@ -273,6 +282,21 @@ def _free_doc(connection: apsw.Connection, received_at: datetime | None) -> int:
         if highest + 1 < base + size:
             return int(highest) + 1
         base += size
+
+
+def _add_spelling(connection: apsw.Connection, words: Iterable[str]) -> None:
+    parts: defaultdict[int, list[str]] = defaultdict(list)
+    for word in words:
+        if len(word) in _SPELLING_LENGTHS:
+            parts[zlib.crc32(word.encode()) % _SPELLING_PARTS].append(word)
+    for part, theirs in parts.items():
+        row = query(connection, "SELECT words FROM spelling WHERE part = ?", (part,)).fetchone()
+        known = row[0] if row else "\n"
+        if new := sorted(set(theirs).difference(known.split("\n"))):
+            connection.execute(
+                "INSERT OR REPLACE INTO spelling VALUES (?, ?)",
+                (part, known + "".join(f"{word}\n" for word in new)),
+            )
 
 
 def _add_vectors(connection: apsw.Connection, vectors: list[tuple[int, bytes]]) -> None:

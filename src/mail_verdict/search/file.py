@@ -14,7 +14,7 @@ from mail_verdict.postimap.journal import Position
 from mail_verdict.seal.keys import KeyRing
 
 # A file of another version is filled again from the rows.
-_VERSION = 1
+_VERSION = 2
 
 _CACHE_KIB = 2048
 _WRITER_CACHE_KIB = 16384
@@ -35,6 +35,10 @@ OUTDATED = apsw.SchemaChangeError
 #   can wait seconds for a merge.
 # - `vocabulary`: the distinct words of subjects and senders, which a word
 #   that finds nothing is compared with.
+# - `spelling`: every distinct word that is long enough to have a typed one
+#   inside, a newline before and after each, dealt to a fixed number of rows by
+#   checksum. The word index only finds how a word begins; this is read through
+#   for what is further in. A word stays when its last message goes.
 # - `vector`: int8, one row each; `signs`: their sign bits in chunks, which one
 #   pass reads to pick candidates; `signs_tail`: those not in a full chunk yet.
 # - `sighting`: that a message names a person mail was exchanged with. Keyed by
@@ -59,6 +63,7 @@ CREATE VIRTUAL TABLE words USING fts5(
 INSERT INTO words (words, rank) VALUES
     ('automerge', 0), ('crisismerge', 1999), ('usermerge', 4), ('hashsize', 33554432);
 CREATE TABLE vocabulary (id INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE);
+CREATE TABLE spelling (part INTEGER PRIMARY KEY, words TEXT NOT NULL);
 CREATE TABLE vector (doc INTEGER PRIMARY KEY, chunk INTEGER, value BLOB NOT NULL);
 CREATE TABLE signs (chunk INTEGER PRIMARY KEY, docs BLOB NOT NULL, bits BLOB NOT NULL);
 CREATE TABLE signs_tail (doc INTEGER PRIMARY KEY, bits BLOB NOT NULL);
@@ -82,6 +87,12 @@ CREATE TABLE contact_email (
 CREATE INDEX contact_email_by_contact ON contact_email (contact);
 PRAGMA user_version = {_VERSION};
 """
+
+# From how many letters on what was typed is also looked for inside longer words.
+# Three stand in the middle of most German mail.
+SHORTEST_INSIDE = 4
+# The end of a word says more when something follows it, as in an address.
+SHORTEST_END = 3
 
 # A second of `doc` numbers. More would make every entry of the word index
 # larger; a second with more messages runs into the next one.

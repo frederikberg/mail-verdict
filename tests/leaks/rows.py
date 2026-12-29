@@ -50,13 +50,18 @@ from tests.helpers.pipeline_pg import insert_user
 from tests.helpers.sealed_pg import TEST_KEYS
 from tests.leaks.marks import Marks
 
+_NOW = datetime.now(timezone.utc)
+
 # What a column needs that a value of its type and the first word its check
 # constraint allows do not give.
 VALUES: dict[str, Any] = {
     "account_keys.dav_account_id": None,
+    "account_prefs.folder_order": [str(uuid.uuid4())],
     "account_keys.key_id": os.urandom(8),
     "alerts.recurrence_id": "20260915T060000Z",
     "assistant_attachments.content_type": "text/plain",
+    "assistant_chats.next_seq": 2,  # Its item is the first.
+    "assistant_items.kind": "assistant_text",
     "attachments.content_type": "text/plain",
     "calendar_intake.recurrence_id": "20260915T060000Z",
     "calendar_prefs.color_override": "#3b82f6",
@@ -66,6 +71,7 @@ VALUES: dict[str, Any] = {
     "dav_objects.status": "CONFIRMED",
     "device_approvals.digits": "42",
     "glacier_attachments.content_type": "text/plain",
+    "image_exceptions.exception_type": "sender",
     "openers.kind": "custody",
     "order_documents.content_type": "application/pdf",
     "order_files.content_type": "application/pdf",
@@ -95,14 +101,25 @@ _SHAPES: dict[str, Any] = {
     "dav_accounts.connection": lambda mark: {
         "url": f"https://{mark()}.invalid", "username": mark(), "password": mark(),
     },
+    "dav_objects.data": lambda mark: "\r\n".join((
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//test//EN", "BEGIN:VEVENT", f"UID:{mark()}",
+        f"DTSTAMP:{_NOW:%Y%m%dT%H%M%SZ}", f"DTSTART:{_NOW:%Y%m%dT%H%M%SZ}", "DURATION:PT1H",
+        f"SUMMARY:{mark()}", f"LOCATION:{mark()}", f"DESCRIPTION:{mark()}",
+        "END:VEVENT", "END:VCALENDAR", "",
+    )),
+    "messages.keywords": lambda mark: [mark()],
+    "messages.references": lambda mark: [f"<{mark()}@example.com>"],
+    "order_facts.content": lambda mark: {"label": mark(), "value": mark(), "carrier": None},
     "dav_objects.envelope": lambda mark: {
         "uid": mark(), "summary": mark(), "tz": "UTC", "organizer": None, "attendees": [],
         "emails": [f"{mark()}@example.com"],
     },
 }
-_SHAPES["glacier_messages.envelope"] = _SHAPES["messages.envelope"]
+_SHAPES |= {
+    f"glacier_messages.{column}": _SHAPES[f"messages.{column}"]
+    for column in ("envelope", "keywords", "references")
+}
 
-_NOW = datetime.now(timezone.utc)
 _WHEN = {"received_at", "dtstart", "dtend", "expires_at"}
 
 

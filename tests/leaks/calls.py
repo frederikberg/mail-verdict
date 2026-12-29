@@ -34,7 +34,7 @@ _REFUSED = (400, 404, 409, 413, 415, 422)
 
 
 _ALIASES = {
-    "addressbooks": "dav_collections", "calendars": "dav_collections", "contacts": "dav_objects",
+    "calendars": "dav_collections",
     "events": "dav_objects", "mails": "messages", "objects": "dav_objects",
     "runs": "pipeline_runs",
 }
@@ -102,13 +102,15 @@ class Caller:
             answers[name] = status
         return answers
 
-    def every_tool(self) -> Answers:
-        """Call each MCP tool the same way."""
+    def every_tool(self, *, deleting: bool) -> Answers:
+        """Call each MCP tool the same way: those that delete, or the others."""
         session = McpHttpSession(self._http, "/mcp/", self._headers())  # type: ignore[arg-type]
         tools = session.list_tools(self._headers())["result"]["tools"]
         assert tools
         answers: Answers = {}
         for tool in tools:
+            if bool(tool.get("annotations", {}).get("destructiveHint")) != deleting:
+                continue
             self._schemas = tool["inputSchema"]
             for optional in (True, False):
                 arguments = self._object(tool["inputSchema"], f"tool {tool['name']}", optional)
@@ -150,6 +152,8 @@ class Caller:
                 query[parameter["name"]] = self._value(
                     parameter["schema"], where, parameter["name"], optional, 0,
                 )
+        # A sample of None leaves the parameter out.
+        query = {key: value for key, value in query.items() if value is not None}
         body: dict[str, Any] = {}
         for kind, content in operation.get("requestBody", {}).get("content", {}).items():
             value = self._value(content["schema"], name, "", optional, 0)

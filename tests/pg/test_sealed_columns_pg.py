@@ -212,8 +212,8 @@ class TestTampering:
 async def test_an_update_of_sealed_columns_reaches_the_database_and_the_loaded_row(
     migrated_db: DatabaseConnection, person: uuid.UUID,
 ) -> None:
-    account_id, message_id = await _seed_mail(migrated_db, person)
-    with user_scope(person, [account_id]).unsealed():
+    _, message_id = await _seed_mail(migrated_db, person)
+    with (await Scope.for_user(migrated_db, person)).unsealed():
         async with migrated_db.session() as session:
             loaded = await session.get_one(Message, message_id)
             assert loaded.body_text == _MARKER * 40

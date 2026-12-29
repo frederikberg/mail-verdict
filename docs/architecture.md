@@ -518,9 +518,16 @@ running, or there is no file. That does not depend on the writer being alive. A 
 contacts waits up to a second for the asker's own last change.
 
 **Order of hits** (`search/words.py`): matches in the subject, then the sender, then the recipients,
-then the text, whole words before beginnings of longer ones, each newest first. When nothing
-matches, the words of subjects and senders a slip or two away are looked up. Row numbers sort by
-date, so no hit has to be looked up for its order.
+then the text, whole words before beginnings of longer ones, each newest first. Mail that has what
+was typed only inside a longer word, like "Rechnung" in "Stromrechnung", comes after those. When
+nothing matches, the words of subjects and senders a slip or two away are looked up. Row numbers
+sort by date, so no hit has to be looked up for its order.
+
+**Words inside longer ones.** The word index only knows how words begin. Beside it the file keeps
+every distinct word once (`spelling`), which is small next to the mail: a search reads through that
+list and asks the index for the beginnings that end with what was typed (`_longer` in
+`search/words.py`). It does so from four letters on; shorter pieces are in most mail. An address may
+begin in the middle of a name, if three letters of that are left.
 
 **Vectors** are stored with one signed byte per dimension. A pass over their sign bits picks a
 thousand candidates, which are then compared exactly.
