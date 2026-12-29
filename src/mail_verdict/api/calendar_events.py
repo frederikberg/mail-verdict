@@ -201,6 +201,7 @@ _MAX_RANGE_DAYS = 100
 
 # Hits on one search page: a phone's screen of results, and at most a few
 # screens -- every hit on a page is read in full.
+OTHER_ACCOUNT = "an event cannot be moved to a calendar of another calendar account"
 _DEFAULT_SEARCH_LIMIT = 25
 _MAX_SEARCH_LIMIT = 100
 
@@ -1515,6 +1516,11 @@ async def update_event(
             raise HTTPException(status_code=404, detail="Calendar not found")
         scope.require_calendar_write(request.calendar_id)
         require_writable(target)
+        if target.account_id != obj.account_id:
+            # PostIMAP moves within one server, signed in as one account. A copy
+            # there and a delete here would have the old server write to the
+            # guests, and lose the event where the new one refuses it.
+            raise HTTPException(status_code=409, detail=OTHER_ACCOUNT)
 
     if request.recurrence_id is not None and request.scope != "this":
         raise HTTPException(

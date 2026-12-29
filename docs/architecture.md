@@ -1122,16 +1122,11 @@ verify that did not pass first time) is progressed toward `glaciered` on every s
 of whether automatic sweeping is even configured for the account, so that guard has to apply there
 too, not only to the batch of new candidates a tick considers.
 
-**Documented limit, not an oversight:** the consumer contract offers no readable positive signal
-that an EXPUNGE reached the server at all — `sync_queue`, the internal outbound work queue, carries
-no consumer grant and its schema is explicitly not part of the contract, unlike `outbox`'s own
-app-readable `status` for a send, draft or append. A row in `removing` is therefore promoted to
-`glaciered` by age (old enough, with no failure notification naming this attempt) rather than by
-positive confirmation — the best available signal, not a claimed one. Gating that further on the
-account's *current* connection state was considered and rejected: `state` can read `error` for
-reasons that have nothing to do with whether the delete queued during the grace window actually
-landed, since PostIMAP keeps retrying and processing its outbound queue independently of the
-moment-to-moment state a consumer observes.
+**A removal is done when PostIMAP says so** (`messages.removed_at`), never by the time that has
+passed. A row in `removing` waits as long as the request does: while the person is locked or the
+server cannot be reached nothing is removed, and a copy counted as the only one would stand beside
+the mail it came from. A refusal for good is a `sync_notifications` row naming this attempt, and
+withdraws the copy once the live row is back.
 
 Restore (`glacier/restore.py`) is the reverse: an IMAP APPEND of the stored bytes verbatim,
 through a `kind="append"` outbox row rather than the ordinary send/draft recomposition, which

@@ -353,6 +353,9 @@ class Message(HasEnvelope, Base):
     expunged_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
+    removed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
@@ -1796,6 +1799,9 @@ class GlacierMessage(HasEnvelope, Base):
         BigInteger, "The mail server's change counter for the message.", nullable=True
     )
     expunged_at: Mapped[datetime | None] = _when("When the message was removed.")
+    removed_at: Mapped[datetime | None] = _when(
+        "Always empty: here so that both tables of messages have the same columns."
+    )
     attachment_count: Mapped[int] = _col(
         Integer, "How many attachments it has.", nullable=False, default=0
     )

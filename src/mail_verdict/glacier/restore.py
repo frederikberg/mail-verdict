@@ -33,7 +33,6 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select, text, update
 
-from mail_verdict.config import get_config
 from mail_verdict.database.models import GlacierMessage
 from mail_verdict.postimap.actions import insert_outbox_append
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
@@ -121,7 +120,6 @@ async def start_restore(
                     GlacierMessage.account_id, GlacierMessage.is_seen, GlacierMessage.is_flagged,
                     GlacierMessage.is_answered, GlacierMessage.keywords,
                     GlacierMessage.received_at, GlacierMessage.state,
-                    GlacierMessage.expunge_requested_at,
                     GlacierMessage.raw_source.is_not(None).label("has_source"),
                 )
                 .where(GlacierMessage.id == glacier_id)
@@ -133,16 +131,10 @@ async def start_restore(
         if row["state"] == "restoring":
             return RestoreOutcome(False, "a restore is already in progress for this message")
         if row["state"] != "glaciered":
-            if row["state"] == "removing" and row["expunge_requested_at"] is not None:
-                grace = get_config().glacier.confirm_grace_seconds
-                elapsed = (
-                    datetime.now(timezone.utc) - row["expunge_requested_at"]
-                ).total_seconds()
-                remaining = max(0, round(grace - elapsed))
+            if row["state"] == "removing":
                 return RestoreOutcome(
-                    False,
-                    "this message is still being removed from the mail server -- ready to "
-                    f"restore in about {remaining} second(s)",
+                    False, "this message is still being removed from the mail server -- "
+                    "try again in a few minutes",
                 )
             return RestoreOutcome(False, "message is not ready to restore")
         if not row["has_source"]:

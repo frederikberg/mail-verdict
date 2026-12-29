@@ -76,17 +76,13 @@ FREE_TEXT = frozenset({
     "sign_ins.handle",
     "sign_ins.subject",
     "user_identities.subject",
-    # Chosen by somebody outside and meant to have a fixed form: the kind of a file, a mail or
-    # calendar server's own marker, a date, a colour, a push relay's address.
-    # A constraint for the form would take
-    # these off the list, and is what they should have.
-    "attachments.content_type",
-    "dav_collections.color",
+    # A mail or calendar server's own markers, which it hands out in any form it likes and gets
+    # back unchanged: a constraint would stop the sync with a server that likes another one.
     "dav_collections.ctag",
-    "dav_collections.supported_components",
     "dav_collections.sync_token",
     "dav_objects.etag",
     "folders.mailbox_id",
     "folders.separator",
+    # One of the addresses in this server's configuration; any other is refused.
     "push_subscriptions.relay_url",
 })

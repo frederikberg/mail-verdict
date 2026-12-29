@@ -374,7 +374,7 @@ def _with_manual_batch_cap(monkeypatch: pytest.MonkeyPatch, cap: int) -> None:
     fake_config = types.SimpleNamespace(
         glacier=GlacierConfig(
             sweep_enabled=True, interval_seconds=60, batch_size=25, max_unconfirmed=500,
-            confirm_grace_seconds=600, max_manual_batch=cap, restore_timeout_seconds=1800,
+            max_manual_batch=cap, restore_timeout_seconds=1800,
         ),
     )
     monkeypatch.setattr(mails_module, "get_config", lambda: fake_config)

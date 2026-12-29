@@ -247,8 +247,12 @@ export function EventEditor({
   // that just vanished from the sidebar the manage dialog hid it from.
   // An event already saved to one (disabled after the fact) is exempted
   // below, so editing it doesn't silently move it to another calendar.
+  // An event stays with the calendar account it is on: the server refuses a
+  // move to another one's calendar.
+  const eventAccountId = calendars?.find((c) => c.id === event?.calendar_id)?.dav_account_id;
   const writableCalendars = (calendars ?? []).filter(
-    (c) => !c.read_only && (c.is_enabled || c.id === event?.calendar_id),
+    (c) => !c.read_only && (c.is_enabled || c.id === event?.calendar_id)
+      && (eventAccountId === undefined || c.dav_account_id === eventAccountId),
   );
 
   // Only honoured while it still names a calendar this editor actually

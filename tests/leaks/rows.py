@@ -61,6 +61,8 @@ VALUES: dict[str, Any] = {
     "calendar_intake.recurrence_id": "20260915T060000Z",
     "calendar_prefs.color_override": "#3b82f6",
     "calendar_replies.recurrence_id": "20260915T060000Z",
+    "dav_collections.color": "#3b82f6",
+    "dav_collections.supported_components": ["VEVENT"],
     "dav_objects.status": "CONFIRMED",
     "device_approvals.digits": "42",
     "glacier_attachments.content_type": "text/plain",

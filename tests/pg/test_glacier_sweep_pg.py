@@ -51,7 +51,7 @@ _imap_uid_counter = itertools.count(1)
 
 _TEST_CFG = GlacierConfig(
     sweep_enabled=True, interval_seconds=60, batch_size=25, max_unconfirmed=500,
-    confirm_grace_seconds=600, max_manual_batch=200, restore_timeout_seconds=1800,
+    max_manual_batch=200, restore_timeout_seconds=1800,
 )
 
 
@@ -382,7 +382,7 @@ async def test_too_many_unconfirmed_removing_rows_refuses(
     await _skip_unless_append_capable(migrated_db)
     cfg = GlacierConfig(
         sweep_enabled=True, interval_seconds=60, batch_size=25, max_unconfirmed=1,
-        confirm_grace_seconds=600, max_manual_batch=200, restore_timeout_seconds=1800,
+        max_manual_batch=200, restore_timeout_seconds=1800,
     )
     async with migrated_db.session() as session:
         account_id, archive_folder_id = await _seed_sweepable_account(session)
@@ -422,7 +422,7 @@ async def test_the_global_kill_switch_stops_every_account(
     await _skip_unless_append_capable(migrated_db)
     cfg = GlacierConfig(
         sweep_enabled=False, interval_seconds=60, batch_size=25, max_unconfirmed=500,
-        confirm_grace_seconds=600, max_manual_batch=200, restore_timeout_seconds=1800,
+        max_manual_batch=200, restore_timeout_seconds=1800,
     )
     async with migrated_db.session() as session:
         account_id, _ = await _seed_sweepable_account(session, archive_message_count=3)
@@ -451,7 +451,7 @@ async def test_pacing_claims_at_most_one_batch_per_tick(
     await _skip_unless_append_capable(migrated_db)
     cfg = GlacierConfig(
         sweep_enabled=True, interval_seconds=60, batch_size=25, max_unconfirmed=500,
-        confirm_grace_seconds=600, max_manual_batch=200, restore_timeout_seconds=1800,
+        max_manual_batch=200, restore_timeout_seconds=1800,
     )
     async with migrated_db.session() as session:
         account_id, _archive_folder_id = await _seed_sweepable_account(

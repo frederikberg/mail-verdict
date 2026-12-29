@@ -439,11 +439,6 @@ glacier:
   # already sitting unconfirmed in the "removing" state is skipped
   # entirely until some of them resolve, rather than piling on more.
   max_unconfirmed: 500
-  # How long a message must have sat in "removing" with no matching
-  # sync_notifications failure before its expunge counts as confirmed --
-  # the contract offers no positive "this landed" signal, so the end is
-  # detected by age instead of by enumerating every way it can fail.
-  confirm_grace_seconds: 600
   # The largest manual move-into-the-glacier a single request may make.
   # The copy itself is cheap, but each message becomes one queued IMAP
   # EXPUNGE, so a large manual selection is refused in favour of turning

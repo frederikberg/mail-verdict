@@ -424,13 +424,10 @@ class TestGlacierRowAndReadingPaneUi:
 
         dialog.get_by_role("button", name="Move to Trash", exact=True).click()
 
-        # start_restore itself refuses this, synchronously: glacier.confirm_grace_seconds
-        # (600s, the config default) has not elapsed since the message was glaciered a moment
-        # ago, and nothing short of the e2e layer's own direct grace_seconds=0 call bypasses
-        # that floor -- proving the eventual success toast would mean waiting out the full
-        # grace period, which the pg and e2e layers already cover. What this test can prove
-        # quickly is that the refusal itself is honest: restore-specific wording, never a claim
-        # of success, never "sent" or SMTP phrasing (kind="append" transmits nothing at all).
+        # start_restore refuses this at once: the original of a message archived a moment ago
+        # is still being removed. What this test can prove quickly is that the refusal is
+        # honest: restore-specific wording, never a claim of success, never "sent" or SMTP
+        # phrasing (kind="append" transmits nothing at all).
         refusal = page.get_by_text("still being removed from the mail server", exact=False)
         expect(refusal).to_be_visible(timeout=15_000)
         expect(page.get_by_text("Message restored", exact=False)).to_have_count(0)

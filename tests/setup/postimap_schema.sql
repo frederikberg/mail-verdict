@@ -763,7 +763,8 @@ CREATE TABLE public.attachments (
     size_bytes integer,
     data public.sealed,
     data_digest public.digest,
-    CONSTRAINT attachments_check CHECK (((data IS NULL) = (data_digest IS NULL)))
+    CONSTRAINT attachments_check CHECK (((data IS NULL) = (data_digest IS NULL))),
+    CONSTRAINT attachments_content_type_check CHECK ((content_type ~ '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'::text))
 );
 
 CREATE TABLE public.dav_accounts (
@@ -813,7 +814,9 @@ CREATE TABLE public.dav_collections (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT dav_collections_check CHECK (((href IS NULL) = (href_hash IS NULL))),
     CONSTRAINT dav_collections_check1 CHECK (((sync_error IS NULL) = (sync_error_class IS NULL))),
+    CONSTRAINT dav_collections_color_check CHECK ((color ~ '^#[0-9A-Fa-f]{3,8}$'::text)),
     CONSTRAINT dav_collections_kind_check CHECK ((kind = ANY (ARRAY['calendar'::text, 'addressbook'::text]))),
+    CONSTRAINT dav_collections_supported_components_check CHECK ((supported_components <@ '{VEVENT,VTODO,VJOURNAL,VFREEBUSY,VAVAILABILITY,VPOLL,VALARM,VTIMEZONE}'::text[])),
     CONSTRAINT dav_collections_sync_tier_check CHECK ((sync_tier = ANY (ARRAY['sync'::text, 'ctag'::text, 'full'::text])))
 );
 
@@ -989,6 +992,7 @@ CREATE TABLE public.messages (
     keywords public.sealed,
     keywords_hashes bytea[] DEFAULT '{}'::bytea[] NOT NULL,
     expunged_at timestamp with time zone,
+    removed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT messages_check CHECK (((message_id IS NULL) = (message_id_hash IS NULL))),

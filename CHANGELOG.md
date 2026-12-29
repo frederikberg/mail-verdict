@@ -89,6 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The production image has no health check: the command would run inside the container, where the server reports it as a stranger. Ask `GET /api/health` from outside
 - What a person searches for, writes to or names stands in no web address any more: contact, calendar, order, chat and unified view lists and searches take it in the request's body, and a unified view's name in the browser's address stays in the browser
 - The search page says when search is still catching up, and reads the results again until it has
+- An archived mail counts as removed from the mail server when the server has done it, not after ten minutes without a complaint; it can be put back that much sooner
+- An event moved to a calendar of another calendar account is refused with the reason, and the event editor offers only the calendars of the account an event is on
 
 ## [10.9.2] - 2026-12-27
 
