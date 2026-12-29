@@ -26,7 +26,7 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS, FakeEmbeddingProvider
-from mail_verdict.embeddings.repository import EmbeddingRepository, EmbeddingStatus
+from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.embeddings.search import semantic_search
 from mail_verdict.embeddings.vectors import pack
 from mail_verdict.embeddings.worker import _handle_one
@@ -832,7 +832,7 @@ async def test_backfill_reaches_older_mail_past_a_window_full_of_shadow_twins(
             await insert_row(
                 session, MessageEmbedding, account_id=account_id, msg_key=header,
                 message_id=twin_a, model=target_model, status="done",
-                embedding=str([0.1] * EMBEDDING_DIMENSIONS),
+                embedding=pack([0.1] * EMBEDDING_DIMENSIONS),
             )
 
         # Older, ordinary mail -- must eventually be offered a turn.
@@ -879,21 +879,8 @@ async def test_backfill_reaches_older_mail_past_a_window_full_of_shadow_twins(
     status = await repo.status(model=target_model, account_ids=[account_id])
     assert status.outstanding == 0, status
 
-    # cutover_readiness itself has no account scoping -- its status()
-    # calls read every account in the shared migrated_db, which by this
-    # point in the file includes whatever every earlier test in this
-    # session left behind (see test_embedding_cutover_pg.py's module
-    # docstring for the same trap). Delegate to the real predicate
-    # unchanged, bound to a status() scoped to this test's own account,
-    # rather than asserting it against the whole database.
-    class _AccountScopedRepo:
-        async def status(self, *, model: str) -> EmbeddingStatus:
-            return await repo.status(model=model, account_ids=[account_id])
-
-        cutover_readiness = EmbeddingRepository.cutover_readiness
-
-    readiness = await _AccountScopedRepo().cutover_readiness(  # type: ignore[arg-type]
-        target_model=target_model, active_model=active_model,
+    readiness = await repo.cutover_readiness(
+        target_model=target_model, active_model=active_model, account_ids=[account_id],
     )
     assert readiness.ready, readiness.blocked_reason
 

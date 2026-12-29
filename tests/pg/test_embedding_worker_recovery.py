@@ -38,6 +38,8 @@ from mail_verdict.queue.work_queue import WorkQueue
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_row
 
+pytestmark = pytest.mark.usefixtures("owner_keys")
+
 _imap_uid_counter = itertools.count(1)
 
 

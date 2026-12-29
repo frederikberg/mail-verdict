@@ -65,7 +65,8 @@ async def _message(
         await insert_row(
             session, Message,
             id=uuid.uuid4(), account_id=account_id, folder_id=folder_id, imap_uid=uid,
-            thread_id=uuid.uuid4(), message_id=f"<{uuid.uuid4()}@example.com>", subject="Hello", from_addr=from_addr,
+            thread_id=uuid.uuid4(), message_id=f"<{uuid.uuid4()}@example.com>",
+            subject="Hello", from_addr=from_addr,
             to_addrs=to or [], raw_headers=headers or {},
             received_at=datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
         )

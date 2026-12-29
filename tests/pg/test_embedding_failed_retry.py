@@ -24,8 +24,11 @@ from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.embeddings.worker import _handle_one, heal_failed
 from mail_verdict.queue.circuit import CircuitBreaker
 from mail_verdict.queue.work_queue import WorkQueue
+from mail_verdict.seal.types import opened
 from mail_verdict.settings.defaults import SETTING_DEFAULTS
 from tests.helpers.mail_rows import insert_row
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 _imap_uid_counter = itertools.count(10_000)
 
@@ -115,10 +118,10 @@ async def _process(
 async def _row(db: DatabaseConnection, item_id: uuid.UUID) -> dict[str, object]:
     async with db.session() as session:
         return dict((await session.execute(
-            text(
+            opened(text(
                 "SELECT status, attempts, retry_rounds, last_error "
                 "FROM message_embeddings WHERE id = :id"
-            ),
+            ), MessageEmbedding.last_error),
             {"id": item_id},
         )).mappings().one())
 

@@ -39,6 +39,8 @@ def nearest(
         if len(stored) == width:
             numbers.append(np.int64(doc).tobytes())
             bits.append(stored)
+    if not numbers:
+        return []
     docs = np.frombuffer(b"".join(numbers), np.int64)
     signs = np.frombuffer(b"".join(bits), np.uint64).reshape(len(docs), -1)
     inside = np.isin(docs, reach.keep(connection, docs))
