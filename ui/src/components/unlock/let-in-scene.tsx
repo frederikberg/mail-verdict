@@ -225,6 +225,7 @@ export function LetInScene({
     );
   }
 
+  const isPhone = /iPhone|iPad|Android/.test(navigator.userAgent);
   return (
     <Scene title="New in this browser">
       <p>
@@ -232,7 +233,7 @@ export function LetInScene({
         your Mail Key.
       </p>
       <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 font-medium">Is this your own computer?</legend>
+        <legend className="mb-2 font-medium">{isPhone ? "Is this your own device?" : "Is this your own computer?"}</legend>
         {[
           { own: true, label: "Yes, my own", help: "This browser stays set up." },
           {

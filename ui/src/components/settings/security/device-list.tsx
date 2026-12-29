@@ -40,7 +40,7 @@ function deviceLine(device: OwnDevice): string {
   }
   const used = device.last_used_at ? `Last used ${formatRelativeAgo(device.last_used_at)}` : "Not used yet";
   if (!device.set_up) return `${used}. Signed in, not let in: it reads nothing`;
-  return device.signed_in ? used : `${used}. Signed out`;
+  return device.signed_in || device.current ? used : `${used}. Signed out`;
 }
 
 export function DeviceList() {
