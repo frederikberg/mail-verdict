@@ -6,8 +6,8 @@ sealed with and the key of each of their accounts, and new values are sealed
 with their successors from that moment. What was stored before still names
 the retired keys. `reseal` goes through every table this server owns, opens
 each such value and seals it with the successor, and deletes a retired key
-once no value anywhere names it. The sync service does the same for its
-tables and says so in `account_keys.resealed_at`.
+once no value here names it. The sync service does the same for its tables
+and says so in `account_keys.resealed_at`.
 
 Hashes and digests name no key and stay: the lookup secret is never replaced.
 A value is written back as bytes, so nothing but its sealing changes, and a
@@ -58,7 +58,7 @@ def _successor(ring: KeyRing, key_id: bytes) -> SealKey | None:
     return next((keys.current for keys in owners if keys.named(key_id) is not None), None)
 
 
-async def reseal(db: DatabaseConnection, scope: Scope) -> None:
+async def reseal(db: DatabaseConnection, scope: Scope) -> bool:
     """
     Seal again what the retired keys of one person still hold in this
     server's tables, and delete each retired key nothing names any more. The
@@ -67,6 +67,10 @@ async def reseal(db: DatabaseConnection, scope: Scope) -> None:
     Args:
         db: Database connection
         scope: The person, with every account of theirs in reach
+
+    Returns:
+        Whether no retired key is left. One of an account stays until the sync
+        service has moved its tables too
     """
     user_id, ring = scope.require_user(), scope.keys
     assert ring is not None
@@ -91,17 +95,23 @@ async def reseal(db: DatabaseConnection, scope: Scope) -> None:
         ) if key_id is not None
     ]
     if not retired:
-        return
+        return True
     for table in _own_tables():
         await _reseal_table(db, table, user_id, ring, retired)
+    left = False
     for key in person_keys:
-        if not await _named_anywhere(db, bytes(key.key_id or b"")):
-            await _delete_key(db, PersonKey, key.id)
+        if await _named_here(db, bytes(key.key_id or b"")):
+            left = True
+        else:
+            left |= not await _delete_key(db, PersonKey, key.id)
     for account_key in account_keys:
-        if account_key.resealed_at is not None and not await _named_anywhere(
+        if account_key.resealed_at is None or await _named_here(
             db, bytes(account_key.key_id or b""),
         ):
-            await _delete_key(db, AccountKey, account_key.id)
+            left = True
+        else:
+            left |= not await _delete_key(db, AccountKey, account_key.id)
+    return not left
 
 
 async def _reseal_table(
@@ -153,22 +163,24 @@ async def _reseal_table(
             return
 
 
-async def _named_anywhere(db: DatabaseConnection, key_id: bytes) -> bool:
-    """Whether any stored value, in any table of either service, is sealed
-    with this key."""
+async def _named_here(db: DatabaseConnection, key_id: bytes) -> bool:
+    """Whether any value in this server's own tables is sealed with this key.
+    PostIMAP answers for its tables, some of which the server may not read: it
+    sets `resealed_at`, and refuses the deletion of a key it still finds."""
     async with db.session() as session:
-        for mapper in Base.registry.mappers:
-            table = mapper.class_.__table__
+        for table in _own_tables():
             for column in sealed_columns(table):
                 if await session.scalar(select(exists().where(_names(column, [key_id])))):
                     return True
     return False
 
 
-async def _delete_key(db: DatabaseConnection, model: Any, row_id: uuid.UUID) -> None:
-    """Delete a retired key. PostIMAP refuses while it still uses one."""
+async def _delete_key(db: DatabaseConnection, model: Any, row_id: uuid.UUID) -> bool:
+    """Delete a retired key, if PostIMAP does not still use it."""
     try:
         async with db.session() as session:
             await session.execute(delete(model).where(model.id == row_id))
     except DBAPIError:
         logger.info("A retired key is still in use and stays")
+        return False
+    return True

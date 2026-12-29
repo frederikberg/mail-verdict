@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The search page says when search is still catching up, and reads the results again until it has
 - An archived mail counts as removed from the mail server when the server has done it, not after ten minutes without a complaint; it can be put back that much sooner
 - An event moved to a calendar of another calendar account is refused with the reason, and the event editor offers only the calendars of the account an event is on
+- After all locks were changed the old keys are deleted within minutes. With the database rights of a real installation they would have stayed for good
+- The MCP tools for contacts and events say what an address, a phone number or a reminder consists of, and refuse another shape with the reason
+- An event another program saved in an unreadable form answers 422 instead of failing
 
 ## [10.9.2] - 2026-12-27
 

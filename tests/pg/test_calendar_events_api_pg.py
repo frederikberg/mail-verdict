@@ -2038,6 +2038,27 @@ class TestReadOnlyCalendar:
         self._assert_refused(resp)
         assert client.portal.call(self._state, migrated_db, source_id, account_id) == before
 
+    def test_an_event_nobody_can_read_says_so(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        """Another program saved something on the calendar server that is no
+        calendar entry."""
+        calendar_id, _object_id, _identity_id, _account_id = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=False),
+        )
+
+        async def broken() -> uuid.UUID:
+            async with migrated_db.session() as session:
+                return await written_here(session, calendar_id, "BEGIN:VCALENDAR\r\nnonsense")
+
+        path = f"/calendar/events/{client.portal.call(broken)}"
+        with patch(_TARGET, return_value=migrated_db):
+            answers = [
+                client.get(path), client.patch(path, json={"summary": "Mended"}),
+                client.request("DELETE", path),
+            ]
+        assert [a.status_code for a in answers] == [422, 422, 422], answers[0].text
+
     def test_moving_an_event_to_another_calendar_account_is_refused(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
