@@ -45,6 +45,8 @@ kind: Cluster
 metadata:
   name: mail-postgres
 spec:
+  # Without it the operator chooses, and may choose another major version.
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
   # Three copies on three nodes; 1 on a single node.
   instances: 3
   storage:
