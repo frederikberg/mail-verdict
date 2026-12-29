@@ -270,10 +270,13 @@ class Unlocked:
         return arrivals
 
     def hold(self, user_id: uuid.UUID, vault: Vault) -> None:
-        """Take somebody's keys, or newer ones in place of those held."""
+        """Take somebody's keys, or newer ones in place of those held, which
+        ends every loop's wait: what it made with the old ones may be due again."""
         held = self._vaults.setdefault(user_id, vault)
         if held is not vault:
             held.take_over(vault)
+            for arrivals in self._arrivals:
+                arrivals.nudge()
 
     def set_ready(self, user_id: uuid.UUID) -> None:
         """Let the person's queued work run, and wake the loops for it."""

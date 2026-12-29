@@ -326,8 +326,8 @@ export function AppSidebar() {
 
   // On a phone the sidebar is a sheet over the page: any choice of where to go
   // closes it. Choosing the account is not one -- its folders are picked next.
-  const { setOpenMobile } = useSidebar();
-  const closeSheet = useCallback(() => setOpenMobile(false), [setOpenMobile]);
+  const { setOpenMobile: setSheetOpen } = useSidebar();
+  const closeSheet = useCallback(() => setSheetOpen(false), [setSheetOpen]);
   useEffect(() => closeSheet(), [pathname, closeSheet]);
 
   const currentAccount = isUnified

@@ -143,6 +143,8 @@ class SearchFileWriter:
         self._arrivals = unlocked().arrivals()
         self._accounts: dict[uuid.UUID, _Account] = {}
         self._people: set[uuid.UUID] = set()
+        # Which key each of them has, by its id: a file opens with one only.
+        self._keys: dict[uuid.UUID, bytes] = {}
         self._news: set[uuid.UUID] = set()
         self._reload = True
         self._files: OrderedDict[uuid.UUID, tuple[Path, apsw.Connection]] = OrderedDict()
@@ -335,6 +337,7 @@ class SearchFileWriter:
         ready = set(unlocked().ready_people())
         for user_id in [u for u in self._files if u not in ready]:
             self._files.pop(user_id)[1].close()
+        self._notice_changed_locks(ready)
         for user_id in ready - self._people:
             # Pieces a killed writer left behind are found only by asking.
             self._untidy[user_id] = None
@@ -363,6 +366,19 @@ class SearchFileWriter:
                 held[1].close()
             for path in self._directory.glob(f"{user_id}-*.db"):
                 remove_file(path)
+
+    def _notice_changed_locks(self, ready: Collection[uuid.UUID]) -> None:
+        """Whoever changed all locks has no file under the new key yet, and no
+        mail has to change for it to be made."""
+        keys = {
+            user_id: vault.person.current.key_id for user_id in ready
+            if (vault := unlocked().vault_of(user_id)) is not None and vault.person is not None
+        }
+        for account in self._accounts.values():
+            held = self._keys.get(account.user_id)
+            if held is not None and keys.get(account.user_id, held) != held:
+                account.compare_at = account.not_before = 0.0
+        self._keys = keys
 
     async def _try(
         self, account: _Account, step: Callable[[Scope, apsw.Connection, _Account], Any],

@@ -72,7 +72,8 @@ def _assert_toolbar_inside(page: Page) -> None:
         if not control.is_visible():
             continue
         box = control.bounding_box()
-        assert box is not None and box["x"] + box["width"] <= width, control.get_attribute("aria-label")
+        name = control.get_attribute("aria-label")
+        assert box is not None and box["x"] + box["width"] <= width, name
 
 
 def test_every_reader_control_is_inside_a_half_width_window(
@@ -91,7 +92,8 @@ def test_every_reader_control_is_inside_a_half_width_window(
 def test_a_long_subject_on_a_phone_leaves_the_mail_room(
     browser: Browser, app_server: str, stack: Stack,
 ) -> None:
-    box = _mailbox(stack, "phone@example.com", _mails(1, subject=LONG_SUBJECT, body_text="Line\n" * 200))
+    mails = _mails(1, subject=LONG_SUBJECT, body_text="Line\n" * 200)
+    box = _mailbox(stack, "phone@example.com", mails)
     context = browser.new_context(
         viewport={"width": 393, "height": 659}, has_touch=True, is_mobile=True,
     )
