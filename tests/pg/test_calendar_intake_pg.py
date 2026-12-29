@@ -29,6 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.background.people import opened
 from mail_verdict.calendar import ical
 from mail_verdict.calendar.intake import CalendarIntakeHandler
 from mail_verdict.calendar.repository import (
@@ -52,7 +53,6 @@ from mail_verdict.database.models import (
     Identity,
     Message,
 )
-from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.postimap.listener import PostimapEvent
 from tests.helpers.mail_rows import insert_row, set_owner
@@ -201,8 +201,10 @@ async def _seed_mail_account_folder_and_identity(
     identity_id = None
     if email is not None:
         identity_id = uuid.uuid4()
-        session.add(Identity(id=identity_id, account_id=account_id, email=email))
-        await session.flush()
+        await insert_row(
+            session, Identity, id=identity_id, account_id=account_id, email=email,
+            user_id=owner,
+        )
     return account_id, folder_id, identity_id
 
 
@@ -250,6 +252,7 @@ async def _seed_message_with_ics(
     session: AsyncSession, *, account_id: uuid.UUID, folder_id: uuid.UUID, data: str,
     message_id_hdr: str, from_addr: str = "anna@example.com",
     to_addrs: list[str] | None = None, cc_addrs: list[str] | None = None,
+    msg_key: str | None = None,
 ) -> uuid.UUID:
     """from_addr defaults to the organizer used throughout this file's
     REQUEST/CANCEL fixtures -- a REPLY's own sender is the attendee it
@@ -260,7 +263,7 @@ async def _seed_message_with_ics(
         id=message_id, account_id=account_id, folder_id=folder_id,
         imap_uid=next(_imap_uid_counter), thread_id=message_id,
         message_id=message_id_hdr, subject="Kickoff", from_addr=from_addr,
-        to_addrs=to_addrs, cc_addrs=cc_addrs,
+        to_addrs=to_addrs, cc_addrs=cc_addrs, msg_key=msg_key,
         received_at=datetime.now(timezone.utc), size_bytes=1024,
     )
     await insert_row(
@@ -276,6 +279,16 @@ def _handler(db: DatabaseConnection) -> CalendarIntakeHandler:
         db, CalendarIntakeRepository(db), DavObjectRepository(db),
         CalendarPrefsRepository(db), CollectionRepository(db), DavAccountRepository(db),
     )
+
+
+async def _deliver(
+    db: DatabaseConnection, mail_id: uuid.UUID, account_id: uuid.UUID,
+    event: PostimapEvent | None = None,
+) -> None:
+    """Hand an arrival to the handler as the journal loop does: with the
+    account owner's content open."""
+    async with opened(db, OWNER_USER_ID, account_id):
+        await _handler(db).handle_message_event(event or _insert_event(mail_id, account_id))
 
 
 def _insert_event(mail_id: uuid.UUID, account_id: uuid.UUID) -> PostimapEvent:
@@ -301,7 +314,7 @@ class TestImport:
             )
         assert identity_id is not None
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -337,7 +350,7 @@ class TestImport:
                 data=_request_ics(uid), message_id_hdr="<m2@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -400,7 +413,7 @@ class TestImport:
                 data=bomb, message_id_hdr="<bomb1@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -450,7 +463,7 @@ class TestImport:
                 message_id_hdr="<m2b@example.com>", to_addrs=["freddy@work.example"],
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -493,10 +506,9 @@ class TestImport:
                 data=_request_ics(uid), message_id_hdr="<m3@example.com>",
             )
 
-        handler = _handler(migrated_db)
         event = _insert_event(mail_id, account_id)
-        await handler.handle_message_event(event)
-        await handler.handle_message_event(event)
+        await _deliver(migrated_db, mail_id, account_id, event)
+        await _deliver(migrated_db, mail_id, account_id, event)
 
         async with migrated_db.session() as session:
             object_count = (
@@ -531,11 +543,9 @@ class TestImport:
             )
             assert identity_id is not None
             second_identity_id = uuid.uuid4()
-            session.add(
-                Identity(
-                    id=second_identity_id, account_id=account_id,
-                    email="f.berg@personal.example",
-                ),
+            await insert_row(
+                session, Identity, id=second_identity_id, account_id=account_id,
+                email="f.berg@personal.example",
             )
             dav_account_id, collection_id = await _seed_dav_calendar(session)
             await _link_intake_calendar(
@@ -551,7 +561,7 @@ class TestImport:
                 message_id_hdr="<m4b@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(second_mail_id, account_id))
+        await _deliver(migrated_db, second_mail_id, account_id)
 
         async with migrated_db.session() as session:
             object_count = (
@@ -590,7 +600,7 @@ class TestImport:
                 data=_request_ics(uid, sequence=1), message_id_hdr="<m5b@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(stale_mail_id, account_id))
+        await _deliver(migrated_db, stale_mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -639,7 +649,7 @@ class TestImport:
                 data=_cancel_ics(uid), message_id_hdr="<m6b@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(cancel_mail_id, account_id))
+        await _deliver(migrated_db, cancel_mail_id, account_id)
 
         async with migrated_db.session() as session:
             status, object_id = (
@@ -673,7 +683,7 @@ class TestImport:
                 data=_cancel_ics(uid), message_id_hdr="<m7@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -708,7 +718,7 @@ class TestImport:
                 message_id_hdr="<m8b@example.com>", from_addr="freddy@work.example",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(reply_mail_id, account_id))
+        await _deliver(migrated_db, reply_mail_id, account_id)
 
         async with migrated_db.session() as session:
             stored = (
@@ -733,7 +743,7 @@ class TestImport:
                 data=_reply_ics(uid), message_id_hdr="<m8c@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -761,7 +771,7 @@ class TestImport:
                 data=_request_ics(uid), message_id_hdr="<m9@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -798,7 +808,7 @@ class TestImport:
             v=1, type="message", op="insert", id=str(mail_id), account_id=str(account_id),
             origin="backfill",
         )
-        await _handler(migrated_db).handle_message_event(backfill_event)
+        await _deliver(migrated_db, mail_id, account_id, backfill_event)
 
         async with migrated_db.session() as session:
             count = (
@@ -847,7 +857,7 @@ class TestAuthentication:
                 data=_attacker_request_ics(uid), message_id_hdr="<attack1@evil.example>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(attack_mail_id, account_id))
+        await _deliver(migrated_db, attack_mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -919,7 +929,7 @@ class TestAuthentication:
                 message_id_hdr="<attack-coattendee@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(attack_mail_id, account_id))
+        await _deliver(migrated_db, attack_mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -963,7 +973,7 @@ class TestAuthentication:
                 data=_attacker_cancel_ics(uid), message_id_hdr="<attack2@evil.example>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(attack_mail_id, account_id))
+        await _deliver(migrated_db, attack_mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -1016,7 +1026,7 @@ class TestAuthentication:
                 message_id_hdr="<attack3@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(attack_mail_id, account_id))
+        await _deliver(migrated_db, attack_mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -1077,7 +1087,7 @@ class TestAuthentication:
                 data=_request_ics(uid), message_id_hdr="<cross-account@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             status = (
@@ -1125,7 +1135,7 @@ class TestIntakeActsAsTheAccountOwner:
                 data=_request_ics(uid), message_id_hdr="<foreign-intake@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -1172,7 +1182,7 @@ class TestIntakeActsAsTheAccountOwner:
                 data=_request_ics(uid), message_id_hdr="<foreign-object@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -1215,7 +1225,7 @@ class TestIntakeActsAsTheAccountOwner:
                 data=_request_ics(uid), message_id_hdr="<ownerless@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -1256,23 +1266,18 @@ class TestPendingRetry:
             mail_id = await _seed_message_with_ics(
                 session, account_id=account_id, folder_id=folder_id,
                 data=_request_ics(uid), message_id_hdr=message_id_hdr,
+                msg_key="pending-retry",
             )
-            # compute_msg_key() returns the header verbatim whenever one
-            # is present, so the literal passed to _seed_message_with_ics
-            # above already is the key -- no need to round-trip through a
-            # second session to read the row back before it is committed.
-            msg_key = compute_msg_key(
-                account_id=account_id, message_id_hdr=message_id_hdr,
-                from_addr=None, subject=None, received_at=None, size_bytes=None,
-            )
-            assert msg_key == message_id_hdr
+            # The gate row carries the key the message was seeded with, so
+            # the handler's lookup by the message's msg_key finds it.
             await insert_row(
-                session, CalendarIntake, account_id=account_id, msg_key=msg_key, ical_uid=uid,
-                method="REQUEST", sequence=0, status="pending",
+                session, CalendarIntake, account_id=account_id, msg_key="pending-retry",
+                ical_uid=uid, method="REQUEST", sequence=0, status="pending",
             )
             await session.commit()
 
-        await _handler(migrated_db).process_arrival(mail_id, account_id)
+        async with opened(migrated_db, OWNER_USER_ID, account_id):
+            await _handler(migrated_db).process_arrival(mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -1312,10 +1317,9 @@ class TestPendingRetry:
                 data=_request_ics(uid), message_id_hdr="<pending2@example.com>",
             )
 
-        handler = _handler(migrated_db)
         event = _insert_event(mail_id, account_id)
-        await handler.handle_message_event(event)
-        await handler.handle_message_event(event)
+        await _deliver(migrated_db, mail_id, account_id, event)
+        await _deliver(migrated_db, mail_id, account_id, event)
 
         async with migrated_db.session() as session:
             object_count = (
@@ -1354,7 +1358,7 @@ class TestReadOnlyIntakeCalendar:
                 data=_request_ics(uid), message_id_hdr="<readonly1@example.com>",
             )
 
-        await _handler(migrated_db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(migrated_db, mail_id, account_id)
 
         async with migrated_db.session() as session:
             row = (
@@ -1403,7 +1407,7 @@ class TestReplyToAnEventOutOfReach:
                 data=_reply_ics(uid, attendee="freddy@work.example", partstat="ACCEPTED"),
                 message_id_hdr=f"<{uid}@example.com>", from_addr="freddy@work.example",
             )
-        await _handler(db).handle_message_event(_insert_event(mail_id, account_id))
+        await _deliver(db, mail_id, account_id)
         return account_id, object_id, _stored_event_data(uid)
 
     async def _outcome(
@@ -1479,7 +1483,8 @@ class TestFindCalendarAttachment:
                 data=_request_ics(uid_text).encode("utf-8"),
             )
 
-        found = await _handler(migrated_db).find_calendar_attachment(mail_id)
+        async with opened(migrated_db, OWNER_USER_ID, account_id):
+            found = await _handler(migrated_db).find_calendar_attachment(mail_id)
         assert found is not None
         assert ical.get_uid(found) == uid_text
 
@@ -1507,10 +1512,11 @@ class TestDecideIsPure:
 
         handler = _handler(migrated_db)
         message_repo = MessageRepository(migrated_db)
-        message_obj = await message_repo.get_by_id(account_id, mail_id)
-        assert message_obj is not None
         invitation = ical.parse_itip_message(_request_ics(uid))
-        decision = await handler.decide(account_id, message_obj, invitation)
+        async with opened(migrated_db, OWNER_USER_ID, account_id):
+            message_obj = await message_repo.get_by_id(account_id, mail_id)
+            assert message_obj is not None
+            decision = await handler.decide(account_id, message_obj, invitation)
         assert decision.status == "imported"
         assert decision.collection_id == collection_id
 
