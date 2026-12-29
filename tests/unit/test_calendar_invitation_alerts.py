@@ -17,7 +17,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import mail_verdict.database  # noqa: F401  (imported first: alerts -> database -> alerts)
 from mail_verdict.alerts import calendar_invitations as ci
 from mail_verdict.api.schemas import EventOrganizerOut, InvitationItemOut
 from mail_verdict.calendar.repository import event_item, mail_item

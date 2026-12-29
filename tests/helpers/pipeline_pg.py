@@ -8,6 +8,7 @@ import uuid
 
 from sqlalchemy import text
 
+from mail_verdict.content import CURRENT_VERSION
 from mail_verdict.database.connection import DatabaseConnection
 
 
@@ -16,8 +17,14 @@ async def insert_user(db: DatabaseConnection, *, role: str = "user") -> uuid.UUI
     user_id = uuid.uuid4()
     async with db.session() as session:
         await session.execute(
-            text("INSERT INTO users (id, display_name, role) VALUES (:id, :name, :role)"),
-            {"id": user_id, "name": f"user-{user_id}", "role": role},
+            text(
+                "INSERT INTO users (id, display_name, role, content_version) "
+                "VALUES (:id, :name, :role, :version)"
+            ),
+            {
+                "id": user_id, "name": f"user-{user_id}", "role": role,
+                "version": CURRENT_VERSION,
+            },
         )
     return user_id
 

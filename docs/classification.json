@@ -799,6 +799,68 @@
         }
       }
     },
+    "device_approvals": {
+      "holds": "A new device waiting for one that is already set up to let it in. The row is removed once it was decided or has expired.",
+      "columns": {
+        "id": {
+          "form": "readable",
+          "reason": "A random id. It names the row and says nothing about what is in it."
+        },
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "sign_in_id": {
+          "form": "readable",
+          "reason": "Which signed-in device asks."
+        },
+        "kind": {
+          "form": "readable",
+          "reason": "Phone or browser."
+        },
+        "label": {
+          "form": "sealed",
+          "key": "instance",
+          "what": "What the new device calls itself. The person may be locked when it asks, so their own key cannot seal it."
+        },
+        "is_visit": {
+          "form": "readable",
+          "reason": "Whether it is a borrowed computer that is let in only for this visit."
+        },
+        "digits": {
+          "form": "readable",
+          "reason": "The two digits the new device shows, which the person types on the other one. They tell two waiting devices apart and open nothing."
+        },
+        "copy": {
+          "form": "readable",
+          "reason": "Which running copy of the key service the secret was sealed to."
+        },
+        "secret": {
+          "form": "wrapped",
+          "reason": "The secret the new device made for itself, encrypted to a key that exists only in the memory of the key service."
+        },
+        "is_classic": {
+          "form": "readable",
+          "reason": "Whether the secret was sealed in the form for phones without post-quantum encryption."
+        },
+        "state": {
+          "form": "readable",
+          "reason": "Whether it waits, was let in or was refused."
+        },
+        "wrong_digits": {
+          "form": "readable",
+          "reason": "How often other digits were typed; it is refused after a few."
+        },
+        "created_at": {
+          "form": "readable",
+          "reason": "When the row was written."
+        },
+        "expires_at": {
+          "form": "readable",
+          "reason": "Until when it can be decided."
+        }
+      }
+    },
     "device_sessions": {
       "holds": "What a device presents with every request beside its sign-in, issued when it unlocked or was approved. It ends with its opener.",
       "columns": {
@@ -818,7 +880,7 @@
           "form": "readable",
           "reason": "A fingerprint of the random token the device holds. The token cannot be worked out from it."
         },
-        "mac": {
+        "tag": {
           "form": "readable",
           "reason": "A check value made with the person's key, so that a session inserted in the database is refused."
         },
@@ -1257,27 +1319,6 @@
         }
       }
     },
-    "key_lists": {
-      "holds": "A person's ways in, as the key service made them: one entry per opener with the public half of its key pair and the person's key encrypted to it. The list is stored and handed back unchanged, and the key service refuses one that was altered. Which version of the person's key it goes with is PostIMAP's `key_holders` row of the same id.",
-      "columns": {
-        "user_id": {
-          "form": "readable",
-          "reason": "Whose row this is."
-        },
-        "devices": {
-          "form": "readable",
-          "reason": "For each of the person's ways in: its id, the public half of its key pair and the person's key encrypted to it. It opens nothing without the secret a device, the Mail Key or an agent holds."
-        },
-        "mac": {
-          "form": "readable",
-          "reason": "A check value over that list, made with the person's key, so that a list changed in the database is refused."
-        },
-        "updated_at": {
-          "form": "readable",
-          "reason": "When the row last changed."
-        }
-      }
-    },
     "llm_usage": {
       "holds": "One paid model response and the tokens it was billed for. The count stays when its person is removed.",
       "columns": {
@@ -1507,7 +1548,7 @@
       }
     },
     "openers": {
-      "holds": "One way in for a person: a phone, a browser, the Mail Key, an agent's key, or the custody opener the server keeps for somebody who has not set up a device yet. What makes it work is its entry in `key_lists`; this row is what the Security page shows about it.",
+      "holds": "One way in for a person: a phone, a browser, the Mail Key, an agent's key, or the custody opener the server keeps for somebody who has not set up a device yet. `public`, `sealed` and `tag` are the entry the key service made and gets back unchanged: it refuses one that was altered or inserted in the database. Which version of the person's key it goes with is PostIMAP's `key_holders` row of the person.",
       "columns": {
         "id": {
           "form": "readable",
@@ -1526,6 +1567,18 @@
           "key": "person",
           "domain": "opener.label",
           "holds": "text"
+        },
+        "public": {
+          "form": "readable",
+          "reason": "The public half of its key pair, to which the person's key is encrypted anew whenever that key changes."
+        },
+        "sealed": {
+          "form": "wrapped",
+          "reason": "The person's key, encrypted to this way in. It opens only with the secret the device, the Mail Key or the agent holds."
+        },
+        "tag": {
+          "form": "readable",
+          "reason": "A check value made with the person's key, so that a way in inserted or changed in the database is refused."
         },
         "sign_in_id": {
           "form": "readable",
@@ -2333,6 +2386,23 @@
         "updated_at": {
           "form": "readable",
           "reason": "When the row last changed."
+        }
+      }
+    },
+    "provider_agreements": {
+      "holds": "An address of an AI provider that a person agreed their mail may be sent to. A feature pointed at another address waits until they agree.",
+      "columns": {
+        "user_id": {
+          "form": "readable",
+          "reason": "Whose row this is."
+        },
+        "address": {
+          "form": "readable",
+          "reason": "The provider's address, as whoever runs the server configured it."
+        },
+        "agreed_at": {
+          "form": "readable",
+          "reason": "When the row was written."
         }
       }
     },

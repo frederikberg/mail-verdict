@@ -9,7 +9,6 @@ folder in it, so every address below is unique to its test.
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -19,12 +18,13 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from mail_verdict.api.contacts import router as contacts_router
 from mail_verdict.correspondents.index import harvest_once, suggest
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account, Folder, Identity, Message
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 
 
 def _tag() -> str:
@@ -36,33 +36,21 @@ async def _seed_account(db: DatabaseConnection, own_address: str) -> dict[str, u
     Junk, and an identity sending as `own_address`."""
     ids = {key: uuid.uuid4() for key in ("account", "inbox", "sent", "junk")}
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-                "is_active) VALUES (:id, :name, 'imap.example.com', 993, :user, "
-                "'\\x00' || convert_to('pw', 'UTF8'), false)"
-            ),
-            {"id": ids["account"], "name": f"acct-{ids['account']}", "user": own_address},
+        await insert_row(
+            session, Account, id=ids["account"], name=f"acct-{ids['account']}",
+            imap_host="imap.example.com", imap_port=993, imap_user=own_address,
+            imap_password="pw", is_active=False,
         )
         for key, imap_name, special_use in (
             ("inbox", "INBOX", None), ("sent", "Sent", "sent"), ("junk", "Junk", "junk"),
         ):
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                    "VALUES (:id, :account_id, :imap_name, :special_use)"
-                ),
-                {
-                    "id": ids[key], "account_id": ids["account"], "imap_name": imap_name,
-                    "special_use": special_use,
-                },
+            await insert_row(
+                session, Folder, id=ids[key], account_id=ids["account"], imap_name=imap_name,
+                special_use=special_use,
             )
-        await session.execute(
-            text(
-                "INSERT INTO identities (id, account_id, email, display_name, is_default) "
-                "VALUES (:id, :account_id, :email, 'Me', true)"
-            ),
-            {"id": uuid.uuid4(), "account_id": ids["account"], "email": f"Alias.{own_address}"},
+        await insert_row(
+            session, Identity, id=uuid.uuid4(), account_id=ids["account"],
+            email=f"Alias.{own_address}", display_name="Me", is_default=True,
         )
     return ids
 
@@ -72,19 +60,12 @@ async def _message(
     from_addr: str, to: list[str] | None = None, headers: dict[str, Any] | None = None,
 ) -> None:
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, subject, "
-                "from_addr, to_addrs, raw_headers, received_at) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, 'Hello', :from_addr, "
-                "CAST(:to AS jsonb), CAST(:headers AS jsonb), :at)"
-            ),
-            {
-                "id": uuid.uuid4(), "account_id": account_id, "folder_id": folder_id,
-                "uid": uid, "thread_id": uuid.uuid4(), "from_addr": from_addr,
-                "to": json.dumps(to or []), "headers": json.dumps(headers or {}),
-                "at": datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
-            },
+        await insert_row(
+            session, Message,
+            id=uuid.uuid4(), account_id=account_id, folder_id=folder_id, imap_uid=uid,
+            thread_id=uuid.uuid4(), subject="Hello", from_addr=from_addr,
+            to_addrs=to or [], raw_headers=headers or {},
+            received_at=datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
         )
 
 

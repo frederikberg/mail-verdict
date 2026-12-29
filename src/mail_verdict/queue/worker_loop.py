@@ -16,8 +16,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any
 from uuid import UUID
 
+from mail_verdict.background.people import opened
 from mail_verdict.queue.notify import wait_for_work
 from mail_verdict.queue.work_queue import WorkQueue
+from mail_verdict.seal.keys import Arrivals, unlocked
+from mail_verdict.seal.types import Sealed, sealed_columns
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +92,44 @@ async def heartbeat_while(
             await task
 
 
+async def run_claimed(
+    work_queue: WorkQueue, row: Mapping[str, Any], *, worker_id: str, lease_seconds: float,
+    handle_item: ItemHandler,
+) -> None:
+    """
+    Hand one claimed row to `handle_item`, its lease kept alive meanwhile.
+
+    A row that belongs to a person is handled in their scope, with the sealed
+    columns of the row opened and its account named for writing. When the person
+    turns out to be locked, the row goes back untouched: its attempt is
+    refunded and it waits for their keys. `fail` and `retry` see to it that a
+    handler's own `except Exception` cannot turn that into a spent attempt.
+    """
+    async with heartbeat_while(
+        work_queue, row["id"], worker_id=worker_id, lease_seconds=lease_seconds,
+    ):
+        if not work_queue.is_personal:
+            await handle_item(row)
+            return
+        async with opened(work_queue.db, row["user_id"], row.get("account_id")) as (_, result):
+            await handle_item(_row_opened(work_queue, row))
+        if result.locked:
+            await work_queue.release_untouched(row["id"], worker_id=worker_id)
+
+
+def _row_opened(work_queue: WorkQueue, row: Mapping[str, Any]) -> dict[str, Any]:
+    """The row with its sealed columns opened; the claim runs with nobody's
+    keys, so they came as stored."""
+    dialect = work_queue.db.engine.dialect
+    opened_row = dict(row)
+    for column in sealed_columns(work_queue.table):
+        if isinstance(column.type, Sealed) and row.get(column.name) is not None:
+            opened_row[column.name] = column.type.process_result_value(
+                row[column.name], dialect,
+            )
+    return opened_row
+
+
 async def default_worker_loop(
     work_queue: WorkQueue,
     *,
@@ -108,7 +149,9 @@ async def default_worker_loop(
     (via `complete`, `fail`, `retry` or `release_untouched` on the same
     `work_queue`) -- this loop only decides *when* to claim and when to
     give up on the rest of an in-progress batch, never what a row's outcome
-    means. While a row is being handled, its lease is kept alive by
+    means. Rows of a table with a `user_id` are claimed for people who are
+    unlocked and handled in their scope (`run_claimed`), and somebody's keys
+    arriving ends the wait for work. While a row is being handled, its lease is kept alive by
     `heartbeat_while` -- a call that runs long is extended rather than
     reclaimed out from under the worker still processing it.
 
@@ -145,23 +188,35 @@ async def default_worker_loop(
             `handle_item` ever gets to apply its own retry-vs-fail cap is
             reclaimed and re-claimed forever
     """
+    arrivals = unlocked().arrivals()
     while not stop_event.is_set():
         claimed = await work_queue.claim_batch(
             worker_id=worker_id, batch_size=batch_size, lease_seconds=lease_seconds,
             max_attempts=max_attempts,
         )
         if not claimed:
-            if wake_event is not None:
-                await wait_for_work(wake_event, poll_interval=poll_interval)
-            else:
-                await asyncio.sleep(poll_interval)
+            await _wait(wake_event, arrivals, poll_interval)
             continue
 
         for row in claimed:
             if stop_event.is_set():
                 await work_queue.release_untouched(row["id"], worker_id=worker_id)
                 continue
-            async with heartbeat_while(
-                work_queue, row["id"], worker_id=worker_id, lease_seconds=lease_seconds,
-            ):
-                await handle_item(row)
+            await run_claimed(
+                work_queue, row, worker_id=worker_id, lease_seconds=lease_seconds,
+                handle_item=handle_item,
+            )
+
+
+async def _wait(
+    wake_event: asyncio.Event | None, arrivals: Arrivals, poll_interval: float,
+) -> None:
+    """Until work was announced, somebody's keys arrived, or the interval."""
+    waits: list[asyncio.Task[Any]] = [asyncio.create_task(arrivals.wait(poll_interval))]
+    if wake_event is not None:
+        waits.append(asyncio.create_task(wait_for_work(wake_event, poll_interval=poll_interval)))
+    try:
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for wait in waits:
+            wait.cancel()

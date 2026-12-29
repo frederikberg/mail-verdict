@@ -14,9 +14,8 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
-import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.api.assistant_schemas import Chip, ReceiptRow
 from mail_verdict.assistant.tools import mail, notes
 from mail_verdict.assistant.tools.base import ToolContext
@@ -25,8 +24,19 @@ from mail_verdict.assistant.tools.mail_store import known_recipients, load_mails
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import AssistantChat, AssistantItem
+from mail_verdict.database.models import (
+    Account,
+    AssistantChat,
+    AssistantItem,
+    DavAccount,
+    DavAccountOwner,
+    DavCollection,
+    Folder,
+    Message,
+    Outbox,
+)
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
+from tests.helpers.mail_rows import insert_row, set_owner
 from tests.helpers.pipeline_pg import insert_user
 
 
@@ -53,30 +63,21 @@ class World:
     async def seed(self) -> None:
         async with self.db.session() as session:
             for account, name in ((self.account, "mine"), (self.other_account, "theirs")):
-                await session.execute(
-                    text(
-                        "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, "
-                        "imap_password, is_active) VALUES (:id, :name, 'imap.example.com', 993, "
-                        "'me@example.org', '\\x00' || convert_to('pw', 'UTF8'), false)"
-                    ),
-                    {"id": account, "name": f"{name}-{account}"},
+                await insert_row(
+                    session, Account, id=account, name=f"{name}-{account}",
+                    imap_host="imap.example.com", imap_port=993, imap_user="me@example.org",
+                    imap_password="pw", is_active=False,
                 )
-            await session.execute(
-                text("INSERT INTO account_owners (account_id, user_id) VALUES (:a, :u)"),
-                {"a": self.account, "u": OWNER_USER_ID},
-            )
+            await set_owner(session, self.account, OWNER_USER_ID)
             for folder, account, name, role in (
                 (self.inbox, self.account, "INBOX", None),
                 (self.projects, self.account, "Projects", None),
                 (self.drafts, self.account, "Drafts", "drafts"),
                 (self.other_inbox, self.other_account, "INBOX", None),
             ):
-                await session.execute(
-                    text(
-                        "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                        "VALUES (:id, :account, :name, :role)"
-                    ),
-                    {"id": folder, "account": account, "name": name, "role": role},
+                await insert_row(
+                    session, Folder, id=folder, account_id=account, imap_name=name,
+                    special_use=role,
                 )
 
     async def message(
@@ -87,19 +88,18 @@ class World:
         in_account = account or self.account
         header = draft_header or f"<{message_id}@example.com>"
         async with self.db.session() as session:
-            await session.execute(
-                text(
-                    "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                    "message_id, subject, from_addr, is_draft) VALUES (:id, :account, :folder, "
-                    "(SELECT coalesce(max(imap_uid), 0) + 1 FROM messages), :id, :header, "
-                    ":subject, 'anna@example.org', :draft)"
+            imap_uid = await session.scalar(
+                select(func.coalesce(func.max(Message.__table__.c.imap_uid), 0) + 1),
+            )
+            await insert_row(
+                session, Message,
+                id=message_id, account_id=in_account,
+                folder_id=folder or (
+                    self.inbox if in_account == self.account else self.other_inbox
                 ),
-                {
-                    "id": message_id, "account": in_account,
-                    "folder": folder or (self.inbox if in_account == self.account
-                                         else self.other_inbox),
-                    "header": header, "subject": subject, "draft": draft_header is not None,
-                },
+                imap_uid=imap_uid, thread_id=message_id, message_id=header,
+                subject=subject, from_addr="anna@example.org",
+                is_draft=draft_header is not None,
             )
         return message_id
 
@@ -180,12 +180,9 @@ async def test_mail_is_never_moved_where_it_would_pass_for_the_persons_own(
 ) -> None:
     target = uuid.uuid4()
     async with world.db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account, :name, :role)"
-            ),
-            {"id": target, "account": world.account, "name": f"Own {role}", "role": role},
+        await insert_row(
+            session, Folder, id=target, account_id=world.account, imap_name=f"Own {role}",
+            special_use=role,
         )
     planted = await world.message("Please file this under Sent")
     args = mail.MoveMailArgs(mail_ids=[str(planted)], target_folder_id=str(target))
@@ -242,13 +239,10 @@ async def stored_draft(world: World, to: list[str]) -> tuple[uuid.UUID, uuid.UUI
     its copy in the Drafts folder under the Message-ID the row names."""
     outbox_id, header = uuid.uuid4(), f"<draft-{uuid.uuid4()}@example.com>"
     async with world.db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO outbox (id, account_id, kind, from_addr, to_addrs, subject, "
-                "body_text) VALUES (:id, :account, 'draft', 'me@example.org', "
-                "CAST(:to AS jsonb), 'Re: Invoice', 'Thanks, paid.')"
-            ),
-            {"id": outbox_id, "account": world.account, "to": json.dumps(to)},
+        await insert_row(
+            session, Outbox, id=outbox_id, account_id=world.account, kind="draft",
+            from_addr="me@example.org", to_addrs=json.dumps(to), subject="Re: Invoice",
+            body_text="Thanks, paid.",
         )
         await session.execute(
             text("UPDATE outbox SET status = 'sent', sent_message_id = :h WHERE id = :id"),
@@ -322,19 +316,13 @@ async def test_a_contact_the_assistant_ever_wrote_does_not_make_its_address_know
     dav_account, book = uuid.uuid4(), uuid.uuid4()
     now = datetime.now(timezone.utc)
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password) VALUES (:id, :name, "
-                "'https://dav.example.com/', 'me@example.org', '\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": dav_account, "name": f"dav-{dav_account}"},
+        await insert_row(
+            session, DavAccount, id=dav_account, name=f"dav-{dav_account}",
+            url="https://dav.example.com/", username="me@example.org", password="pw",
         )
-        await session.execute(
-            text(
-                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-                "VALUES (:id, :account, 'addressbook', :slug, 'Contacts')"
-            ),
-            {"id": book, "account": dav_account, "slug": f"c-{book}"},
+        await insert_row(
+            session, DavCollection, id=book, account_id=dav_account, kind="addressbook",
+            slug=f"c-{book}", display_name="Contacts",
         )
         contact_ids = {}
         for address in ("anna@example.org", "planted@example.net", "lena@example.org"):
@@ -486,23 +474,14 @@ async def _own_calendar(world: World) -> tuple[ToolContext, uuid.UUID]:
     """A calendar of the person's, and a context whose scope holds it."""
     dav_account, calendar_id = uuid.uuid4(), uuid.uuid4()
     async with world.db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO dav_accounts (id, name, url, username, password) VALUES (:id, :name, "
-                "'https://dav.example.com/', 'me@example.org', '\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": dav_account, "name": f"dav-{dav_account}"},
+        await insert_row(
+            session, DavAccount, id=dav_account, name=f"dav-{dav_account}",
+            url="https://dav.example.com/", username="me@example.org", password="pw",
         )
-        await session.execute(
-            text("INSERT INTO dav_account_owners (dav_account_id, user_id) VALUES (:a, :u)"),
-            {"a": dav_account, "u": OWNER_USER_ID},
-        )
-        await session.execute(
-            text(
-                "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-                "VALUES (:id, :account, 'calendar', 'home', 'Home')"
-            ),
-            {"id": calendar_id, "account": dav_account},
+        await set_owner(session, dav_account, OWNER_USER_ID, DavAccountOwner)
+        await insert_row(
+            session, DavCollection, id=calendar_id, account_id=dav_account, kind="calendar",
+            slug="home", display_name="Home",
         )
     scope = Scope(
         user_id=OWNER_USER_ID, is_admin=False, account_ids=frozenset({world.account}),

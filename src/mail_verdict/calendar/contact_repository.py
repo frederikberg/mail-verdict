@@ -17,11 +17,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select, true, tuple_
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select, tuple_
 
 from mail_verdict.calendar import vcard
-from mail_verdict.correspondents.index import own_addresses
-from mail_verdict.database.models import Correspondent, DavCollection, DavObject
+from mail_verdict.database.models import DavCollection, DavObject
 
 if TYPE_CHECKING:
     from mail_verdict.auth.scope import Scope
@@ -203,59 +202,6 @@ class ContactRepository:
         Returns:
             Up to `limit` contacts with their last exchange, group cards left out
         """
-        if not scope.account_ids or not scope.dav_account_ids:
-            return []
-        async with self._db.session() as session:
-            own = await own_addresses(session, scope)
-            exchanged = (
-                select(
-                    Correspondent.address.label("address"),
-                    func.greatest(
-                        func.max(Correspondent.last_sent_at),
-                        func.max(Correspondent.last_received_at),
-                    ).label("last_at"),
-                )
-                .where(
-                    scope.account_filter(Correspondent.account_id),
-                    Correspondent.address.not_in(list(own)),
-                )
-                .group_by(Correspondent.address)
-                .subquery()
-            )
-            address = (
-                func.unnest(DavObject.emails).table_valued("address").render_derived().lateral()
-            )
-            last_at = func.max(exchanged.c.last_at)
-            ranked = (
-                select(DavObject.id, last_at.label("last_at"))
-                .select_from(DavObject)
-                .join(address, true())
-                .join(exchanged, exchanged.c.address == func.lower(func.trim(address.c.address)))
-                .where(*live_contacts(scope), exchanged.c.last_at.is_not(None))
-                .group_by(DavObject.id)
-                .order_by(last_at.desc(), DavObject.id)
-                # Room for the group cards dropped below; they rarely carry addresses.
-                .limit(limit * 2)
-                .subquery()
-            )
-            rows = (
-                await session.execute(
-                    select(
-                        DavObject.id, DavObject.collection_id, _SORT_NAME.label("summary"),
-                        DavObject.data, ranked.c.last_at,
-                    )
-                    .join(ranked, ranked.c.id == DavObject.id)
-                    .order_by(ranked.c.last_at.desc(), DavObject.id)
-                )
-            ).all()
-        out = [
-            RecentRow(
-                contact=ContactRow(
-                    id=r.id, collection_id=r.collection_id, summary=r.summary, data=r.data,
-                ),
-                last_exchanged_at=r.last_at,
-            )
-            for r in rows
-            if not vcard.is_group(r.data)
-        ]
-        return out[:limit]
+        # With whom and when is kept in the search file (correspondents/index.py),
+        # which does not hold it yet.
+        return []

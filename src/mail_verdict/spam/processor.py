@@ -79,7 +79,7 @@ class SpamFeedbackListener:
             account_id = uuid.UUID(event.account_id)
             new_folder_id = uuid.UUID(event.folder_id)
         except ValueError:
-            logger.warning("Invalid message update event payload: %s", event)
+            logger.warning("Invalid ids in a message update event")
             return
 
         new_special_use = await self._folder_repo.get_effective_special_use(new_folder_id)
@@ -95,7 +95,7 @@ class SpamFeedbackListener:
         try:
             old_folder_id = uuid.UUID(event.old_folder_id)
         except ValueError:
-            logger.warning("Invalid old_folder_id in message update event: %s", event.old_folder_id)
+            logger.warning("Invalid old folder id in a message update event")
             return
         old_special_use = await self._folder_repo.get_effective_special_use(old_folder_id)
         if old_special_use == "junk":
@@ -103,3 +103,18 @@ class SpamFeedbackListener:
                 mail_id=message_id, account_id=account_id,
                 destination_special_use=new_special_use,
             )
+
+
+_processor: SpamFeedbackListener | None = None
+
+
+def set_spam_processor(processor: SpamFeedbackListener) -> None:
+    """Configure the listener the feedback routes record through."""
+    global _processor
+    _processor = processor
+
+
+def get_spam_processor() -> SpamFeedbackListener | None:
+    """The running listener, for the routes that record feedback a person
+    gives in words."""
+    return _processor

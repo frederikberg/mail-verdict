@@ -217,8 +217,8 @@ async def submit_feedback(
         raise HTTPException(status_code=404, detail="Message not found")
 
     # Access SpamFeedbackHandler from server state
-    from mail_verdict.server import get_spam_processor
     from mail_verdict.spam.feedback import FolderResolutionError
+    from mail_verdict.spam.processor import get_spam_processor
 
     processor = get_spam_processor()
     if processor is None:

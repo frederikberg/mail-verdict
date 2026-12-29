@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import patch
 
@@ -26,9 +26,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.mails import account_router, router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, MessageActionSubmission
+from mail_verdict.database.models import Account, Folder, Message, MessageActionSubmission
 from mail_verdict.mail_actions.submissions import prune_submissions_once, scoped_key
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 _MAILS_TARGET = "mail_verdict.api.mails.get_db_connection"
 
@@ -50,32 +51,20 @@ async def _seed(session: AsyncSession) -> dict[str, uuid.UUID]:
         "account": uuid.uuid4(), "source": uuid.uuid4(), "target": uuid.uuid4(),
         "archive": uuid.uuid4(), "message": uuid.uuid4(),
     }
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-            "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), false)"
-        ),
-        {"id": ids["account"], "name": f"acct-{ids['account']}"},
+    await insert_row(
+        session, Account, id=ids["account"], name=f"acct-{ids['account']}",
+        imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+        imap_password="pw", is_active=False,
     )
     for key, name in (("source", "Projects"), ("target", "Receipts"), ("archive", "Kept")):
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name) "
-                "VALUES (:id, :account_id, :name)"
-            ),
-            {"id": ids[key], "account_id": ids["account"], "name": name},
+        await insert_row(
+            session, Folder, id=ids[key], account_id=ids["account"], imap_name=name,
         )
-    await session.execute(
-        text(
-            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "subject, received_at) VALUES (:id, :account_id, :folder_id, 1, :thread_id, "
-            ":msg_id, 'Once', now())"
-        ),
-        {
-            "id": ids["message"], "account_id": ids["account"], "folder_id": ids["source"],
-            "thread_id": uuid.uuid4(), "msg_id": f"<{ids['message']}@example.com>",
-        },
+    await insert_row(
+        session, Message,
+        id=ids["message"], account_id=ids["account"], folder_id=ids["source"], imap_uid=1,
+        thread_id=uuid.uuid4(), message_id=f"<{ids['message']}@example.com>",
+        subject="Once", received_at=datetime.now(timezone.utc),
     )
     return ids
 

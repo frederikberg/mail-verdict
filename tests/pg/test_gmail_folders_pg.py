@@ -22,7 +22,13 @@ from mail_verdict.auth.ownership import set_account_owner
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.core.folder_roles import account_roles, archive_target
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS, MessageEmbedding
+from mail_verdict.database.models import (
+    EMBEDDING_DIMENSIONS,
+    Account,
+    Folder,
+    FolderPrefs,
+    MessageEmbedding,
+)
 from mail_verdict.embeddings.repository import EmbeddingRepository
 from mail_verdict.filing.read_state import mark_read_on_landing, reconcile_read_state_once
 from mail_verdict.glacier.sweep import _claim_archive_candidates
@@ -30,6 +36,7 @@ from mail_verdict.pipeline.enqueue import enqueue_live_arrival
 from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.providers import apply_folder_defaults, apply_folder_defaults_for_event
 from mail_verdict.queue.work_queue import WorkQueue
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_embedding_gate import (
     _delete_pipeline_runs,
     _seed_message,
@@ -44,12 +51,9 @@ async def _add_folder(
     special_use: str | None = None, watermarked: bool = True,
 ) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use, initial_sync_done) "
-            "VALUES (:id, :account_id, :name, :special_use, true)"
-        ),
-        {"id": folder_id, "account_id": account_id, "name": name, "special_use": special_use},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=name,
+        special_use=special_use, initial_sync_done=True,
     )
     if watermarked:
         await session.execute(
@@ -85,12 +89,9 @@ async def _set_prefs(
     session: AsyncSession, folder_id: uuid.UUID, *,
     pipeline_enabled: bool | None = None, special_use_override: str | None = None,
 ) -> None:
-    await session.execute(
-        text(
-            "INSERT INTO folder_prefs (folder_id, pipeline_enabled, special_use_override) "
-            "VALUES (:folder_id, :enabled, :override)"
-        ),
-        {"folder_id": folder_id, "enabled": pipeline_enabled, "override": special_use_override},
+    await insert_row(
+        session, FolderPrefs, folder_id=folder_id, pipeline_enabled=pipeline_enabled,
+        special_use_override=special_use_override,
     )
 
 
@@ -237,14 +238,9 @@ async def _seed_account(
     """An account on `host`; inactive unless asked, so the test PostIMAP
     never tries to reach a real provider."""
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-            "is_active) "
-            "VALUES (:id, :name, :host, 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), :active)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}", "host": host, "active": is_active},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host=host, imap_port=993,
+        imap_user="user@example.com", imap_password="pw", is_active=is_active,
     )
     await set_account_owner(session, account_id, OWNER_USER_ID)
     return account_id
@@ -332,12 +328,8 @@ async def test_a_choice_made_since_survives_the_defaults(migrated_db: DatabaseCo
         label = await _add_folder(session, account_id, "Receipts")
         starred = await _add_folder(session, account_id, "[Gmail]/Starred", special_use="flagged")
         await _set_prefs(session, label, pipeline_enabled=True)
-        await session.execute(
-            text(
-                "INSERT INTO folder_prefs (folder_id, is_visible, display_name) "
-                "VALUES (:id, true, 'Stars')"
-            ),
-            {"id": starred},
+        await insert_row(
+            session, FolderPrefs, folder_id=starred, is_visible=True, display_name="Stars",
         )
         for folder_id in (label, starred):
             await apply_folder_defaults(session, account_id=account_id, folder_id=folder_id)

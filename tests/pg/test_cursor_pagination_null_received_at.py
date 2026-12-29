@@ -17,9 +17,9 @@ from mail_verdict.api.mails import list_messages
 from mail_verdict.api.unified import list_unified_messages
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message
+from mail_verdict.database.models import Account, Folder, Message, UnifiedView, UnifiedViewFolder
 from tests.helpers.auth import owner_owns_everything as _owner_scope
-from tests.helpers.sealed_pg import insert_sealed
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -29,20 +29,12 @@ _BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 async def _seed_account_and_inbox(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
     inbox_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'INBOX', NULL)"
-        ),
-        {"id": inbox_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=inbox_id, account_id=account_id, imap_name="INBOX", special_use=None,
     )
     return account_id, inbox_id
 
@@ -55,13 +47,14 @@ async def _seed_message(
     received_at: datetime | None,
     uid: int,
 ) -> uuid.UUID:
-    message_id = uuid.uuid4()
-    await insert_sealed(
+    mail_id = uuid.uuid4()
+    await insert_row(
         session, Message,
-        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
-        thread_id=message_id, message_id=f"<{message_id}@example.com>", received_at=received_at,
+        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
+        thread_id=mail_id, message_id=f"<{mail_id}@example.com>",
+        received_at=received_at,
     )
-    return message_id
+    return mail_id
 
 
 async def _paginate_all(account_id: uuid.UUID) -> list[uuid.UUID]:
@@ -155,17 +148,10 @@ async def test_unified_pagination_stable_with_a_null_received_at(
         )
         view_name = f"Inbox {uuid.uuid4().hex[:8]}"
         view_id = uuid.uuid4()
-        await session.execute(
-            text("INSERT INTO unified_views (id, name, user_id) VALUES (:id, :name, :owner)"),
-            {"id": view_id, "name": view_name, "owner": OWNER_USER_ID},
+        await insert_row(
+            session, UnifiedView, id=view_id, name=view_name, user_id=OWNER_USER_ID,
         )
-        await session.execute(
-            text(
-                "INSERT INTO unified_view_folders (view_id, folder_id) "
-                "VALUES (:view_id, :folder_id)"
-            ),
-            {"view_id": view_id, "folder_id": inbox_id},
-        )
+        await insert_row(session, UnifiedViewFolder, view_id=view_id, folder_id=inbox_id)
         expected_ids = set()
         expected_ids.add(
             await _seed_message(

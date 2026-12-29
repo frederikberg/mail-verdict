@@ -20,6 +20,9 @@ RUN useradd -m -u 1000 appuser
 
 WORKDIR /app
 
+# Nobody injects code into a running interpreter that holds people's keys.
+ENV PYTHON_DISABLE_REMOTE_DEBUG=1
+
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 # =============================================================================
@@ -28,6 +31,8 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 FROM base AS dev
 
 COPY pyproject.toml README.md ./
+COPY keeper/pyproject.toml ./keeper/
+COPY keeper/src ./keeper/src
 RUN mkdir -p src/mail_verdict && touch src/mail_verdict/__init__.py
 RUN uv pip install --system --no-cache-dir -e ".[dev]"
 
@@ -64,6 +69,8 @@ RUN npm run build
 FROM base AS prod
 
 COPY pyproject.toml README.md ./
+COPY keeper/pyproject.toml ./keeper/
+COPY keeper/src ./keeper/src
 RUN mkdir -p src/mail_verdict && touch src/mail_verdict/__init__.py \
     && uv pip install --system --no-cache-dir .
 
@@ -79,6 +86,6 @@ HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=30s \
     CMD curl -sf http://localhost:8080/api/health || exit 1
 
 COPY docker/entrypoint-prod.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh && mkdir -p /app/data && chown appuser /app/data
 USER appuser
 ENTRYPOINT ["/entrypoint.sh"]

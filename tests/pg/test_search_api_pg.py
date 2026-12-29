@@ -9,7 +9,6 @@ exercises.
 
 from __future__ import annotations
 
-import json
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -20,8 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.search import search_messages
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.database.repository import FALLBACK_MATCH_TIER
 from tests.helpers.auth import owner_scope
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 from tests.setup.large_mailbox import seed_large_mailbox_account
 
@@ -44,22 +45,12 @@ async def _seed_message(
     _seed_messages helper only fills is_seen, so this is its own local
     variant rather than widening a fixture other lanes share."""
     message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "subject, from_addr, to_addrs, body_text, received_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, "
-            ":subject, :from_addr, :to_addrs, :body_text, :received_at)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": uid, "thread_id": uuid.uuid4(), "msg_id": f"<{message_id}@example.com>",
-            "subject": subject, "from_addr": from_addr,
-            "to_addrs": json.dumps(to_addrs) if to_addrs is not None else None,
-            "body_text": body_text,
-            "received_at": received_at or (_BASE_TIME + timedelta(minutes=uid)),
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
+        thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
+        subject=subject, from_addr=from_addr, to_addrs=to_addrs, body_text=body_text,
+        received_at=received_at or (_BASE_TIME + timedelta(minutes=uid)),
     )
     return message_id
 
@@ -248,18 +239,11 @@ class TestOrderingAndPagination:
             # a received_at whenever None is passed, so it cannot produce
             # a genuinely NULL one.
             undated = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO messages "
-                    "(id, account_id, folder_id, imap_uid, thread_id, message_id, "
-                    "subject, received_at) "
-                    "VALUES (:id, :account_id, :folder_id, 2, :thread_id, :msg_id, "
-                    "'invoice', NULL)"
-                ),
-                {
-                    "id": undated, "account_id": account_id, "folder_id": inbox_id,
-                    "thread_id": uuid.uuid4(), "msg_id": f"<{undated}@example.com>",
-                },
+            await insert_row(
+                session, Message,
+                id=undated, account_id=account_id, folder_id=inbox_id, imap_uid=2,
+                thread_id=uuid.uuid4(), message_id=f"<{undated}@example.com>",
+                subject="invoice", received_at=None,
             )
             await session.commit()
 
@@ -739,18 +723,11 @@ class TestDateRangeFilter:
                 received_at=datetime(2026, 3, 1, tzinfo=UTC),
             )
             undated = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO messages "
-                    "(id, account_id, folder_id, imap_uid, thread_id, message_id, "
-                    "subject, received_at) "
-                    "VALUES (:id, :account_id, :folder_id, 2, :thread_id, :msg_id, "
-                    "'zzqdateless', NULL)"
-                ),
-                {
-                    "id": undated, "account_id": account_id, "folder_id": inbox_id,
-                    "thread_id": uuid.uuid4(), "msg_id": f"<{undated}@example.com>",
-                },
+            await insert_row(
+                session, Message,
+                id=undated, account_id=account_id, folder_id=inbox_id, imap_uid=2,
+                thread_id=uuid.uuid4(), message_id=f"<{undated}@example.com>",
+                subject="zzqdateless", received_at=None,
             )
             await session.commit()
 

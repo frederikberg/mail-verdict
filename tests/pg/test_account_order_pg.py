@@ -37,7 +37,7 @@ async def _add_user(db: DatabaseConnection) -> uuid.UUID:
     user_id = uuid.uuid4()
     async with db.session() as session:
         await session.execute(
-            text("INSERT INTO users (id, display_name, role) VALUES (:id, 'U', 'user')"),
+            text("INSERT INTO users (id, display_name, content_version) VALUES (:id, 'U', 1)"),
             {"id": user_id},
         )
     return user_id

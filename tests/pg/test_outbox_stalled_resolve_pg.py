@@ -21,13 +21,14 @@ from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.outbox import router as outbox_router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert
+from mail_verdict.database.models import Alert, Outbox
 from mail_verdict.outbox.stalled import (
     DEDUPE_PREFIX,
     raise_stalled_outbox_alerts_once,
     resolve_stalled_for_outbox_event,
 )
 from tests.helpers.auth import act_as_owner_of_everything, owner_scope
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_outbox_stalled_pg import (
     _THRESHOLD,
     _alerts_for,
@@ -108,16 +109,10 @@ class TestStalledAlertResolves:
 
         async with migrated_db.session() as session:
             await session.execute(text("DELETE FROM pending_sends WHERE id = :id"), {"id": send_id})
-            await session.execute(
-                text(
-                    "INSERT INTO outbox (id, account_id, kind, to_addrs, subject, body_text, "
-                    "status, created_at) VALUES (:id, :account_id, 'send', "
-                    "'[\"them@example.com\"]', 'Moved on', 'hi', 'sent', :created_at)"
-                ),
-                {
-                    "id": send_id, "account_id": account_id,
-                    "created_at": datetime.now(timezone.utc),
-                },
+            await insert_row(
+                session, Outbox, id=send_id, account_id=account_id, kind="send",
+                to_addrs="[\"them@example.com\"]", subject="Moved on", body_text="hi",
+                status="sent", created_at=datetime.now(timezone.utc),
             )
         await _pass(migrated_db)
 

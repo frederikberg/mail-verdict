@@ -19,10 +19,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from mail_verdict.database.models import MailTag, TagSource, Verdict
+from mail_verdict.database.models import MailTag, TagSource, Verdict, VerdictSource
+from mail_verdict.database.owner import owner_of
 from mail_verdict.pipeline.contracts import (
     Effect,
     EnqueueOrder,
@@ -45,7 +46,6 @@ from mail_verdict.postimap.actions import (
     set_keywords_delta_guarded,
 )
 from mail_verdict.queue.notify import WorkQueueNotifier
-from mail_verdict.seal.types import sealed_param
 
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
@@ -317,8 +317,6 @@ async def _run(
 async def _resolve_folder_view(
     db: DatabaseConnection, folder_id: uuid.UUID, special_use_hint: str | None,
 ) -> FolderView:
-    from sqlalchemy import select
-
     from mail_verdict.database.models import Folder
 
     async with db.session() as session:
@@ -398,39 +396,20 @@ async def _enqueue_webhook_delivery(
 async def _record_verdict(db: DatabaseConnection, view: MessageView, effect: RecordVerdict) -> bool:
     """
     Insert a verdict under ON CONFLICT DO NOTHING against the partial
-    unique index on (account_id, msg_key, coalesce(from_addr, '')) WHERE
-    source = 'ai' -- this is the never-classify-twice gate holding even
-    against two runs racing on the same message, not just the history
-    check a stage makes before deciding to classify at all.
+    unique index on (account_id, msg_key) WHERE source = 'ai' -- this is the
+    never-classify-twice gate holding even against two runs racing on the same
+    message, not just the history check a stage makes before deciding to
+    classify at all.
     """
     async with db.session() as session:
         result = await session.execute(
-            text(
-                """
-                INSERT INTO verdicts
-                    (id, mail_id, account_id, message_id_hdr, msg_key, from_addr, from_hash,
-                     is_spam, model_used, reasoning, source)
-                VALUES
-                    (gen_random_uuid(), :mail_id, :account_id, :message_id_hdr, :msg_key,
-                     :from_addr, :from_hash, :is_spam, :model_used, :reasoning, 'ai')
-                ON CONFLICT (account_id, msg_key, (coalesce(from_hash, ''::bytea)))
-                    WHERE (source = 'ai')
-                DO NOTHING
-                """
-            ).bindparams(
-                sealed_param(Verdict.message_id_hdr), sealed_param(Verdict.from_addr),
-                sealed_param(Verdict.from_hash), sealed_param(Verdict.reasoning),
-            ),
-            {
-                "mail_id": view.message_id,
-                "account_id": view.account_id,
-                "message_id_hdr": view.msg_key if not view.msg_key.startswith("sha256:") else None,
-                "msg_key": view.msg_key,
-                "from_addr": view.from_addr or None,
-                "from_hash": view.from_addr or None,
-                "is_spam": effect.is_spam,
-                "model_used": effect.model,
-                "reasoning": effect.reasoning,
-            },
+            pg_insert(Verdict).values(
+                user_id=owner_of(view.account_id),
+                mail_id=view.message_id, account_id=view.account_id, msg_key=view.msg_key,
+                from_addr=view.from_addr or None, is_spam=effect.is_spam,
+                model_used=effect.model, reasoning=effect.reasoning, source=VerdictSource.AI,
+            ).on_conflict_do_nothing(
+                index_elements=["account_id", "msg_key"], index_where=text("source = 'ai'"),
+            )
         )
         return bool(result.rowcount)  # type: ignore[attr-defined]

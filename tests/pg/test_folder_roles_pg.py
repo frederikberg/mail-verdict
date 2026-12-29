@@ -27,17 +27,15 @@ from mail_verdict.core.folder_roles import (
     set_folder_role,
 )
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account
+from tests.helpers.mail_rows import insert_row
 
 
 async def _account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password, "
-            "is_active) VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'), false)"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw", is_active=False,
     )
     return account_id
 
@@ -60,7 +58,9 @@ async def _folder(
 async def _explicit(session: AsyncSession, folder_id: uuid.UUID, role: str | None) -> None:
     await session.execute(
         text(
-            "INSERT INTO folder_prefs (folder_id, special_use_override) VALUES (:id, :role) "
+            "INSERT INTO folder_prefs (user_id, folder_id, special_use_override) "
+            "VALUES ('00000000-0000-0000-0000-000000000001', "
+            ":id, :role) "
             "ON CONFLICT (folder_id) DO UPDATE SET special_use_override = :role"
         ),
         {"id": folder_id, "role": role},

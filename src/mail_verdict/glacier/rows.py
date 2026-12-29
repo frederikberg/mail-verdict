@@ -180,7 +180,7 @@ async def was_permanently_expunged(session: AsyncSession, message_id: uuid.UUID)
 
 
 async def get_glacier_message_by_key(
-    session: AsyncSession, *, account_id: uuid.UUID, msg_key: str,
+    session: AsyncSession, *, account_id: uuid.UUID, msg_key: bytes,
 ) -> GlacierMessage | None:
     """A visible glacier row by its durable identity -- what
     embeddings/worker.py resolves against when a queued row's message_id

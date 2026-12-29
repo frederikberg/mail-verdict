@@ -13,26 +13,22 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Outbox, OutboxAttachment, PendingSend
+from mail_verdict.database.models import Account, Outbox, OutboxAttachment, PendingSend
 from mail_verdict.outbox.pending import (
     _process_due_sends,
     cancel_pending_send,
     list_pending_sends,
     stage_send,
 )
+from tests.helpers.mail_rows import insert_row
 
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
-    from sqlalchemy import text
 
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     return account_id
 

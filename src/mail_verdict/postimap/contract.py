@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import PostimapInfo
 
-SUPPORTED_CONTRACT_VERSION = 1
+SUPPORTED_CONTRACT_VERSION = 2
 
 # Account deletion (DELETE FROM accounts, cascading to everything hanging off
 # it) is granted from this PostIMAP service version onward -- contract_version

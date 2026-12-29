@@ -14,7 +14,6 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.account_order import router as account_order_router
@@ -27,12 +26,14 @@ from mail_verdict.api.unified import account_router as unified_account_router
 from mail_verdict.api.unified import unified_router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Account, Folder
 from mail_verdict.settings.credentials import (
     init_provider_credential_repo,
     reset_provider_credential_repo,
 )
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as, act_as_owner_of_everything, owner_scope
+from tests.helpers.mail_rows import insert_row
 
 
 @pytest.fixture()
@@ -52,25 +53,16 @@ def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     return account_id
 
 
 async def _seed_folder(session: AsyncSession, account_id: uuid.UUID) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"
-        ),
-        {"id": folder_id, "account_id": account_id},
-    )
+    await insert_row(session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX")
     return folder_id
 
 

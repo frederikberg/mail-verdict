@@ -42,7 +42,6 @@ from mail_verdict.database.models import (
     Message,
     MessageEmbedding,
 )
-from mail_verdict.database.msg_key import compute_msg_key
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -256,8 +255,7 @@ class EmbeddingRepository:
             ).exists()
             stmt = (
                 select(
-                    Message.id, Message.account_id, Message.message_id.label("message_id_hdr"),
-                    Message.from_addr, Message.subject, Message.received_at, Message.size_bytes,
+                    Message.id, Message.account_id, Message.msg_key, Message.received_at,
                 )
                 .join(Folder, Folder.id == Message.folder_id)
                 .outerjoin(FolderPrefs, FolderPrefs.folder_id == Folder.id)
@@ -291,11 +289,7 @@ class EmbeddingRepository:
             # which an early return here used to prevent.
             if candidates:
                 keys_by_candidate = {
-                    row.id: compute_msg_key(
-                        account_id=row.account_id, message_id_hdr=row.message_id_hdr,
-                        from_addr=row.from_addr, subject=row.subject,
-                        received_at=row.received_at, size_bytes=row.size_bytes,
-                    )
+                    row.id: row.msg_key
                     for row in candidates
                 }
 
@@ -440,8 +434,7 @@ class EmbeddingRepository:
         async with self._db.session() as session:
             row = (await session.execute(
                 select(
-                    Message.account_id, Message.message_id.label("message_id_hdr"),
-                    Message.from_addr, Message.subject, Message.received_at, Message.size_bytes,
+                    Message.account_id, Message.msg_key, Message.received_at,
                     Message.expunged_at, Message.is_draft, FolderPrefs.pipeline_enabled,
                 )
                 .outerjoin(FolderPrefs, FolderPrefs.folder_id == Message.folder_id)
@@ -453,11 +446,7 @@ class EmbeddingRepository:
             ):
                 return False
 
-            key = compute_msg_key(
-                account_id=account_id, message_id_hdr=row.message_id_hdr,
-                from_addr=row.from_addr, subject=row.subject,
-                received_at=row.received_at, size_bytes=row.size_bytes,
-            )
+            key = row.msg_key
             existing = (await session.execute(
                 select(MessageEmbedding.id, MessageEmbedding.message_id).where(
                     MessageEmbedding.account_id == account_id,

@@ -27,8 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.folder_management import folder_prefs_router
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Folder, Message
+from mail_verdict.database.models import Account, Folder, Message
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 
 @pytest.fixture()
@@ -42,13 +43,9 @@ def client(migrated_db: DatabaseConnection) -> Iterator[TestClient]:
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     return account_id
 
@@ -58,12 +55,9 @@ async def _seed_folder(session: AsyncSession, account_id: uuid.UUID, imap_name: 
     TestBackfillGuard cares about. See test_folder_backfill_guard_pg.py for
     the states this deliberately does not cover."""
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use, initial_sync_done) "
-            "VALUES (:id, :account_id, :imap_name, 'archive', true)"
-        ),
-        {"id": folder_id, "account_id": account_id, "imap_name": imap_name},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=imap_name,
+        special_use="archive", initial_sync_done=True,
     )
     return folder_id
 
@@ -73,16 +67,10 @@ async def _seed_messages(
 ) -> None:
     for i in range(count):
         message_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id)"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "uid": i + 1, "thread_id": uuid.uuid4(), "msg_id": f"<{message_id}@example.com>",
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=i + 1,
+            thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
         )
 
 

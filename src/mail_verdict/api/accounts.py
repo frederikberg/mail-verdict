@@ -47,7 +47,6 @@ from mail_verdict.auth.ownership import (
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.core.folder_roles import effective_role_of
-from mail_verdict.correspondents.index import forget_account as forget_correspondents
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     Account,
@@ -137,9 +136,8 @@ async def list_accounts(scope: Scope = Depends(current_scope)) -> list[AccountRe
             select(Account, AccountPrefs)
             .outerjoin(AccountPrefs, Account.id == AccountPrefs.account_id)
             .where(scope.account_filter(Account.id))
-            .order_by(Account.name)
         )
-        rows = list(result.all())
+        rows = sorted(result.all(), key=lambda row: row[0].name)
     return [_build_account_response(acct, prefs) for acct, prefs in rows]
 
 
@@ -428,7 +426,6 @@ async def remove_mail_account(
             ),
         )
     order_changes = await orders_delete_for_account(session, account_id)
-    await forget_correspondents(session, account_id)
     await forget_account_owner(session, account_id)
     await postimap_delete_account(session, account_id)
     return order_changes

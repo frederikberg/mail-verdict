@@ -20,12 +20,11 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import text
 
 from mail_verdict.api.mails import mint_selection
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import GlacierMessage
-from tests.helpers.sealed_pg import insert_sealed
+from mail_verdict.database.models import Account, AccountPrefs, GlacierMessage
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -40,33 +39,28 @@ async def _seed_glacier_messages(
     account_id = uuid.uuid4()
     glacier_folder_id = uuid.uuid4()
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts "
-                "(id, name, imap_host, imap_port, imap_user, imap_password) "
-                "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-                "'\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+            imap_password="pw",
         )
-        await session.execute(
-            text(
-                "INSERT INTO account_prefs (account_id, glacier_enabled, glacier_folder_id) "
-                "VALUES (:account_id, true, :glacier_folder_id)"
-            ),
-            {"account_id": account_id, "glacier_folder_id": glacier_folder_id},
+        await insert_row(
+            session, AccountPrefs, account_id=account_id, glacier_enabled=True,
+            glacier_folder_id=glacier_folder_id,
         )
         for i in range(count):
             glacier_id = uuid.uuid4()
-            await insert_sealed(
+            await insert_row(
                 session, GlacierMessage,
                 id=glacier_id, account_id=account_id, folder_id=glacier_folder_id,
                 thread_id=glacier_id, message_id=f"<{glacier_id}@example.com>",
                 subject="Selection test", from_addr="sender@example.com",
-                to_addrs=["me@example.com"], body_text="Body", raw_source=_RAW_SOURCE,
-                size_bytes=len(_RAW_SOURCE), received_at=datetime.now(timezone.utc),
-                is_seen=i >= unread_count, msg_key=f"msg-{glacier_id}", state="glaciered",
-                visible_at=datetime.now(timezone.utc), glaciered_at=datetime.now(timezone.utc),
+                to_addrs=["me@example.com"], body_text="Body",
+                raw_source=_RAW_SOURCE, size_bytes=len(_RAW_SOURCE),
+                received_at=datetime.now(timezone.utc), is_seen=i >= unread_count,
+                msg_key=f"msg-{glacier_id}", state="glaciered",
+                visible_at=datetime.now(timezone.utc),
+                glaciered_at=datetime.now(timezone.utc),
             )
     return account_id, glacier_folder_id
 

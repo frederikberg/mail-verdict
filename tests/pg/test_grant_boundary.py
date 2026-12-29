@@ -24,6 +24,7 @@ from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
     DavAccount,
+    DavCollection,
     DavObject,
     Folder,
     Message,
@@ -70,6 +71,7 @@ from mail_verdict.postimap.actions import (
     update_collection,
     update_dav_account,
 )
+from tests.helpers.mail_rows import insert_row
 
 
 async def _seed_account_folder_message(
@@ -85,31 +87,17 @@ async def _seed_account_folder_message(
     folder_id = uuid.uuid4()
     message_id = uuid.uuid4()
 
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :account_id, 'INBOX', NULL)"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX", special_use=None,
     )
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id, 'Original subject')"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": uuid.uuid4(), "message_id": f"<{message_id}@example.com>",
-        },
+    await insert_row(
+        session, Message, id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
+        subject="Original subject",
     )
     return account_id, folder_id, message_id
 
@@ -124,28 +112,22 @@ async def _seed_dav_account_collection_object(
     collection_id = uuid.uuid4()
     object_id = uuid.uuid4()
 
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-            "VALUES (:id, :account_id, 'calendar', 'work', 'Work')"
-        ),
-        {"id": collection_id, "account_id": dav_account_id},
+    await insert_row(
+        session, DavCollection, id=collection_id, account_id=dav_account_id, kind="calendar",
+        slug="work", display_name="Work",
     )
-    await session.execute(
-        text(
-            "INSERT INTO dav_objects (id, account_id, collection_id, kind, data) "
-            "VALUES (:id, :account_id, :collection_id, 'calendar', "
-            "'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:original\r\nEND:VEVENT\r\nEND:VCALENDAR')"
-        ),
-        {"id": object_id, "account_id": dav_account_id, "collection_id": collection_id},
+    await insert_row(
+        session, DavObject, id=object_id, account_id=dav_account_id, collection_id=collection_id,
+        kind="calendar",
+        data=("BEGIN:VCALENDAR\r\n"
+                        "BEGIN:VEVENT\r\n"
+                        "UID:original\r\n"
+                        "END:VEVENT\r\n"
+                        "END:VCALENDAR"),
     )
     return dav_account_id, collection_id, object_id
 
@@ -245,15 +227,9 @@ async def test_insert_into_messages_is_denied(
     """
     with pytest.raises(DBAPIError) as exc_info:
         async with restricted_db.session() as session:
-            await session.execute(
-                text(
-                    "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id) "
-                    "VALUES (:id, :account_id, :folder_id, :thread_id, :msg_id)"
-                ),
-                {
-                    "id": uuid.uuid4(), "account_id": uuid.uuid4(), "folder_id": uuid.uuid4(),
-                    "thread_id": uuid.uuid4(), "msg_id": "<denied@example.com>",
-                },
+            await insert_row(
+                session, Message, id=uuid.uuid4(), account_id=uuid.uuid4(),
+                folder_id=uuid.uuid4(), thread_id=uuid.uuid4(), message_id="<denied@example.com>",
             )
             await session.commit()
 
@@ -297,12 +273,8 @@ async def test_inserting_a_folder_id_directly_is_denied(
 
     with pytest.raises(DBAPIError) as exc_info:
         async with restricted_db.session() as session:
-            await session.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name) "
-                    "VALUES (:id, :account_id, 'Denied')"
-                ),
-                {"id": uuid.uuid4(), "account_id": account_id},
+            await insert_row(
+                session, Folder, id=uuid.uuid4(), account_id=account_id, imap_name="Denied",
             )
             await session.commit()
 
@@ -317,12 +289,9 @@ async def test_delete_folder_succeeds_under_the_restricted_grant(
     async with migrated_db.session() as session:
         account_id, _inbox_id, _message_id = await _seed_account_folder_message(session)
         folder_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account_id, 'Archive', NULL)"
-            ),
-            {"id": folder_id, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name="Archive",
+            special_use=None,
         )
         await session.commit()
 
@@ -433,12 +402,9 @@ async def test_every_contract_write_survives_the_restricted_grant(
         # an UPDATE matching nothing raises nothing, permission or not.
         _, doomed_folder_id, doomed_message_id = await _seed_account_folder_message(session)
         trash_folder_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                "VALUES (:id, :account_id, 'Trash', 'trash')"
-            ),
-            {"id": trash_folder_id, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=trash_folder_id, account_id=account_id, imap_name="Trash",
+            special_use="trash",
         )
         notification_id = (
             await session.execute(
@@ -455,12 +421,9 @@ async def test_every_contract_write_survives_the_restricted_grant(
         )
         # A second collection under the same account, as a move target.
         move_target_collection_id = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO dav_collections (id, account_id, kind, slug) "
-                "VALUES (:id, :account_id, 'calendar', 'personal')"
-            ),
-            {"id": move_target_collection_id, "account_id": dav_account_id},
+        await insert_row(
+            session, DavCollection, id=move_target_collection_id, account_id=dav_account_id,
+            kind="calendar", slug="personal",
         )
         # A separate account/collection/object for the DAV destructive
         # helpers, same reasoning as doomed_folder_id/doomed_message_id

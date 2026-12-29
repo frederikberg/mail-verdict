@@ -25,8 +25,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.core.folder_roles import effective_role
+from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import Folder, FolderPrefs, Message, OrderJob
-from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.orders.content import prepare_body
 from mail_verdict.orders.filter import evaluate_filter
 from mail_verdict.queue.notify import WorkQueueNotifier
@@ -83,8 +83,8 @@ async def run_catch_up(
         while True:
             stmt = (
                 select(
-                    Message.id, Message.received_at, Message.subject, Message.from_addr,
-                    Message.body_text, Message.body_html, Message.message_id, Message.size_bytes,
+                    Message.id, Message.received_at, Message.envelope, Message.msg_key,
+                    Message.body_text, Message.body_html,
                 )
                 .select_from(Message)
                 .join(Folder, Folder.id == Message.folder_id)
@@ -118,11 +118,7 @@ async def run_catch_up(
             spam_ids = await _spam_mail_ids(session, mail_ids)
 
             keys = {
-                row.id: compute_msg_key(
-                    account_id=account_id, message_id_hdr=row.message_id,
-                    from_addr=row.from_addr, subject=row.subject,
-                    received_at=row.received_at, size_bytes=row.size_bytes,
-                )
+                row.id: row.msg_key
                 for row in rows
             }
             already_queued = await _already_queued_keys(session, account_id, set(keys.values()))
@@ -137,7 +133,8 @@ async def run_catch_up(
                 for row in candidates:
                     prepared = prepare_body(body_text=row.body_text, body_html=row.body_html)
                     result = evaluate_filter(
-                        subject=row.subject or "", from_header=row.from_addr or "",
+                        subject=Envelope.of(row.envelope).subject or "",
+                        from_header=Envelope.of(row.envelope).from_addr or "",
                         body=prepared.text, patterns=patterns,
                     )
                     if result.passed:

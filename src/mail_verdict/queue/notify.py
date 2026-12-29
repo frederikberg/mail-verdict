@@ -120,7 +120,8 @@ class ReconciliationTimer:
     Claiming is already replica-safe on its own (SKIP LOCKED, lease, unique
     dedup); this is for the things that are not -- lease reclaim here, and
     (for callers outside this package) a sweep controller or a settings
-    cache invalidation.
+    cache invalidation. A job that reads or writes anybody's content is a
+    `PersonTimer` (background/people.py) instead: nobody's keys are open here.
     """
 
     def __init__(
@@ -163,18 +164,10 @@ class ReconciliationTimer:
             True if this call held the lock and ran the callback; False if
             another replica held it instead
         """
-        async with self._db.lock_connection() as conn:
-            lock_result = await conn.execute(
-                text("SELECT pg_try_advisory_lock(:key)"), {"key": self._lock_key},
-            )
-            acquired = lock_result.scalar()
-            if not acquired:
-                return False
-            try:
+        async with self._db.advisory_lock(self._lock_key) as acquired:
+            if acquired:
                 await self._callback()
-            finally:
-                await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": self._lock_key})
-            return True
+        return acquired
 
     async def _loop(self) -> None:
         while True:

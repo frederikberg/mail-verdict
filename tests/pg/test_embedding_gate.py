@@ -25,14 +25,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS, Message, MessageEmbedding
+from mail_verdict.database.models import (
+    EMBEDDING_DIMENSIONS,
+    Account,
+    Folder,
+    Message,
+    MessageEmbedding,
+)
 from mail_verdict.embeddings.repository import EmbeddingRepository
-from mail_verdict.pipeline.enqueue import _reconcile_once, enqueue_live_arrival
+from mail_verdict.pipeline.enqueue import enqueue_live_arrival, reconcile_once
 from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.queue.work_queue import WorkQueue
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.auth import owner_owns_everything
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import own_account
-from tests.helpers.sealed_pg import insert_sealed
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -53,20 +60,13 @@ async def _seed_synced_account_and_inbox(session: AsyncSession) -> tuple[uuid.UU
         (account_id, folder_id)
     """
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, initial_sync_done) "
-            "VALUES (:id, :account_id, 'INBOX', true)"
-        ),
-        {"id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
+        initial_sync_done=True,
     )
     await session.execute(
         text(
@@ -85,11 +85,12 @@ async def _seed_message(
     """A message that arrived after the folder's watermark -- live-eligible
     on its own, pending only the embedding gate."""
     mail_id = uuid.uuid4()
-    await insert_sealed(
+    await insert_row(
         session, Message,
-        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=next(_imap_uid_counter),
-        thread_id=uuid.uuid4(), message_id=f"<{uuid.uuid4()}@example.com>",
-        from_addr="sender@example.com", subject=subject, body_text="Body.",
+        id=mail_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
+        message_id=f"<{uuid.uuid4()}@example.com>", from_addr="sender@example.com",
+        subject=subject, body_text="Body.",
         received_at=datetime.now(timezone.utc), size_bytes=1024,
         created_at=datetime.now(timezone.utc),
     )
@@ -264,23 +265,17 @@ async def test_historical_backfill_embedding_never_opens_the_pipeline_gate(
 
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, "
-                "imap_password) VALUES (:id, :name, 'imap.example.com', 993, "
-                "'user@example.com', '\\x00' || convert_to('pw', 'UTF8'))"
-            ),
-            {"id": account_id, "name": f"acct-{account_id}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"acct-{account_id}",
+            imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
+            imap_password="pw",
         )
         # No pipeline_folder_state row at all: this folder has never
         # finished a first sync as far as MailVerdict's own watermark is
         # concerned, however initial_sync_done reads on PostIMAP's side.
-        await session.execute(
-            text(
-                "INSERT INTO folders (id, account_id, imap_name, initial_sync_done) "
-                "VALUES (:id, :account_id, 'INBOX', true)"
-            ),
-            {"id": folder_id, "account_id": account_id},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
+            initial_sync_done=True,
         )
         mail_id = await _seed_message(session, account_id=account_id, folder_id=folder_id)
         await session.commit()
@@ -340,7 +335,7 @@ async def test_reconciliation_only_enqueues_messages_with_a_terminal_embedding(
         )
         await session.commit()
 
-    await _reconcile_once(migrated_db, settings_service)
+    await reconcile_once(migrated_db, settings_service, await owner_owns_everything())
 
     async with migrated_db.session() as session:
         runs = (
@@ -367,7 +362,7 @@ async def test_live_eligibility_respects_the_max_age_guard(migrated_db: Database
     async with migrated_db.session() as session:
         account_id, folder_id = await _seed_synced_account_and_inbox(session)
         mail_id = uuid.uuid4()
-        await insert_sealed(
+        await insert_row(
             session, Message,
             id=mail_id, account_id=account_id, folder_id=folder_id,
             imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
@@ -406,23 +401,13 @@ async def test_the_upgrade_gives_an_already_synced_folder_a_watermark(
     folder_id = uuid.uuid4()
 
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                """
-                INSERT INTO accounts (id, name, imap_host, imap_user, imap_password)
-                VALUES (:a, :n, 'imap.example.test', 'someone', '\\x00'::bytea)
-                """
-            ),
-            {"a": account_id, "n": f"watermark-{account_id.hex[:8]}"},
+        await insert_row(
+            session, Account, id=account_id, name=f"watermark-{account_id.hex[:8]}",
+            imap_host="imap.example.test", imap_user="someone", imap_password="pw",
         )
-        await session.execute(
-            text(
-                """
-                INSERT INTO folders (id, account_id, imap_name, initial_sync_done)
-                VALUES (:f, :a, 'INBOX', true)
-                """
-            ),
-            {"f": folder_id, "a": account_id},
+        await insert_row(
+            session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
+            initial_sync_done=True,
         )
 
         before = await session.scalar(

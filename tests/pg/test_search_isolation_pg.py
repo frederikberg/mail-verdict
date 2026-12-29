@@ -42,10 +42,11 @@ from mail_verdict.api.unified import (
 from mail_verdict.auth.principal import Principal
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import MessageEmbedding
+from mail_verdict.database.models import MessageEmbedding, UnifiedViewFolder
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.search import semantic_search
 from tests.helpers.auth import as_principal, user_scope
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_glacier_search_pg import (
     _enable_glacier,
     _seed_account,
@@ -93,17 +94,17 @@ async def _seed_side(db: DatabaseConnection, word: str) -> Side:
     user_id = uuid.uuid4()
     async with db.session() as session:
         await session.execute(
-            text("INSERT INTO users (id, display_name, role) VALUES (:id, 'Isolation', 'user')"),
+            text(
+                "INSERT INTO users (id, display_name, content_version) "
+                "VALUES (:id, 'Isolation', 1)"
+            ),
             {"id": user_id},
         )
         account_id = await _seed_account(session)
         await session.execute(
             text("UPDATE accounts SET is_active = true WHERE id = :id"), {"id": account_id},
         )
-        await session.execute(
-            text("INSERT INTO account_owners (account_id, user_id) VALUES (:a, :u)"),
-            {"a": account_id, "u": user_id},
-        )
+        await set_owner(session, account_id, user_id)
         glacier_folder_id = await _enable_glacier(session, account_id)
         folder_id = await _seed_folder(session, account_id)
         live_id = await _seed_live_message(
@@ -325,13 +326,11 @@ class TestUnifiedViews:
         a, b, word = sides
         view_a = await create_unified_view(UnifiedViewCreate(name=f"Mixed {word}"), scope=a.scope)
         async with migrated_db.session() as session:
-            await session.execute(
-                text("INSERT INTO unified_view_folders (view_id, folder_id) VALUES (:v, :f)"),
-                {"v": view_a.id, "f": a.folder_id},
+            await insert_row(
+                session, UnifiedViewFolder, view_id=view_a.id, folder_id=a.folder_id,
             )
-            await session.execute(
-                text("INSERT INTO unified_view_folders (view_id, folder_id) VALUES (:v, :f)"),
-                {"v": view_a.id, "f": b.folder_id},
+            await insert_row(
+                session, UnifiedViewFolder, view_id=view_a.id, folder_id=b.folder_id,
             )
 
         listed = await list_unified_messages(

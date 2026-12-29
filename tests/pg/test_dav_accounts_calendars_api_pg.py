@@ -13,7 +13,6 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api.calendars import addressbooks_router, links_router
@@ -22,10 +21,11 @@ from mail_verdict.api.dav_accounts import router as dav_accounts_router
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.identities import router as identities_router
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Identity
+from mail_verdict.database.models import Account, DavAccount, DavCollection, Identity
 from mail_verdict.postimap.actions import force_reconnect_dav_account
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 
 @pytest.fixture()
@@ -55,13 +55,9 @@ _IDENTITIES_TARGET = "mail_verdict.api.identities.get_db_connection"
 
 async def _seed_dav_account(session: AsyncSession) -> uuid.UUID:
     dav_account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
     )
     return dav_account_id
 
@@ -70,13 +66,9 @@ async def _seed_mail_account_and_identity(
     session: AsyncSession, email: str,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="user@example.com", imap_password="pw",
     )
     identity_id = uuid.uuid4()
     session.add(Identity(id=identity_id, account_id=account_id, email=email))
@@ -322,13 +314,10 @@ class TestCalendars:
         async with db.session() as session:
             dav_account_id = await _seed_dav_account(session)
             collection_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_collections "
-                    "(id, account_id, kind, slug, display_name, supported_components) "
-                    "VALUES (:id, :account_id, 'calendar', 'tasks', 'Tasks', '{VTODO}')"
-                ),
-                {"id": collection_id, "account_id": dav_account_id},
+            await insert_row(
+                session, DavCollection, id=collection_id, account_id=dav_account_id,
+                kind="calendar", slug="tasks", display_name="Tasks",
+                supported_components="{VTODO}",
             )
             await session.commit()
         return collection_id
@@ -420,12 +409,9 @@ class TestCalendarLinks:
         async with db.session() as session:
             dav_account_id = await _seed_dav_account(session)
             collection_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-                    "VALUES (:id, :account_id, 'calendar', 'work', 'Work')"
-                ),
-                {"id": collection_id, "account_id": dav_account_id},
+            await insert_row(
+                session, DavCollection, id=collection_id, account_id=dav_account_id,
+                kind="calendar", slug="work", display_name="Work",
             )
             await session.commit()
         return collection_id

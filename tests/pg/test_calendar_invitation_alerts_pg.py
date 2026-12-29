@@ -31,13 +31,14 @@ from mail_verdict.auth.scope import Scope
 from mail_verdict.calendar import ical
 from mail_verdict.calendar.repository import InvitationSetAsideRepository, event_item
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert, PushSubscription
+from mail_verdict.database.models import Alert, Attachment, Message, PushSubscription
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.postimap.actions import create_object, replace_object_data
 from mail_verdict.push import send
 from mail_verdict.push.relay import RelayOutcome
 from mail_verdict.push.vapid import VapidKeyRepository
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 
 pytestmark = pytest.mark.asyncio
@@ -197,23 +198,21 @@ async def _invitation_mail(
         (m for m in ("CANCEL", "REPLY") if f"METHOD:{m}" in data), "REQUEST",
     )
     uid = next(line[4:] for line in data.splitlines() if line.startswith("UID:"))
-    await _execute(
-        db,
-        "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-        "subject, from_addr, received_at, size_bytes) VALUES (:id, :account_id, :folder_id, "
-        ":uid, :id, :header, 'Kickoff', 'anna@example.com', now(), 1024)",
-        {
-            "id": message_id, "account_id": person.account_id, "header": msg_key,
-            "uid": message_id.int % 2_000_000_000,
-            "folder_id": person.junk_id if folder == "junk" else person.inbox_id,
-        },
-    )
-    await _execute(
-        db,
-        "INSERT INTO attachments (id, message_id, filename, content_type, data) "
-        "VALUES (:id, :message_id, 'invite.ics', 'text/calendar', :data)",
-        {"id": uuid.uuid4(), "message_id": message_id, "data": data.encode()},
-    )
+    async with db.session() as session:
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=person.account_id,
+            folder_id=person.junk_id if folder == "junk" else person.inbox_id,
+            imap_uid=message_id.int % 2_000_000_000, thread_id=message_id,
+            message_id=msg_key, subject="Kickoff", from_addr="anna@example.com",
+            received_at=datetime.now(UTC), size_bytes=1024,
+        )
+    async with db.session() as session:
+        await insert_row(
+            session, Attachment,
+            id=uuid.uuid4(), message_id=message_id, filename="invite.ics",
+            content_type="text/calendar", data=data.encode(),
+        )
     await _execute(
         db,
         "INSERT INTO calendar_intake (id, account_id, msg_key, ical_uid, method, sequence, "
@@ -361,16 +360,14 @@ class TestWhoGetsWhat:
     ) -> None:
         person = await _person(migrated_db)
         message_id = uuid.uuid4()
-        await _execute(
-            migrated_db,
-            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "subject, from_addr, received_at) VALUES (:id, :a, :f, :uid, :id, :h, 'Hello', "
-            "'anna@example.com', now())",
-            {
-                "id": message_id, "a": person.account_id, "f": person.inbox_id,
-                "uid": message_id.int % 2_000_000_000, "h": f"<{message_id}@example.com>",
-            },
-        )
+        async with migrated_db.session() as session:
+            await insert_row(
+                session, Message,
+                id=message_id, account_id=person.account_id, folder_id=person.inbox_id,
+                imap_uid=message_id.int % 2_000_000_000, thread_id=message_id,
+                message_id=f"<{message_id}@example.com>", subject="Hello",
+                from_addr="anna@example.com", received_at=datetime.now(UTC),
+            )
 
         await _arrive(migrated_db, person, message_id)
 

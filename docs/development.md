@@ -374,6 +374,9 @@ The order matters and is not optional:
 The tag is what publishes the image, the chart and the release. Tagging before the merge means
 publishing something that was never green.
 
+The keeper in `keeper/` has its own version, tests and image and is released by its own tag,
+`keeper-v<version>`; an app release never touches it. `keeper/README.md` has its commands.
+
 A release that carries a migration cannot be undone by deploying the previous image. The image
 runs `alembic upgrade head` when it starts, the database already holds a revision that image does
 not contain, and alembic stops with `Can't locate revision`, so the pod never becomes ready. To go

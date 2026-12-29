@@ -17,7 +17,14 @@ need to agree on names, not on a shared base class or a shared migration.
     claimed_at         timestamptz, nullable
     lease_expires_at   timestamptz, nullable
     attempts           integer
-    last_error         text, nullable
+    last_error         text or sealed, nullable
+    error_class        text, nullable -- a short code; not every table has it
+    user_id            uuid           -- whose work it is; not every table has it
+
+A table with `user_id` holds people's work: only rows of people whose keys are
+here are claimed, and an attempt is never charged to somebody who is locked.
+The rows of such a table are opened with their person's scope
+(`background/people.py`'s `opened`), which the shared worker loop does.
 
 Every terminal status name (done, skipped, failed, cancelled, ...) is the
 caller's vocabulary, passed as a plain string -- this module never asserts
@@ -32,7 +39,10 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import Table, text
+from sqlalchemy import BindParameter, Table, text
+
+from mail_verdict.seal.keys import current_ring, unlocked
+from mail_verdict.seal.types import sealed_param
 
 if TYPE_CHECKING:
     from mail_verdict.database.connection import DatabaseConnection
@@ -75,7 +85,38 @@ class WorkQueue:
         """
         _require_columns(table)
         self._db = db
+        self._table = table
         self._table_name = table.name
+        self.is_personal = "user_id" in table.columns
+        self._has_error_class = "error_class" in table.columns
+
+    @property
+    def db(self) -> DatabaseConnection:
+        """The connection the queue's rows are on."""
+        return self._db
+
+    @property
+    def table(self) -> Table:
+        """The table this queue claims rows from."""
+        return self._table
+
+    def _error_values(
+        self, last_error: str | None, error_class: str | None,
+    ) -> tuple[str, dict[str, Any], list[BindParameter[Any]]]:
+        """The SET fragment, parameters and typed binds for a failure.
+
+        Raises:
+            PersonLocked: The row's person is locked, so what went wrong is
+                that, and no attempt may be charged for it
+        """
+        if self.is_personal:
+            current_ring().person_keys()
+        assignments = "last_error = COALESCE(:last_error, last_error)"
+        values: dict[str, Any] = {"last_error": last_error}
+        if self._has_error_class:
+            assignments += ", error_class = COALESCE(:error_class, error_class)"
+            values["error_class"] = error_class or ("internal" if last_error else None)
+        return assignments, values, [sealed_param(self._table.c.last_error)]
 
     async def claim_batch(
         self, *, worker_id: str, batch_size: int, lease_seconds: float,
@@ -110,13 +151,16 @@ class WorkQueue:
         Returns:
             One mapping per claimed row, with every column of the table
         """
+        theirs, whose = "", {}
+        if self.is_personal:
+            theirs, whose = "AND user_id = ANY(:people)", {"people": unlocked().ready_people()}
         async with self._db.session() as session:
             result = await session.execute(
                 text(
                     f"""
                     WITH candidate AS (
                         SELECT id FROM {self._table_name}
-                        WHERE status = 'pending' AND next_attempt_at <= now()
+                        WHERE status = 'pending' AND next_attempt_at <= now() {theirs}
                           AND (
                               CAST(:max_attempts AS integer) IS NULL
                               OR attempts < CAST(:max_attempts AS integer)
@@ -136,7 +180,7 @@ class WorkQueue:
                 ),
                 {
                     "batch_size": batch_size, "worker_id": worker_id,
-                    "lease_seconds": lease_seconds, "max_attempts": max_attempts,
+                    "lease_seconds": lease_seconds, "max_attempts": max_attempts, **whose,
                 },
             )
             rows: list[Mapping[str, Any]] = [dict(row._mapping) for row in result.all()]
@@ -202,7 +246,9 @@ class WorkQueue:
             )
             return (result.rowcount or 0) > 0  # type: ignore[attr-defined]
 
-    async def fail(self, item_id: UUID, *, worker_id: str, last_error: str) -> bool:
+    async def fail(
+        self, item_id: UUID, *, worker_id: str, last_error: str, error_class: str | None = None,
+    ) -> bool:
         """
         Move a claimed row to 'failed' permanently -- attempts exhausted or
         an error the caller has decided is not worth retrying.
@@ -211,26 +257,33 @@ class WorkQueue:
             item_id: Row to fail
             worker_id: Must match the row's current claimant
             last_error: Recorded on the row for the failure list
+            error_class: The kind of failure as a short code, readable by
+                whoever runs the server
 
         Returns:
             True if this worker still held the claim and the update landed
+
+        Raises:
+            PersonLocked: The row's person is locked; the row is left claimed
         """
+        assignments, values, typed = self._error_values(last_error, error_class)
         async with self._db.session() as session:
             result = await session.execute(
                 text(
                     f"""
                     UPDATE {self._table_name}
                     SET status = 'failed', claimed_by = NULL, claimed_at = NULL,
-                        lease_expires_at = NULL, last_error = :last_error
+                        lease_expires_at = NULL, {assignments}
                     WHERE id = :id AND status = 'claimed' AND claimed_by = :worker_id
                     """
-                ),
-                {"id": item_id, "worker_id": worker_id, "last_error": last_error},
+                ).bindparams(*typed),
+                {"id": item_id, "worker_id": worker_id, **values},
             )
             return (result.rowcount or 0) > 0  # type: ignore[attr-defined]
 
     async def retry(
         self, item_id: UUID, *, worker_id: str, next_attempt_at: datetime, last_error: str | None,
+        error_class: str | None = None,
     ) -> bool:
         """
         Return a claimed row to 'pending' for a later attempt.
@@ -244,10 +297,15 @@ class WorkQueue:
             worker_id: Must match the row's current claimant
             next_attempt_at: When this row becomes claimable again
             last_error: Recorded on the row, or None to leave it as-is
+            error_class: As for `fail`
 
         Returns:
             True if this worker still held the claim and the update landed
+
+        Raises:
+            PersonLocked: The row's person is locked; the row is left claimed
         """
+        assignments, values, typed = self._error_values(last_error, error_class)
         async with self._db.session() as session:
             result = await session.execute(
                 text(
@@ -255,13 +313,13 @@ class WorkQueue:
                     UPDATE {self._table_name}
                     SET status = 'pending', claimed_by = NULL, claimed_at = NULL,
                         lease_expires_at = NULL, next_attempt_at = :next_attempt_at,
-                        last_error = COALESCE(:last_error, last_error)
+                        {assignments}
                     WHERE id = :id AND status = 'claimed' AND claimed_by = :worker_id
                     """
-                ),
+                ).bindparams(*typed),
                 {
                     "id": item_id, "worker_id": worker_id,
-                    "next_attempt_at": next_attempt_at, "last_error": last_error,
+                    "next_attempt_at": next_attempt_at, **values,
                 },
             )
             return (result.rowcount or 0) > 0  # type: ignore[attr-defined]

@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.config.loader import WebhooksConfig
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import WebhookDelivery
+from mail_verdict.database.models import Account, Folder, Message, WebhookDelivery
 from mail_verdict.pipeline.contracts import StageDefinition, Webhook
 from mail_verdict.pipeline.effect_codec import parse_effect
 from mail_verdict.pipeline.effects import apply_effects
@@ -36,6 +36,7 @@ from mail_verdict.webhooks import repository
 from mail_verdict.webhooks.backfill import BACKFILL_PRIORITY, backfill_webhook
 from mail_verdict.webhooks.oauth import ClientTokenCache
 from mail_verdict.webhooks.worker import fail_exhausted_deliveries, handle_delivery
+from tests.helpers.mail_rows import insert_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -111,13 +112,9 @@ def _effect(url: str, name: str = "canteen") -> Webhook:
 
 async def _seed_account(session: AsyncSession) -> uuid.UUID:
     account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO accounts (id, name, imap_host, imap_port, imap_user, imap_password) "
-            "VALUES (:id, :name, 'imap.example.com', 993, 'u@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": account_id, "name": f"acct-{account_id}"},
+    await insert_row(
+        session, Account, id=account_id, name=f"acct-{account_id}", imap_host="imap.example.com",
+        imap_port=993, imap_user="u@example.com", imap_password="pw",
     )
     return account_id
 
@@ -126,12 +123,9 @@ async def _seed_folder(
     session: AsyncSession, account_id: uuid.UUID, special_use: str | None = None,
 ) -> uuid.UUID:
     folder_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO folders (id, account_id, imap_name, special_use) "
-            "VALUES (:id, :a, :n, :s)"
-        ),
-        {"id": folder_id, "a": account_id, "n": special_use or "INBOX", "s": special_use},
+    await insert_row(
+        session, Folder, id=folder_id, account_id=account_id, imap_name=special_use or "INBOX",
+        special_use=special_use,
     )
     return folder_id
 
@@ -142,17 +136,12 @@ async def _seed_message(
     raw: bytes | None = _RAW,
 ) -> tuple[uuid.UUID, str]:
     message_id, header = uuid.uuid4(), f"<{uuid.uuid4()}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, message_id, "
-            "from_addr, subject, body_text, received_at, size_bytes, is_seen, raw_source) "
-            "VALUES (:id, :a, :f, :uid, :t, :h, 'kitchen@example.com', :s, 'Schnitzel', "
-            ":r, 512, false, :raw)"
-        ),
-        {
-            "id": message_id, "a": account_id, "f": folder_id, "uid": next(_uid),
-            "t": uuid.uuid4(), "h": header, "s": subject, "r": received_at, "raw": raw,
-        },
+    await insert_row(
+        session, Message,
+        id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=next(_uid),
+        thread_id=uuid.uuid4(), message_id=header, from_addr="kitchen@example.com",
+        subject=subject, body_text="Schnitzel", received_at=received_at, size_bytes=512,
+        is_seen=False, raw_source=raw,
     )
     return message_id, header
 

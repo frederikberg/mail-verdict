@@ -38,7 +38,7 @@ from mail_verdict.queue.backoff import compute_backoff
 from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.queue.notify import ReconciliationTimer
-from mail_verdict.queue.worker_loop import heartbeat_while
+from mail_verdict.queue.worker_loop import run_claimed
 from mail_verdict.usage.recorder import EMBEDDING_PURPOSE, UsageRecorder
 
 if TYPE_CHECKING:
@@ -345,13 +345,13 @@ async def _run_worker(
         if stop_event.is_set():
             await work_queue.release_untouched(row["id"], worker_id=worker_id)
             continue
-        async with heartbeat_while(
-            work_queue, row["id"], worker_id=worker_id, lease_seconds=LEASE_SECONDS,
-        ):
-            await _handle_one(
-                row, worker_id, work_queue, embedding_repo, message_repo,
+        await run_claimed(
+            work_queue, row, worker_id=worker_id, lease_seconds=LEASE_SECONDS,
+            handle_item=lambda opened_row: _handle_one(
+                opened_row, worker_id, work_queue, embedding_repo, message_repo,
                 cred_repo, settings_service, circuit, db,
-            )
+            ),
+        )
 
 
 async def _handle_one(

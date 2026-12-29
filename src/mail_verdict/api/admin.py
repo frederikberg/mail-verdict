@@ -57,6 +57,7 @@ from mail_verdict.auth.ownership import (
 )
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal, get_principal_resolver
 from mail_verdict.auth.sign_ins import get_sign_in_registry
+from mail_verdict.content import CURRENT_VERSION
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     Account,
@@ -205,7 +206,7 @@ async def create_user(request: AdminUserCreateRequest) -> AdminUserResponse:
             session.add(
                 User(
                     id=user_id, email=request.email, display_name=request.display_name,
-                    role=request.role,
+                    role=request.role, content_version=CURRENT_VERSION,
                 )
             )
             await session.flush()

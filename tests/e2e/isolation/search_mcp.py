@@ -11,7 +11,8 @@ from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from mail_verdict.database.connection import get_db_connection
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS, MessageEmbedding
+from mail_verdict.database.models import MessageEmbedding
+from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from tests.e2e.isolation import RouteCase, ToolCase, World
 from tests.helpers.mcp_http import McpHttpSession
 from tests.setup.auth import bearer

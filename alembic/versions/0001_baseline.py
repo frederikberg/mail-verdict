@@ -27,7 +27,7 @@ def upgrade() -> None:
     op.create_table(
         "circuit_breakers",
         sa.Column("name", sa.Text(), nullable=False),
-        sa.Column("state", sa.Text(), nullable=False),
+        sa.Column("state", sa.Text(), server_default="closed", nullable=False),
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("since", sa.DateTime(timezone=True), nullable=True),
         sa.Column("retry_after", sa.DateTime(timezone=True), nullable=True),
@@ -57,8 +57,8 @@ def upgrade() -> None:
     op.create_table(
         "queue_state",
         sa.Column("name", sa.Text(), nullable=False),
-        sa.Column("state", sa.Text(), nullable=False),
-        sa.Column("concurrency", sa.Integer(), nullable=False),
+        sa.Column("state", sa.Text(), server_default="running", nullable=False),
+        sa.Column("concurrency", sa.Integer(), server_default="1", nullable=False),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
@@ -82,7 +82,7 @@ def upgrade() -> None:
     op.create_table(
         "usage_export_state",
         sa.Column("name", sa.Text(), nullable=False),
-        sa.Column("last_id", sa.BigInteger(), nullable=False),
+        sa.Column("last_id", sa.BigInteger(), server_default="0", nullable=False),
         sa.Column("last_success_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_error", sa.Text(), nullable=True),
         sa.Column("last_error_at", sa.DateTime(timezone=True), nullable=True),
@@ -341,7 +341,7 @@ def upgrade() -> None:
     op.create_table(
         "calendar_links_revision",
         sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("revision", sa.Integer(), nullable=False),
+        sa.Column("revision", sa.Integer(), server_default="0", nullable=False),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("user_id"),
     )
@@ -458,12 +458,12 @@ def upgrade() -> None:
         sa.Column("modseq", sa.BigInteger(), nullable=True),
         sa.Column("expunged_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("content_sha256", sa.LargeBinary(), nullable=True),
-        sa.Column("attachment_count", sa.Integer(), nullable=False),
+        sa.Column("attachment_count", sa.Integer(), server_default="0", nullable=False),
         sa.Column("origin_message_id", sa.Uuid(), nullable=True),
         sa.Column("origin_folder_id", sa.Uuid(), nullable=True),
         sa.Column("origin_imap_name", sa.LargeBinary(), nullable=True),
         sa.Column("origin_imap_uid", sa.BigInteger(), nullable=True),
-        sa.Column("state", sa.Text(), nullable=False),
+        sa.Column("state", sa.Text(), server_default="copied", nullable=False),
         sa.Column("visible_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("glaciered_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("expunge_requested_at", sa.DateTime(timezone=True), nullable=True),
@@ -595,20 +595,6 @@ def upgrade() -> None:
         batch_op.create_index(batch_op.f("ix_journal_cursors_user_id"), ["user_id"], unique=False)
 
     op.create_table(
-        "key_lists",
-        sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("devices", sa.Text(), nullable=False),
-        sa.Column("mac", sa.LargeBinary(), nullable=False),
-        sa.Column(
-            "updated_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
-            nullable=False,
-        ),
-        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("user_id"),
-    )
-    op.create_table(
         "llm_usage",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column(
@@ -697,21 +683,21 @@ def upgrade() -> None:
         sa.Column("msg_key", sa.LargeBinary(), nullable=False),
         sa.Column("message_id", sa.Uuid(), nullable=True),
         sa.Column("model", sa.Text(), nullable=False),
-        sa.Column("content_level", sa.Text(), nullable=False),
+        sa.Column("content_level", sa.Text(), server_default="full", nullable=False),
         sa.Column("source_hash", sa.LargeBinary(), nullable=True),
         sa.Column("embedding", sa.LargeBinary(), nullable=True),
         sa.Column("dimensions", sa.Integer(), nullable=True),
         sa.Column("received_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("retry_rounds", sa.Integer(), server_default="0", nullable=False),
-        sa.Column("status", sa.Text(), nullable=False),
-        sa.Column("priority", sa.Integer(), nullable=False),
+        sa.Column("status", sa.Text(), server_default="pending", nullable=False),
+        sa.Column("priority", sa.Integer(), server_default="100", nullable=False),
         sa.Column(
             "next_attempt_at",
             sa.DateTime(timezone=True),
             server_default=sa.text("now()"),
             nullable=False,
         ),
-        sa.Column("attempts", sa.Integer(), nullable=False),
+        sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
         sa.Column("claimed_by", sa.Text(), nullable=True),
         sa.Column("claimed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
@@ -766,15 +752,15 @@ def upgrade() -> None:
         sa.Column("decision", sa.LargeBinary(), nullable=True),
         sa.Column("model", sa.Text(), nullable=True),
         sa.Column("latency_ms", sa.Integer(), nullable=True),
-        sa.Column("status", sa.Text(), nullable=False),
-        sa.Column("priority", sa.Integer(), nullable=False),
+        sa.Column("status", sa.Text(), server_default="pending", nullable=False),
+        sa.Column("priority", sa.Integer(), server_default="100", nullable=False),
         sa.Column(
             "next_attempt_at",
             sa.DateTime(timezone=True),
             server_default=sa.text("now()"),
             nullable=False,
         ),
-        sa.Column("attempts", sa.Integer(), nullable=False),
+        sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
         sa.Column("claimed_by", sa.Text(), nullable=True),
         sa.Column("claimed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
@@ -856,7 +842,7 @@ def upgrade() -> None:
         sa.Column("headline", sa.LargeBinary(), nullable=False),
         sa.Column("summary", sa.LargeBinary(), nullable=True),
         sa.Column("is_open", sa.Boolean(), server_default=sa.text("true"), nullable=False),
-        sa.Column("icon", sa.Text(), nullable=False),
+        sa.Column("icon", sa.Text(), server_default="receipt", nullable=False),
         sa.Column("text_stale", sa.Boolean(), server_default=sa.text("true"), nullable=False),
         sa.Column("is_favorite", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("is_sealed", sa.Boolean(), server_default=sa.text("false"), nullable=False),
@@ -868,7 +854,7 @@ def upgrade() -> None:
         sa.Column("kind_set_by", sa.Text(), server_default="ai", nullable=False),
         sa.Column("event_start", sa.Date(), nullable=True),
         sa.Column("event_end", sa.Date(), nullable=True),
-        sa.Column("mail_count", sa.Integer(), nullable=False),
+        sa.Column("mail_count", sa.Integer(), server_default="0", nullable=False),
         sa.Column("file_count", sa.Integer(), server_default=sa.text("0"), nullable=False),
         sa.Column("first_mail_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_mail_at", sa.DateTime(timezone=True), nullable=True),
@@ -1039,24 +1025,24 @@ def upgrade() -> None:
         sa.Column("dedup_key", sa.Text(), nullable=False),
         sa.Column("from_addr", sa.LargeBinary(), nullable=True),
         sa.Column("origin", sa.Text(), nullable=False),
-        sa.Column("apply", sa.Boolean(), nullable=False),
+        sa.Column("apply", sa.Boolean(), server_default="true", nullable=False),
         sa.Column("skip_reason", sa.Text(), nullable=True),
         sa.Column("pipeline_rev", sa.Integer(), nullable=True),
         sa.Column("halted_at_stage", sa.LargeBinary(), nullable=True),
         sa.Column("failed_stage", sa.LargeBinary(), nullable=True),
         sa.Column("trace", sa.LargeBinary(), nullable=True),
-        sa.Column("model_calls", sa.Integer(), nullable=False),
+        sa.Column("model_calls", sa.Integer(), server_default="0", nullable=False),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("status", sa.Text(), nullable=False),
-        sa.Column("priority", sa.Integer(), nullable=False),
+        sa.Column("status", sa.Text(), server_default="pending", nullable=False),
+        sa.Column("priority", sa.Integer(), server_default="100", nullable=False),
         sa.Column(
             "next_attempt_at",
             sa.DateTime(timezone=True),
             server_default=sa.text("now()"),
             nullable=False,
         ),
-        sa.Column("attempts", sa.Integer(), nullable=False),
+        sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
         sa.Column("claimed_by", sa.Text(), nullable=True),
         sa.Column("claimed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
@@ -1182,7 +1168,7 @@ def upgrade() -> None:
         sa.Column("name", sa.LargeBinary(), nullable=False),
         sa.Column("name_hash", sa.LargeBinary(), nullable=False),
         sa.Column("emoji", sa.LargeBinary(), nullable=True),
-        sa.Column("position", sa.Integer(), nullable=False),
+        sa.Column("position", sa.Integer(), server_default="0", nullable=False),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("user_id", "name_hash", name="uq_unified_views_user_name"),
@@ -1298,17 +1284,17 @@ def upgrade() -> None:
         sa.Column("origin", sa.Text(), nullable=False),
         sa.Column("config", sa.LargeBinary(), nullable=False),
         sa.Column("http_status", sa.Integer(), nullable=True),
-        sa.Column("generation", sa.Integer(), nullable=False),
+        sa.Column("generation", sa.Integer(), server_default="0", nullable=False),
         sa.Column("delivered_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("status", sa.Text(), nullable=False),
-        sa.Column("priority", sa.Integer(), nullable=False),
+        sa.Column("status", sa.Text(), server_default="pending", nullable=False),
+        sa.Column("priority", sa.Integer(), server_default="100", nullable=False),
         sa.Column(
             "next_attempt_at",
             sa.DateTime(timezone=True),
             server_default=sa.text("now()"),
             nullable=False,
         ),
-        sa.Column("attempts", sa.Integer(), nullable=False),
+        sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
         sa.Column("claimed_by", sa.Text(), nullable=True),
         sa.Column("claimed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
@@ -1561,11 +1547,60 @@ def upgrade() -> None:
         )
 
     op.create_table(
+        "device_approvals",
+        sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column("user_id", sa.Uuid(), nullable=False),
+        sa.Column("sign_in_id", sa.Uuid(), nullable=True),
+        sa.Column("kind", sa.Text(), nullable=False),
+        sa.Column("label", sa.LargeBinary(), nullable=True),
+        sa.Column("is_visit", sa.Boolean(), server_default=sa.text("false"), nullable=False),
+        sa.Column("digits", sa.Text(), nullable=False),
+        sa.Column("copy", sa.Text(), nullable=False),
+        sa.Column("secret", sa.LargeBinary(), nullable=False),
+        sa.Column("is_classic", sa.Boolean(), server_default=sa.text("false"), nullable=False),
+        sa.Column("state", sa.Text(), server_default="waiting", nullable=False),
+        sa.Column("wrong_digits", sa.Integer(), server_default="0", nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint("digits ~ '^[0-9]{2}$'", name="ck_device_approvals_digits"),
+        sa.CheckConstraint("kind IN ('phone', 'browser')", name="ck_device_approvals_kind"),
+        sa.CheckConstraint(
+            "state IN ('waiting', 'approved', 'refused')", name="ck_device_approvals_state"
+        ),
+        sa.ForeignKeyConstraint(["sign_in_id"], ["sign_ins.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    with op.batch_alter_table("device_approvals", schema=None) as batch_op:
+        batch_op.create_index(batch_op.f("ix_device_approvals_user_id"), ["user_id"], unique=False)
+
+    op.create_table(
+        "provider_agreements",
+        sa.Column("user_id", sa.Uuid(), nullable=False),
+        sa.Column("address", sa.Text(), nullable=False),
+        sa.Column(
+            "agreed_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("user_id", "address"),
+    )
+    op.create_table(
         "openers",
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("kind", sa.Text(), nullable=False),
         sa.Column("label", sa.LargeBinary(), nullable=True),
+        sa.Column("public", sa.LargeBinary(), nullable=False),
+        sa.Column("sealed", sa.LargeBinary(), nullable=False),
+        sa.Column("tag", sa.LargeBinary(), nullable=False),
         sa.Column("sign_in_id", sa.Uuid(), nullable=True),
         sa.Column("access_subject", sa.Text(), nullable=True),
         sa.Column("held_secret", sa.LargeBinary(), nullable=True),
@@ -1596,7 +1631,7 @@ def upgrade() -> None:
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("order_id", sa.Uuid(), nullable=True),
         sa.Column("filename", sa.LargeBinary(), nullable=False),
-        sa.Column("content_type", sa.Text(), nullable=False),
+        sa.Column("content_type", sa.Text(), server_default="", nullable=False),
         sa.Column("size_bytes", sa.Integer(), nullable=False),
         sa.Column("content_digest", sa.LargeBinary(), nullable=False),
         sa.Column("data", sa.LargeBinary(), nullable=False),
@@ -1754,7 +1789,7 @@ def upgrade() -> None:
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("opener_id", sa.Uuid(), nullable=False),
         sa.Column("token_hash", sa.LargeBinary(), nullable=False),
-        sa.Column("mac", sa.LargeBinary(), nullable=False),
+        sa.Column("tag", sa.LargeBinary(), nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -1786,15 +1821,15 @@ def upgrade() -> None:
         sa.Column("attachment_id", sa.Uuid(), nullable=True),
         sa.Column("file_id", sa.Uuid(), nullable=True),
         sa.Column("filename", sa.LargeBinary(), nullable=False),
-        sa.Column("content_type", sa.Text(), nullable=False),
+        sa.Column("content_type", sa.Text(), server_default="", nullable=False),
         sa.Column("size_bytes", sa.Integer(), nullable=True),
         sa.Column("content_digest", sa.LargeBinary(), nullable=True),
         sa.Column("page_count", sa.Integer(), nullable=True),
         sa.Column("method", sa.Text(), nullable=False),
         sa.Column("text", sa.LargeBinary(), nullable=True),
-        sa.Column("text_chars_total", sa.Integer(), nullable=False),
+        sa.Column("text_chars_total", sa.Integer(), server_default="0", nullable=False),
         sa.Column("barcodes", sa.LargeBinary(), nullable=True),
-        sa.Column("extractor_version", sa.Integer(), nullable=False),
+        sa.Column("extractor_version", sa.Integer(), server_default="0", nullable=False),
         sa.Column(
             "extracted_at",
             sa.DateTime(timezone=True),
@@ -1934,6 +1969,11 @@ def downgrade() -> None:
         batch_op.drop_index(batch_op.f("ix_openers_user_id"))
 
     op.drop_table("openers")
+    op.drop_table("provider_agreements")
+    with op.batch_alter_table("device_approvals", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_device_approvals_user_id"))
+
+    op.drop_table("device_approvals")
     with op.batch_alter_table("glacier_attachments", schema=None) as batch_op:
         batch_op.drop_index(batch_op.f("ix_glacier_attachments_glacier_message_id"))
 
@@ -2088,7 +2128,6 @@ def downgrade() -> None:
         batch_op.drop_index(batch_op.f("ix_llm_usage_created_at"))
 
     op.drop_table("llm_usage")
-    op.drop_table("key_lists")
     with op.batch_alter_table("journal_cursors", schema=None) as batch_op:
         batch_op.drop_index(batch_op.f("ix_journal_cursors_user_id"))
 

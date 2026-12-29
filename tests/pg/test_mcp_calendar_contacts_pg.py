@@ -20,8 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mail_verdict.api.mcp_tools import mcp
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import DavAccount, DavAccountOwner, DavCollection
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import as_principal
+from tests.helpers.mail_rows import insert_row, set_owner
 
 _TARGETS = (
     "mail_verdict.api.calendar_events.get_db_connection",
@@ -33,50 +35,30 @@ _TARGETS = (
 
 async def _seed_calendar(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     dav_account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
     )
-    await session.execute(
-        text("INSERT INTO dav_account_owners (dav_account_id, user_id) VALUES (:id, :owner)"),
-        {"id": dav_account_id, "owner": OWNER_USER_ID},
-    )
+    await set_owner(session, dav_account_id, OWNER_USER_ID, DavAccountOwner)
     collection_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-            "VALUES (:id, :account_id, 'calendar', 'work', 'Work')"
-        ),
-        {"id": collection_id, "account_id": dav_account_id},
+    await insert_row(
+        session, DavCollection, id=collection_id, account_id=dav_account_id, kind="calendar",
+        slug="work", display_name="Work",
     )
     return dav_account_id, collection_id
 
 
 async def _seed_addressbook(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     dav_account_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_accounts (id, name, url, username, password) "
-            "VALUES (:id, :name, 'https://dav.example.com/', 'user@example.com', "
-            "'\\x00' || convert_to('pw', 'UTF8'))"
-        ),
-        {"id": dav_account_id, "name": f"dav-{dav_account_id}"},
+    await insert_row(
+        session, DavAccount, id=dav_account_id, name=f"dav-{dav_account_id}",
+        url="https://dav.example.com/", username="user@example.com", password="pw",
     )
-    await session.execute(
-        text("INSERT INTO dav_account_owners (dav_account_id, user_id) VALUES (:id, :owner)"),
-        {"id": dav_account_id, "owner": OWNER_USER_ID},
-    )
+    await set_owner(session, dav_account_id, OWNER_USER_ID, DavAccountOwner)
     collection_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO dav_collections (id, account_id, kind, slug, display_name) "
-            "VALUES (:id, :account_id, 'addressbook', 'contacts', 'Contacts')"
-        ),
-        {"id": collection_id, "account_id": dav_account_id},
+    await insert_row(
+        session, DavCollection, id=collection_id, account_id=dav_account_id, kind="addressbook",
+        slug="contacts", display_name="Contacts",
     )
     return dav_account_id, collection_id
 

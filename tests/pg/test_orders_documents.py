@@ -10,7 +10,7 @@ documents existed.
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -20,7 +20,14 @@ from sqlalchemy import select, text, update
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.config import get_config
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Order, OrderDocument, OrderFact, OrderMail
+from mail_verdict.database.models import (
+    GlacierAttachment,
+    GlacierMessage,
+    Order,
+    OrderDocument,
+    OrderFact,
+    OrderMail,
+)
 from mail_verdict.orders import documents as order_documents
 from mail_verdict.orders import repository
 from mail_verdict.orders.content import AttachmentRef
@@ -33,6 +40,7 @@ from mail_verdict.queue.circuit import CircuitBreaker
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.documents import make_pdf, png
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.orders_pg import (
     ModelStub,
     seed_attachment,
@@ -345,12 +353,9 @@ class TestTheWriteCallStoresKindAndFacts:
                 session, order_id, kind="invoice_number", value="RE-2026-0042",
             )
             for source, value in (("ai", "Old station"), ("user", "Typed by hand")):
-                await session.execute(
-                    text(
-                        "INSERT INTO order_facts (order_id, kind, label, value, source) "
-                        "VALUES (:o, 'place', 'Place', :v, :s)"
-                    ),
-                    {"o": order_id, "v": value, "s": source},
+                await insert_row(
+                    session, OrderFact, order_id=order_id, kind="place", label="Place",
+                    value=value, source=source,
                 )
 
         await _run_write(migrated_db, service, order_id)
@@ -511,29 +516,22 @@ class TestARewriteRepairsAnOldOrder:
                 )
             ).one()
             glacier_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO glacier_messages "
-                    "(id, account_id, folder_id, thread_id, message_id, subject, from_addr, "
-                    " body_text, raw_source, size_bytes, received_at, is_seen, msg_key, state, "
-                    " visible_at, glaciered_at) "
-                    "VALUES (:id, :a, :folder, :thread, :key, 'Ticket', 'shop@example.com', "
-                    " 'Thanks for your order. See you soon.', :raw, 10, :received, false, :key, "
-                    " 'glaciered', now(), now())"
-                ),
-                {
-                    "id": glacier_id, "a": account_id, "folder": uuid.uuid4(),
-                    "thread": live.thread_id, "key": key, "raw": b"From: a@b\r\n\r\nx",
-                    "received": _NOW,
-                },
+            await insert_row(
+                session, GlacierMessage,
+                id=glacier_id, account_id=account_id, folder_id=uuid.uuid4(),
+                thread_id=live.thread_id, message_id=key, subject="Ticket",
+                from_addr="shop@example.com",
+                body_text="Thanks for your order. See you soon.",
+                raw_source=b"From: a@b\r\n\r\nx", size_bytes=10, received_at=_NOW,
+                is_seen=False, msg_key=key, state="glaciered",
+                visible_at=datetime.now(timezone.utc),
+                glaciered_at=datetime.now(timezone.utc),
             )
-            await session.execute(
-                text(
-                    "INSERT INTO glacier_attachments "
-                    "(id, glacier_message_id, filename, content_type, size_bytes, data) "
-                    "VALUES (:id, :g, 'ticket.pdf', 'application/pdf', :size, :data)"
-                ),
-                {"id": glacier_attachment, "g": glacier_id, "size": len(data), "data": data},
+            await insert_row(
+                session, GlacierAttachment,
+                id=glacier_attachment, glacier_message_id=glacier_id,
+                filename="ticket.pdf", content_type="application/pdf",
+                size_bytes=len(data), data=data,
             )
             await session.execute(
                 text("DELETE FROM attachments WHERE message_id = :m"), {"m": live.id}
@@ -596,13 +594,10 @@ class TestARewriteRepairsAnOldOrder:
                 ),
                 {"o": order_id, "h": number, "d": ticket_pdf(number), "user": OWNER_USER_ID},
             )).scalar_one()
-            await session.execute(
-                text(
-                    "INSERT INTO order_documents (order_id, source, file_id, filename, "
-                    "content_type, size_bytes, method, extractor_version) VALUES "
-                    "(:o, 'file', :f, 'ticket.pdf', 'application/pdf', 1000, 'failed', :v)"
-                ),
-                {"o": order_id, "f": file_id, "v": EXTRACTOR_VERSION},
+            await insert_row(
+                session, OrderDocument, order_id=order_id, source="file", file_id=file_id,
+                filename="ticket.pdf", content_type="application/pdf", size_bytes=1000,
+                method="failed", extractor_version=EXTRACTOR_VERSION,
             )
             await repository.recompute_aggregates(session, order_id)
 

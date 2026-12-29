@@ -12,6 +12,7 @@ import asyncio
 import concurrent.futures
 import json
 import uuid
+from datetime import datetime, timezone
 
 import httpx
 from playwright.sync_api import Browser, Locator, Page, expect
@@ -19,6 +20,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from mail_verdict.auth.principal import OWNER_USER_ID
+from mail_verdict.database.models import Account, Folder, Message
+from tests.helpers.mail_rows import insert_row
 from tests.ui.helpers import mail_row, select_account, select_unified_view, unique_email
 
 # Stubs navigator.serviceWorker and Notification.permission before any
@@ -85,14 +88,9 @@ def _run_seed(coro):
 async def _insert_account(conn, name_prefix: str) -> tuple[uuid.UUID, str]:
     account_id = uuid.uuid4()
     email = unique_email(name_prefix)
-    await conn.execute(
-        text(
-            "INSERT INTO accounts "
-            "(id, name, imap_host, imap_port, imap_user, imap_password, is_active) "
-            "VALUES (:id, :name, 'imap.example.com', 993, :email, "
-            "'\\x00' || convert_to('pw', 'UTF8'), true)"
-        ),
-        {"id": account_id, "name": email, "email": email},
+    await insert_row(
+        conn, Account, id=account_id, name=email, imap_host="imap.example.com", imap_port=993,
+        imap_user=email, imap_password="pw", is_active=True,
     )
     await conn.execute(
         text(
@@ -142,19 +140,12 @@ def _seed_account_with_inbox(postgres_url: str) -> str:
         engine = create_async_engine(postgres_url)
         async with engine.begin() as conn:
             account_id, email = await _insert_account(conn, "push-settings")
-            await conn.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name) "
-                    "VALUES (:id, :account_id, 'INBOX')"
-                ),
-                {"id": uuid.uuid4(), "account_id": account_id},
+            await insert_row(
+                conn, Folder, id=uuid.uuid4(), account_id=account_id, imap_name="INBOX",
             )
-            await conn.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name, special_use) "
-                    "VALUES (:id, :account_id, 'Sent', 'sent')"
-                ),
-                {"id": uuid.uuid4(), "account_id": account_id},
+            await insert_row(
+                conn, Folder, id=uuid.uuid4(), account_id=account_id, imap_name="Sent",
+                special_use="sent",
             )
         await engine.dispose()
         return email
@@ -176,26 +167,14 @@ def _seed_message_with_alert(postgres_url: str) -> tuple[str, str, str, str]:
         alert_title = f"dismiss-on-open-{uuid.uuid4().hex[:8]}"
         async with engine.begin() as conn:
             account_id, email = await _insert_account(conn, "dismiss-on-open")
-            await conn.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name) "
-                    "VALUES (:id, :account_id, 'INBOX')"
-                ),
-                {"id": folder_id, "account_id": account_id},
+            await insert_row(
+                conn, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
             )
-            await conn.execute(
-                text(
-                    "INSERT INTO messages "
-                    "(id, account_id, folder_id, imap_uid, thread_id, message_id, "
-                    "subject, from_addr, to_addrs, body_text, received_at) "
-                    "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :msg_id, "
-                    ":subject, 'sender@example.com', NULL, 'body', now())"
-                ),
-                {
-                    "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                    "thread_id": uuid.uuid4(), "msg_id": f"<{message_id}@example.com>",
-                    "subject": alert_title,
-                },
+            await insert_row(
+                conn, Message, id=message_id, account_id=account_id, folder_id=folder_id,
+                imap_uid=1, thread_id=uuid.uuid4(), message_id=f"<{message_id}@example.com>",
+                subject=alert_title, from_addr="sender@example.com", to_addrs=None,
+                body_text="body", received_at=datetime.now(timezone.utc),
             )
             alert_id = uuid.uuid4()
             await conn.execute(

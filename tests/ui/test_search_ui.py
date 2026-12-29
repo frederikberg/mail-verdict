@@ -27,7 +27,9 @@ from playwright.sync_api import Page, expect
 from sqlalchemy import BigInteger, Column, DateTime, MetaData, Table, Text, Uuid, insert, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from mail_verdict.database.models import Account, Folder
 from tests.e2e.helpers import wait_for_dav_account_active, wait_for_dav_collection
+from tests.helpers.mail_rows import insert_row
 from tests.setup.dav_helpers import create_addressbook, discover
 from tests.ui.helpers import unique_email
 
@@ -55,14 +57,9 @@ def _seed_scale_fixture(postgres_url: str, count: int) -> tuple[str, str]:
         folder_id = uuid.uuid4()
         async with engine.begin() as conn:
             email = unique_email("search-scale")
-            await conn.execute(
-                text(
-                    "INSERT INTO accounts "
-                    "(id, name, imap_host, imap_port, imap_user, imap_password) "
-                    "VALUES (:id, :name, 'imap.example.com', 993, :email, "
-                    "'\\x00' || convert_to('pw', 'UTF8'))"
-                ),
-                {"id": account_id, "name": email, "email": email},
+            await insert_row(
+                conn, Account, id=account_id, name=email, imap_host="imap.example.com",
+                imap_port=993, imap_user=email, imap_password="pw",
             )
             await conn.execute(
                 text(
@@ -71,21 +68,13 @@ def _seed_scale_fixture(postgres_url: str, count: int) -> tuple[str, str]:
                 ),
                 {"id": account_id},
             )
-            await conn.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name) "
-                    "VALUES (:id, :account_id, 'INBOX')"
-                ),
-                {"id": folder_id, "account_id": account_id},
+            await insert_row(
+                conn, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
             )
             # A second, empty folder -- so the picker has more than one to
             # offer. TestFolderPicker narrows to just this one and back.
-            await conn.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name) "
-                    "VALUES (:id, :account_id, 'Archive')"
-                ),
-                {"id": uuid.uuid4(), "account_id": account_id},
+            await insert_row(
+                conn, Folder, id=uuid.uuid4(), account_id=account_id, imap_name="Archive",
             )
             table = Table(
                 "messages", MetaData(),
@@ -465,14 +454,9 @@ def _seed_avatar_fixture(postgres_url: str) -> tuple[str, str]:
         folder_id = uuid.uuid4()
         async with engine.begin() as conn:
             email = unique_email("search-avatar")
-            await conn.execute(
-                text(
-                    "INSERT INTO accounts "
-                    "(id, name, imap_host, imap_port, imap_user, imap_password) "
-                    "VALUES (:id, :name, 'imap.example.com', 993, :email, "
-                    "'\\x00' || convert_to('pw', 'UTF8'))"
-                ),
-                {"id": account_id, "name": email, "email": email},
+            await insert_row(
+                conn, Account, id=account_id, name=email, imap_host="imap.example.com",
+                imap_port=993, imap_user=email, imap_password="pw",
             )
             await conn.execute(
                 text(
@@ -481,12 +465,8 @@ def _seed_avatar_fixture(postgres_url: str) -> tuple[str, str]:
                 ),
                 {"id": account_id},
             )
-            await conn.execute(
-                text(
-                    "INSERT INTO folders (id, account_id, imap_name) "
-                    "VALUES (:id, :account_id, 'INBOX')"
-                ),
-                {"id": folder_id, "account_id": account_id},
+            await insert_row(
+                conn, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
             )
             table = Table(
                 "messages", MetaData(),
