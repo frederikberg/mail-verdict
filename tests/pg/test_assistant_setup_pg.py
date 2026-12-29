@@ -275,7 +275,7 @@ async def test_a_passed_card_counts_the_first_sync_until_it_is_done(setup_chat: 
         await session.execute(
             update(AssistantItem).where(AssistantItem.id == item.id).values(
                 payload={**item.payload, "folders_synced": 0, "folders_total": None},
-            ).execution_options(synchronize_session=False)
+            )
         )
     account_id = uuid.UUID(item.payload["account"]["id"])
     for _ in range(120):

@@ -110,8 +110,8 @@ class TestContactsRoundTrip:
     def test_contacts_seeded_directly_on_the_server_appear_through_the_api(
         self, app_client: httpx.Client, addressbook_collection: dict[str, object],
     ) -> None:
-        resp = app_client.get(
-            "/api/contacts", params={"addressbook_id": addressbook_collection["id"]},
+        resp = app_client.post(
+            "/api/contacts/list", json={"addressbook_id": addressbook_collection["id"]},
         )
         assert resp.status_code == 200, resp.text
         names = {c["summary"] for c in resp.json()["contacts"]}
@@ -166,8 +166,8 @@ class TestContactsRoundTrip:
         assert sync_resp.status_code == 200, sync_resp.text
 
         def _check() -> dict[str, object] | None:
-            resp = app_client.get(
-                "/api/contacts", params={"addressbook_id": addressbook_collection["id"]},
+            resp = app_client.post(
+                "/api/contacts/list", json={"addressbook_id": addressbook_collection["id"]},
             )
             assert resp.status_code == 200, resp.text
             return next(

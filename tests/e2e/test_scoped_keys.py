@@ -108,6 +108,9 @@ class Keys:
     def get(self, subject: str, path: str) -> Any:
         return self.client.get(path, headers=self.headers(subject))
 
+    def post(self, subject: str, path: str) -> Any:
+        return self.client.post(path, headers=self.headers(subject))
+
     def change(self, subject: str, **fields: Any) -> Any:
         return self.client.patch(f"/api/admin/users/{OWNER}/subjects/{subject}", json=fields)
 
@@ -137,9 +140,9 @@ def test_a_calendar_key_reads_calendars_and_nothing_else_though_its_user_is_admi
     assert me["role"] == "user" and me["access"]["mode"] == "scoped"
     assert me["access"]["scopes"] == ["calendar:read"]
     for path in ("/api/accounts", "/api/admin/users", "/api/secrets", "/api/webhooks/deliveries",
-                 "/api/settings", "/api/pipeline", "/api/events", "/api/contacts"):
+                 "/api/settings", "/api/pipeline", "/api/events", "/api/contacts/recent"):
         response = keys.get(key, path)
-        assert _refusal(response, "contacts:read" if path == "/api/contacts" else None), path
+        assert _refusal(response, "contacts:read" if path == "/api/contacts/recent" else None), path
     write = keys.client.post(
         "/api/calendar/events", headers=keys.headers(key), json={},
     )
@@ -199,7 +202,7 @@ def test_what_an_admin_changes_takes_effect_on_the_next_request(keys: Keys) -> N
 
     widened = keys.change(key, scopes=["contacts:write"], addressbook_write_ids=None)
     assert widened.status_code == 200
-    assert keys.get(key, "/api/contacts").status_code == 200
+    assert keys.post(key, "/api/contacts/list").status_code == 200
     assert _refusal(keys.get(key, "/api/calendars"), "calendar:read")
 
     full = keys.change(key, access="full")

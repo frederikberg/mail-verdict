@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The mail view's own URL, `/?account=&folder=&message=` -- read on a
+ * The mail view's own URL (lib/mail-url.ts has its shape) -- read on a
  * cold load or a back/forward navigation, written whenever the selection
  * changes. This hook is the ONLY thing that writes this route's URL, the
  * same single-writer discipline
@@ -48,7 +48,7 @@ import {
   selectedMailIdAtom,
   selectedUnifiedFolderAtom,
 } from "@/lib/atoms";
-import { buildMailUrl } from "@/lib/mail-url";
+import { buildMailUrl, unifiedFolderOf } from "@/lib/mail-url";
 import { useOpenMessage } from "@/hooks/use-open-message";
 
 export function useMailUrlSync(): void {
@@ -122,7 +122,8 @@ export function useMailUrlSync(): void {
 
     if (paramAccount === "unified") {
       if (accountId !== "unified") setAccountId("unified");
-      if (paramFolder && paramFolder !== unifiedFolder) setUnifiedFolder(paramFolder);
+      const view = unifiedFolderOf(window.location.hash);
+      if (view && view !== unifiedFolder) setUnifiedFolder(view);
     } else if (paramAccount && paramAccount !== accountId) {
       setAccountId(paramAccount);
       if (paramFolder) setFolderId(paramFolder);
@@ -162,7 +163,7 @@ export function useMailUrlSync(): void {
     const target = buildMailUrl({
       accountId, isUnified, unifiedFolder, folderId, messageId,
     });
-    const current = `/${searchParams.toString() ? `?${searchParams.toString()}` : ""}`;
+    const current = `/${searchParams.toString() ? `?${searchParams.toString()}` : ""}${window.location.hash}`;
     const previousMessageId = previousMessageIdRef.current;
     previousMessageIdRef.current = messageId;
 
@@ -174,7 +175,7 @@ export function useMailUrlSync(): void {
     }
 
     const opensNewMessage = messageId !== null && messageId !== previousMessageId;
-    lastReadParamsRef.current = target.includes("?") ? target.slice(target.indexOf("?") + 1) : "";
+    lastReadParamsRef.current = new URL(target, window.location.origin).searchParams.toString();
 
     // Deferred past the current paint and task: this effect fires the
     // moment the selection atoms change, which for the account switcher

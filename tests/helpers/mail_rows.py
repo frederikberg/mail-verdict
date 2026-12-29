@@ -20,7 +20,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import Row, Table, insert, select
+from sqlalchemy import Row, Table, insert, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -284,3 +284,15 @@ def _fold_dav_object(values: dict[str, Any]) -> None:
         values.setdefault("uid_hash", key.blind_hash(parts["uid"], "dav_object.uid"))
     if "envelope" not in values:
         values["envelope"] = parts
+
+
+async def server_removed(session: AsyncSession, account_id: uuid.UUID) -> None:
+    """The mail server has carried out every removal asked for on the account,
+    as PostIMAP records it."""
+    await session.execute(
+        text(
+            "UPDATE messages SET removed_at = now() "
+            "WHERE account_id = :a AND expunged_at IS NOT NULL AND removed_at IS NULL"
+        ),
+        {"a": account_id},
+    )

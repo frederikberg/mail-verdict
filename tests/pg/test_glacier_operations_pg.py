@@ -39,7 +39,7 @@ from mail_verdict.glacier.operations import (
 )
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from mail_verdict.seal.keys import sealing_for
-from tests.helpers.mail_rows import insert_row, read_row
+from tests.helpers.mail_rows import insert_row, read_row, server_removed
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -649,10 +649,12 @@ async def test_stale_acknowledged_notification_does_not_withdraw_a_successful_ex
             created_at=datetime.now(timezone.utc) - timedelta(days=30),
             acknowledged=True, reverted=True,
         )
+    # Neither is it evidence that this one is done.
+    assert await confirm_or_withdraw_removing(migrated_db, account_id) == (0, 0)
+    async with migrated_db.session() as session:
+        await server_removed(session, account_id)
 
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        migrated_db, account_id, grace_seconds=0,
-    )
+    confirmed, withdrawn = await confirm_or_withdraw_removing(migrated_db, account_id)
     assert confirmed == 1
     assert withdrawn == 0
 
@@ -704,9 +706,7 @@ async def test_fresh_reverted_notification_withdraws_only_once_live_row_is_intac
             created_at=datetime.now(timezone.utc), acknowledged=False, reverted=True,
         )
 
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        migrated_db, account_id, grace_seconds=0,
-    )
+    confirmed, withdrawn = await confirm_or_withdraw_removing(migrated_db, account_id)
     assert confirmed == 0
     assert withdrawn == 1
 
@@ -751,9 +751,7 @@ async def test_fresh_notification_without_a_landed_revert_is_left_pending(
             created_at=datetime.now(timezone.utc), acknowledged=False, reverted=False,
         )
 
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        migrated_db, account_id, grace_seconds=0,
-    )
+    confirmed, withdrawn = await confirm_or_withdraw_removing(migrated_db, account_id)
     assert confirmed == 0
     assert withdrawn == 0
 
@@ -761,6 +759,37 @@ async def test_fresh_notification_without_a_landed_revert_is_left_pending(
         row = await read_row(session, GlacierMessage, glacier_id, "state", "raw_source")
         assert row.state == "removing"
         assert row.raw_source == _RAW_SOURCE
+
+
+@pytest.mark.asyncio
+async def test_a_copy_whose_original_was_renumbered_away_is_looked_for_by_its_content(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """The server renumbered the folder while the removal waited: the original
+    is mirrored under a new id, is still on the server, and has to be removed
+    from there after all."""
+    account_id, folder_id, message_id = await _seed_ready_message(migrated_db)
+    outcome = await copy_message(migrated_db, message_id)
+    glacier_id = outcome.glacier_id
+    assert glacier_id is not None
+    assert await verify_message(migrated_db, glacier_id) is True
+    assert await expunge_message(migrated_db, glacier_id) == "expunged"
+
+    again = uuid.uuid4()
+    async with migrated_db.session() as session:
+        await session.execute(
+            text("DELETE FROM messages WHERE id = :id"), {"id": message_id},
+        )
+        await insert_row(
+            session, Message, id=again, account_id=account_id, folder_id=folder_id,
+            imap_uid=901, thread_id=uuid.uuid4(), raw_source=_RAW_SOURCE,
+            received_at=datetime.now(timezone.utc),
+        )
+    assert await confirm_or_withdraw_removing(migrated_db, account_id) == (0, 0)
+    assert await reresolve_origins(migrated_db, account_id) == 1
+    async with migrated_db.session() as session:
+        row = await read_row(session, GlacierMessage, glacier_id, "state", "origin_message_id")
+    assert (row.state, row.origin_message_id) == ("verified", again)
 
 
 @pytest.mark.asyncio
@@ -820,7 +849,7 @@ async def test_a_verified_copy_that_no_longer_opens_never_removes_the_original(
         with sealing_for(account_id):
             await session.execute(
                 update(Message).where(Message.id == message_id)
-                .values(body_html="<p>Body</p>").execution_options(synchronize_session=False)
+                .values(body_html="<p>Body</p>")
             )
     outcome = await copy_message(migrated_db, message_id)
     assert outcome.glacier_id is not None

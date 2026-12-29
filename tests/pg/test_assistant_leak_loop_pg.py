@@ -128,7 +128,7 @@ async def test_no_secret_value_reaches_the_model_the_items_events_responses_or_l
         # The person types the values into the key fields; the run carries on.
         for name, value in (("password", password), ("smtp_password", smtp_password)):
             saved = await client.put(
-                f"/assistant/chats/{chat_id}/secrets/{name}", json={"value": value},
+                f"/assistant/chats/{chat_id}/secrets", json={"name": name, "value": value},
             )
             bodies.append(saved.text)
             assert saved.status_code == 200, saved.text

@@ -98,10 +98,20 @@ def test_a_route_is_opened_exactly_by_the_grants_that_hold_its_scope(
             assert _allowed(route, grant, exporter) == holds, f"{route} for {grant.scopes}"
 
 
+# Questions that carry words or addresses of the person, and so travel in a body.
+READS_ASKED_IN_A_BODY = {
+    "POST /api/calendar/events/search",
+    "POST /api/contacts/list",
+    "POST /api/contacts/resolve",
+    "POST /api/contacts/search",
+}
+
+
 def test_no_route_that_changes_anything_sits_under_a_read_scope() -> None:
     writes = [
         route for route, scope in ROUTE_SCOPES.items()
         if scope.endswith(":read") and route.split(" ", 1)[0] != "GET"
+        and route not in READS_ASKED_IN_A_BODY
     ]
 
     assert not writes
@@ -124,15 +134,15 @@ def test_the_check_fails_when_a_route_changes_what_it_opens(
 ) -> None:
     document = exporter.DEFAULT_PATH.read_text(encoding="utf-8")
     stale = document.replace(
-        "| `GET /api/contacts` | `contacts:read`, `contacts:write` |",
-        "| `GET /api/contacts` | full access only |",
+        "| `POST /api/contacts/list` | `contacts:read`, `contacts:write` |",
+        "| `POST /api/contacts/list` | full access only |",
     )
     assert stale != document
     path = tmp_path / "access-matrix.md"
     path.write_text(stale, encoding="utf-8")
 
     assert exporter.main(["--check", "--path", str(path)]) == 1
-    assert "GET /api/contacts" in capsys.readouterr().out
+    assert "POST /api/contacts/list" in capsys.readouterr().out
 
 
 def test_the_check_fails_when_a_served_route_has_no_row(

@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.api.calendar_events import OTHER_ACCOUNT
 from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.calendars import router as calendars_router
 from mail_verdict.calendar import ical
@@ -2035,6 +2036,25 @@ class TestReadOnlyCalendar:
                 f"/calendar/events/{object_id}", json={"calendar_id": str(target_id)},
             )
         self._assert_refused(resp)
+        assert client.portal.call(self._state, migrated_db, source_id, account_id) == before
+
+    def test_moving_an_event_to_another_calendar_account_is_refused(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        """Both calendars can be written, but they are on two servers."""
+        source_id, object_id, _identity_id, account_id = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=False),
+        )
+        target_id, _other, _identity, _account = client.portal.call(
+            lambda: self._seed(migrated_db, read_only=False),
+        )
+        before = client.portal.call(self._state, migrated_db, source_id, account_id)
+        with patch(_TARGET, return_value=migrated_db):
+            resp = client.patch(
+                f"/calendar/events/{object_id}",
+                json={"calendar_id": str(target_id), "summary": "Moved"},
+            )
+        assert (resp.status_code, resp.json()["detail"]) == (409, OTHER_ACCOUNT)
         assert client.portal.call(self._state, migrated_db, source_id, account_id) == before
 
     def test_delete_is_refused(

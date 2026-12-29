@@ -250,7 +250,7 @@ class TestContactsUi:
         expect(page.get_by_text(name, exact=True)).to_be_visible(timeout=10_000)
 
         def _created() -> dict[str, Any] | None:
-            resp = api_client.get("/api/contacts", params={"q": name})
+            resp = api_client.post("/api/contacts/list", json={"q": name})
             assert resp.status_code == 200, resp.text
             contacts = resp.json()["contacts"]
             return contacts[0] if contacts else None
@@ -308,7 +308,7 @@ class TestContactsUi:
         expect(detail.get_by_text("Work", exact=True)).to_be_visible()
 
         def _created() -> dict[str, Any] | None:
-            resp = api_client.get("/api/contacts", params={"q": name})
+            resp = api_client.post("/api/contacts/list", json={"q": name})
             assert resp.status_code == 200, resp.text
             contacts = resp.json()["contacts"]
             return contacts[0] if contacts else None
@@ -645,7 +645,7 @@ class TestMultiSelection:
             expect(page.get_by_text(name, exact=True)).to_have_count(0)
 
         def _all_deleted() -> bool | None:
-            resp = api_client.get("/api/contacts", params={"q": "UI Multiselect"})
+            resp = api_client.post("/api/contacts/list", json={"q": "UI Multiselect"})
             assert resp.status_code == 200, resp.text
             return all(c["summary"] not in names for c in resp.json()["contacts"]) or None
 

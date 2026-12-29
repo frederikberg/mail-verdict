@@ -245,7 +245,6 @@ async def upsert_identifier_fact(
                     "label": shown_label, "value": existing.content["value"], "carrier": carrier,
                 },
             )
-            .execution_options(synchronize_session=False)
         )
     fact_id: uuid.UUID = existing.id
     return fact_id
@@ -405,8 +404,6 @@ async def write_order_text(
             text_stale=False, model=model, updated_at=func.now(),
             written_at=func.coalesce(Order.written_at, func.now()),
         )
-        # Keeping a loaded row in step would compare the sealed values.
-        .execution_options(synchronize_session=False)
     )
     return WriteResult(order_id=order_id, created=created, summary_preview=preview)
 

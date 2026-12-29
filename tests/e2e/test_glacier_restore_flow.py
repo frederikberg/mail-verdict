@@ -17,6 +17,7 @@ pass, only for a documented skip.
 from __future__ import annotations
 
 import re
+import signal
 import uuid
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -41,13 +42,55 @@ from tests.e2e.helpers import (
     wait_for_async,
     wait_for_folder,
 )
-from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
+from tests.setup.containers import (
+    DOVECOT_ALIAS,
+    DOVECOT_IMAP_PORT,
+    DOVECOT_PASSWORD,
+    wait_postimap_ready,
+)
 from tests.setup.imap_helpers import find_message_by_id, imap_session, wait_for_flags
 from tests.setup.mail_delivery import build_eml, deliver_message
 from tests.setup.stack import Stack
 
 _INTERNALDATE_RE = re.compile(rb'INTERNALDATE "([^"]*)"')
 _FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
+
+
+async def _state(db: DatabaseConnection, glacier_id: uuid.UUID) -> str:
+    async with db.session() as session:
+        state = await session.scalar(
+            select(GlacierMessage.state).where(GlacierMessage.id == glacier_id)
+        )
+    assert state is not None, "the copy was withdrawn"
+    return state
+
+
+async def _until_archived(
+    db: DatabaseConnection, account_id: uuid.UUID, glacier_id: uuid.UUID,
+) -> None:
+    """Until the removal from the server counts as done. The sweep's own step,
+    run here rather than waiting for its timer, which may still come first."""
+    async def archived() -> bool:
+        await confirm_or_withdraw_removing(db, account_id)
+        return await _state(db, glacier_id) == "glaciered"
+
+    await wait_for_async(archived, description="PostIMAP to say the original is removed")
+
+
+async def _enable_archive(db: DatabaseConnection, account_id: uuid.UUID) -> None:
+    """What switching the archive on for an account writes."""
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO account_prefs "
+                "(user_id, account_id, glacier_enabled, glacier_folder_id) "
+                "VALUES ('00000000-0000-0000-0000-000000000001', "
+                ":account_id, true, :glacier_folder_id) "
+                "ON CONFLICT (account_id) DO UPDATE SET glacier_enabled = true, "
+                "glacier_folder_id = :glacier_folder_id"
+            ),
+            {"account_id": account_id, "glacier_folder_id": uuid.uuid4()},
+        )
 
 
 def _open_owners_content(stack: Stack) -> None:
@@ -153,18 +196,7 @@ async def test_glacier_round_trip_against_real_dovecot(
 
     # Enable the glacier on this account (account_prefs is MailVerdict's own table --
     # a plain upsert, the same shape update_account's own handler uses).
-    async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO account_prefs "
-                "(user_id, account_id, glacier_enabled, glacier_folder_id) "
-                "VALUES ('00000000-0000-0000-0000-000000000001', "
-                ":account_id, true, :glacier_folder_id) "
-                "ON CONFLICT (account_id) DO UPDATE SET glacier_enabled = true, "
-                "glacier_folder_id = :glacier_folder_id"
-            ),
-            {"account_id": uuid.UUID(account_id), "glacier_folder_id": uuid.uuid4()},
-        )
+    await _enable_archive(db, uuid.UUID(account_id))
 
     outcome = await glacier_message_now(db, uuid.UUID(message_id))
     assert outcome.ok, outcome.reason
@@ -179,12 +211,7 @@ async def test_glacier_round_trip_against_real_dovecot(
 
     wait_for(_gone_from_inbox, description="the EXPUNGE to actually reach the real IMAP server")
 
-    # The sweep's own bookkeeping step, run directly rather than waiting for its
-    # timer -- the same shape the pg-layer tests already use for this.
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        db, uuid.UUID(account_id), grace_seconds=0,
-    )
-    assert (confirmed, withdrawn) == (1, 0)
+    await _until_archived(db, uuid.UUID(account_id), glacier_id)
 
     async with db.session() as session:
         state = (
@@ -368,18 +395,7 @@ async def test_glacier_round_trip_preserves_an_attachment(
 
     wait_for(_has_attachment, description="PostIMAP to parse and mirror the attachment")
 
-    async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO account_prefs "
-                "(user_id, account_id, glacier_enabled, glacier_folder_id) "
-                "VALUES ('00000000-0000-0000-0000-000000000001', "
-                ":account_id, true, :glacier_folder_id) "
-                "ON CONFLICT (account_id) DO UPDATE SET glacier_enabled = true, "
-                "glacier_folder_id = :glacier_folder_id"
-            ),
-            {"account_id": uuid.UUID(account_id), "glacier_folder_id": uuid.uuid4()},
-        )
+    await _enable_archive(db, uuid.UUID(account_id))
 
     outcome = await glacier_message_now(db, uuid.UUID(message_id))
     assert outcome.ok, outcome.reason
@@ -403,10 +419,7 @@ async def test_glacier_round_trip_preserves_an_attachment(
 
     wait_for(_gone_from_inbox, description="the EXPUNGE to actually reach the real IMAP server")
 
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        db, uuid.UUID(account_id), grace_seconds=0,
-    )
-    assert (confirmed, withdrawn) == (1, 0)
+    await _until_archived(db, uuid.UUID(account_id), glacier_id)
 
     restore_outcome = await start_restore(db, glacier_id, uuid.UUID(inbox["id"]))
     assert restore_outcome.ok, restore_outcome.reason
@@ -523,18 +536,7 @@ async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
     live_row = wait_for(_find_message, description="the delivered message to sync into the mirror")
     message_id = live_row["id"]
 
-    async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO account_prefs "
-                "(user_id, account_id, glacier_enabled, glacier_folder_id) "
-                "VALUES ('00000000-0000-0000-0000-000000000001', "
-                ":account_id, true, :glacier_folder_id) "
-                "ON CONFLICT (account_id) DO UPDATE SET glacier_enabled = true, "
-                "glacier_folder_id = :glacier_folder_id"
-            ),
-            {"account_id": uuid.UUID(account_id), "glacier_folder_id": uuid.uuid4()},
-        )
+    await _enable_archive(db, uuid.UUID(account_id))
 
     outcome = await glacier_message_now(db, uuid.UUID(message_id))
     assert outcome.ok, outcome.reason
@@ -546,10 +548,7 @@ async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
             return find_message_by_id(conn, "INBOX", msg_id) is None
 
     wait_for(_gone_from_inbox, description="the EXPUNGE to actually reach the real IMAP server")
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        db, uuid.UUID(account_id), grace_seconds=0,
-    )
-    assert (confirmed, withdrawn) == (1, 0)
+    await _until_archived(db, uuid.UUID(account_id), glacier_id)
 
     # A folder row that never existed on the real server, already
     # deleted -- what PostIMAP's own outbound append check refuses on.
@@ -610,3 +609,72 @@ async def test_restore_into_a_folder_deleted_meanwhile_leaves_the_copy_intact(
         _back_on_the_server, timeout_s=60.0,
         description="the retried APPEND to actually land the message back on the real server",
     )
+
+
+@pytest.mark.asyncio
+async def test_a_removal_waits_for_as_long_as_its_person_is_locked(
+    stack: Stack, app_client: httpx.Client, dovecot_endpoint: tuple[str, int, int],
+    db: DatabaseConnection,
+) -> None:
+    """Archived right before a power cut: the original is still on the server,
+    so the copy is not yet the only one. After the unlock the original goes,
+    and the mail is there once."""
+    host, imap_port, lmtp_port = dovecot_endpoint
+    email = unique_email("glacier-locked")
+    msg_id = f"<glacier-locked-{uuid.uuid4()}@example.com>"
+    deliver_message(
+        build_eml(
+            sender="sender@example.com", recipient=email, subject="Archived, then locked",
+            body="Once is enough.", message_id=msg_id,
+        ),
+        host, lmtp_port, sender="sender@example.com", recipient=email,
+    )
+    resp = app_client.post(
+        "/api/accounts",
+        json={
+            "name": email, "imap_host": DOVECOT_ALIAS, "imap_port": DOVECOT_IMAP_PORT,
+            "imap_user": email, "imap_password": DOVECOT_PASSWORD,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    account_id = uuid.UUID(resp.json()["id"])
+    _open_owners_content(stack)
+    wait_for_account_active(app_client, str(account_id))
+    inbox = wait_for_folder(app_client, str(account_id), "INBOX")
+    path = f"/api/accounts/{account_id}/messages"
+
+    def listed() -> list[dict[str, Any]]:
+        answer = app_client.get(path, params={"folder_id": inbox["id"]})
+        assert answer.status_code == 200, answer.text
+        messages: list[dict[str, Any]] = answer.json()["messages"]
+        return messages
+
+    [mail] = wait_for(lambda: listed() or None, description="the mail to arrive")
+
+    def on_the_server() -> bool:
+        with imap_session(host, imap_port, email, DOVECOT_PASSWORD) as conn:
+            return find_message_by_id(conn, "INBOX", msg_id) is not None
+
+    await _enable_archive(db, account_id)
+    sync_service = stack.postimap.get_wrapped_container()
+    sync_service.stop()
+    try:
+        outcome = await glacier_message_now(db, uuid.UUID(mail["id"]))
+        assert outcome.ok, outcome.reason
+        assert outcome.glacier_id is not None
+        stack.server.stop(signal.SIGKILL)
+        stack.keepers.forget()
+        sync_service.start()
+        wait_postimap_ready(stack.postimap)
+        stack.server.start()
+
+        assert await confirm_or_withdraw_removing(db, account_id) == (0, 0)
+        assert await _state(db, outcome.glacier_id) == "removing"
+        assert on_the_server()
+    finally:
+        sync_service.start()
+        stack.unlock_everybody()
+
+    wait_for(lambda: not on_the_server(), timeout_s=60, description="the original to go")
+    await _until_archived(db, account_id, outcome.glacier_id)
+    assert listed() == []

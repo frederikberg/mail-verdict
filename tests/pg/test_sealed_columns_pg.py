@@ -16,7 +16,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from mail_verdict.api.locked import answer_locked
 from mail_verdict.api.mails import get_message, get_thread, router
@@ -206,6 +206,27 @@ class TestTampering:
             ), {"id": outcome.glacier_id})
         assert outcome.glacier_id is not None
         assert await verify_message(migrated_db, outcome.glacier_id) is False
+
+
+@pytest.mark.asyncio
+async def test_an_update_of_sealed_columns_reaches_the_database_and_the_loaded_row(
+    migrated_db: DatabaseConnection, person: uuid.UUID,
+) -> None:
+    account_id, message_id = await _seed_mail(migrated_db, person)
+    with user_scope(person, [account_id]).unsealed():
+        async with migrated_db.session() as session:
+            loaded = await session.get_one(Message, message_id)
+            assert loaded.body_text == _MARKER * 40
+            await session.execute(
+                update(Message).where(Message.id == message_id, Message.body_html.is_not(None))
+                .values(body_text="another text", body_html=None)
+            )
+            assert (loaded.body_text, loaded.body_html) == ("another text", None)
+        async with migrated_db.session() as session:
+            read = (await session.execute(
+                select(Message.body_text, Message.body_html).where(Message.id == message_id)
+            )).one()
+    assert tuple(read) == ("another text", None)
 
 
 @pytest.mark.asyncio

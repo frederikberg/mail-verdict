@@ -374,7 +374,7 @@ class TestRoutesActForTheCaller:
         act_as(app, user_scope(user_a, [account_a]))
 
         with patch("mail_verdict.api.orders.get_db_connection", return_value=migrated_db):
-            listed = {item["id"] for item in client.get("/orders").json()["items"]}
+            listed = {item["id"] for item in client.post("/orders/list").json()["items"]}
             read = client.get(f"/orders/{order_b}")
             patched = client.patch(f"/orders/{order_b}", json={"is_favorite": True})
             rewritten = client.post(f"/orders/{order_b}/rewrite")

@@ -166,13 +166,14 @@ async def test_the_routes_set_list_and_remove_a_secret_without_returning_it(
     sc = setup_chat
     base = f"/api/assistant/chats/{sc.chat_id}/secrets"
     async with _client(sc) as client:
-        put = await client.put(f"{base}/password", json={"value": "route-value"})
+        put = await client.put(base, json={"name": "password", "value": "route-value"})
         assert put.status_code == 200, put.text
         assert put.json()["state"] == "set" and "route-value" not in put.text
         listed = await client.get(base)
         assert [s["name"] for s in listed.json()] == ["password"]
-        assert (await client.delete(f"{base}/password")).status_code == 204
-        assert (await client.delete(f"{base}/never-set")).status_code == 404
+        for name, status in (("password", 204), ("never-set", 404)):
+            removed = await client.post(f"{base}/remove", json={"name": name})
+            assert removed.status_code == status
         assert (await client.get(base)).json()[0]["state"] == "removed"
 
 
@@ -191,7 +192,8 @@ async def test_saving_the_value_a_request_waits_for_fills_it_and_lets_the_assist
     )
     async with _client(sc) as client:
         put = await client.put(
-            f"/api/assistant/chats/{sc.chat_id}/secrets/app_password", json={"value": "x"},
+            f"/api/assistant/chats/{sc.chat_id}/secrets",
+            json={"name": "app_password", "value": "x"},
         )
     assert put.status_code == 200
     filled = {u["item_id"] for u in sc.writer.updated if u.get("state") == "filled"}

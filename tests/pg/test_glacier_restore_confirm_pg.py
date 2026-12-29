@@ -23,7 +23,7 @@ from mail_verdict.database.models import Account, AccountPrefs, Folder, GlacierM
 from mail_verdict.glacier.operations import confirm_or_withdraw_removing, glacier_message_now
 from mail_verdict.glacier.restore import confirm_restores, fail_stale_restores, start_restore
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
-from tests.helpers.mail_rows import insert_row, read_row
+from tests.helpers.mail_rows import insert_row, read_row, server_removed
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -105,7 +105,9 @@ async def _glacier_and_start_restore(
     assert outcome.ok, outcome.reason
     glacier_id = outcome.glacier_id
     assert glacier_id is not None
-    await confirm_or_withdraw_removing(db, account_id, grace_seconds=0)
+    async with db.session() as session:
+        await server_removed(session, account_id)
+    await confirm_or_withdraw_removing(db, account_id)
 
     result = await start_restore(db, glacier_id, target_id)
     assert result.ok, result.reason
@@ -253,7 +255,9 @@ async def test_locate_message_resolves_a_restored_tombstone_to_its_live_twin(
     assert outcome.ok, outcome.reason
     glacier_id = outcome.glacier_id
     assert glacier_id is not None
-    await confirm_or_withdraw_removing(migrated_db, account_id, grace_seconds=0)
+    async with migrated_db.session() as session:
+        await server_removed(session, account_id)
+    await confirm_or_withdraw_removing(migrated_db, account_id)
 
     result = await start_restore(migrated_db, glacier_id, target_id)
     assert result.ok, result.reason

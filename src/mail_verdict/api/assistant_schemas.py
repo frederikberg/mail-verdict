@@ -445,7 +445,7 @@ SecretRequestState = Literal["open", "filled", "cancelled"]
 class SecretRequestItem(_ItemBase):
     """The assistant needs a value only the person has. The client shows
     `prompt`, a masked field labelled `field_label` and Save, which is `PUT
-    .../secrets/{secret_name}`; the item then turns `filled` by itself and
+    .../secrets` with `secret_name`; the item then turns `filled` by itself and
     the assistant carries on. Action: `cancel`."""
 
     kind: Literal["secret_request"] = "secret_request"
@@ -740,7 +740,13 @@ class ItemUndoRequest(BaseModel):
     row_ids: list[uuid.UUID] | None = None
 
 
-class SecretSetRequest(BaseModel):
+class SecretRemoveRequest(BaseModel):
+    """Which secret of a chat to forget."""
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+class SecretSetRequest(SecretRemoveRequest):
     """The value for a named secret of a chat."""
 
     value: SecretValue

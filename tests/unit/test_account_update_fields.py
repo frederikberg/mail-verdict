@@ -100,8 +100,7 @@ def test_update_account_never_forwards_insert_only_imap_fields(
     _args, kwargs = mocked_update.await_args
     assert "imap_host" not in kwargs
     assert "imap_port" not in kwargs
-    # Stored inside the owner's namespace (auth/ownership.py).
-    assert kwargs.get("name") == f"{owner}/renamed"
+    assert kwargs.get("name") == "renamed"
 
 
 def test_account_update_request_has_no_insert_only_imap_fields() -> None:

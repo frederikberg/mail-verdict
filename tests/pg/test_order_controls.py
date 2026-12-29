@@ -193,7 +193,7 @@ class TestOrdersApi:
             )
             assert resp.json()["open_set_by"] == "user"
 
-            listed = client.get("/orders", params={"favorites": "true", "limit": 500}).json()
+            listed = client.post("/orders/list", json={"favorites": "true", "limit": 500}).json()
             ids = {item["id"] for item in listed["items"]}
             assert {str(favorite), str(closed_favorite)} <= ids
             assert str(plain) not in ids
@@ -201,7 +201,7 @@ class TestOrdersApi:
 
             resp = client.patch(f"/orders/{favorite}", json={"is_favorite": False})
             assert resp.json()["is_favorite"] is False
-            listed = client.get("/orders", params={"favorites": "true", "limit": 500}).json()
+            listed = client.post("/orders/list", json={"favorites": "true", "limit": 500}).json()
             assert str(favorite) not in {item["id"] for item in listed["items"]}
 
             sealed = client.patch(f"/orders/{plain}", json={"is_sealed": True}).json()
@@ -236,7 +236,7 @@ class TestOrdersApi:
         )
 
         def ids_for(query: str) -> set[str]:
-            resp = client.get("/orders", params={"q": query, "limit": 500})
+            resp = client.post("/orders/list", json={"q": query, "limit": 500})
             assert resp.status_code == 200, resp.text
             return {item["id"] for item in resp.json()["items"]}
 

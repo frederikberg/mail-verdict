@@ -19,7 +19,11 @@ interface SearchResultPage {
   has_more: boolean;
   next_cursor: string | null;
   total: number;
+  catching_up: boolean;
 }
+
+/** How often an answer that was not complete yet is asked for again. */
+const CATCHING_UP_REFETCH_MS = 5_000;
 
 export const searchKeys = {
   text: (
@@ -92,6 +96,8 @@ export function useSearchResults(params: {
     getNextPageParam: (lastPage) => (lastPage.has_more ? lastPage.next_cursor : undefined),
     enabled: trimmed.length >= 2 && hasFolderScope(folderIds),
     staleTime: 30_000,
+    refetchInterval: ({ state }) =>
+      state.data?.pages.some((page) => page.catching_up) ? CATCHING_UP_REFETCH_MS : false,
   });
   // When the results were read, for the mail actions shown over them.
   return withFields(results, { readAt: readTimeOf(queryKey, results.dataUpdatedAt) });
@@ -114,6 +120,7 @@ export function useSearchResults(params: {
       has_more: r.has_more,
       next_cursor: r.next_cursor,
       total: r.total,
+      catching_up: r.catching_up,
     };
   }
 }
@@ -136,7 +143,7 @@ export function useSemanticResults(params: {
   const queryKey = searchKeys.semantic(trimmed, accountId, folderIds, window);
   const results = useQuery({
     queryKey,
-    queryFn: ({ signal }): Promise<SearchResultItem[]> =>
+    queryFn: ({ signal }): Promise<Pick<SearchResultPage, "items" | "catching_up">> =>
       timedRead(queryKey, signal, false, async () => {
         const range = window ? resolveWindow(window, new Date()) : undefined;
         const r = await api.search.semantic({
@@ -146,10 +153,11 @@ export function useSemanticResults(params: {
           received_after: range?.after,
           received_before: range?.before,
         }, signal);
-        return r.results;
+        return { items: r.results, catching_up: r.catching_up };
       }),
     enabled: enabled && trimmed.length >= 2 && hasFolderScope(folderIds),
     staleTime: 30_000,
+    refetchInterval: ({ state }) => (state.data?.catching_up ? CATCHING_UP_REFETCH_MS : false),
     retry: (failureCount, error) =>
       !(error instanceof ApiError && error.status === SEMANTIC_UNAVAILABLE_STATUS) &&
       failureCount < 1,

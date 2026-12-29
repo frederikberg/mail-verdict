@@ -3,9 +3,9 @@ The secrets of a chat.
 
 GET /api/assistant/chats/{chat_id}/secrets
     the chat's secrets: names and states
-PUT /api/assistant/chats/{chat_id}/secrets/{name}
+PUT /api/assistant/chats/{chat_id}/secrets
     set a secret's value
-DELETE /api/assistant/chats/{chat_id}/secrets/{name}
+POST /api/assistant/chats/{chat_id}/secrets/remove
     remove one
 
 `PUT` is one of the two requests that carry a secret's value (the other
@@ -19,18 +19,16 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException
 
 from mail_verdict.api.assistant import owned_chat
-from mail_verdict.api.assistant_schemas import ChatSecret, SecretSetRequest
+from mail_verdict.api.assistant_schemas import ChatSecret, SecretRemoveRequest, SecretSetRequest
 from mail_verdict.api.quiet_validation import QuietValidationRoute
 from mail_verdict.assistant import secrets
 from mail_verdict.assistant.setup.requests import secret_saved
 from mail_verdict.database.connection import get_db_connection
 
 router = APIRouter(prefix="/assistant", tags=["assistant"], route_class=QuietValidationRoute)
-
-_SECRET_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
 
 @router.get(
@@ -43,29 +41,26 @@ async def list_secrets(chat_id: uuid.UUID) -> list[ChatSecret]:
 
 
 @router.put(
-    "/chats/{chat_id}/secrets/{name}", response_model=ChatSecret,
+    "/chats/{chat_id}/secrets", response_model=ChatSecret,
     dependencies=[Depends(owned_chat)],
 )
-async def set_secret(
-    chat_id: uuid.UUID, body: SecretSetRequest,
-    name: str = Path(pattern=_SECRET_NAME),
-) -> ChatSecret:
+async def set_secret(chat_id: uuid.UUID, body: SecretSetRequest) -> ChatSecret:
     """Store a secret's value, replacing an earlier one of that name. A
     secret request waiting for this name turns `filled` and the assistant
     carries on."""
     db = get_db_connection()
-    stored = await secrets.store(db, chat_id=chat_id, name=name, value=body.value)
-    await secret_saved(db, chat_id, name)
+    stored = await secrets.store(db, chat_id=chat_id, name=body.name, value=body.value)
+    await secret_saved(db, chat_id, body.name)
     return stored
 
 
-@router.delete(
-    "/chats/{chat_id}/secrets/{name}", status_code=204, dependencies=[Depends(owned_chat)],
+@router.post(
+    "/chats/{chat_id}/secrets/remove", status_code=204, dependencies=[Depends(owned_chat)],
 )
-async def delete_secret(chat_id: uuid.UUID, name: str = Path(pattern=_SECRET_NAME)) -> None:
+async def delete_secret(chat_id: uuid.UUID, body: SecretRemoveRequest) -> None:
     """Forget a secret's value. An account already using it keeps its own
     copy."""
     try:
-        await secrets.forget(get_db_connection(), chat_id=chat_id, name=name)
+        await secrets.forget(get_db_connection(), chat_id=chat_id, name=body.name)
     except secrets.SecretMissing:
         raise HTTPException(status_code=404, detail="no such secret") from None

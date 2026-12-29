@@ -324,9 +324,7 @@ async def _sweep_account_once(
     db: DatabaseConnection, account_id: uuid.UUID, *, event_ring: EventRing | None,
     cfg: GlacierConfig, vapid_repo: VapidKeyRepository | None = None,
 ) -> None:
-    confirmed, withdrawn = await confirm_or_withdraw_removing(
-        db, account_id, grace_seconds=cfg.confirm_grace_seconds,
-    )
+    confirmed, withdrawn = await confirm_or_withdraw_removing(db, account_id)
     await reresolve_origins(db, account_id)
     await repair_thread_ids(db, account_id)
     await _progress_mid_flight(db, account_id, event_ring=event_ring)

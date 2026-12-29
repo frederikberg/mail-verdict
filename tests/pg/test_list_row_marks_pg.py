@@ -105,7 +105,7 @@ def test_a_unified_views_list_carries_them_too(
     client: TestClient, migrated_db: DatabaseConnection,
 ) -> None:
     seeded = client.portal.call(_seed, migrated_db)
-    response = client.get("/unified/mails", params={"folder_name": seeded["view_name"]})
+    response = client.post("/unified/mails", json={"folder_name": seeded["view_name"]})
     assert response.status_code == 200, response.text
     assert _marks(response.json()["messages"]) == seeded["expected"]
 

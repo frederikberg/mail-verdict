@@ -609,20 +609,17 @@ async def expunge_message(
 
 
 async def confirm_or_withdraw_removing(
-    db: DatabaseConnection, account_id: uuid.UUID, *, grace_seconds: int, batch_size: int = 200,
+    db: DatabaseConnection, account_id: uuid.UUID, *, batch_size: int = 200,
 ) -> tuple[int, int]:
     """
-    Section 3.5/3.6's bookkeeping over rows sitting in "removing": the
-    contract offers no positive signal that an EXPUNGE reached the
-    server, so the end is detected by age -- old enough, and no
-    sync_notifications row reporting *this* delete failed, means it
-    landed. A matching notification means it did not, and section 3.6
-    applies: the glacier copy is withdrawn, since the live message is
-    authoritative again.
+    Settle the rows sitting in "removing", whose original the mail server was
+    asked to remove.
 
-    Detecting the end by age rather than by enumerating every way an
-    expunge can end is deliberate -- a guard built as "suppress on each
-    known ending" is a set that can never be closed.
+    Done is what PostIMAP says is done: `messages.removed_at`. Until then a row
+    stays as it is for as long as it takes, since the request waits too while
+    the account is locked or cannot be reached. Where the server refused for
+    good, a sync_notifications row says so and the copy is withdrawn: the live
+    message is authoritative again.
 
     🚨 A notification row is only evidence about *this* attempt when its
     own `created_at` is after `expunge_requested_at` -- an older row (a
@@ -635,28 +632,14 @@ async def confirm_or_withdraw_removing(
     anything either way, and is left for a later tick rather than acted
     on now.
 
-    🚨 The consumer contract exposes no readable positive signal at all
-    for a delete landing -- `sync_queue`, the internal outbound work
-    queue, "carries no consumer grant" and is explicitly not part of the
-    contract, unlike `outbox`'s own app-readable `status` column for a
-    send, draft or append. Confirming by age (no failure notification
-    within the grace period) is therefore the best available signal, not
-    a positive one; a documented limit rather than an oversight. Gating
-    it further on the account's *current* connection state was
-    considered and rejected: `accounts.state` can read `error` for
-    unrelated, transient reasons at the moment this runs while the
-    delete queued well before still landed during the grace window
-    (PostIMAP retries unboundedly and keeps processing its outbound
-    queue independently of the moment-to-moment state a consumer
-    observes -- the same reasoning `_ELIGIBILITY_SQL` already applies to
-    entering the glacier in the first place), so it would trade a
-    documented, narrow limitation for a much more common false refusal.
+    A row whose original is no longer mirrored under its id (the server
+    renumbered the folder, or retention cleared it) goes back to "verified":
+    reresolve_origins looks for the message by its content, and either finds it
+    still there or settles the row.
 
     Args:
         db: Database connection
         account_id: Account to sweep
-        grace_seconds: How long a row must have sat in "removing" before
-            its lack of a failure notification counts as success
         batch_size: How many rows to consider in one tick
 
     Returns:
@@ -669,17 +652,42 @@ async def confirm_or_withdraw_removing(
             await session.execute(
                 text(
                     """
-                    SELECT id, origin_message_id, msg_key, expunge_requested_at
-                    FROM glacier_messages
-                    WHERE account_id = :account_id AND state = 'removing'
-                      AND expunge_requested_at < now() - make_interval(secs => :grace)
+                    SELECT g.id, g.origin_message_id, g.msg_key, g.expunge_requested_at,
+                           m.id IS NOT NULL AS mirrored, m.removed_at
+                    FROM glacier_messages g
+                    LEFT JOIN messages m ON m.id = g.origin_message_id
+                    WHERE g.account_id = :account_id AND g.state = 'removing'
+                      AND (m.id IS NULL OR m.removed_at IS NOT NULL OR EXISTS (
+                          SELECT 1 FROM sync_notifications n
+                          WHERE n.account_id = g.account_id AND n.action = 'delete'
+                            AND n.message_id = g.origin_message_id
+                            AND n.created_at > g.expunge_requested_at
+                      ))
                     LIMIT :batch
                     """
                 ),
-                {"account_id": account_id, "grace": grace_seconds, "batch": batch_size},
+                {"account_id": account_id, "batch": batch_size},
             )
         ).mappings().all()
         for row in rows:
+            if not row["mirrored"]:
+                await session.execute(
+                    text("UPDATE glacier_messages SET state = 'verified' WHERE id = :gid"),
+                    {"gid": row["id"]},
+                )
+                continue
+
+            if row["removed_at"] is not None:
+                await session.execute(
+                    text(
+                        "UPDATE glacier_messages SET state = 'glaciered', glaciered_at = now() "
+                        "WHERE id = :gid"
+                    ),
+                    {"gid": row["id"]},
+                )
+                confirmed += 1
+                continue
+
             failure = (
                 await session.execute(
                     text(
@@ -695,18 +703,7 @@ async def confirm_or_withdraw_removing(
                         "requested_at": row["expunge_requested_at"],
                     },
                 )
-            ).mappings().one_or_none()
-
-            if failure is None:
-                await session.execute(
-                    text(
-                        "UPDATE glacier_messages SET state = 'glaciered', glaciered_at = now() "
-                        "WHERE id = :gid"
-                    ),
-                    {"gid": row["id"]},
-                )
-                confirmed += 1
-                continue
+            ).mappings().one()
 
             if failure["reverted_at"] is None:
                 # PostIMAP has not yet put the live row back -- neither

@@ -648,7 +648,7 @@ source and an order left empty by a detach) removes the order's write jobs and c
 pointer on the mail jobs that bundled its mails. The mail job rows stay — they are the never-twice
 gate — so a deleted order's mails are not re-bundled.
 
-**The list filter runs over opened rows.** `GET /api/orders?q=` opens the person's own orders and
+**The list filter runs over opened rows.** `POST /api/orders/list` with `q` opens the person's own orders and
 keeps those where every token of the query (`orders/matching.py`) is found in the merchant, subject,
 status or summary, literally or by trigram word similarity as `pg_trgm` measures it. The query
 never reaches the database.
@@ -1122,16 +1122,11 @@ verify that did not pass first time) is progressed toward `glaciered` on every s
 of whether automatic sweeping is even configured for the account, so that guard has to apply there
 too, not only to the batch of new candidates a tick considers.
 
-**Documented limit, not an oversight:** the consumer contract offers no readable positive signal
-that an EXPUNGE reached the server at all — `sync_queue`, the internal outbound work queue, carries
-no consumer grant and its schema is explicitly not part of the contract, unlike `outbox`'s own
-app-readable `status` for a send, draft or append. A row in `removing` is therefore promoted to
-`glaciered` by age (old enough, with no failure notification naming this attempt) rather than by
-positive confirmation — the best available signal, not a claimed one. Gating that further on the
-account's *current* connection state was considered and rejected: `state` can read `error` for
-reasons that have nothing to do with whether the delete queued during the grace window actually
-landed, since PostIMAP keeps retrying and processing its outbound queue independently of the
-moment-to-moment state a consumer observes.
+**A removal is done when PostIMAP says so** (`messages.removed_at`), never by the time that has
+passed. A row in `removing` waits as long as the request does: while the person is locked or the
+server cannot be reached nothing is removed, and a copy counted as the only one would stand beside
+the mail it came from. A refusal for good is a `sync_notifications` row naming this attempt, and
+withdraws the copy once the live row is back.
 
 Restore (`glacier/restore.py`) is the reverse: an IMAP APPEND of the stored bytes verbatim,
 through a `kind="append"` outbox row rather than the ordinary send/draft recomposition, which
@@ -1296,7 +1291,7 @@ columns, a series as having none), so a phone re-reads only those days, and list
 the event list covers: a deleted calendar's events are not tombstoned (PostIMAP marks the
 collection and purges its objects with it), and a disabled one's leave the list without a write.
 
-Event search (`GET /calendar/events/search`, `calendar/search.py`) cannot ask SQL: a place and
+Event search (`POST /calendar/events/search`, `calendar/search.py`) cannot ask SQL: a place and
 notes exist only inside the stored body, folded at 75 octets and escaped, and a text match over
 whole bodies also hits time zone names, alarms and parameters. So it runs in two stages. The
 first reads each event's searchable text straight off its lines — folds joined, escapes undone,
@@ -1877,7 +1872,7 @@ Two layers hold a key to its grant, independently of each other:
   sign-in check and before any handler or body read. `ROUTE_SCOPES` lists "method and path" under
   the scope that opens it; a route nobody listed is closed to every scoped key, so a new route is
   closed until someone opens it on purpose. A path is matched with the patterns Starlette builds
-  for routes, the one with the fewest parameters winning (`/contacts/search` over
+  for routes, the one with the fewest parameters winning (`/contacts/changes` over
   `/contacts/{contact_id}`). A refusal is 403 `{"detail": "scope_required", "scope": "<scope>"}`,
   the scope being the one that would open the route, or `null` where none does. MCP tools are decided
   by the same module and `TOOL_SCOPES`, through a FastMCP middleware (`auth/mcp_gate.py`): the tool

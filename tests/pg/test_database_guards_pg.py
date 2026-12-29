@@ -72,6 +72,7 @@ _REFUSED_VALUES: list[tuple[str, type[Base], Any, dict[str, Any]]] = [
     ("ck_pipeline_run_status", PipelineRun, _run, {"status": "lost"}),
     ("ck_pipeline_run_origin", PipelineRun, _run, {"origin": "elsewhere"}),
     ("ck_glacier_messages_state", GlacierMessage, _archived, {"state": "melted"}),
+    ("ck_alerts_recurrence_id", Alert, _alert, {"recurrence_id": "Anna's birthday"}),
 ]
 
 

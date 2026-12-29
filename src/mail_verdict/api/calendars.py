@@ -167,10 +167,9 @@ async def create_calendar(
     await _require_support()
     db = get_db_connection()
     account_repo = DavAccountRepository(db)
-    account = await account_repo.get_by_id(request.dav_account_id)
+    account = await account_repo.get_owned(request.dav_account_id, scope)
     if account is None:
         raise HTTPException(status_code=404, detail="DAV account not found")
-    scope.require_dav_account(account.id)
 
     async with db.session() as session:
         collection = await create_collection(
@@ -192,10 +191,9 @@ async def update_calendar(
     await _require_support()
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
-    collection = await collection_repo.get_by_id(collection_id)
+    collection = await collection_repo.get_owned(collection_id, scope)
     if collection is None or collection.deleted_at is not None or collection.kind != "calendar":
         raise HTTPException(status_code=404, detail="Calendar not found")
-    scope.require_dav_account(collection.account_id)
 
     values = request.model_dump(exclude_unset=True)
     if values.get("identity_id") is not None:
@@ -281,10 +279,9 @@ async def delete_calendar(
     await _require_support()
     db = get_db_connection()
     collection_repo = CollectionRepository(db)
-    collection = await collection_repo.get_by_id(collection_id)
+    collection = await collection_repo.get_owned(collection_id, scope)
     if collection is None or collection.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Calendar not found")
-    scope.require_dav_account(collection.account_id)
 
     if confirm_event_count != collection.total_count:
         raise HTTPException(
@@ -327,10 +324,9 @@ async def create_addressbook(
     await _require_support()
     db = get_db_connection()
     account_repo = DavAccountRepository(db)
-    account = await account_repo.get_by_id(request.dav_account_id)
+    account = await account_repo.get_owned(request.dav_account_id, scope)
     if account is None:
         raise HTTPException(status_code=404, detail="DAV account not found")
-    scope.require_dav_account(account.id)
 
     async with db.session() as session:
         collection = await create_collection(

@@ -773,7 +773,7 @@ def test_catch_up_preview_then_start_creates_orders_from_mail_already_there(
 
     wait_for(_synced, description="the catch-up candidate message to sync")
 
-    orders_before = api_client.get("/api/orders", params={"limit": 500}).json()["items"]
+    orders_before = api_client.post("/api/orders/list", json={"limit": 500}).json()["items"]
 
     page.goto(f"{app_server}/accounts")
     expand_button = page.get_by_role("button", name=f"Expand {account['name']}", exact=True)
@@ -787,14 +787,14 @@ def test_catch_up_preview_then_start_creates_orders_from_mail_already_there(
     preview_text = page.get_by_text("would be read by the model", exact=False)
     expect(preview_text).to_be_visible(timeout=15_000)
 
-    orders_after_preview = api_client.get("/api/orders", params={"limit": 500}).json()["items"]
+    orders_after_preview = api_client.post("/api/orders/list", json={"limit": 500}).json()["items"]
     assert len(orders_after_preview) == len(orders_before), "a dry run must not create anything"
 
     page.get_by_role("button", name="Start", exact=True).click()
     expect(page.get_by_text("queued", exact=False)).to_be_visible(timeout=15_000)
 
     def _order_appeared() -> dict[str, Any] | None:
-        resp = api_client.get("/api/orders", params={"limit": 500})
+        resp = api_client.post("/api/orders/list", json={"limit": 500})
         assert resp.status_code == 200, resp.text
         for item in resp.json()["items"]:
             if subject.split()[0] in item["title"] and subject.split()[1] in item["title"]:

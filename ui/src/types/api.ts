@@ -156,8 +156,8 @@ export type SearchField = "subject" | "from" | "to" | "body";
 /** One search hit: MessageSummary's full shape (so a result carries the
  * same row actions a mail-list row does) plus how the query matched it.
  * Shared by both search endpoints -- match_tier ranks a fulltext hit for
- * GET /api/search (lower is a better match), and is always its default
- * for GET /api/embeddings/search, which reports a tier instead. */
+ * POST /api/search (lower is a better match), and is always its default
+ * for POST /api/embeddings/search, which reports a tier instead. */
 export interface SearchResult extends MessageSummary {
   match_tier: number;
 }
@@ -173,6 +173,9 @@ export interface SearchResponse {
   next_cursor: string | null;
   query: string;
   total: number;
+  /** Mail can be missing from the results: said beside them, and never
+   * "nothing found" while it is true. */
+  catching_up: boolean;
 }
 
 /** GET /api/embeddings/status -- coverage of one embedding model. */
@@ -197,6 +200,7 @@ export interface SemanticSearchResponse {
   results: SemanticSearchHit[];
   query: string;
   model: string;
+  catching_up: boolean;
 }
 
 export interface AccountResponse {
@@ -1365,7 +1369,7 @@ export interface InvitationCountResponse {
 
 export type EventSearchField = "title" | "place" | "notes" | "guest" | "organizer";
 
-/** One event found by GET /calendar/events/search, at the occurrence shown:
+/** One event found by POST /calendar/events/search, at the occurrence shown:
  * a series' next one, or its last once it has ended. */
 export interface EventSearchHit {
   object_id: string;
