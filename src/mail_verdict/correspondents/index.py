@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select
 
 from mail_verdict.database.models import Account, Identity
+from mail_verdict.processes.search import SearchUnavailable
 from mail_verdict.search.client import ask_about_people
 
 if TYPE_CHECKING:
@@ -87,9 +88,12 @@ async def written_to(
     db: DatabaseConnection, scope: Scope, addresses: Collection[str],
 ) -> set[str]:
     """Those of `addresses`, lower-case, that the caller has ever sent mail
-    to. While the search file is still being filled one can be missing, never
-    one too many."""
+    to. One can be missing, never one too many: while the search file is still
+    being filled, and all of them when no search process answers."""
     if not scope.account_ids or not addresses:
         return set()
-    found = await ask_about_people(db, scope, "written_to", addresses=sorted(addresses))
+    try:
+        found = await ask_about_people(db, scope, "written_to", addresses=sorted(addresses))
+    except SearchUnavailable:
+        return set()
     return set(found.answer["addresses"]) if found.answer else set()

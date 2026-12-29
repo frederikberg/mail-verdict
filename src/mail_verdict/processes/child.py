@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 _LOWEST_PRIORITY = 19
 _RELOAD_SETTINGS_SECONDS = 10.0
+# A little longer than the web process waits for this one, if it is still there.
+_END_WITHIN_SECONDS = 10.0
 
 
 async def _parent_gone() -> None:
@@ -63,6 +65,9 @@ async def run(process: Process, index: int, socket_path: str | None) -> None:
             await server.start()
         await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        # Closing a connection to a database that went at the same moment can
+        # wait forever, and nobody may be left to end this process.
+        asyncio.get_running_loop().call_later(_END_WITHIN_SECONDS, os._exit, 1)
         for task in tasks | waits:
             task.cancel()
         if server is not None:

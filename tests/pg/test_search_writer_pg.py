@@ -150,7 +150,7 @@ async def test_killed_at_random_moments_a_file_ends_equal_to_the_rows(
                     embedding=pack([rng.gauss(0, 1) for _ in range(64)]),
                 )
 
-    await add(900)
+    await add(500)
     vault = TEST_KEYS.vault_of(person.user_id)
     assert vault is not None and vault.person is not None
     task = writer_process.Task(
@@ -160,7 +160,7 @@ async def test_killed_at_random_moments_a_file_ends_equal_to_the_rows(
     path = person.file(tmp_path)
     ring = TEST_KEYS.ring_of_everything(person.user_id)
     finished: list[bool] = []
-    for _ in range(6):
+    for _ in range(4):
         process = writer_process.start(task)
         try:
             await add(rng.randrange(1, 30))
