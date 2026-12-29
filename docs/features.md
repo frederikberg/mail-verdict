@@ -333,6 +333,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   it happens. A message still waiting on its way out long after it should have gone raises an
   alert of its own, which clears itself once the message is sent or the send is undone. These are
   system notifications: always counted on the bell, and listed with the write failures.
+- **Mail that was not sent**, or may have been, is said above the mail until "Put away" removes the
+  notice, for good and on every device.
 - **New mail:** raises a bell with a durable, dismissable list, and — once notifications are turned
   on for a device — a system notification that reaches it even with no MailVerdict page open,
   using the browser's own Web Push. Which folders alert is a per-device setting; every registered

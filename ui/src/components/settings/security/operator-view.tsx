@@ -65,8 +65,8 @@ export function OperatorViewPage() {
             </p>
           )}
           <p className="max-w-2xl">
-            The text of your mail also goes to the AI provider the operator chose, whenever MailVerdict
-            sorts, searches or answers with AI.
+            Once you have agreed, the text of your mail also goes to the AI provider the operator chose,
+            whenever MailVerdict sorts, searches or answers with AI.
           </p>
           <div className="flex flex-col gap-3">
             {view.parts.map((part) => (
