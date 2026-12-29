@@ -18,18 +18,18 @@ token check is matched to a sign_ins row, created on first sight:
   refused, never as phones that can no longer be revoked. With `subject`
   the handle is the token subject, one entry per person.
 - **browser**: an ID token, as an authenticating proxy forwards it (one
-  carrying `auth_time` or `sid`). One entry per user: the proxy's sessions
-  cannot be told apart reliably, so a person's browsers are revoked
-  together.
+  carrying `auth_time` or `sid`). The handle is the user with the moment the
+  person signed in there (`auth_time`), which every refreshed token repeats
+  and the next sign-in changes; without it the provider's session (`sid`).
 - **machine**: any other token -- an agent's or script's client-credentials
   token. The handle is the subject; a machine client mints a new provider
   session for every token, so nothing narrower stays the same.
 
 A revoked phone or machine handle is refused for good (DeviceRevoked, the
-401 every client treats as signed out). A revoked browser entry refuses
-every ID token authenticated (`auth_time`, else `iat`) at or before the
-revocation; a fresh sign-in at the identity provider -- a password or other
-factor checked again, not merely a refreshed token -- reinstates it.
+401 every client treats as signed out). So is a revoked browser: a refreshed
+token does not get past, a fresh sign-in at the identity provider -- a
+password or other factor checked again -- is another entry. Only an entry by
+`sid` is reinstated by one, since the provider may keep the session's id.
 
 Results are remembered for auth.principal_cache_seconds, which also paces
 how often last_seen_at is written; forget() drops them at once on the
@@ -48,12 +48,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal, Protocol
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from mail_verdict.auth.access_events import record_access_key_event
+from mail_verdict.auth.ownership import user_changed_on_commit
 from mail_verdict.auth.principal import AuthError, Principal
 from mail_verdict.database.connection import DatabaseConnection, get_db_connection
-from mail_verdict.database.models import SignIn
+from mail_verdict.database.models import PushSubscription, SignIn
 from mail_verdict.seal.keys import ring_for, unsealed
 
 logger = logging.getLogger(__name__)
@@ -152,9 +154,9 @@ def identify(
             raise DeviceUnrecognised()
         return Presented("phone", session, issued_at)
     if "auth_time" in claims or "sid" in claims:
-        return Presented(
-            "browser", str(user_id), _instant(claims.get("auth_time")) or issued_at,
-        )
+        signed_in = _instant(claims.get("auth_time"))
+        which = int(signed_in.timestamp()) if signed_in is not None else claims.get("sid")
+        return Presented("browser", f"{user_id}:{which}", signed_in or issued_at)
     return Presented("machine", subject, issued_at)
 
 
@@ -326,3 +328,54 @@ def get_sign_in_registry() -> SignInRegistry | None:
     """The application's registry, for code that revokes a sign-in and must
     drop what it remembers (forget())."""
     return _registry
+
+
+async def revoke_sign_ins(
+    *conditions: ColumnElement[bool],
+    actor_user_id: uuid.UUID | None = None,
+    audit: bool = True,
+) -> int:
+    """
+    Revoke every unrevoked sign-in matching `conditions`, delete the push
+    subscriptions registered under them -- a revoked phone or browser stops
+    receiving notifications, whatever its push service would still accept --
+    end their open event streams and drop what this replica remembers.
+
+    A revoked machine client is an access key signed out, which goes into the
+    key's audit trail (`revoked`, reason `signed_out`, by `actor_user_id`)
+    unless the caller records its own reason (`audit=False`).
+
+    Returns:
+        How many were revoked.
+    """
+    async with get_db_connection().session() as session:
+        revoked_ids = (
+            await session.execute(
+                update(SignIn)
+                .where(*conditions, SignIn.revoked_at.is_(None))
+                .values(revoked_at=func.now())
+                .returning(SignIn.id)
+            )
+        ).scalars().all()
+        revoked = len(revoked_ids)
+        if revoked and audit:
+            for sign_in in (
+                await session.execute(
+                    select(SignIn.id, SignIn.subject, SignIn.user_id).where(
+                        SignIn.id.in_(revoked_ids), SignIn.kind == "machine",
+                    )
+                )
+            ).all():
+                await record_access_key_event(
+                    session, sign_in.subject, sign_in.user_id, "revoked",
+                    actor_user_id=actor_user_id,
+                    detail={"reason": "signed_out", "sign_in_id": str(sign_in.id)},
+                )
+        if revoked:
+            await session.execute(
+                delete(PushSubscription).where(PushSubscription.sign_in_id.in_(revoked_ids))
+            )
+            user_changed_on_commit(session)
+    if _registry is not None:
+        _registry.forget()
+    return revoked

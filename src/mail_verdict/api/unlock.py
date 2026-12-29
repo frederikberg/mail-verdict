@@ -44,6 +44,7 @@ from mail_verdict.auth.devices import (
 )
 from mail_verdict.auth.principal import Principal
 from mail_verdict.auth.scope import Scope
+from mail_verdict.auth.sign_ins import revoke_sign_ins
 from mail_verdict.auth.ways_in import (
     DEVICE_KINDS,
     AlreadySetUp,
@@ -66,12 +67,14 @@ from mail_verdict.database.models import (
     DeviceSession,
     KeyHolder,
     Opener,
+    SignIn,
     UnlockEvent,
     User,
     UserIdentity,
 )
 from mail_verdict.seal.keeper import get_key_service
 from mail_verdict.seal.keys import unlocked
+from mail_verdict.seal.operator_view import operator_view
 
 public_router = APIRouter(prefix="/unlock", tags=["unlock"])
 router = APIRouter(prefix="/unlock", tags=["unlock"])
@@ -450,7 +453,7 @@ async def set_up(
     """First set-up: the person's keys, this device, the Mail Key."""
     opener_id, sealed = body.own()
     issued = await get_ways_in().set_up(
-        principal.user_id, body.kind, body.label, opener_id, sealed,
+        principal.user_id, body.kind, body.label, opener_id, sealed, principal.sign_in_id,
     )
     _keep(response, issued)
     return _issued(issued)
@@ -518,7 +521,7 @@ async def device_by_mail_key(
         way_id, secret = await ways_in.by_mail_key(principal.user_id, body.mail_key or "")
         issued = await ways_in.add_device(
             principal.user_id, way_id, secret, body.kind, body.label, opener_id, sealed,
-            visit=body.visit,
+            visit=body.visit, sign_in_id=principal.sign_in_id,
         )
     except Refused:
         _refusals.note(principal.user_id)
@@ -621,21 +624,35 @@ async def refuse(approval_id: uuid.UUID, scope: Scope = Depends(current_scope)) 
 
 @router.get("/devices")
 async def devices(scope: Scope = Depends(current_scope)) -> list[dict[str, Any]]:
-    """The person's set-up phones and browsers."""
-    device = _device()
+    """The person's phones and browsers: the set-up ones, then those that are
+    signed in and were never set up."""
+    device, user_id = _device(), scope.require_user()
     async with get_db_connection().session() as session:
-        rows = await session.scalars(select(Opener).where(
-            Opener.user_id == scope.require_user(), Opener.kind.in_(DEVICE_KINDS),
-        ).order_by(Opener.created_at))
-        return [
-            {
-                "id": row.id, "kind": row.kind, "label": row.label,
-                "visit": row.expires_at is not None, "current": row.id == device.opener_id,
-                "created_at": row.created_at, "last_used_at": row.last_used_at,
-                "proven_at": row.proven_at, "expires_at": row.expires_at,
-            }
-            for row in rows
-        ]
+        set_up = (await session.scalars(select(Opener).where(
+            Opener.user_id == user_id, Opener.kind.in_(DEVICE_KINDS),
+        ).order_by(Opener.created_at))).all()
+        signed_in = {row.id: row for row in await session.scalars(select(SignIn).where(
+            SignIn.user_id == user_id, SignIn.kind != "machine", SignIn.revoked_at.is_(None),
+        ).order_by(SignIn.first_seen_at))}
+    of_a_device = {row.sign_in_id for row in set_up}
+    return [
+        {
+            "id": row.id, "kind": row.kind, "label": row.label, "set_up": True,
+            "signed_in": row.sign_in_id in signed_in,
+            "visit": row.expires_at is not None, "current": row.id == device.opener_id,
+            "created_at": row.created_at, "last_used_at": row.last_used_at,
+            "proven_at": row.proven_at, "expires_at": row.expires_at,
+        }
+        for row in set_up
+    ] + [
+        {
+            "id": row.id, "kind": row.kind, "label": row.name, "set_up": False,
+            "signed_in": True, "visit": False, "current": False,
+            "created_at": row.first_seen_at, "last_used_at": row.last_seen_at,
+            "proven_at": None, "expires_at": None,
+        }
+        for row in signed_in.values() if row.id not in of_a_device
+    ]
 
 
 @router.patch("/devices/{opener_id}", status_code=204)
@@ -659,8 +676,20 @@ async def rename_device(
 async def remove_device(
     opener_id: uuid.UUID, response: Response, scope: Scope = Depends(current_scope),
 ) -> None:
-    """Remove a device; its session ends at once."""
-    await get_ways_in().remove_device(scope.require_user(), opener_id)
+    """Remove an entry of the list: a set-up device with its session and its
+    sign-in, or a sign-in that was never set up."""
+    user_id = scope.require_user()
+    async with get_db_connection().session() as session:
+        never_set_up = await session.scalar(select(SignIn.id).where(
+            SignIn.id == opener_id, SignIn.user_id == user_id, SignIn.kind != "machine",
+            SignIn.revoked_at.is_(None),
+            SignIn.id.not_in(select(Opener.sign_in_id).where(Opener.sign_in_id.is_not(None))),
+        ))
+    if never_set_up is not None:
+        await revoke_sign_ins(SignIn.id == never_set_up)
+        await _announce(user_id)
+        return
+    await get_ways_in().remove_devices(user_id, {opener_id})
     if opener_id == _device().opener_id:
         _forget(response, opener_id, secret=True)
 
@@ -789,6 +818,13 @@ async def history(scope: Scope = Depends(current_scope)) -> list[dict[str, Any]]
             }
             for row in rows
         ]
+
+
+@router.get("/operator-view")
+async def what_the_operator_sees(scope: Scope = Depends(current_scope)) -> dict[str, Any]:
+    """What whoever runs the server can still see, in plain words."""
+    rows = await get_ways_in().rows(scope.require_user())
+    return operator_view(custody=rows is not None and rows.way("custody") is not None)
 
 
 # --- whoever runs the server ----------------------------------------------------------------

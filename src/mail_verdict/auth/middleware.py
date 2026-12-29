@@ -15,10 +15,12 @@ session or an agent key (auth/devices.py), or it is answered 403
 `device_required`; 423 `locked` while the person is locked and the session
 cannot be checked. The few routes a sign-in reaches without are listed there.
 
-A scoped subject (auth/grants.py) is then held to its grant: the request
-passes only if the route table lists it under a scope the grant holds, and is
-otherwise answered 403 `{"detail": "scope_required", "scope": <scope or
-null>}` before any handler or body read. Full subjects skip the check.
+Before that, a scoped subject (auth/grants.py) is held to its grant: the
+request passes only if the route table lists it under a scope the grant holds,
+and is otherwise answered 403 `{"detail": "scope_required", "scope": <scope or
+null>}` and recorded, before any handler or body read. A stolen access key
+without its agent key, or of a locked person, thereby leaves its trace too.
+Full subjects skip the check.
 
 CORS preflights (OPTIONS) pass unauthenticated: a browser sends them without
 credentials by design, and they reach no endpoint.
@@ -112,7 +114,6 @@ class AuthMiddleware:
             principal = await self.sign_ins.admit(
                 principal, claims, device_name(_header(scope, DEVICE_NAME_HEADER)),
             )
-            device = await self._device(principal, scope)
         except AuthError as exc:
             await _refuse(send, exc)
             return
@@ -125,6 +126,11 @@ class AuthMiddleware:
                 await _refuse_scope(send, refusal)
                 return
 
+        try:
+            device = await self._device(principal, scope)
+        except AuthError as exc:
+            await _refuse(send, exc)
+            return
         with bind_principal(principal), bind_device(device):
             await self.app(scope, receive, send)
 

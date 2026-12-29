@@ -354,7 +354,7 @@ async def update_access_key(
         identity.addressbook_write_ids = addressbook_ids
         after = _identity_detail(identity)
         if after != before:
-            record_access_key_event(
+            await record_access_key_event(
                 session, subject, user_id, "changed", actor_user_id=principal.user_id,
                 detail={"before": before, "after": after},
             )
