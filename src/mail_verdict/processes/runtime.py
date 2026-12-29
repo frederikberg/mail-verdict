@@ -115,6 +115,7 @@ class Runtime:
         await keys.start()
         if is_web:
             await ways_in.recall_locked_since()
+            await services.vapid.make_if_missing()
         await background.start()
         logger.info("Process ready", extra={"role": process})
         return cls(services, keys, background)
