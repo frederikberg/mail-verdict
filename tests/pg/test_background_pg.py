@@ -237,11 +237,11 @@ class TestTheJournal:
             await self._mail(migrated_db, boxes[unlocked], f"open {subject}")
             await self._mail(migrated_db, boxes[locked], f"locked {subject}")
         await self._read_all(reader)
-        mine = [s for s in seen if s.startswith(("open", "locked"))]
+        mine = [s for s in seen if s and s.startswith(("open", "locked"))]
         assert mine == ["open one", "open two"]
         TEST_KEYS.unlock(locked)
         await self._read_all(reader)
-        mine = [s for s in seen if s.startswith(("open", "locked"))]
+        mine = [s for s in seen if s and s.startswith(("open", "locked"))]
         assert mine == ["open one", "open two", "locked one", "locked two"]
 
     @pytest.mark.asyncio

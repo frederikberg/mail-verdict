@@ -114,7 +114,7 @@ def register_webhooks(
         request_timeout_seconds=cfg.request_timeout_seconds,
         refresh_margin_seconds=cfg.token_refresh_margin_seconds,
     )
-    when_locked(tokens.forget)
+    when_locked(lambda _user_id: tokens.forget())
 
     async def worker_body(worker_id: str, stop_event: asyncio.Event) -> None:
         work_queue = queue_manager.work_queue(QUEUE_NAME)

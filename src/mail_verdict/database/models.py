@@ -52,7 +52,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
 from sqlalchemy.orm.properties import MappedColumn
 from sqlalchemy.types import TypeEngine
 
@@ -77,6 +77,7 @@ from mail_verdict.seal.types import (
     HashBytes,
     Sealed,
     blind_of,
+    blind_of_folded,
     blind_set_of,
 )
 
@@ -1668,9 +1669,28 @@ class Identity(Base):
     user_id: Mapped[uuid.UUID] = _owner()
     account_id: Mapped[uuid.UUID] = _account(index=True)
     email: Mapped[str] = mapped_column(_mine("identity.email"), nullable=False)
+    email_hash: Mapped[bytes] = mapped_column(
+        _mine_hash("identity.email"), nullable=False, default=blind_of_folded("email")
+    )
     display_name: Mapped[str | None] = mapped_column(_mine("identity.display_name"), nullable=True)
     is_default: Mapped[bool] = _flag("Whether new mail is written from this address.", False)
     created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        Index("uq_identities_account_email", "account_id", "email_hash", unique=True),
+        Index(
+            "uq_identities_default",
+            "account_id",
+            unique=True,
+            postgresql_where=text("is_default"),
+        ),
+    )
+
+    @validates("email")
+    def _hash_email(self, _key: str, email: str) -> str:
+        """Keep the hash on the address it stands for when that changes."""
+        self.email_hash = email.lower()  # type: ignore[assignment]  # hashed as it is bound
+        return email
 
 
 class ImageException(Base):
@@ -1687,7 +1707,14 @@ class ImageException(Base):
         nullable=False,
     )
     value: Mapped[str] = mapped_column(_mine("image_exception.value"), nullable=False)
+    value_hash: Mapped[bytes] = mapped_column(
+        _mine_hash("image_exception.value"), nullable=False, default=blind_of("value")
+    )
     created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "exception_type", "value_hash", name="uq_image_exception"),
+    )
 
 
 # --- archived mail, retention ----------------------------------------------------
@@ -1793,6 +1820,17 @@ class GlacierMessage(HasEnvelope, Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "msg_key", name="uq_glacier_messages_account_msg_key"),
+        CheckConstraint(
+            "state IN ('copied', 'verified', 'removing', 'glaciered', 'restoring', "
+            "'expunge_failed', 'restore_failed', 'restored', 'expunged')",
+            name="ck_glacier_messages_state",
+        ),
+        Index(
+            "idx_glacier_messages_account_received",
+            "account_id",
+            "received_at",
+            postgresql_where=text("visible_at IS NOT NULL"),
+        ),
         Index(
             "idx_glacier_messages_folder_received",
             "folder_id",
@@ -1978,7 +2016,24 @@ class MessageEmbedding(Base, _Queue):
             "next_attempt_at",
             postgresql_where=text("status = 'pending'"),
         ),
+        Index(
+            "ix_message_embeddings_lease",
+            "lease_expires_at",
+            postgresql_where=text("status = 'claimed'"),
+        ),
         _error_class_check("message_embeddings"),
+        CheckConstraint(
+            "status IN ('pending', 'claimed', 'done', 'failed', 'skipped')",
+            name="ck_message_embeddings_status",
+        ),
+        CheckConstraint(
+            "content_level IN ('full', 'envelope')",
+            name="ck_message_embeddings_content_level",
+        ),
+        CheckConstraint(
+            "status <> 'done' OR embedding IS NOT NULL",
+            name="ck_message_embeddings_done_has_vector",
+        ),
     )
 
 
@@ -1994,7 +2049,7 @@ class PipelineRun(Base, _Queue):
     msg_key: Mapped[bytes] = _msg_key()
     message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True)
     sweep_id: Mapped[uuid.UUID | None] = _col(
-        Uuid, "Which run over old mail it belongs to.", nullable=True, index=True
+        Uuid, "Which run over old mail it belongs to.", nullable=True
     )
     dedup_key: Mapped[str] = _col(
         Text,
@@ -2029,9 +2084,34 @@ class PipelineRun(Base, _Queue):
 
     __table_args__ = (
         Index("uq_pipeline_run", "account_id", "msg_key", "dedup_key", unique=True),
-        Index("idx_pipeline_run_claim", "priority", "next_attempt_at"),
-        Index("idx_pipeline_run_lease", "lease_expires_at"),
-        Index("idx_pipeline_run_failed", "account_id", "finished_at"),
+        Index(
+            "idx_pipeline_run_claim",
+            "priority",
+            "next_attempt_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
+        Index(
+            "idx_pipeline_run_lease",
+            "lease_expires_at",
+            postgresql_where=text("status = 'claimed'"),
+        ),
+        Index(
+            "idx_pipeline_run_failed",
+            "account_id",
+            "finished_at",
+            postgresql_where=text("status = 'failed'"),
+        ),
+        Index(
+            "ix_pipeline_runs_sweep_id",
+            "sweep_id",
+            postgresql_where=text("sweep_id IS NOT NULL"),
+        ),
+        CheckConstraint("origin IN ('live', 'historical')", name="ck_pipeline_run_origin"),
+        CheckConstraint(
+            "status IN ('pending', 'waiting', 'claimed', 'done', 'skipped', 'failed', "
+            "'cancelled')",
+            name="ck_pipeline_run_status",
+        ),
         _error_class_check("pipeline_runs"),
         _error_class_check("pipeline_runs", "skip_reason"),
     )
@@ -2283,6 +2363,13 @@ class Alert(Base):
             name="ck_alerts_ownerless_has_no_text",
         ),
         CheckConstraint("code IS NULL OR code ~ '^[a-z0-9_.:-]{1,80}$'", name="ck_alerts_code"),
+        CheckConstraint(
+            "kind IN ('mail', 'mail_summary', 'mail_in_summary', 'reminder', 'invitation', "
+            "'outbox_stalled', 'glacier_conflict', 'webhook_failed', 'provider_unavailable', "
+            "'account_unowned', 'access_key_refused', 'encryption_key_missing', "
+            "'assistant_waiting', 'device_approval')",
+            name="ck_alerts_kind",
+        ),
         Index("idx_alerts_due", "deliver_at", postgresql_where=text("delivered_at IS NULL")),
         Index("idx_alerts_object", "object_id", postgresql_where=text("object_id IS NOT NULL")),
         Index(
@@ -2613,6 +2700,11 @@ class QueueState(Base):
     )
     updated_at: Mapped[datetime] = _updated()
 
+    __table_args__ = (
+        CheckConstraint("concurrency >= 0", name="ck_queue_state_concurrency"),
+        CheckConstraint("state IN ('running', 'paused')", name="ck_queue_state_state"),
+    )
+
 
 class CircuitBreakerState(Base):
     """A named health gate, such as one AI provider's, shared by every queue
@@ -2631,7 +2723,13 @@ class CircuitBreakerState(Base):
     retry_after: Mapped[datetime | None] = _when("When it is tried again.")
     updated_at: Mapped[datetime] = _updated()
 
-    __table_args__ = (_error_class_check("circuit_breakers", "reason"),)
+    __table_args__ = (
+        _error_class_check("circuit_breakers", "reason"),
+        CheckConstraint(
+            "state IN ('closed', 'open', 'suspended')",
+            name="ck_circuit_breakers_state",
+        ),
+    )
 
 
 class LlmUsage(Base):
