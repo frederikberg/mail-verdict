@@ -411,6 +411,20 @@ test("a stored ledger of the wrong shape is dropped rather than read", () => {
   assert.deepEqual(ids(validIntents([good, { id: "x" }, null, { ...good, id: "y", messages: "z" }])), [good.id]);
 });
 
+test("a list read while an action was under way counts the row's own message by what the read saw", () => {
+  const read = intent("mark_read", [row("m", 1, { unread_in_thread: 1 })], { state: "inflight", firstSentAt: 1000 });
+  const shown = (seenByTheServer: boolean, more: MailIntent[] = []) =>
+    projectRows(
+      [row("m", 1, { is_seen: seenByTheServer, unread_in_thread: seenByTheServer ? 0 : 1 })],
+      [read, ...more], folderList({ threaded: true, readAt: 2000 }),
+    )[0].unread_in_thread;
+  assert.equal(shown(false), 0);
+  assert.equal(shown(true), 0);
+  const unread = intent("mark_unread", [row("m", 1, { is_seen: true })], { state: "pending", createdAt: read.createdAt + 1 });
+  assert.equal(shown(false, [unread]), 1);
+  assert.equal(shown(true, [unread]), 1);
+});
+
 test("projection over a busy ledger stays linear", () => {
   const rows = Array.from({ length: 1000 }, (_, i) =>
     row(`r${i}`, i, { thread_id: `t${i % 400}`, unread_in_thread: 1 }));
