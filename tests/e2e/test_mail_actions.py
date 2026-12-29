@@ -82,12 +82,13 @@ def trash_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> di
 def archive_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> dict[str, Any]:
     """A plain folder created through the API, not one Dovecot ships -- it carries no
     special_use flag at all, the same shape a real server with no \\Archive support leaves
-    behind. Only the archive action's name fallback can resolve it."""
+    behind. Only the archive action's name fallback can resolve it. Named so that the
+    test server does not give it a role by itself, as it does for `Archive`."""
     resp = app_client.post(
-        f"/api/accounts/{synced_account['id']}/folders", json={"name": "Archive"},
+        f"/api/accounts/{synced_account['id']}/folders", json={"name": "Archives"},
     )
     assert resp.status_code == 201, resp.text
-    return wait_for_folder(app_client, str(synced_account["id"]), "Archive")
+    return wait_for_folder(app_client, str(synced_account["id"]), "Archives")
 
 
 def _list_inbox(
@@ -271,7 +272,7 @@ class TestMailActions:
         db: DatabaseConnection,
     ) -> None:
         """No folder on this account advertises special_use='archive' -- the archive action
-        only succeeds by falling back to matching the folder named 'Archive'."""
+        only succeeds by falling back to matching the folder named 'Archives'."""
         assert not archive_folder.get("special_use"), "fixture must stay unflagged for this test"
         target = _list_inbox(app_client, synced_account["id"], inbox_folder)[0]
 
