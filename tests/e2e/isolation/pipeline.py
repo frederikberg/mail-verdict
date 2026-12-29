@@ -105,7 +105,7 @@ def a_rule_of_b_stays_b(client: httpx.Client, world: World) -> None:
     overview = client.get("/api/admin/pipeline/overview", headers=bearer(world.owner_token))
     assert overview.status_code == 200
     row = next(r for r in overview.json() if r["user_id"] == world.b_user_id)
-    assert (row["stages"], row["enabled_stages"]) == (1, 1)
+    assert row["revision"] == b_revision
     assert name not in overview.text and stage_id not in overview.text
 
 
