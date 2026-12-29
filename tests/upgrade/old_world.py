@@ -246,6 +246,10 @@ class OldWorld:
             ("UPDATE outbox SET status = 'sent', updated_at = now() - interval '2 hours' "
              "WHERE id = (SELECT restore_outbox_id FROM glacier_messages WHERE id = $1)",
              (archived[JUST_RESTORED],)),
+            # The comparison under way when it was sent ended without having seen
+            # it, and was the last one before everything stopped.
+            ("UPDATE folders SET last_synced_at = now() - interval '2 hours' + interval "
+             "'5 seconds' WHERE id = $1", (inbox,)),
             ("UPDATE glacier_messages SET restore_started_at = now() - interval '2 hours' "
              "WHERE state = 'restoring'", ()),
             # How PostIMAP 1.13 records a removal it gave up (its outbound.ts).

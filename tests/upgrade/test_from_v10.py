@@ -565,8 +565,6 @@ def test_the_new_version_goes_on_from_the_moved_rows(world: World) -> None:
     everything = {row[0] for row in world.sql("SELECT id FROM messages")}
     moved = {row[0] for row in world.sql("SELECT id FROM messages WHERE expunged_at IS NULL")}
 
-    world.postimap.get_wrapped_container().start()
-    wait_postimap_ready(world.postimap)
     world.server.start()
     # Before anybody used a key: a browser that knows nothing must not be able
     # to start the owner over. That would leave everything moved without a key.
@@ -581,6 +579,16 @@ def test_the_new_version_goes_on_from_the_moved_rows(world: World) -> None:
     agent = _agent(world)
     # The agent's key unlocks the owner on its first call.
     assert agent.get("/api/accounts").status_code == 200, agent.get("/api/accounts").text
+    # The archive is looked after for a while before PostIMAP has compared a
+    # single folder: what was on its way back is not given up for that.
+    wait_for(
+        lambda: world.one("SELECT count(*) FROM glacier_messages WHERE state = 'copied'") == 0,
+        "the archive's first pass",
+    )
+    time.sleep(7)  # two more passes
+    assert world.one("SELECT count(*) FROM glacier_messages WHERE state = 'restoring'") == 2
+    world.postimap.get_wrapped_container().start()
+    wait_postimap_ready(world.postimap)
     # The new mail, and the two that were on their way back from the archive.
     wait_for(
         lambda: world.one(
