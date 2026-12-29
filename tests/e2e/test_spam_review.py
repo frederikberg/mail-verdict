@@ -11,15 +11,15 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import select
-from starlette.testclient import TestClient
 
-from mail_verdict.api.events import get_event_ring
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message, VerdictSource
 from mail_verdict.database.repository import VerdictRepository
 from tests.e2e.helpers import unique_email, wait_for, wait_for_account_active, wait_for_folder
+from tests.helpers.live_events import live_events
 from tests.setup.containers import DOVECOT_ALIAS, DOVECOT_IMAP_PORT, DOVECOT_PASSWORD
 from tests.setup.mail_delivery import build_eml, deliver_message
 
@@ -30,7 +30,7 @@ ENVELOPE_SENDER = "bounce@bulk.example.net"
 
 @pytest.fixture(scope="module")
 def synced_account(
-    app_client: TestClient, dovecot_endpoint: tuple[str, int, int],
+    app_client: httpx.Client, dovecot_endpoint: tuple[str, int, int],
 ) -> dict[str, Any]:
     """An active account with four INBOX messages, ready for verdicts to be
     seeded directly against."""
@@ -62,17 +62,17 @@ def synced_account(
 
 
 @pytest.fixture(scope="module")
-def inbox_folder(app_client: TestClient, synced_account: dict[str, Any]) -> dict[str, Any]:
+def inbox_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> dict[str, Any]:
     return wait_for_folder(app_client, str(synced_account["id"]), "INBOX")
 
 
 @pytest.fixture(scope="module")
-def junk_folder(app_client: TestClient, synced_account: dict[str, Any]) -> dict[str, Any]:
+def junk_folder(app_client: httpx.Client, synced_account: dict[str, Any]) -> dict[str, Any]:
     return wait_for_folder(app_client, str(synced_account["id"]), "Junk")
 
 
 def _list_inbox(
-    app_client: TestClient, account_id: str, inbox_folder: dict[str, Any],
+    app_client: httpx.Client, account_id: str, inbox_folder: dict[str, Any],
 ) -> list[dict[str, Any]]:
     resp = app_client.get(
         f"/api/accounts/{account_id}/messages", params={"folder_id": inbox_folder["id"]},
@@ -82,7 +82,7 @@ def _list_inbox(
 
 
 def _find_seed(
-    app_client: TestClient, account_id: str, inbox_folder: dict[str, Any], index: int,
+    app_client: httpx.Client, account_id: str, inbox_folder: dict[str, Any], index: int,
 ) -> dict[str, Any]:
     """One of the four seeded messages, matched by its own subject rather
     than by position -- a ruling that moves an earlier seed out of the
@@ -95,16 +95,17 @@ def _find_seed(
     raise AssertionError(f"seed message {subject!r} not found in the inbox")
 
 
-def _spam_review_items(app_client: TestClient) -> list[dict[str, Any]]:
+def _spam_review_items(app_client: httpx.Client) -> list[dict[str, Any]]:
     resp = app_client.get("/api/verdicts/spam-review")
     assert resp.status_code == 200, resp.text
     return resp.json()["items"]
 
 
-def _spam_review_ids(app_client: TestClient) -> set[str]:
+def _spam_review_ids(app_client: httpx.Client) -> set[str]:
     return {item["message_id"] for item in _spam_review_items(app_client)}
 
 
+@pytest.mark.usefixtures("synced_account", "owner_keys")
 class TestSpamReview:
     """Four seeded messages, each carried through a different outcome,
     sharing one account -- reading distinct rows from the same fixture
@@ -113,7 +114,7 @@ class TestSpamReview:
     @pytest.mark.asyncio
     async def test_lists_a_message_with_an_undecided_ai_verdict(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         db: DatabaseConnection,
@@ -142,7 +143,7 @@ class TestSpamReview:
     @pytest.mark.asyncio
     async def test_accepting_a_spam_verdict_moves_it_to_junk(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         junk_folder: dict[str, Any],
@@ -177,7 +178,7 @@ class TestSpamReview:
     @pytest.mark.asyncio
     async def test_rejecting_a_message_already_in_junk_moves_it_back(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         junk_folder: dict[str, Any],
@@ -225,7 +226,7 @@ class TestSpamReview:
     @pytest.mark.asyncio
     async def test_a_message_already_ruled_on_never_appears(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         db: DatabaseConnection,
@@ -251,7 +252,7 @@ class TestSpamReview:
     @pytest.mark.asyncio
     async def test_feedback_announces_itself_over_the_event_stream(
         self,
-        app_client: TestClient,
+        app_client: httpx.Client,
         synced_account: dict[str, Any],
         inbox_folder: dict[str, Any],
         dovecot_endpoint: tuple[str, int, int],
@@ -289,27 +290,18 @@ class TestSpamReview:
             mail_id=message_id, account_id=account_id, is_spam=True, source=VerdictSource.AI,
         )
 
-        event_ring = get_event_ring()
-        assert event_ring is not None
-        # The global sequence counter is shared across every account this
-        # whole session has touched, so "everything since 0" reads as a
-        # gap too large to replay once other tests have pushed enough
-        # events to evict it from the ring -- snapshot the current seq
-        # instead, the same baseline a freshly connecting client gets.
-        seq_before = event_ring.get_latest_seq()
+        with live_events(app_client) as stream:
+            resp = app_client.post(
+                f"/api/mails/{message_id}/feedback",
+                params={"account_id": str(account_id)},
+                json={"is_spam": False},
+            )
+            assert resp.status_code == 200, resp.text
+            stream.wait_for("event: verdict.issued")
 
-        resp = app_client.post(
-            f"/api/mails/{message_id}/feedback",
-            params={"account_id": str(account_id)},
-            json={"is_spam": False},
-        )
-        assert resp.status_code == 200, resp.text
-
-        new_events = await event_ring.replay_from(seq_before, {str(account_id)})
         matching = [
-            e for e in new_events
-            if e["event_type"] == "verdict.issued" and e["data"]["message_id"] == str(message_id)
+            e for e in stream.of_type("verdict.issued") if e["message_id"] == str(message_id)
         ]
-        assert len(matching) == 1, f"expected exactly one verdict.issued event, got {new_events!r}"
-        assert matching[0]["data"]["is_spam"] is False
-        assert matching[0]["data"]["source"] == "user_feedback"
+        assert len(matching) == 1, f"expected exactly one verdict.issued event: {stream.text}"
+        assert matching[0]["is_spam"] is False
+        assert matching[0]["source"] == "user_feedback"

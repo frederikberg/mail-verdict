@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 
-from starlette.testclient import TestClient
+import httpx
 
 from tests.e2e.isolation import RouteCase, ToolCase, World
 from tests.setup.auth import bearer
@@ -78,7 +78,7 @@ TOOL_CASES: list[ToolCase] = [
 ]
 
 
-def an_upload_of_b_stays_b(client: TestClient, world: World) -> None:
+def an_upload_of_b_stays_b(client: httpx.Client, world: World) -> None:
     """A file B added is not visible to A, A uploading the same bytes gets a
     file of their own, and A cannot add a file to B's order."""
     mine, theirs = bearer(world.a_token), bearer(world.b_token)

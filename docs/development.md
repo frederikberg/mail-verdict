@@ -81,20 +81,76 @@ of theirs is actively running at that moment.
 | Marker | What it covers | What it needs |
 |---|---|---|
 | `unit` | Pure logic: rules, config loading, sanitizers, prompt rendering, cursors | Nothing |
-| `pg` | Migrations alongside PostIMAP's schema, the contract version gate, the notification listener, and every write the contract permits | PostgreSQL, PostIMAP |
-| `e2e` | Whole flows with the application running in-process: accounts, mail actions, sending, spam, rules, search, calendars and contacts | The above plus Dovecot, Mailpit and Radicale |
+| `pg` | Migrations alongside PostIMAP's schema, the contract version gate, the notification listener, and every write the contract permits | PostgreSQL holding PostIMAP's schema; a keeper or PostIMAP itself where a test asks for one |
+| `e2e` | Whole flows across the running services: accounts, mail actions, sending, spam, rules, search, calendars and contacts, restarts and unlocking | The server as processes of its own, PostIMAP, three copies of the keeper, PostgreSQL, Dovecot, Mailpit and Radicale |
 | `ui` | What the browser does with state: row/reading-pane/keyboard/bulk/drag controls, compose, drafts, SSE-driven refresh, mobile layout | The above plus a built `ui/` and Playwright's Chromium |
 | `llm` | Classification against the real model on each provider, and the orders decide and write calls on Claude and on Infomaniak | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `CUSTOM_AI_API_KEY`. Excluded from CI (`pytest tests/unit/ -m "not llm"`); run it deliberately |
 
 The `e2e` layer owns state reconciliation -- does an action reach PostIMAP, does a count change,
 does the Sent copy come back. The `ui` layer owns what's rendered and what a control actually
 sends; a `ui` test that only re-asserts a database row is duplicating `e2e` and should assert the
-request body or the DOM instead. It runs the application against a real bound port rather than an
-in-process ASGI client, since a browser needs an actual socket to connect to; `pytest tests/ui/`
+request body or the DOM instead. `pytest tests/ui/`
 fails immediately, naming the build command, if `ui/build` doesn't exist or is older than
 `ui/src` -- there is no silent skip for a missing frontend build.
 
 The `llm` layer asserts its keys are present and fails loudly without them.
+
+### The services together
+
+`tests/setup/stack.py` starts everything a deployment has: the server (`python -m mail_verdict`
+with the processes it starts), PostIMAP, three copies of the keeper, the database and the mail and
+calendar servers. The e2e layer shares one such stack for the whole session, and
+`scripts/devstack.py` runs on the same one.
+
+```python
+def test_something(stack: Stack) -> None:
+    ada = stack.person("ada")                  # signed in, with a set-up phone, unlocked
+    account = ada.add_mailbox("ada@test.local")  # mirrored when this returns
+    stack.deliver(build_eml(...), "ada@test.local")
+    ada.client.get(f"/api/accounts/{account['id']}/messages")
+```
+
+- `app_client` sends requests as the instance owner, who is set up and unlocked.
+- Every request needs a device beside its sign-in. The stack's clients add what belongs to the
+  person whose token is in the header, so `headers=bearer(token)` is enough once
+  `stack.person(...)` was asked for them; an access key gets its agent key from
+  `person.agent_key(subject)`. Somebody never asked for is answered 403 `device_required`.
+- Content in the database is sealed. A test that reads or writes it does so inside
+  `with ada.unsealed():`, or takes the `owner_keys` fixture for the owner's.
+- `stack.restart_everything()` is an update, after which nobody has to unlock again;
+  `stack.lock_everybody()` is a power cut, after which every request answers 423 until
+  `ada.unlock()`.
+- The server is a process of its own, so nothing in it can be patched. Live updates are read with
+  `tests/helpers/live_events.py`; a model provider is an HTTP endpoint of the test's own.
+- A failed test prints what each service reports: every kind of warning or error with its count,
+  the latest last, and where the server's full log is. `stack.report()` is the same text.
+
+The images of PostIMAP and the keeper are built when they are missing and named after the source
+they came from (`postimap:src-<commit>`, `mail-verdict-keeper:src-<digest>`), so only a changed
+source costs a build. `docker images '*:src-*'` lists what has accumulated. The keeper comes from
+`keeper/` of the checkout. PostIMAP comes from the version `tests/setup/images.py` names: its
+published image, or, while there is none, that branch of a clone called `postimap` beside this
+repository, else of GitHub.
+
+| Variable | What it changes |
+|---|---|
+| `MAIL_VERDICT_TEST_POSTIMAP_REF` | Another PostIMAP branch, tag or commit |
+| `MAIL_VERDICT_TEST_POSTIMAP_IMAGE` | A finished PostIMAP image; nothing is built |
+| `MAIL_VERDICT_TEST_SERVER_IMAGE` | Runs a built image of the server in place of the checkout, which is how CI tries the one it built: `MAIL_VERDICT_TEST_SERVER_IMAGE=mail-verdict:x pytest tests/e2e/test_a_day.py` |
+
+### The copies of PostIMAP's contract
+
+This repository keeps three files of PostIMAP's: the list of sealed columns
+(`src/mail_verdict/postimap/classification.json`), the values both services must reproduce
+(`tests/fixtures/seal_vectors.json`) and the schema its migration installs
+(`tests/setup/postimap_schema.sql`). They come from the PostIMAP version the tests run:
+
+```bash
+python scripts/update_postimap_contract.py           # rewrite them
+python scripts/update_postimap_contract.py --check   # a diff and exit 1 if one is stale
+```
+
+`tests/pg/test_postimap_contract_pg.py` is the same check in CI.
 
 ### Who a test acts as
 
@@ -191,11 +247,12 @@ file:
 python scripts/devstack.py
 python scripts/devstack.py --to bob@test.local
 python scripts/devstack.py --as second
+python scripts/devstack.py --set-up
 ```
 
-This starts Postgres, Dovecot, Mailpit, Radicale and PostIMAP on a private network with random host ports —
-the same containers the `ui` and `e2e` test layers build for themselves — migrates that checkout's
-own database, delivers the test corpus, creates and waits for the account and the DAV account,
+This starts Postgres, Dovecot, Mailpit, Radicale, PostIMAP and the keeper on a private network with
+random host ports, and that checkout's server as processes of its own — the stack of the `e2e` test
+layer. It migrates the database, delivers the test corpus, creates and waits for the account and the DAV account,
 links the Personal calendar to the mailbox's identity so its invitations can be answered, and
 prints where to reach the application and Mailpit, the ports `scripts/seed_dev.py` seeds it again
 through, and its containers' ids. Ctrl-C, or a plain `kill` of the process, stops the application
@@ -203,6 +260,16 @@ and removes every container it started; nothing it creates is shared with anothe
 including one started from the same checkout a second time. It warns rather than failing if
 `ui/build` doesn't exist, since the API alone is often enough — build the frontend first if you
 need pages to render.
+
+Nobody is set up at first: the first browser to open the stack, or the first phone app to sign in,
+goes through the real first set-up, and the accounts are added right after it. With `--set-up` the
+script does that itself with a phone of its own, and a request without a token is let in as that
+phone, which is what `curl` needs.
+
+Type `restart` to restart the server, PostIMAP and the keeper as an update does: nobody has to
+unlock again. `lock` is a power cut, after which a device has to unlock (`unlock` does it for
+`--set-up`), `report` prints what each
+service says about itself.
 
 It runs its own token issuer, and serves the application so that a request without a token -- the
 browser's, or a plain `curl` -- acts as one user: the instance owner (admin) by default, or an

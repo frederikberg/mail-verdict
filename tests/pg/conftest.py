@@ -12,6 +12,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from typing import cast
 
 import pytest
 import pytest_asyncio
@@ -35,9 +36,10 @@ from mail_verdict.database.connection import DatabaseConnection, close_database,
 from mail_verdict.orders import model_calls
 from mail_verdict.orders.documents import close_extraction_pool
 from mail_verdict.seal.guard import watch
+from mail_verdict.seal.keeper import KeyService, set_key_service
 from mail_verdict.seal.keys import set_unlocked, unsealed
 from tests.helpers.orders_pg import ModelStub
-from tests.helpers.sealed_pg import TEST_KEYS
+from tests.helpers.sealed_pg import TEST_KEYS, SeededKeyService
 from tests.setup.migrations import run_migrations
 from tests.setup.postimap_schema import create_database
 
@@ -81,11 +83,13 @@ async def synced_db(
 async def _connected(url: str) -> AsyncIterator[DatabaseConnection]:
     db = await init_database_for_url(url)
     set_unlocked(TEST_KEYS)
+    set_key_service(cast(KeyService, SeededKeyService()))
     computed_on: list[str] = []
     watch(db.engine.sync_engine, lambda offence, _statement: computed_on.append(offence))
     try:
         yield db
     finally:
+        set_key_service(None)
         await close_database()
         reset_config()
     assert not computed_on, f"the database was asked to compute on sealed columns: {computed_on}"

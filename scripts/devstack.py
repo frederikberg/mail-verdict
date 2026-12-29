@@ -46,10 +46,16 @@ still up -- a wrapper shell has no reason to forward a signal to a child
 it never waited on. Find the actual `python scripts/devstack.py` PID
 (`pgrep -f scripts/devstack.py`) and signal that one directly.
 
-Both users have keys and are unlocked. Enter `restart` to restart the server,
-PostIMAP and the keeper one after the other, as an update does: nobody has to
-unlock again. `lock` is a power cut: every key is gone and requests answer 423
-until `unlock`.
+Nobody is set up yet: whoever opens the stack in a browser, or signs a phone
+app in, goes through the real first set-up, and the accounts are added as soon
+as the acting user has been through it. `--set-up` does that for both users
+with a phone of the script's own; a request without a token then also carries
+that phone's session, so `curl` and a browser are in at once.
+
+Enter `restart` to restart the server, PostIMAP and the keeper one after the
+other, as an update does: nobody has to unlock again. `lock` is a power cut:
+every key is gone and requests answer 423 until a device unlocks, which
+`unlock` does for the script's own phones (--set-up).
 
 Teardown verifies its own work: every container this run started is
 checked again, by ID, against the container runtime after the exit stack
@@ -62,6 +68,7 @@ successful stop.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import secrets
 import signal
@@ -69,15 +76,21 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from types import FrameType
 
-import httpx
+from sqlalchemy import select
 from testcontainers.core.container import DockerContainer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from mail_verdict.accounts.provision import create_mail_account  # noqa: E402
+from mail_verdict.auth.ownership import owned_account_name, set_dav_account_owner  # noqa: E402
+from mail_verdict.database.models import CalendarPrefs, DavCollection, Identity  # noqa: E402
+from mail_verdict.postimap.actions import create_dav_account  # noqa: E402
+from mail_verdict.seal.keeper import KeyService, set_key_service  # noqa: E402
 from scripts.seed_dev import (  # noqa: E402
     DEFAULT_DAV_USER,
     SOON_REMINDER,
@@ -88,16 +101,23 @@ from scripts.seed_dev import (  # noqa: E402
 from scripts.seed_large import seed_calendars, seed_contacts, seed_mail  # noqa: E402
 from tests.setup.auth import OWNER_SUBJECT, TestIssuer  # noqa: E402
 from tests.setup.containers import (  # noqa: E402
+    DOVECOT_ALIAS,
     DOVECOT_IMAP_PORT,
     DOVECOT_LMTP_PORT,
+    DOVECOT_PASSWORD,
+    MAILPIT_ALIAS,
+    MAILPIT_SMTP_PORT,
+    RADICALE_ALIAS,
     RADICALE_PORT,
 )
 from tests.setup.mail_delivery import load_corpus  # noqa: E402
 from tests.setup.runtime import bootstrap_container_runtime  # noqa: E402
-from tests.setup.stack import Person, Stack, running_stack  # noqa: E402
+from tests.setup.stack import Stack, running_stack  # noqa: E402
 
 # The longest the server accepts (auth.max_token_lifetime_seconds).
 _TOKEN_LIFETIME_S = 24 * 3600
+# How long the first calendar sync is waited for.
+_CALENDAR_WITHIN_S = 60
 DEFAULT_RECIPIENT = "alice@test.local"
 SECOND_SUBJECT = "second-user"
 # Who a request may act as: label -> (subject, email claim, name claim).
@@ -140,26 +160,6 @@ def _verify_torn_down(container_ids: dict[str, str]) -> list[str]:
     return survivors
 
 
-def _link_personal_calendar(api: httpx.Client, account_id: str, address: str) -> None:
-    """Give the mailbox an identity and link the Personal calendar to it, so
-    an invitation in it is the person's to answer. A Personal calendar not
-    synced yet is reported, not waited for: the stack is usable without it."""
-    calendars = api.get("/api/calendars")
-    calendars.raise_for_status()
-    calendar = next((c for c in calendars.json() if c["display_name"] == "Personal"), None)
-    if calendar is None:
-        print("warning: the Personal calendar has not synced; not linked.", file=sys.stderr)
-        return
-    identities = api.get("/api/identities").json()
-    identity = next((i for i in identities if i["address"] == address), None)
-    if identity is None:
-        resp = api.post("/api/identities", json={"account_id": account_id, "address": address})
-        resp.raise_for_status()
-        identity = resp.json()
-    resp = api.patch(f"/api/calendars/{calendar['id']}", json={"identity_id": identity["id"]})
-    resp.raise_for_status()
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -189,6 +189,11 @@ def main() -> int:
         "--without-features", action="store_true",
         help="list no features in GET /api/me, as a server older than the phone apps' "
              "calendar and contacts areas does",
+    )
+    parser.add_argument(
+        "--set-up", action="store_true",
+        help="set both users up at once and let requests without a token in, in place of the "
+             "first set-up in the browser or the phone app",
     )
     args = parser.parse_args()
 
@@ -266,32 +271,27 @@ def _run(container_ids: dict[str, str], args: argparse.Namespace, stop: threadin
             Path(folder), issuer, port=args.port, acting_as=tokens[args.acting_user],
             environment=environment, started=note,
         ) as stack:
-            people = {
-                label: stack.person(subject, email=email, name=name)
-                for label, (subject, email, name) in USERS.items()
-            }
-            person = people[args.acting_user]
+            if args.set_up:
+                people = {
+                    label: stack.person(subject, email=email, name=name)
+                    for label, (subject, email, name) in USERS.items()
+                }
+                stack.serve_device_of(people[args.acting_user])
+            _print_where(stack, args, container_ids, tokens)
+            threading.Thread(target=_take_orders, args=(stack,), daemon=True).start()
             try:
-                reminder_at = _seed(stack, person, args)
+                _seed(stack, args, stop)
             except Exception as error:  # noqa: BLE001 -- a half-seeded stack is still of use
                 print(f"warning: seeding stopped early: {error}", file=sys.stderr)
-                reminder_at = "unknown"
-            _print_where(stack, args, container_ids, tokens, reminder_at)
-            threading.Thread(
-                target=_take_orders, args=(stack, list(people.values())), daemon=True,
-            ).start()
             stop.wait()
             print("Stopping ...")
     finally:
         issuer.close()
 
 
-def _seed(stack: Stack, person: Person, args: argparse.Namespace) -> str:
-    """Fill the mailbox and the calendars and add both accounts as `person`.
-
-    Returns:
-        When the first reminder is due
-    """
+def _seed(stack: Stack, args: argparse.Namespace, stop: threading.Event) -> None:
+    """Fill the mailbox and the calendars, and add both accounts once the
+    acting user is set up."""
     print(f"Delivering the test corpus to {args.to} ...")
     corpus = load_corpus()
     for _name, message in corpus:
@@ -324,8 +324,12 @@ def _seed(stack: Stack, person: Person, args: argparse.Namespace) -> str:
         )
         print(f"Appended {sum(written.values())} messages: {written}")
 
+    print(f"Waiting for the set-up of {args.acting_user} ...")
+    while (user_id := stack.set_up_user(USERS[args.acting_user][0])) is None:
+        if stop.wait(1):
+            return
     print("Adding the mail account ...")
-    account = person.add_mailbox(args.to)
+    stack.with_keys(lambda keys, _: _add_mailbox(stack, keys, user_id, args.to))
     print("Seeding calendars and an address book on Radicale ...")
     seed_calendar(radicale_host, radicale_port, DEFAULT_DAV_USER, attendee=args.to)
     seeded_at = time.time()
@@ -333,20 +337,63 @@ def _seed(stack: Stack, person: Person, args: argparse.Namespace) -> str:
         print("Waiting for the large calendar and contact seeding to finish ...")
         dav_seeding.join()
     print("Adding the calendar account ...")
-    person.add_calendars(DEFAULT_DAV_USER)
-    _link_personal_calendar(person.client, account["id"], args.to)
+    stack.with_keys(lambda keys, _: _add_calendars(stack, keys, user_id, args.to))
     # After the link, so the invitation mail meets the state a person's
     # mailbox is in when an invitation arrives.
     stack.deliver(invitation_message(args.to), args.to, sender="dana.whitfield@example.org")
     print("Delivered an invitation mail.")
-    return time.strftime(
-        "%H:%M:%S UTC", time.gmtime(seeded_at + (SOON_START - SOON_REMINDER).total_seconds()),
-    )
+    due = time.gmtime(seeded_at + (SOON_START - SOON_REMINDER).total_seconds())
+    print(f"Ready. The first reminder is due at {time.strftime('%H:%M:%S UTC', due)}.")
+
+
+async def _add_mailbox(stack: Stack, keys: KeyService, owner: uuid.UUID, address: str) -> None:
+    """The mail account, written as the server writes it: whoever set
+    themselves up holds the only device a request could come from."""
+    set_key_service(keys)
+    async with stack.database() as db, db.session() as session:
+        await create_mail_account(
+            session, owner=owner, name=address, imap_host=DOVECOT_ALIAS,
+            imap_port=DOVECOT_IMAP_PORT, imap_user=address, imap_password=DOVECOT_PASSWORD,
+            smtp_host=MAILPIT_ALIAS, smtp_port=MAILPIT_SMTP_PORT, smtp_user=address,
+            smtp_password="unused",  # noqa: S106
+        )
+
+
+async def _add_calendars(stack: Stack, keys: KeyService, owner: uuid.UUID, address: str) -> None:
+    """The calendar account, and its Personal calendar linked to the mailbox's
+    address, so that an invitation in it is the person's to answer."""
+    new = await keys.new_account(owner, uuid.uuid4(), dav=True)
+    async with stack.database() as db:
+        async with db.session() as session:
+            with new.unsealed():
+                await create_dav_account(
+                    session, new, owner=owner, name=owned_account_name(owner, DEFAULT_DAV_USER),
+                    url=f"http://{RADICALE_ALIAS}:{RADICALE_PORT}/", username=DEFAULT_DAV_USER,
+                    password="unused",  # noqa: S106
+                )
+            await set_dav_account_owner(session, new.account_id, owner)
+        for _ in range(_CALENDAR_WITHIN_S):
+            async with db.session() as session:
+                with new.unsealed():
+                    calendars = await session.scalars(
+                        select(DavCollection).where(DavCollection.account_id == new.account_id)
+                    )
+                    personal = next((c for c in calendars if c.display_name == "Personal"), None)
+                if personal is not None:
+                    identity = await session.scalar(
+                        select(Identity.id).where(Identity.user_id == owner, Identity.is_default)
+                    )
+                    session.add(CalendarPrefs(
+                        collection_id=personal.id, user_id=owner, identity_id=identity,
+                    ))
+                    return
+            await asyncio.sleep(1)
+    print("warning: the Personal calendar has not synced; not linked.", file=sys.stderr)
 
 
 def _print_where(
     stack: Stack, args: argparse.Namespace, container_ids: dict[str, str],
-    tokens: dict[str, str], reminder_at: str,
+    tokens: dict[str, str],
 ) -> None:
     """Everything somebody needs to use the stack."""
     dovecot_host = stack.dovecot.get_container_host_ip()
@@ -358,7 +405,12 @@ def _print_where(
     print(f"Issuer:       {stack.issuer.issuer} (a phone's sign-in page offers both users)")
     print(f"Mailpit:      {stack.mailpit_url}")
     print(f"Calendar:     {DEFAULT_DAV_USER!r}'s Personal and Work calendars and Contacts "
-          f"address book; the first reminder is due at {reminder_at}")
+          "address book")
+    how = (
+        "done, a request without a token is let in" if args.set_up
+        else "yours: open the stack in a browser, or sign a phone app in"
+    )
+    print(f"Set-up:       {how}")
     print(f"Features:     {'none' if args.without_features else 'as this build carries'}")
     print(f"Seeding:      LMTP {dovecot_host}:{lmtp_port}, "
           f"Radicale {radicale_host}:{radicale_port} (scripts/seed_dev.py --lmtp-port "
@@ -374,14 +426,11 @@ def _print_where(
           "the stack and removes its containers.")
 
 
-def _take_orders(stack: Stack, people: list[Person]) -> None:
+def _take_orders(stack: Stack) -> None:
     """Restart, lock and unlock on request, for as long as there is input."""
-    def unlock() -> None:
-        for person in people:
-            person.unlock()
-
     orders = {
-        "restart": stack.restart_everything, "lock": stack.lock_everybody, "unlock": unlock,
+        "restart": stack.restart_everything, "lock": stack.lock_everybody,
+        "unlock": stack.unlock_everybody,
         "report": lambda: print(stack.report()),
     }
     for line in sys.stdin:

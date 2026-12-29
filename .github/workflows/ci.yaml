@@ -42,6 +42,7 @@ jobs:
           filters: |
             python:
               - 'src/**'
+              - 'keeper/**'
               - 'tests/**'
               - 'pyproject.toml'
               - 'alembic/**'
@@ -59,6 +60,7 @@ jobs:
               - '.github/workflows/ci.yaml'
             image:
               - 'docker/**'
+              - 'keeper/**'
               - 'src/**'
               - 'ui/**'
               - 'pyproject.toml'
@@ -223,7 +225,7 @@ jobs:
         run: npm run build
 
   image:
-    name: Container image builds
+    name: Container image builds and runs
     needs: detect
     if: ${{ needs.detect.outputs.image == 'true' }}
     runs-on: ubuntu-latest
@@ -240,8 +242,28 @@ jobs:
           file: docker/Dockerfile
           target: prod
           push: false
+          load: true
+          tags: mail-verdict:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+
+      - name: Pull test images
+        run: python scripts/pull_test_images.py
+
+      # The built server beside the built keeper, through an update and a power cut.
+      - name: A day on the built images
+        env:
+          MAIL_VERDICT_TEST_SERVER_IMAGE: mail-verdict:ci
+        run: pytest tests/e2e/test_a_day.py -v --tb=short
 
   chart:
     name: Helm chart

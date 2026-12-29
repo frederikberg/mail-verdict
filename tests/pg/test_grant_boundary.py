@@ -20,6 +20,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
@@ -71,6 +72,7 @@ from mail_verdict.postimap.actions import (
     update_collection,
     update_dav_account,
 )
+from mail_verdict.seal.keeper import get_key_service
 from tests.helpers.mail_rows import insert_row
 
 
@@ -185,34 +187,21 @@ async def test_writing_a_read_only_column_is_denied(
 
 
 @pytest.mark.asyncio
-async def test_imap_user_is_updatable_but_imap_host_is_not(
-    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection,
+async def test_a_login_changes_under_the_grant_and_the_rest_of_the_connection_stays(
+    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection, owner_keys: None,
 ) -> None:
-    """imap_user takes an UPDATE under the grant; imap_host and imap_port stay insert-only.
-
-    The pair keeps the grant's reach honest: the login became writable
-    because a mailbox's login can change under an unchanged server, while
-    changing the server is still a new account.
-    """
     async with migrated_db.session() as session:
         account_id, _folder_id, _message_id = await _seed_account_folder_message(session)
         await session.commit()
+        before = (await session.get_one(Account, account_id)).connection
 
     async with restricted_db.session() as session:
         await update_account(session, account_id, imap_user="new-login@example.com")
         await session.commit()
 
     async with migrated_db.session() as session:
-        result = await session.execute(
-            select(Account.imap_user).where(Account.id == account_id)
-        )
-        assert result.scalar_one() == "new-login@example.com"
-
-    with pytest.raises(DBAPIError) as exc_info:
-        async with restricted_db.session() as session:
-            await update_account(session, account_id, imap_host="other.example.com")
-            await session.commit()
-    assert "permission denied" in str(exc_info.value).lower()
+        after = (await session.get_one(Account, account_id)).connection
+    assert after == {**before, "imap": {**before["imap"], "user": "new-login@example.com"}}
 
 
 @pytest.mark.asyncio
@@ -238,7 +227,7 @@ async def test_insert_into_messages_is_denied(
 
 @pytest.mark.asyncio
 async def test_create_folder_succeeds_under_the_restricted_grant(
-    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection, owner_keys: None,
 ) -> None:
     """create_folder's Core INSERT names only account_id/imap_name -- exactly
     what postimap_app is granted -- and reads id back via RETURNING rather
@@ -306,7 +295,7 @@ async def test_delete_folder_succeeds_under_the_restricted_grant(
 
 @pytest.mark.asyncio
 async def test_insert_outbox_with_replaces_message_id_succeeds_under_the_restricted_grant(
-    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection, owner_keys: None,
 ) -> None:
     """replaces_message_id is on outbox's column-level INSERT grant -- a draft
     edit must be writable through the real restricted role, not just the
@@ -333,16 +322,18 @@ async def test_insert_outbox_with_replaces_message_id_succeeds_under_the_restric
 
 @pytest.mark.asyncio
 async def test_create_dav_account_succeeds_under_the_restricted_grant(
-    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection, owner_keys: None,
 ) -> None:
-    """create_dav_account writes exactly (id, name, url, username, password,
-    is_active) -- the dav_accounts insert grant."""
+    """create_dav_account writes the dav_accounts insert grant and the keys."""
     name = f"Nextcloud-{uuid.uuid4()}"
+    keys = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4(), dav=True)
     async with restricted_db.session() as session:
-        account = await create_dav_account(
-            session, name=name, url="https://cloud.example.org/remote.php/dav/",
-            username="alice", password="an-app-password",
-        )
+        with keys.unsealed():
+            account = await create_dav_account(
+                session, keys, owner=OWNER_USER_ID, name=name,
+                url="https://cloud.example.org/remote.php/dav/",
+                username="alice", password="an-app-password",
+            )
         await session.commit()
         account_id = account.id
 
@@ -353,7 +344,7 @@ async def test_create_dav_account_succeeds_under_the_restricted_grant(
 
 @pytest.mark.asyncio
 async def test_creating_an_object_names_no_kind_column(
-    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection, owner_keys: None,
 ) -> None:
     """dav_objects' insert grant is (id, account_id, collection_id, data) --
     kind carries none at all, a BEFORE INSERT trigger derives it from the
@@ -380,7 +371,7 @@ async def test_creating_an_object_names_no_kind_column(
 
 @pytest.mark.asyncio
 async def test_every_contract_write_survives_the_restricted_grant(
-    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection,
+    migrated_db: DatabaseConnection, restricted_db: DatabaseConnection, owner_keys: None,
 ) -> None:
     """Sweep every write helper, not just the ones with their own test.
 
@@ -443,6 +434,9 @@ async def test_every_contract_write_survives_the_restricted_grant(
         ).scalar_one()
         await session.commit()
 
+    new_mail = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4())
+    new_dav = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4(), dav=True)
+
     probes: list[uuid.UUID] = []
     writes: list[tuple[str, Any]] = [
         ("insert_outbox", lambda s: insert_outbox(
@@ -490,7 +484,8 @@ async def test_every_contract_write_survives_the_restricted_grant(
             flags=["\\Seen"], internal_date=datetime.now(timezone.utc),
         )),
         ("create_account", lambda s: create_account(
-            s, name=f"sweep-{uuid.uuid4()}", imap_host="imap.example.com", imap_port=993,
+            s, new_mail, owner=OWNER_USER_ID, name=f"sweep-{uuid.uuid4()}",
+            imap_host="imap.example.com", imap_port=993,
             imap_user="sweep@example.com", imap_password="pw", smtp_host=None,
             smtp_port=None, smtp_user=None, smtp_password=None, is_active=False,
         )),
@@ -513,7 +508,8 @@ async def test_every_contract_write_survives_the_restricted_grant(
         ("delete_folder", lambda s: delete_folder(s, doomed_folder_id)),
         ("delete_account", lambda s: delete_account(s, account_id)),
         ("create_dav_account", lambda s: create_dav_account(
-            s, name=f"sweep-dav-{uuid.uuid4()}", url="https://dav.example.com/",
+            s, new_dav, owner=OWNER_USER_ID, name=f"sweep-dav-{uuid.uuid4()}",
+            url="https://dav.example.com/",
             username="sweep@example.com", password="pw",
         )),
         ("create_collection", lambda s: create_collection(
