@@ -441,7 +441,10 @@ def test_check_finds_both_sides_equal(world: World) -> None:
     assert re.search(r"^verdicts +2 +0 +0 +0\n +1 more in the old database", said, re.M), said
     # Its alert came along, without the Message-ID in a readable column.
     assert world.one("SELECT count(*) FROM alerts WHERE dedupe_key LIKE '%<%'") == 0
-    assert world.one("SELECT count(*) FROM alerts WHERE account_id IS NOT NULL") == 2
+    assert world.one(
+        "SELECT count(*) FROM alerts WHERE account_id IS NOT NULL "
+        "AND account_id NOT IN (SELECT id FROM accounts)"
+    ) == 1
 
 
 def test_everybody_agreed_to_the_providers_they_had(world: World) -> None:
