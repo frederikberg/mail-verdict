@@ -532,7 +532,9 @@ async def _delete_fixture(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID,
     return order_id, account_id, msg_key
 
 
-async def _references(db: DatabaseConnection, order_id: uuid.UUID, msg_key: bytes) -> dict[str, int]:
+async def _references(
+    db: DatabaseConnection, order_id: uuid.UUID, msg_key: bytes,
+) -> dict[str, int]:
     async with db.session() as session:
         async def count(sql: str) -> int:
             return (await session.execute(text(sql), {"id": order_id, "k": msg_key})).scalar_one()
