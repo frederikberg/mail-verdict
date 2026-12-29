@@ -275,10 +275,10 @@ class SearchFileWriter:
             if (account := self._accounts.get(account_id)) is not None:
                 account.again, account.again_at = len(_AGAIN_SECONDS), now
         more = False
+        with_lines = await self._with_lines(now)
         for account in list(self._accounts.values()):
-            has_news = account.again and account.again_at <= now
             if account.not_before <= now and (
-                has_news or account.vectors or account.compare_at <= now
+                account.id in with_lines or account.vectors or account.compare_at <= now
             ):
                 more = await self._try(account, self._follow) or more
         waiting = {a.user_id for a in self._accounts.values() if a.missing and a.not_before <= now}
@@ -291,6 +291,19 @@ class SearchFileWriter:
                         await self._try(account, self._fill_in)
                 return True
         return more
+
+    async def _with_lines(self, now: float) -> set[uuid.UUID]:
+        """Of the accounts announced to have changed, those with a line to read
+        by now. One query for all, before anybody's mail is opened. They stay
+        announced for a moment: another line can be on its way."""
+        due = [a for a in self._accounts.values() if a.again and a.again_at <= now]
+        if not due:
+            return set()
+        for account in due:
+            account.again_at = now + _AGAIN_SECONDS[-account.again]
+            account.again -= 1
+        async with self._db.session() as session:
+            return set(await rows.accounts_behind(session, {a.id: a.position for a in due}))
 
     async def settle(self, account_ids: Collection[uuid.UUID]) -> None:
         """Bring these accounts up to date and return: for tests, which have
@@ -462,11 +475,6 @@ class SearchFileWriter:
             follow = self._follow_contacts if account.is_dav else self._follow_mail
             await follow(connection, account, lines, known)
         account.position = known.position
-        # One that was announced may still not be readable, also when others were.
-        if account.again:
-            pause = _AGAIN_SECONDS[-account.again]
-            account.again -= 1
-            account.again_at = time.monotonic() + pause
         if account.compare_at <= time.monotonic() and len(lines) < _JOURNAL_BATCH:
             compare = self._compare_contacts if account.is_dav else self._compare_mail
             await compare(connection, account, known)
@@ -474,6 +482,8 @@ class SearchFileWriter:
             await self._take_vectors(connection, account)
         if not account.is_dav:
             await self._settle_model(scope, connection, account)
+        if len(lines) == _JOURNAL_BATCH:
+            self._news.add(account.id)
         return len(lines) == _JOURNAL_BATCH or bool(account.vectors)
 
     async def _follow_mail(
