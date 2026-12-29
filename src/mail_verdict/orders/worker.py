@@ -161,17 +161,17 @@ async def _handle_item(
         await _announce(db, event_ring, failed)
         return
     except StageUnavailable as exc:
-        await work_queue.release_untouched(item_id, worker_id=worker_id)
         await work_queue.retry(
             item_id, worker_id=worker_id,
             next_attempt_at=_in(_DEFAULT_UNAVAILABLE_DELAY_S), last_error=str(exc),
+            refund=True,
         )
         return
     except StageThrottled as exc:
         delay = exc.retry_after.total_seconds() if exc.retry_after else _DEFAULT_UNAVAILABLE_DELAY_S
-        await work_queue.release_untouched(item_id, worker_id=worker_id)
         await work_queue.retry(
             item_id, worker_id=worker_id, next_attempt_at=_in(delay), last_error=str(exc),
+            refund=True,
         )
         return
     except StageTransient as exc:
