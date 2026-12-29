@@ -21,6 +21,17 @@ const PROVIDER_TROUBLE: Record<string, string> = {
   provider_error: "The provider answers with an error.",
 };
 
+/** What a provider is paused for, by the second half of the breaker's name. */
+const TASKS: Record<string, string> = {
+  ai: "The spam check",
+  semantic: "Search by meaning",
+  orders: "Collecting orders",
+};
+
+export function pausedTaskText(breaker: string): string {
+  return TASKS[breaker.split(":")[1]] ?? "Another AI feature";
+}
+
 /** What a run or a queue's entry is doing. The search index comes first: a run
  * waits until its mail is in it. */
 const STATUS: Record<string, string> = {

@@ -14,6 +14,12 @@ export function ContactsPage() {
   const isMobile = useIsMobile();
   const { selectedId, selectContact } = useContactSelection();
   const [newOpen, setNewOpen] = useState(false);
+  // Each new contact starts from an empty form, not from the one before.
+  const [newCount, setNewCount] = useState(0);
+  const openNew = () => {
+    setNewCount((n) => n + 1);
+    setNewOpen(true);
+  };
 
   if (isMobile) {
     return (
@@ -25,7 +31,7 @@ export function ContactsPage() {
           aria-hidden={selectedId ? true : undefined}
         >
           <div className="flex items-center justify-end border-b px-2 py-1">
-            <Button variant="ghost" size="sm" className="gap-1" onClick={() => setNewOpen(true)}>
+            <Button variant="ghost" size="sm" className="gap-1" onClick={openNew}>
               <Plus className="h-4 w-4" />
               New contact
             </Button>
@@ -43,7 +49,7 @@ export function ContactsPage() {
             <ContactDetail contactId={selectedId} />
           </div>
         )}
-        <ContactEditor open={newOpen} onOpenChange={setNewOpen} />
+        <ContactEditor key={newCount} open={newOpen} onOpenChange={setNewOpen} />
       </div>
     );
   }
@@ -53,7 +59,7 @@ export function ContactsPage() {
       <div className="flex h-full w-[360px] min-w-[280px] max-w-[480px] flex-shrink-0 flex-col overflow-hidden border-r">
         <div className="flex items-center justify-between border-b px-3 py-1.5">
           <span className="text-sm font-medium">Contacts</span>
-          <Button variant="ghost" size="icon-sm" aria-label="New contact" onClick={() => setNewOpen(true)}>
+          <Button variant="ghost" size="icon-sm" aria-label="New contact" onClick={openNew}>
             <Plus className="h-4 w-4" />
           </Button>
         </div>
@@ -69,7 +75,7 @@ export function ContactsPage() {
           </div>
         )}
       </div>
-      <ContactEditor open={newOpen} onOpenChange={setNewOpen} />
+      <ContactEditor key={newCount} open={newOpen} onOpenChange={setNewOpen} />
     </div>
   );
 }

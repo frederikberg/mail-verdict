@@ -23,6 +23,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useKeepTyped } from "@/components/common/keep-typed";
 import { OptionSelect, type Option } from "@/components/settings/setting-fields";
 import { useAccounts } from "@/hooks/use-accounts";
 import { useIsAdmin } from "@/hooks/use-me";
@@ -471,16 +472,26 @@ export function RuleEditor(props: RuleEditorProps) {
   // The body is keyed on what was opened, so each opening starts from the
   // rule itself rather than from the previous session's edits.
   const key = props.open ? `${props.stage?.stage_id ?? props.template?.stage_id ?? "new"}` : "closed";
+  const keep = useKeepTyped(props.open, props.onOpenChange, "Discard this rule?");
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent size="xl" className="max-h-[90dvh] overflow-y-auto">
-        {props.open && <EditorBody key={key} {...props} />}
+    <Dialog open={props.open} onOpenChange={keep.requestOpenChange}>
+      <DialogContent size="xl" className="max-h-[90dvh] overflow-y-auto" onInput={keep.onInput}>
+        {props.open && (
+          <EditorBody key={key} {...props} onCancel={() => keep.requestOpenChange(false)} />
+        )}
+        {keep.dialog}
       </DialogContent>
     </Dialog>
   );
 }
 
-function EditorBody({ onOpenChange, pipeline, stage, template }: RuleEditorProps) {
+function EditorBody({
+  onOpenChange,
+  onCancel,
+  pipeline,
+  stage,
+  template,
+}: RuleEditorProps & { onCancel: () => void }) {
   const source = stage ?? template;
   const editing = !!stage;
   const fixed = !!stage && isFixedStage(stage);
@@ -826,7 +837,12 @@ function EditorBody({ onOpenChange, pipeline, stage, template }: RuleEditorProps
             <span className="text-xs text-muted-foreground">
               Sends the matching mail&apos;s raw source to an address on the internet
               {isAdmin && " or inside the server's network"}; a header can use a{" "}
-              <Link href="/settings/security/secrets" className="underline underline-offset-2">
+              {/* Beside the rule, not instead of it: what is typed here is kept nowhere yet. */}
+              <Link
+                href="/settings/security/secrets"
+                target="_blank"
+                className="underline underline-offset-2"
+              >
                 stored password
               </Link>{" "}
               as {"{{secret:NAME}}"}.
@@ -877,7 +893,7 @@ function EditorBody({ onOpenChange, pipeline, stage, template }: RuleEditorProps
           <span />
         )}
         <div className="flex gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={onCancel}>
             Cancel
           </Button>
           <Button onClick={submit} disabled={pending}>

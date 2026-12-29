@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
+import { LoadFailed } from "@/components/common/load-failed";
 import { RunDetailSheet } from "@/components/pipeline/run-detail-sheet";
 import { RunSubject } from "@/components/pipeline/run-subject";
 import { formatRelativeDate } from "@/lib/format";
@@ -15,7 +16,8 @@ import { useRetryRun, useRuns } from "@/hooks/use-runs";
 /** Failed runs, one row each: the message, where and why it failed, and a
  * retry. The row stacks on a narrow screen so no stage or error is cut off. */
 export function FailuresTable() {
-  const { data: runs, isLoading } = useRuns("failed");
+  const failed = useRuns("failed");
+  const { data: runs, isLoading } = failed;
   const retryRun = useRetryRun();
   const [openRunId, setOpenRunId] = useState<string | null>(null);
   const [retryingAll, setRetryingAll] = useState(false);
@@ -51,10 +53,13 @@ export function FailuresTable() {
             <Skeleton className="h-8 w-full" />
           </div>
         )}
-        {!isLoading && (!runs || runs.length === 0) && (
+        {!runs && failed.isError && (
+          <LoadFailed what="The failures could not be loaded." query={failed} />
+        )}
+        {runs?.length === 0 && (
           <div className="flex flex-col items-center gap-2 py-8 text-muted-foreground">
             <CheckCircle2 className="h-8 w-8 opacity-50" />
-            <p className="text-sm">Nothing has failed</p>
+            <p className="text-sm">No mail has failed</p>
           </div>
         )}
         {runs && runs.length > 0 && (
