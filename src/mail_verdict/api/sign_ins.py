@@ -5,8 +5,12 @@ revoking them.
 Anyone sees and revokes their own; an admin any one, and every sign-in of a
 person at once. Revoking also deletes the push subscriptions registered
 under the sign-in. Revoking keeps the row, so the same sign-in stays refused;
-a phone signed in again is a new row, and a person's browsers come back once
-they sign in again at the identity provider.
+a phone or browser signed in again is a new row.
+
+A person's list of devices is /api/unlock/devices, and a sign-in belongs to
+one of them: revoking it here removes that device too, unless it is the
+device signing itself out. An admin ends sign-ins only: what a person can
+unlock with is not theirs to take.
 
 GET  /api/me/sign-ins                          -- the caller's sign-ins
 POST /api/me/sign-ins/current/revoke           -- sign out the sign-in making the request
@@ -24,15 +28,14 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, delete, func, select, update
+from sqlalchemy import ColumnElement, select
 
 from mail_verdict.api.deps import require_admin, require_principal
-from mail_verdict.auth.access_events import record_access_key_event
-from mail_verdict.auth.ownership import user_changed_on_commit
 from mail_verdict.auth.principal import Principal
-from mail_verdict.auth.sign_ins import get_sign_in_registry
+from mail_verdict.auth.sign_ins import revoke_sign_ins
+from mail_verdict.auth.ways_in import get_ways_in
 from mail_verdict.database.connection import get_db_connection
-from mail_verdict.database.models import PushSubscription, SignIn, User
+from mail_verdict.database.models import Opener, SignIn, User
 
 me_router = APIRouter(prefix="/me/sign-ins", tags=["sign-ins"])
 admin_router = APIRouter(prefix="/admin", tags=["sign-ins"], dependencies=[Depends(require_admin)])
@@ -78,58 +81,6 @@ async def _list(principal: Principal, *conditions: ColumnElement[bool]) -> list[
             )
         ).scalars().all()
     return [_response(row, principal) for row in rows]
-
-
-async def revoke_sign_ins(
-    *conditions: ColumnElement[bool],
-    actor_user_id: uuid.UUID | None = None,
-    audit: bool = True,
-) -> int:
-    """
-    Revoke every unrevoked sign-in matching `conditions`, delete the push
-    subscriptions registered under them -- a revoked phone or browser stops
-    receiving notifications, whatever its push service would still accept --
-    end their open event streams and drop what this replica remembers.
-
-    A revoked machine client is an access key signed out, which goes into the
-    key's audit trail (`revoked`, reason `signed_out`, by `actor_user_id`)
-    unless the caller records its own reason (`audit=False`).
-
-    Returns:
-        How many were revoked.
-    """
-    async with get_db_connection().session() as session:
-        revoked_ids = (
-            await session.execute(
-                update(SignIn)
-                .where(*conditions, SignIn.revoked_at.is_(None))
-                .values(revoked_at=func.now())
-                .returning(SignIn.id)
-            )
-        ).scalars().all()
-        revoked = len(revoked_ids)
-        if revoked and audit:
-            for sign_in in (
-                await session.execute(
-                    select(SignIn.id, SignIn.subject, SignIn.user_id).where(
-                        SignIn.id.in_(revoked_ids), SignIn.kind == "machine",
-                    )
-                )
-            ).all():
-                record_access_key_event(
-                    session, sign_in.subject, sign_in.user_id, "revoked",
-                    actor_user_id=actor_user_id,
-                    detail={"reason": "signed_out", "sign_in_id": str(sign_in.id)},
-                )
-        if revoked:
-            await session.execute(
-                delete(PushSubscription).where(PushSubscription.sign_in_id.in_(revoked_ids))
-            )
-            user_changed_on_commit(session)
-    registry = get_sign_in_registry()
-    if registry is not None:
-        registry.forget()
-    return revoked
 
 
 async def _revoke_one(sign_in_id: uuid.UUID, principal: Principal, *, own: bool) -> SignInResponse:
@@ -180,7 +131,18 @@ async def revoke_own_sign_in(
     sign_in_id: uuid.UUID, principal: Principal = Depends(require_principal),
 ) -> SignInResponse:
     """Revoke one of the caller's sign-ins -- the current one included,
-    whose next request is then refused. 403 for someone else's."""
+    whose next request is then refused -- and remove the device it belongs
+    to. 403 for someone else's; 409 `last_way_in` if that device is the only
+    way in."""
+    async with get_db_connection().session() as session:
+        devices = (await session.scalars(
+            select(Opener.id).join(SignIn, SignIn.id == Opener.sign_in_id).where(
+                Opener.user_id == principal.user_id, SignIn.id == sign_in_id,
+                SignIn.kind != "machine",
+            )
+        )).all()
+    if devices:
+        await get_ways_in().remove_devices(principal.user_id, set(devices))
     return await _revoke_one(sign_in_id, principal, own=True)
 
 

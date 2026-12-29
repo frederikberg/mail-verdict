@@ -51,6 +51,6 @@ async def world(keeper: Keeper, secrets_folder: Path) -> AsyncIterator[World]:
 @pytest.fixture
 def copies(tmp_path: Path) -> Iterator[Copies]:
     """Three keeper processes' worth of configuration; the test starts them."""
-    group = Copies(tmp_path, [55621, 55622, 55623])
+    group = Copies(tmp_path, 3)
     yield group
     group.stop()

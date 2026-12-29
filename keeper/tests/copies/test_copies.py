@@ -38,7 +38,7 @@ async def served_by(copies: Copies, world: World, person: str) -> list[bool]:
 async def test_one_copy_alone_says_locked_right_after_a_start_and_a_device_unlocks(
     tmp_path: Path,
 ) -> None:
-    copies = Copies(tmp_path, [55620])
+    copies = Copies(tmp_path)
     try:
         copies.start()
         world = copies.world()
@@ -179,7 +179,7 @@ async def test_a_row_set_back_in_the_database_is_refused_by_every_copy(copies: C
 async def test_the_trials_notice_a_keeper_without_the_version_rule(
     tmp_path: Path, trial: object
 ) -> None:
-    broken = Copies(tmp_path, [55621, 55622, 55623], BROKEN)
+    broken = Copies(tmp_path, 3, BROKEN)
     try:
         assert await trial(broken) != []  # type: ignore[operator]
     finally:

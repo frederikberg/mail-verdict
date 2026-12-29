@@ -169,7 +169,7 @@ class DeviceGate:
         hashes = [token_hash(token) for token in tokens]
         async with get_db_connection().session() as session:
             found = (await session.execute(
-                select(DeviceSession, Opener.kind)
+                select(DeviceSession, Opener.kind, Opener.sign_in_id)
                 .outerjoin(Opener, Opener.id == DeviceSession.opener_id)
                 .where(
                     DeviceSession.user_id == principal.user_id,
@@ -181,7 +181,7 @@ class DeviceGate:
                 )
             )).all()
         now = datetime.now(timezone.utc)
-        for row, kind in found:
+        for row, kind, sign_in_id in found:
             if row.expires_at is not None and row.expires_at < now:
                 continue
             is_agent = row.access_subject is not None
@@ -194,6 +194,14 @@ class DeviceGate:
                 continue
             await self._check(row, agent[1] if is_agent and agent else None)
             await self._touch(row)
+            if (
+                row.opener_id is not None and not is_agent
+                and principal.sign_in_id not in (None, sign_in_id)
+            ):
+                assert principal.sign_in_id is not None
+                await get_ways_in().signed_in_as(
+                    principal.user_id, row.opener_id, principal.sign_in_id,
+                )
             return Device(row.id, row.opener_id, kind)
         return None
 

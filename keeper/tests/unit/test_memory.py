@@ -68,7 +68,7 @@ def test_a_librarys_result_is_overwritten_where_it_lies() -> None:
 def test_a_running_keeper_leaves_no_core_and_cannot_be_read_by_its_own_user(
     tmp_path: Path,
 ) -> None:
-    copies = Copies(tmp_path, [55620])
+    copies = Copies(tmp_path)
     try:
         copies.start()
         pid = copies.pid(0)
@@ -83,7 +83,7 @@ def test_a_running_keeper_leaves_no_core_and_cannot_be_read_by_its_own_user(
 
 
 def test_a_keeper_does_not_start_with_remote_debugging_possible(tmp_path: Path) -> None:
-    copies = Copies(tmp_path, [55620])
+    copies = Copies(tmp_path)
     try:
         with pytest.raises(AssertionError, match="exited with 1"):
             copies.start(PYTHON_DISABLE_REMOTE_DEBUG=None)

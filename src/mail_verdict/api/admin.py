@@ -24,9 +24,10 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from mail_verdict_keeper.client import Version
 from pydantic import BaseModel, Field
-from sqlalchemy import Table, delete, func, select
+from sqlalchemy import Table, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from mail_verdict.alerts.audience import reassign_account_alerts
@@ -41,7 +42,6 @@ from mail_verdict.api.accounts import remove_mail_account, require_account_delet
 from mail_verdict.api.dav_accounts import require_dav_support
 from mail_verdict.api.deps import require_admin, require_principal
 from mail_verdict.api.events import get_event_ring
-from mail_verdict.api.sign_ins import revoke_sign_ins
 from mail_verdict.api.unified import drop_account_memberships
 from mail_verdict.auth.access_events import record_access_key_event
 from mail_verdict.auth.grants import AccessMode, ScopeName
@@ -56,7 +56,7 @@ from mail_verdict.auth.ownership import (
     user_changed_on_commit,
 )
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal, get_principal_resolver
-from mail_verdict.auth.sign_ins import get_sign_in_registry
+from mail_verdict.auth.sign_ins import get_sign_in_registry, revoke_sign_ins
 from mail_verdict.content import CURRENT_VERSION
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
@@ -65,6 +65,8 @@ from mail_verdict.database.models import (
     Base,
     DavAccount,
     DavAccountOwner,
+    GlacierMessage,
+    KeyHolder,
     SignIn,
     User,
     UserIdentity,
@@ -72,13 +74,16 @@ from mail_verdict.database.models import (
 from mail_verdict.orders.announce import announce_changes
 from mail_verdict.orders.ownership import reassign_account
 from mail_verdict.postimap.actions import delete_dav_account, update_account, update_dav_account
+from mail_verdict.seal.keeper import get_key_service
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
 
 class AdminUserResponse(BaseModel):
     """A user as an admin sees them: who, which subjects sign in as them, and
-    how many accounts they own -- nothing inside those accounts."""
+    how many accounts they own -- nothing inside those accounts. `parked_for`
+    marks a mailbox that person set aside when they started over: nobody signs
+    in to it, and it goes with them."""
 
     id: uuid.UUID
     email: str | None
@@ -91,6 +96,8 @@ class AdminUserResponse(BaseModel):
     dav_account_count: int
     created_at: datetime
     last_seen_at: datetime | None
+    parked_for: uuid.UUID | None
+    parked_at: datetime | None
 
 
 class AdminUserCreateRequest(BaseModel):
@@ -184,6 +191,8 @@ async def _user_responses(user_id: uuid.UUID | None = None) -> list[AdminUserRes
             dav_account_count=dav_account_count or 0,
             created_at=user.created_at,
             last_seen_at=user.last_seen_at,
+            parked_for=user.parked_for,
+            parked_at=user.parked_at,
         )
         for user, account_count, dav_account_count in rows
     ]
@@ -257,20 +266,25 @@ def _user_owned_tables() -> list[Table]:
 
 @router.delete("/users/{user_id}", status_code=204)
 async def remove_user(
-    user_id: uuid.UUID, principal: Principal = Depends(require_principal),
+    user_id: uuid.UUID, with_archive: bool = Query(False),
+    principal: Principal = Depends(require_principal),
 ) -> None:
     """
     Remove a user completely, in one transaction: their mail accounts (as
     deleting each one does: its orders, then the account and its mirrored
     mailbox), their calendar and contact accounts, and then every row that
     names them -- orders, files, rules, views, settings, alerts, push
-    devices, sign-ins and subjects -- and the user. Nothing on any mail or
-    DAV server is touched. Their tokens are refused from then on, as an
-    unknown subject's (with auth.auto_provision on, a later sign-in starts
-    an empty new user).
+    devices, sign-ins and subjects -- their ways in and keys, and the user.
+    The mailboxes they set aside when they started over go with them. Nothing
+    on any mail or DAV server is touched. The keeper drops their key at once,
+    so nothing stored for them opens any more; only a backup made earlier
+    together with one of their devices or their Mail Key does. Their tokens
+    are refused from then on, as an unknown subject's (with
+    auth.auto_provision on, a later sign-in starts an empty new user).
 
     400 for the owner or the caller themselves; 409 while the glacier holds
-    mail of one of their accounts; 501 if PostIMAP cannot delete what they
+    mail of one of their accounts, which exists only here, unless
+    `with_archive` says that it goes too; 501 if PostIMAP cannot delete what they
     own.
     """
     if user_id == OWNER_USER_ID:
@@ -278,22 +292,35 @@ async def remove_user(
     if user_id == principal.user_id:
         raise HTTPException(status_code=400, detail="you cannot remove yourself")
     async with get_db_connection().session() as session:
-        if await session.get(User, user_id) is None:
+        people = (await session.scalars(
+            select(User.id).where(or_(User.id == user_id, User.parked_for == user_id))
+        )).all()
+        if user_id not in people:
             raise HTTPException(status_code=404, detail="User not found")
+        if OWNER_USER_ID in people:
+            raise HTTPException(status_code=400, detail="the owner cannot be removed")
         accounts = (
             await session.execute(
-                select(AccountOwner.account_id).where(AccountOwner.user_id == user_id)
+                select(AccountOwner.account_id).where(AccountOwner.user_id.in_(people))
             )
         ).scalars().all()
         dav_accounts = (
             await session.execute(
-                select(DavAccountOwner.dav_account_id).where(DavAccountOwner.user_id == user_id)
+                select(DavAccountOwner.dav_account_id).where(DavAccountOwner.user_id.in_(people))
             )
         ).scalars().all()
+        holders = (await session.scalars(
+            select(KeyHolder).where(KeyHolder.id.in_(people)).with_for_update()
+        )).all()
+        versions = {row.id: Version(row.generation, row.key_id) for row in holders}
         if accounts:
             await require_account_delete_support(session)
         if dav_accounts:
             await require_dav_support()
+        if with_archive:
+            await session.execute(
+                delete(GlacierMessage).where(GlacierMessage.user_id.in_(people))
+            )
         for account_id in accounts:
             if await session.get(Account, account_id) is None:
                 await forget_account_owner(session, account_id)
@@ -303,9 +330,12 @@ async def remove_user(
             await forget_dav_account_owner(session, dav_account_id)
             await delete_dav_account(session, dav_account_id)
         for table in _user_owned_tables():
-            await session.execute(delete(table).where(table.c.user_id == user_id))
-        await session.execute(delete(User).where(User.id == user_id))
+            await session.execute(delete(table).where(table.c.user_id.in_(people)))
+        await session.execute(delete(KeyHolder).where(KeyHolder.id.in_(people)))
+        await session.execute(delete(User).where(User.id.in_(people)))
         user_changed_on_commit(session)
+    if versions:
+        await get_key_service().forget(versions)
     resolver = get_principal_resolver()
     if resolver is not None:
         resolver.forget()
@@ -348,7 +378,7 @@ async def add_subject(
                 )
             )
             await session.flush()
-            record_access_key_event(
+            await record_access_key_event(
                 session, request.subject, user_id, "created", actor_user_id=principal.user_id,
                 detail=grant_detail(
                     request.label, request.access, scopes, request.calendar_write_ids,
@@ -381,7 +411,7 @@ async def remove_subject(
         if identity is None or identity.user_id != user_id:
             raise HTTPException(status_code=404, detail="Subject not found for this user")
         await session.delete(identity)
-        record_access_key_event(
+        await record_access_key_event(
             session, subject, user_id, "revoked", actor_user_id=principal.user_id,
             detail={"reason": "removed"},
         )
