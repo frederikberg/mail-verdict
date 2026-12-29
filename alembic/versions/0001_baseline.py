@@ -103,6 +103,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("last_open_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("parked_for", sa.Uuid(), nullable=True),
         sa.Column("parked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(

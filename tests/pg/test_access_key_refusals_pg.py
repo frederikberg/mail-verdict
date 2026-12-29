@@ -8,56 +8,57 @@ the key's own user.
 from __future__ import annotations
 
 import uuid
+from contextlib import AbstractContextManager
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select
 
 from mail_verdict.alerts import access_key_refused
 from mail_verdict.alerts.access_key_refused import record_refusal
 from mail_verdict.auth.grants import Grant, Refusal
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import AccessKeyEvent, Alert, UserIdentity
+from mail_verdict.seal.keys import ring_for, unsealed
 
 
 async def _key(db: DatabaseConnection, label: str | None = "Calendar sync") -> Principal:
     subject = f"refused-key-{uuid.uuid4()}"
-    async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO user_identities (subject, user_id, label, access, scopes) "
-                "VALUES (:s, :u, :l, 'scoped', ARRAY['calendar:read'])"
-            ),
-            {"s": subject, "u": OWNER_USER_ID, "l": label},
-        )
+    with _open():
+        async with db.session() as session:
+            session.add(UserIdentity(
+                subject=subject, user_id=OWNER_USER_ID, label=label, access="scoped",
+                scopes=["calendar:read"],
+            ))
     return Principal(
         user_id=OWNER_USER_ID, subject=subject, is_admin=False,
         grant=Grant(frozenset({"calendar:read"})),
     )
 
 
-async def _events(db: DatabaseConnection, subject: str) -> list[dict[str, Any]]:
-    async with db.session() as session:
-        rows = await session.execute(
-            text(
-                "SELECT detail FROM access_key_events "
-                "WHERE subject = :s AND kind = 'refused' ORDER BY at"
-            ),
-            {"s": subject},
-        )
-        return [row.detail for row in rows]
+def _open() -> AbstractContextManager[None]:
+    """The owner's content, for the test's own reading. What is tested binds
+    no keys, as the gate has none."""
+    return unsealed(ring_for(OWNER_USER_ID, frozenset()))
 
 
-async def _alerts(db: DatabaseConnection, subject: str) -> list[Any]:
-    async with db.session() as session:
-        rows = await session.execute(
-            text(
-                "SELECT kind, user_id, account_id, title, body FROM alerts "
-                "WHERE dedupe_key LIKE :k"
-            ),
-            {"k": f"access-key-refused:{subject}:%"},
-        )
-        return list(rows)
+async def _events(db: DatabaseConnection, subject: str) -> list[dict[str, Any] | None]:
+    with _open():
+        async with db.session() as session:
+            return list(await session.scalars(
+                select(AccessKeyEvent.detail).where(
+                    AccessKeyEvent.subject == subject, AccessKeyEvent.kind == "refused",
+                ).order_by(AccessKeyEvent.at)
+            ))
+
+
+async def _alerts(db: DatabaseConnection, subject: str) -> list[Alert]:
+    with _open():
+        async with db.session() as session:
+            return list(await session.scalars(
+                select(Alert).where(Alert.dedupe_key.like(f"access-key-refused:{subject}:%"))
+            ))
 
 
 @pytest.mark.asyncio
@@ -86,8 +87,8 @@ async def test_a_name_longer_than_the_bound_is_cut_before_it_is_stored_or_shown(
 
     (event,) = await _events(migrated_db, key.subject)
     (alert,) = await _alerts(migrated_db, key.subject)
-    assert len(event["what"]) == 200
-    assert len(alert.body) < 400
+    assert event is not None and len(event["what"]) == 200
+    assert alert.body is not None and len(alert.body) < 400
 
 
 @pytest.mark.asyncio
@@ -102,7 +103,7 @@ async def test_a_key_probing_many_routes_cannot_write_more_than_the_cap(
 
     events = await _events(migrated_db, key.subject)
     assert len(events) == 3
-    assert sum(e["count"] + e.get("suppressed", 0) for e in events) == 6
+    assert sum(e["count"] + e.get("suppressed", 0) for e in events if e) == 6
 
 
 @pytest.mark.asyncio
@@ -117,6 +118,7 @@ async def test_the_alert_goes_to_the_keys_user_once_a_day_and_names_the_key(
     (alert,) = await _alerts(migrated_db, key.subject)
     assert alert.kind == "access_key_refused"
     assert alert.user_id == OWNER_USER_ID and alert.account_id is None
+    assert alert.body is not None
     assert "Calendar sync" in alert.body and "GET /api/accounts" in alert.body
 
 
@@ -127,7 +129,7 @@ async def test_an_unlabelled_key_is_named_by_its_subject(migrated_db: DatabaseCo
     await record_refusal(key, Refusal(None, "GET /api/accounts"))
 
     (alert,) = await _alerts(migrated_db, key.subject)
-    assert key.subject in alert.body
+    assert alert.body is not None and key.subject in alert.body
 
 
 @pytest.mark.asyncio

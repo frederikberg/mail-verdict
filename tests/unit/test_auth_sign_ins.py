@@ -9,7 +9,7 @@ nobody can revoke.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -95,10 +95,12 @@ def test_the_subject_strategy_lists_one_phone_per_person() -> None:
     assert (presented.kind, presented.handle) == ("phone", "alice")
 
 
-def test_an_id_token_is_the_persons_browsers_and_a_machine_token_its_subject() -> None:
-    assert _identify(_browser()) == ("browser", str(ALICE))
-    claims = {"sub": "alice", "auth_time": _now(), "iat": _now()}
-    assert _identify(claims) == ("browser", str(ALICE))
+def test_a_browser_is_told_apart_by_its_sign_in_and_a_machine_is_its_subject() -> None:
+    signed_in = _now() - 600
+    browser = _identify(_browser(auth_time=signed_in))
+    assert browser[0] == "browser"
+    assert _identify(_browser(auth_time=signed_in, iat=_now() + 3600)) == browser
+    assert _identify(_browser(auth_time=signed_in + 60)) != browser
     assert _identify(_machine()) == ("machine", "agent-key")
 
 
@@ -173,16 +175,16 @@ async def test_a_revoked_browser_needs_a_fresh_authentication_not_a_refreshed_to
     store = InMemorySignInStore()
     gate = registry(store)
     signed_in = _now() - 600
-    await gate.admit(_alice(), _browser(auth_time=signed_in), None)
-    store.revoke("browser", str(ALICE), at=datetime.now(timezone.utc) - timedelta(seconds=60))
+    first = await gate.admit(_alice(), _browser(auth_time=signed_in), None)
+    (_, handle), = store.rows
+    store.revoke("browser", handle)
 
     refreshed = _browser(auth_time=signed_in, iat=_now() + 3600)
     with pytest.raises(DeviceRevoked):
         await gate.admit(_alice(), refreshed, None)
 
     principal = await gate.admit(_alice(), _browser(auth_time=_now()), None)
-    assert principal.sign_in_id is not None
-    assert store.rows[("browser", str(ALICE))].revoked_at is None
+    assert principal.sign_in_id not in (None, first.sign_in_id)
 
 
 @pytest.mark.asyncio

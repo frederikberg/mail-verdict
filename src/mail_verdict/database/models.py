@@ -1039,6 +1039,10 @@ class User(Base):
     )
     created_at: Mapped[datetime] = _created()
     last_seen_at: Mapped[datetime | None] = _when("When the person last used the server.")
+    last_open_at: Mapped[datetime | None] = _when(
+        "When the person's mail was last open on the server, to the minute. After an outage "
+        "their devices say from it since when they are catching up."
+    )
     parked_for: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
@@ -1051,8 +1055,9 @@ class User(Base):
     assistant_monthly_allowance_tokens: Mapped[int | None] = _col(
         BigInteger, "How much the person's assistant may use per month.", nullable=True
     )
+    # Left out of a loaded row: people are managed by somebody without their keys.
     assistant_api_key: Mapped[str | None] = mapped_column(
-        _mine("user.assistant_api_key"), nullable=True
+        _mine("user.assistant_api_key"), nullable=True, deferred=True, deferred_raiseload=True
     )
 
     __table_args__ = (CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),)
