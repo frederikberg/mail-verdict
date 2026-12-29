@@ -9,6 +9,8 @@ configuration error. Pulling up front turns that into an obvious, retried step.
 Image tags come from ``tests/setup/images.py`` so this cannot drift from what
 the suite actually starts. The images the suite builds itself
 (``tests/setup/built_images.py``) are built here too, for the same reason.
+``--upgrade`` adds the released images of version 10
+(``tests/upgrade/images.py``), which only ``tests/upgrade`` runs.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests.setup import images  # noqa: E402
 from tests.setup.built_images import keeper_image, postimap_image  # noqa: E402
+from tests.upgrade import images as version_10  # noqa: E402
 
 ATTEMPTS = 3
 BACKOFF_SECONDS = 5
@@ -42,11 +45,13 @@ def container_cli() -> str:
     raise SystemExit("Neither docker nor podman is on PATH; cannot pull images.")
 
 
-def image_tags() -> list[str]:
-    """Every image constant declared in tests/setup/images.py."""
+def image_tags(*, upgrade: bool) -> list[str]:
+    """Every image constant declared in tests/setup/images.py, and in
+    tests/upgrade/images.py if asked for."""
+    declared = [*vars(images).items(), *(vars(version_10).items() if upgrade else ())]
     return sorted(
         value
-        for name, value in vars(images).items()
+        for name, value in declared
         if name.endswith("_IMAGE") and isinstance(value, str) and value
     )
 
@@ -74,7 +79,7 @@ def pull(tag: str) -> bool:
 
 def main() -> int:
     """Pull every test image, reporting which ones could not be fetched."""
-    tags = image_tags()
+    tags = image_tags(upgrade="--upgrade" in sys.argv[1:])
     if not tags:
         print("No image constants found in tests/setup/images.py", file=sys.stderr)
         return 1

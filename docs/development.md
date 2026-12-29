@@ -85,6 +85,7 @@ of theirs is actively running at that moment.
 | `e2e` | Whole flows across the running services: accounts, mail actions, sending, spam, rules, search, calendars and contacts, restarts and unlocking | The server as processes of its own, PostIMAP, three copies of the keeper, PostgreSQL, Dovecot, Mailpit and Radicale |
 | `ui` | What the browser does with state: row/reading-pane/keyboard/bulk/drag controls, compose, drafts, SSE-driven refresh, mobile layout | The above plus a built `ui/` and Playwright's Chromium |
 | `install` | The compose file and the Helm charts as somebody installs them: a fresh start, a person set up, a mail read, releases of the app and of the keeper that lock nobody, a backup restored into another fresh install and opened by a phone | Docker with Compose; for the charts `kind`, `kubectl` and `helm`, and the internet for the database operator |
+| `upgrade` | The upgrade from version 10 end to end: its released images are used, stopped in the middle of things and carried over, and this version goes on from there ([upgrading.md](upgrading.md)) | Docker; pulls the images of `tests/upgrade/images.py` |
 | `llm` | Classification against the real model on each provider, and the orders decide and write calls on Claude and on Infomaniak | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `CUSTOM_AI_API_KEY`. Excluded from CI (`pytest tests/unit/ -m "not llm"`); run it deliberately |
 
 The `e2e` layer owns state reconciliation -- does an action reach PostIMAP, does a count change,
@@ -101,6 +102,12 @@ of [operating.md](operating.md): change one, and run its module. Each takes ten 
 `MAIL_VERDICT_TEST_SERVER_IMAGE` names a server image that is built already. The cluster is made for
 the run and has a kubeconfig of its own. Only this layer notices a chart whose pod differs from the
 shape it publishes, which would leave everybody locked.
+
+The `upgrade` layer (`tests/upgrade/`) is one file whose tests are the steps of one upgrade, in
+order: run the whole file, about ten minutes, with `-x`. It runs in CI whenever the server, the keeper,
+the schema or the tool changes. A new column, constraint or reshaped value in this version's schema
+needs its line in `upgrade/from_v10/plan.py` and, where the two versions store it differently, in
+`check.py`.
 
 ### The services together
 
@@ -397,15 +404,15 @@ The default, for an ordinary change — seconds to a couple of minutes:
 
 ```bash
 ruff check .
-mypy src/
+mypy src/ upgrade/
 python scripts/export_api_contract.py --check
 pytest tests/unit -m "not llm"
 cd ui && npx tsc --noEmit && npm run build     # only if the frontend changed
 ```
 
 Then push, and let CI run the rest: it covers lint, the unit, pg and e2e layers, the UI type
-check, its unit tests and the production build, and the image and chart builds, as parallel jobs
-in about two minutes. Checks run on pull requests only; `main` accepts rebase merges of a branch
+check, its unit tests and the production build, the image and chart builds, and, when what they
+prove was touched, a fresh install and the upgrade from version 10, as parallel jobs. Checks run on pull requests only; `main` accepts rebase merges of a branch
 whose `CI ok` check passed against the current `main`, and a release is cut from a tag, so a red run
 is caught with nothing shipped.
 

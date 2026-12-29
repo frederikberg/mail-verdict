@@ -134,9 +134,17 @@ _DRAFT = {
 }
 
 
+# A message put back onto the server as it is has marks and nothing else here.
+_WRITTEN_TO_NOBODY: Fields = {"to": [], "cc": [], "bcc": [], "references": []}
+
+
 def _draft(row: Any) -> Fields:
-    draft = row.draft or {}
+    draft = {**_WRITTEN_TO_NOBODY, **(row.draft or {})}
     return {name: draft.get(name) for name in _DRAFT}
+
+
+def _outgoing(row: Any) -> Fields:
+    return {**_draft(row), "marks": (row.draft or {}).get("flags") or []}
 
 
 def _meta(row: Any) -> Fields:
@@ -197,7 +205,8 @@ KINDS: tuple[Kind, ...] = (
     Kind("attachments", m.Attachment, bucket=(_OF_MESSAGE, ""), skip=_TYPED,
          old={"kind_of_file": _KIND}, new=_kind,
          alive="EXISTS (SELECT 1 FROM messages e WHERE e.id = t.message_id)"),
-    Kind("outbox", m.Outbox, skip=frozenset({"error", "updated_at"}), old=_DRAFT, new=_draft,
+    Kind("outbox", m.Outbox, skip=frozenset({"error", "updated_at"}), new=_outgoing,
+         old={**_DRAFT, "marks": "coalesce(to_jsonb(t.flags), '[]')"},
          bucket=("t.account_id", "account_id")),
     Kind("outbox_attachments", m.OutboxAttachment, old=_META, new=_meta),
     Kind("glacier_messages", m.GlacierMessage, skip=_MAIL_SKIP | {"last_error"},
@@ -471,7 +480,9 @@ async def _instance_values(source: Source, people: People, say: Say) -> bool:
                     f"SELECT {key}, {column} FROM {table}"
                 ))
             }
-        different += sum(1 for name in old.keys() | new.keys() if old.get(name) != new.get(name))
+        # A key pair for notifications is made by the new server where the old one had none.
+        names = old.keys() if table == "vapid_keypair" else old.keys() | new.keys()
+        different += sum(1 for name in names if old.get(name) != new.get(name))
         say(f"{table}: {len(old)} old, {len(new)} new")
     old_secrets = {
         row["name"]: source.server_secret(row["encrypted_value"])

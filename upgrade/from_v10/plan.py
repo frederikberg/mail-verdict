@@ -894,7 +894,7 @@ NEW_ONLY = {
     "device_sessions": "the agent key's; every device sets itself up",
     "device_approvals": "empty",
     "unlock_history": "what this run did",
-    "provider_agreements": "empty: each person is asked once",
+    "provider_agreements": "everybody's yes to the AI providers that are in use already",
     "journal": "empty: everything moved counts as copied long ago, nothing as new",
     "journal_cursors": "empty: every reader starts at the journal's beginning, which is empty",
     "journal_floors": "empty",

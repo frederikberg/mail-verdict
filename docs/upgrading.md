@@ -21,6 +21,13 @@ the new one, and the old one stays as it was. An evening is enough; the copy its
   while neither version runs waits at the provider and comes in as new mail.
 - **The archive is copied byte for byte.** Mail moved off the mail server exists nowhere else, which
   is why the check below compares every item on both sides before you rely on the new database.
+- **A move that was under way goes on.** Mail that was being moved into the archive or back out of it
+  ends where it would have ended, once.
+- **The AI providers in use stay in use.** Version 11 asks people before their mail goes to a
+  provider. For the providers version 10 already used for somebody, their yes is written down, so that
+  spam check, search by meaning, orders and the assistant go on. Everybody finds it under
+  *Settings > Security > AI providers* and can take it back there; a provider you choose later is
+  asked about as always.
 - **You get a Mail Key**, and an agent key if you name an access key. Both are written to a file you
   choose and to nowhere else. Keep that file until the upgrade is over: it is also what lets an
   interrupted run go on.
@@ -33,7 +40,8 @@ the new one, and the old one stays as it was. An evening is enough; the copy its
 - The old installation at **MailVerdict 10.9 with PostIMAP 1.13**. The tool refuses any other.
 - A second, empty database for version 11 ([Installing](operating.md#installing)), on which
   PostIMAP 2 and MailVerdict 11 have each started once, so that it has their tables, and are stopped
-  again. Nobody may have signed in to it.
+  again. Nobody may have signed in to it. At that start MailVerdict also leaves something encrypted
+  with its `ENCRYPTION_KEY`, by which the tool notices a wrong one; leave that value alone from then on.
 - The new apps on people's phones: version 10's cannot talk to version 11.
 - The tool is part of the MailVerdict 11 image: `python -m upgrade.from_v10`. It reads six settings
   from the environment, or from a file named by the same variable with `_FILE` at its end:
@@ -45,26 +53,46 @@ the new one, and the old one stays as it was. An evening is enough; the copy its
 | `UPGRADE_FROM_SERVER_KEY` | `ENCRYPTION_KEY` of the old MailVerdict: provider keys, push |
 | `UPGRADE_TO_URL` | the new database, as the role MailVerdict 11 connects with |
 | `UPGRADE_TO_OWNER_URL` | the new database, as the role that owns PostIMAP's tables |
-| `UPGRADE_TO_INSTANCE_KEY` | `ENCRYPTION_KEY` of MailVerdict 11. The same value the new server runs with: it is what lets the server open the mail of people in custody |
+| `UPGRADE_TO_INSTANCE_KEY` | `ENCRYPTION_KEY` of MailVerdict 11. The same value the new server runs with: it is what lets the server open the mail of people in custody. The tool stops before making any key if the new server started with another one |
+
+If your server gets a provider's key from its environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`CUSTOM_AI_API_KEY`, `EMBEDDING_FALLBACK_API_KEY`), give the tool the same variable: it agrees only to
+providers it finds a key for, and `plan` names the ones it does not.
 
 What it prints are table names, ids and counts. It never prints a key, a password or a line of
 anybody's mail.
 
 ## The steps
 
-1. **Look first.** With everything still running:
+1. **Look first, days before if you like.** With the old version still running:
 
    ```bash
    python -m upgrade.from_v10 plan
    ```
 
-   It writes nothing. It lists every table of the old database with what becomes of it, how much
-   there is to move and about how long that takes, and what is in the way of a run. With the old
-   version still running, that is the one thing it names.
+   It leaves nothing in either database. It lists every table of the old one with what becomes of
+   it, how much there is to move and about how long that takes, which AI providers will be agreed to,
+   and what is in the way of a run. It also tries every row against the rules of the new database, in
+   temporary tables; that reads the old database once and takes a few minutes for a large one.
 
-2. **Stop the old version, MailVerdict first, then PostIMAP.** Between the two, PostIMAP carries
-   out what still waits for the mail server. `plan` says so if something is left; start the old
-   PostIMAP once more, alone, until it is done.
+   With the old version still running, its open sessions are in the way, and perhaps a change it is
+   just carrying out: step 2 ends both. **A line that starts with `the new database would refuse` does
+   not go away by itself.** It names the table, the rule and the ids of the rows, never what is in
+   them. Put the value right in the old version while it runs (a calendar's colour, for example, is
+   chosen again) and run `plan` again. A refused row brings those that hang on it, an account its
+   folders and mails, so begin with the first line. If the line says that something does not open with
+   the old key, `UPGRADE_FROM_POSTIMAP_KEY` or `UPGRADE_FROM_SERVER_KEY` is wrong. If you do not know
+   what a rule means, stop here and ask; the old version runs on meanwhile.
+
+2. **Stop the old version, MailVerdict first, then PostIMAP seconds later.** Between the two,
+   PostIMAP carries out what still waits for the mail server. Mail that arrives in between is moved,
+   but was never checked for spam or announced. Then run `plan` again. It has to end with
+   `nothing is in the way of a run`.
+
+   If it says that changes are waiting, start the old PostIMAP once more, alone, until they are
+   carried out. That includes a change it tries again later, which can take some minutes. An account
+   that cannot reach its server never gets there: switch it on or repair its sign-in in the old
+   version. Do not remove the account for it, its archived mail would go with it.
 
 3. **Make the keys.**
 
@@ -96,7 +124,7 @@ anybody's mail.
    order, chat, rule and setting, each under its id. It ends with `EQUAL` and status 0, or it names
    the table, the id and the fields that differ.
 
-6. **Start version 11**: keeper, PostIMAP 2, MailVerdict 11. Everybody is locked, as after a restart
+6. **Start version 11**, only after `EQUAL`: keeper, PostIMAP 2, MailVerdict 11. Everybody is locked, as after a restart
    of everything. People in custody are unlocked by the server within seconds. You are unlocked by
    the agent's first call, or when you set up your first device with the Mail Key.
 
@@ -135,13 +163,20 @@ spec:
         limits: {memory: 2Gi}
   volumes:
     - name: settings
-      secret: {secretName: mail-verdict-upgrade}
+      projected:
+        sources:
+          - secret: {name: mail-verdict-upgrade}
+          # The Secret MailVerdict 11 itself reads: `existingSecret` of its chart.
+          - secret:
+              name: mail-verdict-secrets
+              items: [{key: ENCRYPTION_KEY, path: to-instance-key}]
     - name: keys
       emptyDir: {medium: Memory}
 ```
 
-- The Secret `mail-verdict-upgrade` holds the six values under the file names above. The URLs keep
-  the `postgresql://` form.
+- The Secret `mail-verdict-upgrade` holds five values under the file names above. The URLs keep
+  the `postgresql://` form. The sixth, `to-instance-key`, comes from the Secret the new server reads,
+  so there is no second copy that could differ.
 - Scale the old and the new deployments to 0 first, keeper included, and let the pod reach both
   databases if a network policy stands between them.
 - `kubectl exec mail-verdict-upgrade -- python -m upgrade.from_v10 plan`, then `keys --keys-file
