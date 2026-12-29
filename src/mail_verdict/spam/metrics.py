@@ -1,8 +1,8 @@
 """
 Spam metrics computation layer.
 
-Computes correction rates, FP/FN rates, accuracy trends,
-and rule match counts from the Verdict table.
+Computes correction rates, FP/FN rates and accuracy trends from the
+Verdict table's readable columns.
 """
 
 from __future__ import annotations
@@ -220,46 +220,6 @@ class SpamMetrics:
                 )
 
             return trends
-
-    async def get_rule_hit_counts(
-        self,
-        account_id: uuid.UUID,
-        *,
-        since: datetime | None = None,
-    ) -> dict[str, int]:
-        """
-        Count verdicts produced by rules (source=rule).
-
-        Groups by the model_used field which stores the rule name.
-
-        Args:
-            account_id: Account scope
-            since: Optional lower bound
-
-        Returns:
-            Dict mapping rule name to hit count
-        """
-        async with self._db.session() as session:
-            filters = [
-                Message.account_id == account_id,
-                Verdict.source == VerdictSource.RULE,
-            ]
-            if since:
-                filters.append(Verdict.created_at >= since)
-
-            stmt = (
-                select(
-                    Verdict.model_used.label("rule_name"),
-                    func.count(Verdict.id).label("cnt"),
-                )
-                .join(Message, Verdict.mail_id == Message.id)
-                .where(*filters)
-                .group_by(Verdict.model_used)
-                .order_by(desc(func.count(Verdict.id)))
-            )
-
-            result = await session.execute(stmt)
-            return {row.rule_name or "unknown": row.cnt for row in result}
 
     async def _compute_fp_fn(
         self,

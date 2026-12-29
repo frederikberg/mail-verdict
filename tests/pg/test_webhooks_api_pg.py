@@ -15,17 +15,21 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import delete, select, text
 
 from mail_verdict.api.webhooks import router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import WebhookDelivery
 from mail_verdict.pipeline.contracts import Webhook
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository
 from mail_verdict.webhooks import repository
 from tests.helpers.auth import act_as, owner_scope, user_scope
-from tests.helpers.pipeline_pg import insert_user
+from tests.helpers.orders_pg import keys_of
+from tests.helpers.pipeline_pg import insert_user, own_account
 from tests.pg.test_pipeline_api import _seed_account_and_folder, _seed_message
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
 @pytest.fixture()
@@ -89,31 +93,30 @@ async def _failed_delivery(
     effect = Webhook(name=name, url=url)
     async with db.session() as session:
         await repository.enqueue_delivery(
-            session, effect, account_id=account_id, msg_key=f"<{mail_id}>",
+            session, effect, account_id=account_id, msg_key=mail_id.bytes,
             message_id=mail_id, origin="live", priority=0,
         )
         return (await session.execute(
             text(
-                "UPDATE webhook_deliveries SET status = 'failed' "
-                "WHERE account_id = :a AND name = :n RETURNING id"
+                "UPDATE webhook_deliveries SET status = 'failed' WHERE account_id = :a RETURNING id"
             ),
-            {"a": account_id, "n": name},
+            {"a": account_id},
         )).scalar_one()
 
 
 async def _delivery(db: DatabaseConnection, delivery_id: uuid.UUID) -> tuple[str, str]:
     async with db.session() as session:
         row = (await session.execute(
-            text("SELECT status, config->>'url' AS url FROM webhook_deliveries WHERE id = :id"),
-            {"id": delivery_id},
+            select(WebhookDelivery.status, WebhookDelivery.config)
+            .where(WebhookDelivery.id == delivery_id)
         )).one()
-    return row.status, row.url
+    return row.status, row.config["url"]
 
 
-async def _forget_deliveries(db: DatabaseConnection, name: str) -> None:
+async def _forget_deliveries(db: DatabaseConnection, *delivery_ids: uuid.UUID) -> None:
     async with db.session() as session:
         await session.execute(
-            text("DELETE FROM webhook_deliveries WHERE name = :n"), {"n": name},
+            delete(WebhookDelivery).where(WebhookDelivery.id.in_(delivery_ids))
         )
 
 
@@ -132,24 +135,28 @@ def test_another_admins_deliveries_are_neither_listed_nor_resent_to_the_callers_
         for account, folder in ((owner_account, owner_folder), (other_account, other_folder))
     )
     other_admin = client.portal.call(functools.partial(insert_user, role="admin"), migrated_db)
+    client.portal.call(own_account, migrated_db, owner_account, OWNER_USER_ID)
+    client.portal.call(own_account, migrated_db, other_account, other_admin)
     name = f"hook-{uuid.uuid4().hex[:8]}"
     owners_url, others_url = "http://127.0.0.1:9/owner", "http://127.0.0.1:9/other"
     owners_delivery = client.portal.call(
         _failed_delivery, migrated_db, owner_account, owner_mail, name, owners_url,
     )
-    others_delivery = client.portal.call(
-        _failed_delivery, migrated_db, other_account, other_mail, name, others_url,
-    )
-    client.portal.call(
-        functools.partial(
-            PipelineRevisionRepository(migrated_db).append, other_admin,
-            {"enabled": True, "stages": [{
-                "stage_id": "send", "type": "match",
-                "config": {"when": {}, "effects": [{"webhook": {"name": name, "url": others_url}}]},
-            }]},
-            note="hook",
-        ),
-    )
+    with keys_of(other_admin):
+        others_delivery = client.portal.call(
+            _failed_delivery, migrated_db, other_account, other_mail, name, others_url,
+        )
+        client.portal.call(
+            functools.partial(
+                PipelineRevisionRepository(migrated_db).append, other_admin,
+                {"enabled": True, "stages": [{
+                    "stage_id": "send", "type": "match", "config": {
+                        "when": {}, "effects": [{"webhook": {"name": name, "url": others_url}}],
+                    },
+                }]},
+                note="hook",
+            ),
+        )
 
     try:
         with patch("mail_verdict.api.webhooks.get_db_connection", return_value=migrated_db):
@@ -157,14 +164,13 @@ def test_another_admins_deliveries_are_neither_listed_nor_resent_to_the_callers_
             listed = client.get("/webhooks/deliveries", params={"name": name})
             one = client.post(f"/webhooks/deliveries/{owners_delivery}/retry")
             every = client.post(f"/webhooks/{name}/retry-failed")
-        states = [
-            client.portal.call(_delivery, migrated_db, delivery)
-            for delivery in (owners_delivery, others_delivery)
-        ]
+        states = [client.portal.call(_delivery, migrated_db, owners_delivery)]
+        with keys_of(other_admin):
+            states.append(client.portal.call(_delivery, migrated_db, others_delivery))
     finally:
         # A pending delivery left in the shared database would be claimed by
         # the next module's worker drain.
-        client.portal.call(_forget_deliveries, migrated_db, name)
+        client.portal.call(_forget_deliveries, migrated_db, owners_delivery, others_delivery)
 
     assert listed.status_code == 200, listed.text
     assert [d["id"] for d in listed.json()] == [str(others_delivery)]

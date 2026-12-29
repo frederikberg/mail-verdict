@@ -162,17 +162,32 @@ class StageOutcome:
 # --- Failure -------------------------------------------------------------
 
 
+# The provider was not reached or could not answer: an outage, not the message.
+NO_ANSWER = "no_answer"
+
+
 class StageError(Exception):
-    """Base for every exception a stage may raise. Never raised directly."""
+    """Base for every exception a stage may raise. Never raised directly.
+
+    The message may quote what was sent, and is only ever stored sealed. `code`
+    is the kind of failure as a short code, for whoever runs the server."""
+
+    code = "stage_error"
 
 
 class StageTransient(StageError):
     """A provider 5xx, a timeout, a deadlock -- retry the run with backoff."""
 
+    def __init__(self, message: str, *, code: str = "call_failed") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class StageThrottled(StageError):
     """A 429. The attempt is refunded and the whole pool backs off rather
     than only this run."""
+
+    code = "rate_limited"
 
     def __init__(self, message: str, *, retry_after: timedelta | None = None) -> None:
         super().__init__(message)
@@ -183,11 +198,15 @@ class StageUnavailable(StageError):
     """Auth rejected outright, or no key configured. Suspends the queue;
     the attempt is refunded, since the item itself did nothing wrong."""
 
+    code = "unavailable"
+
 
 class StageMisconfigured(StageError):
     """A folder that does not resolve, an unknown stage type -- something a
     person has to fix. Deliberately not retried: retrying it for a week
     produces noise and hides the problem instead of surfacing it."""
+
+    code = "misconfigured"
 
     def __init__(self, message: str, *, stage_id: str | None = None) -> None:
         super().__init__(message)
@@ -198,6 +217,8 @@ class StageRefused(StageMisconfigured):
     """The model declined to answer. The same request would be declined
     again, so the item fails at once with the refusal as its error instead
     of burning its retries."""
+
+    code = "refused"
 
 
 # --- The stage protocol ---------------------------------------------------

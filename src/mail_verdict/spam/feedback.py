@@ -51,6 +51,7 @@ from mail_verdict.core.folder_roles import effective_role
 from mail_verdict.database.models import Folder, FolderPrefs, Message, VerdictSource
 from mail_verdict.database.repository import FolderRepository
 from mail_verdict.postimap.actions import move_message, move_messages_from, set_flags
+from mail_verdict.seal.errors import SealError
 from mail_verdict.settings.service import get_settings_service
 
 if TYPE_CHECKING:
@@ -206,7 +207,14 @@ class SpamFeedbackHandler:
                 announced by the time this raises -- only the move
                 didn't happen.
         """
-        ok = await self._record_feedback(mail_id, account_id, is_spam=is_spam)
+        try:
+            await self._record_feedback(mail_id, account_id, is_spam=is_spam)
+            ok = True
+        except SealError:
+            raise
+        except Exception:
+            logger.exception("Recording a ruling failed", extra={"mail_id": mail_id})
+            ok = False
 
         if ok and self._event_ring is not None:
             await self._event_ring.add(
@@ -259,7 +267,8 @@ class SpamFeedbackHandler:
         current = await self._verdict_repo.get_current_verdict(mail_id)
         if current is None or current.is_spam:
             return False
-        return await self._record_feedback(mail_id, account_id, is_spam=True)
+        await self._record_feedback(mail_id, account_id, is_spam=True)
+        return True
 
     async def handle_folder_move_out_of_junk(
         self, mail_id: uuid.UUID, account_id: uuid.UUID, *, destination_special_use: str | None,
@@ -286,34 +295,29 @@ class SpamFeedbackHandler:
         current = await self._verdict_repo.get_current_verdict(mail_id)
         if current is None or not current.is_spam:
             return False
-        return await self._record_feedback(mail_id, account_id, is_spam=False)
+        await self._record_feedback(mail_id, account_id, is_spam=False)
+        return True
 
     async def _record_feedback(
         self, mail_id: uuid.UUID, account_id: uuid.UUID, is_spam: bool,
-    ) -> bool:
+    ) -> None:
         """
-        Record user feedback as a new verdict row.
+        Record user feedback as a new verdict row. Raises when it could not:
+        the reader of the journal then gives the move to the listener again,
+        so no correction is lost to a database that was away for a moment.
 
         Args:
             mail_id: Mail UUID
             account_id: Account UUID
             is_spam: The corrected classification
-
-        Returns:
-            True if the verdict was recorded successfully
         """
-        try:
-            await self._verdict_repo.create_verdict(
-                mail_id=mail_id,
-                account_id=account_id,
-                is_spam=is_spam,
-                source=VerdictSource.USER_FEEDBACK,
-            )
-            logger.info(
-                "User feedback recorded",
-                extra={"mail_id": str(mail_id), "is_spam": is_spam},
-            )
-            return True
-        except Exception:
-            logger.exception("Failed to record user feedback for mail %s", mail_id)
-            return False
+        await self._verdict_repo.create_verdict(
+            mail_id=mail_id,
+            account_id=account_id,
+            is_spam=is_spam,
+            source=VerdictSource.USER_FEEDBACK,
+        )
+        logger.info(
+            "User feedback recorded",
+            extra={"mail_id": str(mail_id), "is_spam": is_spam},
+        )

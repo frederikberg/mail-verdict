@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 
 from mail_verdict.auth.scope import Scope
 from mail_verdict.background.registry import Background
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.pipeline.enqueue import (
+    READER,
     RECONCILE_INTERVAL_SECONDS,
     RECONCILE_LOCK_KEY,
+    catch_up,
     enqueue_live_arrival,
     reconcile_once,
     record_folder_watermark,
@@ -35,7 +38,13 @@ def register(background: Background) -> None:
             elif change.op == "insert" and change.origin == "sync":
                 await enqueue_live_arrival(services.db, change, services.settings)
 
-    background.journal("pipeline", handle, types=["message", "folder"])
+    async def missed(_scope: Scope, account_id: uuid.UUID) -> None:
+        await catch_up(services.db, services.settings, account_id)
+
+    # Mail mirrored again makes no run; what is known of it follows its new row.
+    background.journal(
+        READER, handle, types=["message", "folder"], catch_up=missed, replays=True,
+    )
     background.person_timer(
         "pipeline", RECONCILE_LOCK_KEY,
         lambda scope: reconcile_once(services.db, services.settings, scope),

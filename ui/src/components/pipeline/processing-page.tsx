@@ -22,7 +22,6 @@ import { formatRelativeAgo } from "@/lib/format";
 import type { AdminRuleSet } from "@/types/api";
 
 function RuleSetRow({ set }: { set: AdminRuleSet }) {
-  const paused = set.enabled === false;
   return (
     <div
       data-testid="rule-set-row"
@@ -36,14 +35,10 @@ function RuleSetRow({ set }: { set: AdminRuleSet }) {
           <span>No rules opened yet</span>
         ) : (
           <>
-            <span>
-              {set.stages} rule{set.stages === 1 ? "" : "s"}, {set.enabled_stages} on
-            </span>
             <span>revision {set.revision}</span>
             {set.changed_at && <span>changed {formatRelativeAgo(set.changed_at)}</span>}
           </>
         )}
-        {paused && <Badge variant="outline">paused</Badge>}
         {set.failed_runs > 0 && <Badge variant="destructive">{set.failed_runs} failed</Badge>}
       </div>
     </div>

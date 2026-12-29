@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from mail_verdict.api.deps import current_scope, require_admin
 from mail_verdict.auth.scope import Scope
@@ -140,11 +141,17 @@ async def retry_delivery(
     rule's current URL, method and headers. Only a failed delivery moves; a
     delivered one is never sent again."""
     async with get_db_connection().session() as session:
-        row = await session.get(WebhookDelivery, delivery_id)
-    if row is None:
-        raise HTTPException(status_code=409, detail="no failed delivery with that id")
-    scope.require_account(row.account_id)
-    effect = await _current_effect(scope, row.name)
+        # Whose it is comes first: somebody else's name does not open.
+        account_id = await session.scalar(
+            select(WebhookDelivery.account_id).where(WebhookDelivery.id == delivery_id)
+        )
+        if account_id is None:
+            raise HTTPException(status_code=409, detail="no failed delivery with that id")
+        scope.require_account(account_id)
+        name = await session.scalar(
+            select(WebhookDelivery.name).where(WebhookDelivery.id == delivery_id)
+        )
+    effect = await _current_effect(scope, name)
     async with get_db_connection().session() as session:
         if not await repository.requeue_failed(session, delivery_id, effect=effect):
             raise HTTPException(status_code=409, detail="no failed delivery with that id")

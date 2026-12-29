@@ -374,7 +374,7 @@ async def _handle_one(
     opened session -- via EmbeddingRepository.write_result or .fail,
     never work_queue's own generic terminal transitions, since both of
     those also gate this message's pipeline run in the same transaction
-    (see pipeline/enqueue.enqueue_pipeline_run_if_live_eligible).
+    (see pipeline/enqueue.release_waiting_run).
 
     A row whose message_id hint is NULL is not necessarily dead: design
     section 4.7 sets it to NULL, deliberately, for a message that is

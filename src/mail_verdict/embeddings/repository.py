@@ -16,7 +16,7 @@ headerless mail is filtered in Python against the same batch.
 write_result and fail() are also where the embedding-first gate lives: a
 message becomes eligible for the pipeline queue only once its embedding
 reaches a terminal state, done or failed. Both call
-pipeline.enqueue.enqueue_pipeline_run_if_live_eligible inside the same
+pipeline.enqueue.release_waiting_run inside the same
 transaction that moves this row to its terminal status, which is what
 makes the second enqueue exactly-once with the first -- see that
 function's docstring for what "live-eligible" means.
@@ -512,7 +512,7 @@ class EmbeddingRepository:
         Returns:
             True if this worker still held the claim and the write landed
         """
-        from mail_verdict.pipeline.enqueue import enqueue_pipeline_run_if_live_eligible
+        from mail_verdict.pipeline.enqueue import release_waiting_run
         from mail_verdict.queue.notify import WorkQueueNotifier
 
         async with self._db.session() as session:
@@ -534,9 +534,8 @@ class EmbeddingRepository:
             row = result.one_or_none()
             if row is None:
                 return False
-            enqueued = await enqueue_pipeline_run_if_live_eligible(
+            enqueued = await release_waiting_run(
                 session, account_id=row.account_id, message_id=row.message_id,
-                settings_service=settings_service,
             )
             if enqueued:
                 await WorkQueueNotifier.notify(session, "pipeline")
@@ -615,7 +614,7 @@ class EmbeddingRepository:
     ) -> bool:
         """Move a claimed row to a terminal non-vector status and open the
         pipeline gate in the same transaction."""
-        from mail_verdict.pipeline.enqueue import enqueue_pipeline_run_if_live_eligible
+        from mail_verdict.pipeline.enqueue import release_waiting_run
         from mail_verdict.queue.notify import WorkQueueNotifier
 
         async with self._db.session() as session:
@@ -635,9 +634,8 @@ class EmbeddingRepository:
             row = result.one_or_none()
             if row is None:
                 return False
-            enqueued = await enqueue_pipeline_run_if_live_eligible(
+            enqueued = await release_waiting_run(
                 session, account_id=row.account_id, message_id=row.message_id,
-                settings_service=settings_service,
             )
             if enqueued:
                 await WorkQueueNotifier.notify(session, "pipeline")

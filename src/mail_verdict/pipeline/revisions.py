@@ -16,14 +16,14 @@ first revision is also where an existing deployment's `settings.rules` and
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Row, text
+from sqlalchemy import Row, func, insert, select, text
 
+from mail_verdict.database.models import PipelineRevision
 from mail_verdict.pipeline.contracts import JsonValue, StageDefinition
 from mail_verdict.pipeline.effect_codec import EffectConfigError, effect_to_dict, parse_effect
 
@@ -95,14 +95,11 @@ class PipelineRevisionRepository:
         """One of the user's revisions, or None if it does not exist or
         belongs to someone else -- the source a restore reads from."""
         async with self._db.session() as session:
-            result = await session.execute(
-                text(
-                    "SELECT revision, document FROM pipeline_revisions "
-                    "WHERE revision = :r AND user_id = :user"
-                ),
-                {"r": revision, "user": user_id},
-            )
-            row = result.one_or_none()
+            row = (await session.execute(
+                select(PipelineRevision.revision, PipelineRevision.document).where(
+                    PipelineRevision.revision == revision, PipelineRevision.user_id == user_id,
+                )
+            )).one_or_none()
         if row is None:
             return None
         return _parse_document(row.revision, row.document)
@@ -172,11 +169,11 @@ class PipelineRevisionRepository:
         """The user's revisions, newest first -- the history the API surfaces."""
         async with self._db.session() as session:
             result = await session.execute(
-                text(
-                    "SELECT revision, note, created_at FROM pipeline_revisions "
-                    "WHERE user_id = :user ORDER BY revision DESC"
-                ),
-                {"user": user_id},
+                select(
+                    PipelineRevision.revision, PipelineRevision.note, PipelineRevision.created_at,
+                )
+                .where(PipelineRevision.user_id == user_id)
+                .order_by(PipelineRevision.revision.desc())
             )
             return [
                 {"revision": row.revision, "note": row.note, "created_at": row.created_at}
@@ -184,28 +181,18 @@ class PipelineRevisionRepository:
             ]
 
     async def summaries(self) -> list[dict[str, Any]]:
-        """Every user's current document reduced to counts: revision, whether
-        it is enabled, how many stages and how many of those are enabled,
-        and when it last changed. The admin overview's source -- it reads no
-        stage content."""
+        """Every user's current revision number and when it was written: what
+        the admin overview can say. The document is its user's alone."""
         async with self._db.session() as session:
             result = await session.execute(
                 text(
-                    "SELECT DISTINCT ON (user_id) user_id, revision, created_at, "
-                    "COALESCE((document ->> 'enabled')::boolean, true) AS enabled, "
-                    "jsonb_array_length(COALESCE(document -> 'stages', '[]'::jsonb)) AS stages, "
-                    "(SELECT count(*) FROM jsonb_array_elements("
-                    "COALESCE(document -> 'stages', '[]'::jsonb)) AS s "
-                    "WHERE COALESCE((s ->> 'enabled')::boolean, true)) AS enabled_stages "
-                    "FROM pipeline_revisions WHERE user_id IS NOT NULL "
-                    "ORDER BY user_id, revision DESC"
+                    "SELECT DISTINCT ON (user_id) user_id, revision, created_at "
+                    "FROM pipeline_revisions ORDER BY user_id, revision DESC"
                 )
             )
             return [
                 {
-                    "user_id": row.user_id, "revision": row.revision,
-                    "enabled": row.enabled, "stages": row.stages,
-                    "enabled_stages": row.enabled_stages, "changed_at": row.created_at,
+                    "user_id": row.user_id, "revision": row.revision, "changed_at": row.created_at,
                 }
                 for row in result.all()
             ]
@@ -220,29 +207,28 @@ async def _lock_user_history(session: AsyncSession, user_id: uuid.UUID) -> None:
 
 async def _current_row(session: AsyncSession, user_id: uuid.UUID) -> Row[Any] | None:
     result = await session.execute(
-        text(
-            "SELECT revision, document FROM pipeline_revisions "
-            "WHERE user_id = :user ORDER BY revision DESC LIMIT 1"
-        ),
-        {"user": user_id},
+        select(PipelineRevision.revision, PipelineRevision.document)
+        .where(PipelineRevision.user_id == user_id)
+        .order_by(PipelineRevision.revision.desc())
+        .limit(1)
     )
     return result.one_or_none()
 
 
 async def _latest_revision(session: AsyncSession, user_id: uuid.UUID) -> int:
-    row = await _current_row(session, user_id)
-    return 0 if row is None else int(row.revision)
+    return await session.scalar(
+        select(func.coalesce(func.max(PipelineRevision.revision), 0))
+        .where(PipelineRevision.user_id == user_id)
+    ) or 0
 
 
 async def _insert_revision(
     session: AsyncSession, user_id: uuid.UUID, document: dict[str, Any], note: str | None,
 ) -> int:
     result = await session.execute(
-        text(
-            "INSERT INTO pipeline_revisions (user_id, document, note) "
-            "VALUES (:user, CAST(:document AS jsonb), :note) RETURNING revision"
-        ),
-        {"user": user_id, "document": json.dumps(document), "note": note},
+        insert(PipelineRevision)
+        .values(user_id=user_id, document=document, note=note)
+        .returning(PipelineRevision.revision)
     )
     return int(result.scalar_one())
 

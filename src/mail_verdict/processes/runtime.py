@@ -101,7 +101,7 @@ class Runtime:
         services = Services(
             config=config, db=db, settings=settings,
             credentials=init_provider_credential_repo(db, encryption_key),
-            secrets=init_secret_repo(db, encryption_key),
+            secrets=init_secret_repo(db),
             vapid=init_vapid_key_repo(db, encryption_key),
             queues=init_queue_manager(
                 db, reserved_for_requests=config.database.reserved_for_requests,
