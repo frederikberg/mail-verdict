@@ -292,7 +292,9 @@ async def fail_stale_restores(
     deleted, so nothing here is destructive. While the outbox row is still
     to be sent (the account is disconnected or locked) the restore is on
     its way, however long that takes: a retry would put the message there
-    twice.
+    twice. The timeout therefore runs from when the message was sent, and
+    ends only once PostIMAP has compared the target folder with the server
+    since: before that nobody has looked whether the message is there.
 
     🚨 `restored_at IS NULL` is checked in addition to `state =
     'restoring'`, not merely instead of it -- confirm_restores setting
@@ -319,13 +321,20 @@ async def fail_stale_restores(
                     SELECT g.id, o.status
                     FROM glacier_messages g
                     LEFT JOIN outbox o ON o.id = g.restore_outbox_id
+                    LEFT JOIN folders f
+                           ON f.id = o.target_folder_id AND f.deleted_at IS NULL
                     WHERE g.account_id = :account_id AND g.state = 'restoring'
                       AND g.restored_at IS NULL
                       AND (
                         o.status = 'dead'
                         OR (
-                          g.restore_started_at < now() - make_interval(secs => :timeout)
-                          AND (o.id IS NULL OR o.status = 'sent')
+                          o.id IS NULL
+                          AND g.restore_started_at < now() - make_interval(secs => :timeout)
+                        )
+                        OR (
+                          o.status = 'sent'
+                          AND o.updated_at < now() - make_interval(secs => :timeout)
+                          AND (f.id IS NULL OR f.last_synced_at > o.updated_at)
                         )
                       )
                     """

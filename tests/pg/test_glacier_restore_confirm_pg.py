@@ -318,6 +318,52 @@ async def test_a_confirmed_restore_reaches_a_terminal_state_and_never_re_confirm
 
 
 @pytest.mark.asyncio
+async def test_a_restore_sent_after_a_long_wait_is_given_up_only_once_the_folder_was_compared(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """A restore that waited for hours (everything was down, the account was
+    locked) is past its timeout in the moment the message is on the server and
+    PostIMAP has not looked yet. Giving it up then leaves the message in the
+    archive and in the folder."""
+    await _skip_unless_append_capable(migrated_db)
+    account_id, archive_id, target_id = await _seed_account(migrated_db)
+    glacier_id, outbox_id = await _glacier_and_start_restore(
+        migrated_db, account_id=account_id, archive_id=archive_id, target_id=target_id,
+    )
+
+    async def after(compared_hours_ago: int) -> str:
+        async with migrated_db.session() as session:
+            await session.execute(text("SET LOCAL session_replication_role = replica"))
+            await session.execute(
+                text(
+                    "UPDATE glacier_messages SET restore_started_at = now() - interval '5 hours' "
+                    "WHERE id = :id"
+                ), {"id": glacier_id},
+            )
+            await session.execute(
+                text(
+                    "UPDATE outbox SET status = 'sent', updated_at = now() - interval '2 hours' "
+                    "WHERE id = :id"
+                ), {"id": outbox_id},
+            )
+            await session.execute(
+                text(
+                    "UPDATE folders SET last_synced_at = now() - make_interval(hours => :ago) "
+                    "WHERE id = :id"
+                ), {"id": target_id, "ago": compared_hours_ago},
+            )
+        await fail_stale_restores(migrated_db, account_id, timeout_seconds=1800)
+        async with migrated_db.session() as session:
+            state = await session.scalar(
+                text("SELECT state FROM glacier_messages WHERE id = :id"), {"id": glacier_id},
+            )
+        return str(state)
+
+    assert await after(4) == "restoring"
+    assert await after(1) == "glaciered"
+
+
+@pytest.mark.asyncio
 async def test_the_restore_timeout_never_flips_a_completed_restore_to_failed(
     migrated_db: DatabaseConnection,
 ) -> None:
