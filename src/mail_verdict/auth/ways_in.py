@@ -192,6 +192,12 @@ class _Rows:
         found = [o for o in self.openers if o.kind == kind]
         return max(found, key=lambda o: o.created_at) if found else None
 
+    @property
+    def is_unfinished(self) -> bool:
+        """Whether a set-up was made that no device ever came back from: a new
+        set-up takes its place."""
+        return self.way("custody") is None and not any(o.last_used_at for o in self.openers)
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -440,7 +446,7 @@ class WaysIn:
             if secret is not None and any(o.id == opener_id for o in rows.openers):
                 user, token, expires = await self.unlock(opener_id, secret, want_session=True)
                 return Issued(user, opener_id, token, expires)
-            if any(o.last_used_at for o in rows.openers):
+            if not rows.is_unfinished:
                 raise AlreadySetUp
         own = None if secret is not None else os.urandom(_SECRET_BYTES)
         made: Secret = secret if own is None else own  # type: ignore[assignment]

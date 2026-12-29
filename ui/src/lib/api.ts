@@ -132,9 +132,22 @@ import type {
   MessageAccepted,
   MessageCreateRequest,
 } from "@/types/assistant";
+import type {
+  AgentKey,
+  ApprovalRequest,
+  ApprovalState,
+  OperatorView,
+  OwnDevice,
+  SetUpAnswer,
+  StartOverNumbers,
+  UnlockHistoryEntry,
+  UnlockState,
+  WaitingDevice,
+} from "@/types/unlock";
 import { calendarMonthQuery } from "@/lib/calendar-month-query";
 import { isSignInFailure } from "@/lib/sign-in-failure";
 import { requestedAppearance } from "@/lib/mail-appearance";
+import { fetchWithAccess } from "@/lib/unlock/access";
 
 const BASE_URL = "/api";
 
@@ -209,9 +222,13 @@ function reloadForSignIn(): boolean {
   return true;
 }
 
+/** A change that waited for the server to be unlocked and gave up: it was
+ * not carried out, and whoever sent it still has what they typed. */
+const STILL_LOCKED = "the server is still starting. Try again in a moment.";
+
 async function send<T>(path: string, init: RequestInit): Promise<T> {
   const isFormData = init.body instanceof FormData;
-  const res = await fetch(`${BASE_URL}${path}`, {
+  const res = await fetchWithAccess(`${BASE_URL}${path}`, {
     headers: isFormData
       ? init.headers
       : { "Content-Type": "application/json", ...init.headers },
@@ -234,6 +251,7 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
     } catch {
       // Not JSON -- use the raw body as-is.
     }
+    if (res.status === 423) message = STILL_LOCKED;
     throw new ApiError(res.status, message, body);
   }
   if (res.status === 204) return undefined as T;
@@ -546,7 +564,7 @@ export const api = {
     /** One staged send's attachment content -- still served after the
      * send is cancelled, which is when Undo fetches it to reopen with. */
     async pendingAttachment(pendingId: string, attachmentId: string): Promise<Blob> {
-      const res = await fetch(
+      const res = await fetchWithAccess(
         `${BASE_URL}/outbox/pending/${pendingId}/attachments/${attachmentId}`,
       );
       if (!res.ok) throw new ApiError(res.status, res.statusText);
@@ -558,14 +576,125 @@ export const api = {
     get(): Promise<MeResponse> {
       return request("/me");
     },
-    signIns(): Promise<SignIn[]> {
-      return request("/me/sign-ins");
-    },
     revokeSignIn(id: string): Promise<SignIn> {
       return request(`/me/sign-ins/${id}/revoke`, { method: "POST" });
     },
     accessKeys(): Promise<AccessKey[]> {
       return request("/me/access-keys");
+    },
+  },
+
+  /** Setting up, devices, the Mail Key: docs/unlock.md. */
+  unlock: {
+    state(): Promise<UnlockState> {
+      return request("/unlock/state");
+    },
+    setUp(label: string): Promise<SetUpAnswer> {
+      return request("/unlock/setup", {
+        method: "POST",
+        body: JSON.stringify({ kind: "browser", label }),
+      });
+    },
+    ask(label: string, visit: boolean): Promise<ApprovalRequest> {
+      return request("/unlock/approvals", {
+        method: "POST",
+        body: JSON.stringify({ kind: "browser", label, visit }),
+      });
+    },
+    asked(id: string): Promise<{ state: ApprovalState }> {
+      return request(`/unlock/approvals/${id}`);
+    },
+    withdraw(id: string): Promise<void> {
+      return request(`/unlock/approvals/${id}`, { method: "DELETE" });
+    },
+    letInByMailKey(mailKey: string, label: string, visit: boolean): Promise<SetUpAnswer> {
+      return request("/unlock/devices", {
+        method: "POST",
+        body: JSON.stringify({ mail_key: mailKey, kind: "browser", label, visit }),
+      });
+    },
+    whatStartingOverMeans(): Promise<StartOverNumbers> {
+      return request("/unlock/start-over");
+    },
+    startOver(): Promise<{ user_id: string }> {
+      return request("/unlock/start-over", {
+        method: "POST",
+        body: JSON.stringify({ confirm: true }),
+      });
+    },
+    /** With its Mail Key, or with what this browser still holds. */
+    openParked(id: string, mailKey?: string): Promise<void> {
+      return request(`/unlock/parked/${id}/open`, {
+        method: "POST",
+        body: JSON.stringify(mailKey === undefined ? {} : { mail_key: mailKey }),
+      });
+    },
+    waiting(): Promise<WaitingDevice[]> {
+      return request("/unlock/approvals");
+    },
+    approve(id: string, digits: string): Promise<void> {
+      return request(`/unlock/approvals/${id}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ digits }),
+      });
+    },
+    refuse(id: string): Promise<void> {
+      return request(`/unlock/approvals/${id}/refuse`, { method: "POST" });
+    },
+    devices(): Promise<OwnDevice[]> {
+      return request("/unlock/devices");
+    },
+    renameDevice(id: string, label: string): Promise<void> {
+      return request(`/unlock/devices/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ label }),
+      });
+    },
+    removeDevice(id: string): Promise<void> {
+      return request(`/unlock/devices/${id}`, { method: "DELETE" });
+    },
+    changeAllLocks(remove: string[]): Promise<void> {
+      return request("/unlock/locks/change", {
+        method: "POST",
+        body: JSON.stringify({ remove }),
+      });
+    },
+    signOut(): Promise<void> {
+      return request("/unlock/sign-out", { method: "POST" });
+    },
+    newMailKey(): Promise<{ mail_key: string }> {
+      return request("/unlock/mail-key", { method: "POST", body: "{}" });
+    },
+    proveMailKey(mailKey: string): Promise<{ proven: boolean }> {
+      return request("/unlock/mail-key/prove", {
+        method: "POST",
+        body: JSON.stringify({ mail_key: mailKey }),
+      });
+    },
+    agentKeys(): Promise<AgentKey[]> {
+      return request("/unlock/agent-keys");
+    },
+    newAgentKey(subject: string): Promise<{ id: string; agent_key: string }> {
+      return request("/unlock/agent-keys", {
+        method: "POST",
+        body: JSON.stringify({ subject }),
+      });
+    },
+    removeAgentKey(id: string): Promise<void> {
+      return request(`/unlock/agent-keys/${id}`, { method: "DELETE" });
+    },
+    /** The monthly check that this browser's way in still opens. */
+    drill(): Promise<{ opens: boolean }> {
+      return request("/unlock/proof", {
+        method: "POST",
+        body: JSON.stringify({ purpose: "drill" }),
+      });
+    },
+    history(): Promise<UnlockHistoryEntry[]> {
+      return request("/unlock/history");
+    },
+    operatorView(): Promise<OperatorView> {
+      return request("/unlock/operator-view");
     },
   },
 

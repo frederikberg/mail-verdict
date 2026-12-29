@@ -1,8 +1,9 @@
 // MailVerdict's service worker.
 //
-// Two jobs, and nothing else: raise a notification for a push message (or
-// withdraw the ones the server no longer holds live), and focus (or open)
-// the app when that notification is clicked. It caches nothing -- offline
+// Three jobs, and nothing else: raise a notification for a push message (or
+// withdraw the ones the server no longer holds live), focus (or open) the app
+// when that notification is clicked, and unlock the server when a push says it
+// waits for a device (docs/unlock.md). It caches nothing -- offline
 // support is a separate decision, and every "rebuild needs a restart" trap
 // this application already has would be far worse layered under a cache
 // this file does not manage.
@@ -42,6 +43,10 @@ self.addEventListener("push", (event) => {
     );
     return;
   }
+  if (payload.wake === "keys") {
+    event.waitUntil(unlockAndSay(payload));
+    return;
+  }
   event.waitUntil(
     (async () => {
       // A window already showing what the notification would open (the
@@ -58,6 +63,56 @@ self.addEventListener("push", (event) => {
     })(),
   );
 });
+
+// A browser gives a push some thirty seconds; the notification it insists on
+// has to be up before they are over.
+const UNLOCK_WITHIN_MS = 18000;
+
+// The server lost everybody's keys and this browser holds a way in: shows it
+// with its cookie, then says what came of it. The notification replaces the
+// one of the step before and is withdrawn by its tag.
+async function unlockAndSay(payload) {
+  const outcome = await unlock();
+  const words = {
+    opened: "Mail is arriving again. There is nothing to do.",
+    refused: "Open MailVerdict to keep receiving mail.",
+    "no-answer": payload.step === "quiet"
+      ? "Catching up after a restart. This continues by itself."
+      : "Open MailVerdict to keep receiving mail.",
+  };
+  await self.registration.showNotification("MailVerdict", {
+    body: words[outcome],
+    tag: payload.tag || "mv-unlock",
+    silent: outcome === "opened" || payload.step === "quiet",
+    data: { url: "/", link: null },
+    icon: "/icon-192.png",
+  });
+}
+
+async function unlock() {
+  const until = Date.now() + UNLOCK_WITHIN_MS;
+  for (let wait = 500; Date.now() < until; wait = Math.min(wait * 2, 4000)) {
+    try {
+      const res = await fetch("/api/unlock", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(Math.max(until - Date.now(), 1)),
+      });
+      if (res.ok) return "opened";
+      // Only this very answer means that this browser has no way in.
+      if (res.status === 403) {
+        const body = await res.json().catch(() => null);
+        if (body && body.detail === "refused") return "refused";
+      }
+    } catch {
+      // The server is still starting, or there is no network.
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  return "no-answer";
+}
 
 function notificationFor(payload) {
   const url = openUrl(payload);

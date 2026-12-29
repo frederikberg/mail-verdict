@@ -7,8 +7,8 @@ import {
   KeyRound,
   KeySquare,
   Layers,
+  LockKeyhole,
   Mail,
-  MonitorSmartphone,
   Palette,
   ShieldCheck,
   Sparkles,
@@ -40,7 +40,7 @@ export const SETTINGS_CATEGORIES: CategoryDef[] = [
   { id: "calendar", label: "Calendar", icon: CalendarDays },
   { id: "assistant", label: "Assistant", icon: Sparkles },
   { id: "accounts", label: "Accounts", icon: UserCircle },
-  { id: "sign-ins", label: "Signed-in devices", icon: MonitorSmartphone },
+  { id: "security", label: "Security", icon: LockKeyhole },
   { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard, hideOnTouch: true },
 ];
 

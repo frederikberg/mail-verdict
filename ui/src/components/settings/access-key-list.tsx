@@ -48,12 +48,15 @@ export function AccessKeyList({
   empty,
   showOwner = false,
   actions,
+  note,
 }: {
   keys: AccessKey[];
   empty: string;
   /** Name the person each key signs in as, for a list across people. */
   showOwner?: boolean;
   actions?: (key: AccessKey) => ReactNode;
+  /** One more line about a key. */
+  note?: (key: AccessKey) => ReactNode;
 }) {
   const names = useCollectionNames();
 
@@ -123,6 +126,7 @@ export function AccessKeyList({
                   </>
                 )}
               </div>
+              {note?.(key)}
             </div>
             {actions && <div className="flex shrink-0 items-center gap-1">{actions(key)}</div>}
           </div>

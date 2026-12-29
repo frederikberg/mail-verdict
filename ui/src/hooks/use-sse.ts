@@ -26,6 +26,9 @@ import { useEffectiveAlertFolderIds, useMyPushSubscription } from "@/hooks/use-p
 import { applyInvitationRefresh } from "@/hooks/use-invitation";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
+import { unlockKeys } from "@/hooks/use-unlock";
+import { lookAfterAccess } from "@/lib/unlock/access";
+import { noteArrival, noteOpened } from "@/lib/unlock/catching-up";
 import { networkRecovered } from "@/lib/intent-drainer";
 import { getLedgerSnapshot } from "@/lib/intent-ledger";
 import {
@@ -271,6 +274,8 @@ export function useSSE(accountId?: string) {
       calFlushTimerRef.current = setTimeout(flushCalendarPending, FLUSH_INTERVAL_MS);
     }
 
+    let stopped = false;
+
     function connect() {
       // Clean up previous
       if (sourceRef.current) {
@@ -323,7 +328,15 @@ export function useSSE(accountId?: string) {
         setConnectionState("reconnecting");
         // Schedule reconnect with exponential backoff
         reconnectTimerRef.current = setTimeout(() => {
-          connect();
+          reconnectTimerRef.current = null;
+          // The browser does not say why a stream was refused. After a
+          // restart it is because the server is locked: unlocked first, the
+          // next try succeeds. The timer or a wake-up may win meanwhile.
+          void lookAfterAccess()
+            .catch(() => null)
+            .then(() => {
+              if (!stopped && !sourceRef.current && !reconnectTimerRef.current) connect();
+            });
         }, reconnectDelayRef.current);
         reconnectDelayRef.current = Math.min(
           reconnectDelayRef.current * 2,
@@ -366,6 +379,7 @@ export function useSSE(accountId?: string) {
           // Buffered as unreadable: every open list is re-read.
         }
         if (data?.id && data.account_id && data.folder_id) {
+          noteArrival();
           setMailArrived({ accountId: data.account_id, folderId: data.folder_id, messageId: data.id });
         }
         bufferEvent("new", data);
@@ -508,6 +522,7 @@ export function useSSE(accountId?: string) {
       // can change any row, which is exactly what a window refresh re-reads.
       listen("folder.synced", (e: MessageEvent) => {
         lastEventIdRef.current = e.lastEventId;
+        noteArrival();
         let folderId: string | undefined;
         try {
           folderId = (JSON.parse(e.data) as SSEEvent).folder_id ?? undefined;
@@ -696,6 +711,30 @@ export function useSSE(accountId?: string) {
       assistantEvent<AssistantSecretsEvent>("assistant.secrets", (d) => applySecretsEvent(queryClient, d));
       assistantEvent<unknown>("assistant.notes", () => applyNotesEvent(queryClient));
 
+      // The keys behind the mailbox: this browser unlocks by itself when they
+      // are gone, and asks again for what is on screen once they are back.
+      listen("keys.changed", (e: MessageEvent) => {
+        lastEventIdRef.current = e.lastEventId;
+        void lookAfterAccess().then((state) => {
+          if (state === null || state.locked) return;
+          noteOpened();
+          refreshMailLists(queryClient);
+          void refetchStaggered(queryClient);
+        });
+      });
+      listen("keys.wanted", (e: MessageEvent) => {
+        lastEventIdRef.current = e.lastEventId;
+        void lookAfterAccess();
+      });
+      listen("devices.approval", (e: MessageEvent) => {
+        lastEventIdRef.current = e.lastEventId;
+        queryClient.invalidateQueries({ queryKey: unlockKeys.waiting });
+      });
+      listen("devices.changed", (e: MessageEvent) => {
+        lastEventIdRef.current = e.lastEventId;
+        queryClient.invalidateQueries({ queryKey: unlockKeys.all });
+      });
+
       // The pipeline document's own optimistic-concurrency check
       // (base_revision) exists because more than one editor is expected at
       // once -- an agent and the UI, most notably -- so a second viewer
@@ -738,6 +777,7 @@ export function useSSE(accountId?: string) {
     connect();
 
     return () => {
+      stopped = true;
       clearInterval(watchdog);
       window.removeEventListener("online", reconnectNow);
       document.removeEventListener("visibilitychange", onVisible);

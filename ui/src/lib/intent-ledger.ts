@@ -30,7 +30,7 @@ import {
   type UndoRequest,
 } from "@/lib/mail-intents";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
-import { scopedKey } from "@/lib/user-storage";
+import { personStorage, scopedKey } from "@/lib/user-storage";
 
 const STORAGE_KEY_BASE = "mail-verdict-mail-intents";
 const TAB_KEY = "mail-verdict-tab-id";
@@ -86,7 +86,7 @@ export function currentTabId(): string {
 function readStored(): StoredLedger | null {
   if (!hasStorage() || snapshot.persistenceFailed) return null;
   try {
-    const raw = window.localStorage.getItem(storageKey());
+    const raw = personStorage().getItem(storageKey());
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredLedger> | null;
     if (!parsed || parsed.v !== 1) return null;
@@ -162,7 +162,7 @@ function write(): void {
     undoRequests: [...snapshot.undoRequests], retired: Object.fromEntries(retired),
   };
   try {
-    window.localStorage.setItem(storageKey(), JSON.stringify(doc));
+    personStorage().setItem(storageKey(), JSON.stringify(doc));
     snapshot = { ...snapshot, persistenceFailed: false };
   } catch {
     // Over quota: the row snapshots kept for undo are the only bulky part.
@@ -173,7 +173,7 @@ function write(): void {
           ...i, messages: i.messages.map(({ row: _row, ...m }) => m),
         })),
       }));
-      window.localStorage.setItem(storageKey(), JSON.stringify({ ...doc, undo: slim }));
+      personStorage().setItem(storageKey(), JSON.stringify({ ...doc, undo: slim }));
       snapshot = { ...snapshot, persistenceFailed: false };
     } catch {
       snapshot = { ...snapshot, persistenceFailed: true };

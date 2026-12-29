@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { AssistantDockToggle } from "@/components/assistant/assistant-dock";
 import { ActionsIndicator } from "@/components/layout/actions-indicator";
 import { ConnectionIndicator } from "@/components/layout/connection-indicator";
+import { VisitIndicator } from "@/components/unlock/visit-indicator";
 import { isEditableElement } from "@/lib/utils";
 import { useShortcutBindings } from "@/lib/shortcut-bindings";
 import { matchAction } from "@/lib/shortcuts";
@@ -84,6 +85,7 @@ export function AppHeader() {
       <div className="ml-auto flex items-center gap-2">
         <ActionsIndicator />
         <AssistantDockToggle />
+        <VisitIndicator />
         <ConnectionIndicator />
       </div>
     </div>
