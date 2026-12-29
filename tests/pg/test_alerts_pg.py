@@ -28,7 +28,7 @@ from mail_verdict.api.event_ring import EventRing
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert, Folder, Message, PipelineRun
+from mail_verdict.database.models import Alert, Folder, Message, PipelineFolderState, PipelineRun
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.postimap.actions import move_message
 from mail_verdict.push.vapid import VapidKeyRepository
@@ -105,12 +105,9 @@ async def _seed_watermark(session, *, account_id: uuid.UUID, folder_id: uuid.UUI
     same session/transaction (as every caller here does) would otherwise
     tie -- and is_live_pipeline_possible requires the message strictly
     newer than the watermark."""
-    await session.execute(
-        text(
-            "INSERT INTO pipeline_folder_state (folder_id, account_id, backfill_completed_at) "
-            "VALUES (:folder_id, :account_id, now() - interval '1 minute')"
-        ),
-        {"folder_id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, PipelineFolderState, folder_id=folder_id, account_id=account_id,
+        backfill_completed_at=datetime.now(timezone.utc) - timedelta(minutes=1),
     )
 
 
