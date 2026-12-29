@@ -50,6 +50,9 @@ from mail_verdict.api.sign_ins import me_router as sign_ins_me_router
 from mail_verdict.api.stats import router as stats_router
 from mail_verdict.api.unified import account_router as unified_account_router
 from mail_verdict.api.unified import unified_router
+from mail_verdict.api.unlock import admin_router as unlock_admin_router
+from mail_verdict.api.unlock import public_router as unlock_public_router
+from mail_verdict.api.unlock import router as unlock_router
 from mail_verdict.api.verdicts import router as verdicts_router
 from mail_verdict.api.webhooks import router as webhooks_router
 
@@ -58,6 +61,9 @@ all_routers: list[APIRouter] = [
     auth_config_router,
     me_router,
     sign_ins_me_router,
+    unlock_public_router,
+    unlock_router,
+    unlock_admin_router,
     access_keys_me_router,
     admin_router,
     access_keys_router,

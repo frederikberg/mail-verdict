@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.testclient import TestClient
 
+from mail_verdict.auth.devices import Device
 from mail_verdict.auth.grants import Grant
 from mail_verdict.auth.mcp_gate import ScopedKeyMiddleware
 from mail_verdict.auth.middleware import AuthMiddleware, requires_token
@@ -134,10 +135,18 @@ def client(store: InMemorySignInStore) -> Iterator[TestClient]:
     resolver = PrincipalResolver(_Directory(), auto_provision=False, cache_seconds=30)
     app = AuthMiddleware(
         inner, verifier=_Verifier(), resolver=resolver,  # type: ignore[arg-type]
-        sign_ins=registry(store),
+        sign_ins=registry(store), devices=_AnyDevice(),
     )
     with TestClient(app) as test_client:
         yield test_client
+
+
+class _AnyDevice:
+    """Every signed-in request comes from a set-up device: what this file
+    tests is the sign-in before it (tests/pg/test_unlock_pg.py has the rest)."""
+
+    async def admit(self, principal: Any, headers: Any) -> Device:
+        return Device(uuid.uuid4(), None, None)
 
 
 def _bearer(token: str) -> dict[str, str]:
