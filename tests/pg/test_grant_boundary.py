@@ -1,7 +1,7 @@
 """
-The actual write boundary: connected as postimap_app, not the Postgres owner.
+The actual write boundary: connected as postimap_app, not a superuser.
 
-Every other pg test connects as the database owner, so a write to a column
+Every other pg test connects as a superuser, so a write to a column
 outside the consumer contract would pass there regardless of whether the
 grant actually permits it. These tests run through the real grant instead:
 a permitted write still works, and a write the contract does not grant --

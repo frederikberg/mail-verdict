@@ -17,20 +17,10 @@ from mail_verdict.auth.bootstrap import ensure_owner
 from mail_verdict.config.loader import DatabaseConfig
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.postimap.contract import SUPPORTED_CONTRACT_VERSION
+from tests.setup.app_role import create_app_role
 from tests.setup.migrations import run_migrations
 
 _SCHEMA = Path(__file__).with_name("postimap_schema.sql")
-
-# The role is cluster-wide: every test database of one server shares it.
-_ROLE = """
-DO $$
-BEGIN
-    CREATE ROLE postimap_app NOLOGIN;
-EXCEPTION WHEN duplicate_object THEN
-    NULL;
-END
-$$
-"""
 
 
 async def create_database(server_url: str, name: str) -> str:
@@ -72,12 +62,12 @@ async def create_database(server_url: str, name: str) -> str:
 async def install_postimap_schema(database_url: str) -> None:
     """Create PostIMAP's tables, functions, triggers and grants in an empty
     database."""
+    await create_app_role(database_url)
     engine = create_async_engine(database_url)
     try:
         async with engine.begin() as connection:
             raw = await connection.get_raw_connection()
             assert raw.driver_connection is not None
-            await raw.driver_connection.execute(_ROLE)
             await raw.driver_connection.execute(_SCHEMA.read_text())
     finally:
         await engine.dispose()

@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 from testcontainers.core.container import DockerContainer
 
+from tests.setup.app_role import as_the_app
 from tests.setup.auth import TestIssuer
 from tests.setup.keeper import RunningKeeper
 from tests.setup.runtime import digest_log, free_port, last_words, owner_labels
@@ -35,7 +36,8 @@ class ServerProcess:
         """
         Args:
             folder: Where its log, search files and temporary files go
-            database_url: A database holding both services' tables
+            database_url: A database holding both services' tables. The server
+                signs in to it with a deployment's rights, whoever this url names
             keeper: The keeper it gets keys from
             issuer: Who signs the tokens it accepts
             port: Where it listens; a free port when 0
@@ -54,7 +56,7 @@ class ServerProcess:
         self.url = f"http://127.0.0.1:{port}"
         self._environment = {
             **os.environ, **issuer.environment(), **keeper.environment(),
-            "MAIL_VERDICT_DATABASE_URL": database_url,
+            "MAIL_VERDICT_DATABASE_URL": as_the_app(database_url),
             "MAIL_VERDICT_SERVER_HOST": "127.0.0.1",
             "MAIL_VERDICT_SERVER_PORT": str(port),
             "MAIL_VERDICT_SERVER_LIVENESS_PORT": str(free_port()),
