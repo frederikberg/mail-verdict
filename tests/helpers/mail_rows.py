@@ -50,14 +50,15 @@ _DAV_ENVELOPE = ("uid", "summary", "tz", "organizer", "attendees", "emails")
 _SNIPPET_LENGTH = 200
 
 
-async def insert_row(session: AsyncSession, model: type[Base], **values: Any) -> None:
+async def insert_row(session: AsyncSession, model: type[Base], **values: Any) -> Any:
     """Insert one row of `model` on `session`; keyword names are column names,
     or the parts of a sealed envelope or connection.
 
     Values go in as Python values: lists and dicts for JSON columns, datetimes
     with a time zone, bytes for bytea. A column not named is left to the
     database default, except where the model carries a Python-side default.
-    """
+
+    Returns the new row's id when the table has an `id` column, else None."""
     person: uuid.UUID = values.get("user_id") or OWNER_USER_ID
     if model in (Account, DavAccount):
         person = values.setdefault("key_holder_id", person)
@@ -83,7 +84,11 @@ async def insert_row(session: AsyncSession, model: type[Base], **values: Any) ->
             TEST_KEYS.account_key(account_id)
         # The mapped names, so that `references` is written as msg_references.
         columns = {model.__mapper__.columns[name]: value for name, value in values.items()}
-        await session.execute(insert(table).values(columns))
+        statement = insert(table).values(columns)
+        if "id" in table.c:
+            return (await session.execute(statement.returning(table.c.id))).scalar_one()
+        await session.execute(statement)
+        return None
     if model is Account:
         await set_owner(session, account_id, person)
     elif model is DavAccount:
