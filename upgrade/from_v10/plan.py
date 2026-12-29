@@ -247,6 +247,22 @@ def media_type(stated: str | None) -> str:
     return kind if len(kind) <= 255 and _MEDIA_TYPE.match(kind) else "application/octet-stream"
 
 
+_NOT_A_DATE = re.compile(r"[^0-9TZ]")
+STARTER_KINDS = frozenset({"blank", "mail", "rule", "setup_mail", "setup_dav", "fix_account"})
+
+
+def recurrence_id(stored: str | None) -> str | None:
+    """Which date of a repeating event, as digits with T and Z and nothing
+    between them: the one form the new schema takes."""
+    bare = _NOT_A_DATE.sub("", stored or "")[:20]
+    return bare or None
+
+
+def _dated(ctx: Context, row: Row, values: Values) -> Values:
+    values["recurrence_id"] = recurrence_id(row["recurrence_id"])
+    return values
+
+
 def _file_type(ctx: Context, row: Row, values: Values) -> Values:
     """A file of the server's own: its kind in that form, or none stated."""
     values["content_type"] = media_type(row["content_type"]) if row["content_type"] else ""
@@ -416,6 +432,8 @@ def _dav_object(ctx: Context, row: Row, values: Values) -> Values:
 
 def _intake(ctx: Context, row: Row, values: Values) -> Values:
     values["msg_key"] = ctx.msg_key(row)
+    if "recurrence_id" in row.keys():
+        values["recurrence_id"] = recurrence_id(row["recurrence_id"])
     return values
 
 
@@ -473,6 +491,7 @@ def _queued(ctx: Context, row: Row, values: Values) -> Values:
 def _alert(ctx: Context, row: Row, values: Values) -> Values:
     """An alert about a mail is told apart by the mail's key."""
     values["code"] = None
+    values["recurrence_id"] = recurrence_id(row["recurrence_id"])
     for prefix in ("mail:", "invitation:"):
         start = f"{prefix}{row['account_id']}:"
         if row["account_id"] is None or not ctx.people.has_account(row["_user"], row["account_id"]):
@@ -579,6 +598,9 @@ def _order_file(ctx: Context, row: Row, values: Values) -> Values:
 def _chat(ctx: Context, row: Row, values: Values) -> Values:
     values = _drop(values, "title", "preview")
     values["headline"] = {"title": row["title"], "preview": row["preview"]}
+    # Where a chat was opened from; one that names nothing known was opened blank.
+    if row["starter_kind"] not in STARTER_KINDS:
+        values["starter_kind"] = "blank"
     return values
 
 
@@ -797,6 +819,7 @@ TABLES: tuple[Table, ...] = (
         "LEFT JOIN identities n ON n.id = t.identity_id "
         "LEFT JOIN account_owners i ON i.account_id = n.account_id "
         "WHERE coalesce(d.user_id, i.user_id) IS NOT NULL",
+        shape=_dated,
     ),
     _moved("calendar_event_sources", m.CalendarEventSource, _OF_ACCOUNT, key=("object_id",),
            shape=_intake),
