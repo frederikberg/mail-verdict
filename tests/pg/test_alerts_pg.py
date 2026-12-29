@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import itertools
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -28,10 +30,11 @@ from mail_verdict.api.event_ring import EventRing
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Alert, Folder, Message, PipelineRun
+from mail_verdict.database.models import Alert, Folder, Message, PipelineFolderState, PipelineRun
 from mail_verdict.database.repository import AlertRepository, PushSubscriptionRepository
 from mail_verdict.postimap.actions import move_message
 from mail_verdict.push.vapid import VapidKeyRepository
+from mail_verdict.seal.keys import ring_for, unsealed
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.auth import owner_scope, user_scope
 from tests.helpers.mail_rows import insert_row
@@ -40,6 +43,26 @@ from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 
 # The instance owner, who owns every account _seed_account_two_folders adds.
 _OWNER = owner_scope()
+
+
+@contextmanager
+def _as(scope: Scope) -> Iterator[None]:
+    """Bind a scope's own keys around a direct call, as the request or
+    background pass making that call would bind them. Alert text is sealed
+    with its owner's person key, so a call acting as one user must run
+    under that user's ring, not another's."""
+    with unsealed(ring_for(scope.require_user(), scope.account_ids | scope.dav_account_ids)):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _bound_owner_keys(owner_keys: None) -> None:
+    """Every call in this module is direct -- repository, dispatch, the
+    finalize pass -- with no request resolving a scope, so the owner's
+    keys stay bound around each test. TestEveryAlertIsItsOwners overrides
+    this fixture: there every call names its user and binds that user's
+    ring with `_as`, so a call that forgets fails loudly rather than
+    reading with the owner's keys."""
 
 _imap_uid_counter = itertools.count(1)
 
@@ -105,12 +128,9 @@ async def _seed_watermark(session, *, account_id: uuid.UUID, folder_id: uuid.UUI
     same session/transaction (as every caller here does) would otherwise
     tie -- and is_live_pipeline_possible requires the message strictly
     newer than the watermark."""
-    await session.execute(
-        text(
-            "INSERT INTO pipeline_folder_state (folder_id, account_id, backfill_completed_at) "
-            "VALUES (:folder_id, :account_id, now() - interval '1 minute')"
-        ),
-        {"folder_id": folder_id, "account_id": account_id},
+    await insert_row(
+        session, PipelineFolderState, folder_id=folder_id, account_id=account_id,
+        backfill_completed_at=datetime.now(timezone.utc) - timedelta(minutes=1),
     )
 
 
@@ -940,6 +960,13 @@ class TestEveryAlertIsItsOwners:
     look up and dismiss it, and its live announcement reaches only their
     streams. One about the instance itself is the admins'."""
 
+    @pytest.fixture(autouse=True)
+    def _bound_owner_keys(self) -> Iterator[None]:
+        """No ambient ring in this class: every call below binds the ring
+        of the user it acts as, so a call that forgets fails loudly
+        instead of reading with the owner's keys."""
+        yield
+
     @staticmethod
     async def _user_with_account(db: DatabaseConnection) -> tuple[Scope, uuid.UUID, uuid.UUID]:
         user_id = await insert_user(db)
@@ -951,15 +978,20 @@ class TestEveryAlertIsItsOwners:
 
     @staticmethod
     async def _alert(
-        db: DatabaseConnection, account_id: uuid.UUID, folder_id: uuid.UUID, title: str,
+        db: DatabaseConnection, scope: Scope, folder_id: uuid.UUID, title: str,
     ) -> Alert:
+        """One alert for the account the scope owns, created under that
+        owner's ring -- as the arrival path would create it, running as
+        the owner."""
+        account_id = next(iter(scope.account_ids))
         async with db.session() as session:
             message_id = await _seed_message(session, account_id, folder_id, subject=title)
             await session.commit()
-        alert = await AlertRepository(db).create_mail_alert(
-            account_id=account_id, message_id=message_id, msg_key=f"own-{uuid.uuid4()}",
-            title=title, body=None, folder_id=folder_id,
-        )
+        with _as(scope):
+            alert = await AlertRepository(db).create_mail_alert(
+                account_id=account_id, message_id=message_id, msg_key=f"own-{uuid.uuid4()}",
+                title=title, body=None, folder_id=folder_id,
+            )
         assert alert is not None
         return alert
 
@@ -967,9 +999,9 @@ class TestEveryAlertIsItsOwners:
     async def test_an_alert_is_stamped_with_its_accounts_owner(
         self, migrated_db: DatabaseConnection,
     ) -> None:
-        a, account, inbox = await self._user_with_account(migrated_db)
+        a, _account, inbox = await self._user_with_account(migrated_db)
 
-        alert = await self._alert(migrated_db, account, inbox, "Mine")
+        alert = await self._alert(migrated_db, a, inbox, "Mine")
 
         assert alert.user_id == a.user_id
 
@@ -977,22 +1009,24 @@ class TestEveryAlertIsItsOwners:
     async def test_another_users_alert_is_never_read_counted_or_dismissed(
         self, migrated_db: DatabaseConnection,
     ) -> None:
-        a, a_account, a_inbox = await self._user_with_account(migrated_db)
-        b, b_account, b_inbox = await self._user_with_account(migrated_db)
+        a, _a_account, a_inbox = await self._user_with_account(migrated_db)
+        b, _b_account, b_inbox = await self._user_with_account(migrated_db)
         repo = AlertRepository(migrated_db)
-        mine = await self._alert(migrated_db, a_account, a_inbox, "A's")
-        theirs = await self._alert(migrated_db, b_account, b_inbox, "B's")
+        mine = await self._alert(migrated_db, a, a_inbox, "A's")
+        theirs = await self._alert(migrated_db, b, b_inbox, "B's")
 
-        assert [x.id for x in await repo.list_recent(a)] == [mine.id]
-        assert await repo.unseen_counts_by_kind(a) == {"mail": 1}
-        assert [x.id for x in await repo.lookup(a, [mine.id, theirs.id])] == [mine.id]
-        assert await repo.recently_resolved(
-            a, kinds=("mail",), limit=10, within=timedelta(hours=1),
-        ) == []
+        with _as(a):
+            assert [x.id for x in await repo.list_recent(a)] == [mine.id]
+            assert await repo.unseen_counts_by_kind(a) == {"mail": 1}
+            assert [x.id for x in await repo.lookup(a, [mine.id, theirs.id])] == [mine.id]
+            assert await repo.recently_resolved(
+                a, kinds=("mail",), limit=10, within=timedelta(hours=1),
+            ) == []
 
-        assert await repo.dismiss(a, theirs.id) is False
-        assert await repo.dismiss_all(a) == [mine.id]
-        assert [x.id for x in await repo.list_recent(b, unseen_only=True)] == [theirs.id]
+            assert await repo.dismiss(a, theirs.id) is False
+            assert await repo.dismiss_all(a) == [mine.id]
+        with _as(b):
+            assert [x.id for x in await repo.list_recent(b, unseen_only=True)] == [theirs.id]
 
     @pytest.mark.asyncio
     async def test_alert_new_reaches_only_the_owners_streams(
@@ -1008,11 +1042,13 @@ class TestEveryAlertIsItsOwners:
             message_id = await _seed_message(session, b_account, junk_id, subject="B only")
             await session.commit()
         ring = EventRing()
+        settings_service = await _settings(migrated_db)
 
-        await create_mail_alert_for_arrival(
-            migrated_db, ring, account_id=b_account, message_id=message_id,
-            settings_service=await _settings(migrated_db), folder_id=junk_id,
-        )
+        with _as(b):
+            await create_mail_alert_for_arrival(
+                migrated_db, ring, account_id=b_account, message_id=message_id,
+                settings_service=settings_service, folder_id=junk_id,
+            )
 
         assert await ring.replay_from(0, a.ring_keys()) == []
         delivered = await ring.replay_from(0, b.ring_keys())
@@ -1030,32 +1066,38 @@ class TestEveryAlertIsItsOwners:
             message_id = await _seed_message(session, account_id, junk_id, subject="Nobody's")
             await session.commit()
         ring = EventRing()
+        settings_service = await _settings(migrated_db)
+        # A ring that can open the account's mail, so the call reaches the
+        # alert write whatever the server does with an ownerless account.
+        with _as(owner_scope([account_id])):
+            await create_mail_alert_for_arrival(
+                migrated_db, ring, account_id=account_id, message_id=message_id,
+                settings_service=settings_service, folder_id=junk_id,
+            )
 
-        await create_mail_alert_for_arrival(
-            migrated_db, ring, account_id=account_id, message_id=message_id,
-            settings_service=await _settings(migrated_db), folder_id=junk_id,
-        )
-
-        alert = await _alert_row(migrated_db, message_id)
-        assert alert is not None and alert.user_id is None
-        assert alert.id not in {x.id for x in await AlertRepository(migrated_db).list_recent(
-            _OWNER, limit=200,
-        )}
+            alert = await _alert_row(migrated_db, message_id)
+            assert alert is not None and alert.user_id is None
+            assert alert.id not in {x.id for x in await AlertRepository(migrated_db).list_recent(
+                _OWNER, limit=200,
+            )}
         assert ring.get_latest_seq() == 0
 
     @pytest.mark.asyncio
     async def test_an_instance_alert_is_the_admins(self, migrated_db: DatabaseConnection) -> None:
         a, _account, _inbox = await self._user_with_account(migrated_db)
         repo = AlertRepository(migrated_db)
-        system = await repo.create_instance_alert(
-            kind="provider_unavailable", dedupe_key=f"own-provider-{uuid.uuid4()}",
-            title="Provider down", body="b",
-        )
+        with _as(_OWNER):
+            system = await repo.create_instance_alert(
+                kind="provider_unavailable", dedupe_key=f"own-provider-{uuid.uuid4()}",
+                title="Provider down", body="b",
+            )
         assert system is not None
 
-        assert system.id not in {x.id for x in await repo.list_recent(a, limit=200)}
-        assert await repo.dismiss(a, system.id) is False
-        assert system.id in {x.id for x in await repo.list_recent(_OWNER, limit=200)}
+        with _as(a):
+            assert system.id not in {x.id for x in await repo.list_recent(a, limit=200)}
+            assert await repo.dismiss(a, system.id) is False
+        with _as(_OWNER):
+            assert system.id in {x.id for x in await repo.list_recent(_OWNER, limit=200)}
 
     @pytest.mark.asyncio
     async def test_an_accounts_alerts_follow_it_to_a_new_owner(
@@ -1063,25 +1105,29 @@ class TestEveryAlertIsItsOwners:
     ) -> None:
         a, account, inbox = await self._user_with_account(migrated_db)
         b_id = await insert_user(migrated_db)
-        alert = await self._alert(migrated_db, account, inbox, "Moves")
+        alert = await self._alert(migrated_db, a, inbox, "Moves")
 
         async with migrated_db.session() as session:
             await reassign_account_alerts(session, account, b_id)
 
         repo = AlertRepository(migrated_db)
-        assert await repo.list_recent(a) == []
-        assert [x.id for x in await repo.list_recent(user_scope(b_id, [account]))] == [alert.id]
+        with _as(a):
+            assert await repo.list_recent(a) == []
+        b = user_scope(b_id, [account])
+        with _as(b):
+            assert [x.id for x in await repo.list_recent(b)] == [alert.id]
 
     @pytest.mark.asyncio
     async def test_dismissal_is_announced_to_the_owner_alone(
         self, migrated_db: DatabaseConnection,
     ) -> None:
         a, _a_account, _a_inbox = await self._user_with_account(migrated_db)
-        b, b_account, b_inbox = await self._user_with_account(migrated_db)
-        theirs = await self._alert(migrated_db, b_account, b_inbox, "B's")
+        b, _b_account, b_inbox = await self._user_with_account(migrated_db)
+        theirs = await self._alert(migrated_db, b, b_inbox, "B's")
         ring = EventRing()
 
-        await announce_alerts_dismissed(migrated_db, ring, [theirs.id])
+        with _as(b):
+            await announce_alerts_dismissed(migrated_db, ring, [theirs.id])
 
         assert await ring.replay_from(0, a.ring_keys()) == []
         assert [e["event_type"] for e in await ring.replay_from(0, b.ring_keys())] == [
@@ -1097,29 +1143,38 @@ class TestEveryAlertIsItsOwners:
         impatient, i_account, i_inbox = await self._user_with_account(migrated_db)
         patient, p_account, p_inbox = await self._user_with_account(migrated_db)
         settings = await _settings(migrated_db)
-        await settings.update_for_user(
-            "mail", impatient.require_user(), {"notify_wait_seconds": 0.0}, is_admin=False,
-        )
-        await settings.update_for_user(
-            "mail", patient.require_user(), {"notify_wait_seconds": 3600.0}, is_admin=False,
-        )
+        with _as(impatient):
+            await settings.update_for_user(
+                "mail", impatient.require_user(), {"notify_wait_seconds": 0.0}, is_admin=False,
+            )
+        with _as(patient):
+            await settings.update_for_user(
+                "mail", patient.require_user(), {"notify_wait_seconds": 3600.0}, is_admin=False,
+            )
         staged: list[uuid.UUID] = []
         async with migrated_db.session() as session:
             for account, inbox in ((i_account, i_inbox), (p_account, p_inbox)):
                 await _seed_watermark(session, account_id=account, folder_id=inbox)
                 staged.append(await _seed_message(session, account, inbox))
             await session.commit()
-        for account, inbox, message_id in (
-            (i_account, i_inbox, staged[0]), (p_account, p_inbox, staged[1]),
+        for scope, account, inbox, message_id in (
+            (impatient, i_account, i_inbox, staged[0]), (patient, p_account, p_inbox, staged[1]),
         ):
-            await create_mail_alert_for_arrival(
-                migrated_db, None, account_id=account, message_id=message_id,
-                settings_service=settings, folder_id=inbox,
-            )
+            with _as(scope):
+                await create_mail_alert_for_arrival(
+                    migrated_db, None, account_id=account, message_id=message_id,
+                    settings_service=settings, folder_id=inbox,
+                )
 
+        # The finalize pass reads every owner's staged alerts, and no one
+        # ring opens them all: it runs with nobody's keys here, as the
+        # background timer it stands for does, and must become a per-person
+        # pass on the server side.
         await _finalize_pending_mail_alerts_once(migrated_db, None, None, settings)
 
-        impatient_alert = await _alert_row(migrated_db, staged[0])
-        patient_alert = await _alert_row(migrated_db, staged[1])
+        with _as(impatient):
+            impatient_alert = await _alert_row(migrated_db, staged[0])
+        with _as(patient):
+            patient_alert = await _alert_row(migrated_db, staged[1])
         assert impatient_alert is not None and impatient_alert.delivered_at is not None
         assert patient_alert is not None and patient_alert.delivered_at is None

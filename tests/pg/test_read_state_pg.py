@@ -37,8 +37,10 @@ from mail_verdict.filing import read_state
 from mail_verdict.filing.read_state import mark_read_on_landing, reconcile_read_state_once
 from mail_verdict.postimap.actions import move_message, set_flags
 from mail_verdict.postimap.listener import CHANNEL, PostimapEvent, parse_dsn_from_sqlalchemy_url
+from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_row
+from tests.helpers.sealed_pg import TEST_KEYS
 from tests.pg.test_alerts_pg import _seed_watermark
 from tests.pg.test_mark_read_on_file_pg import _seed_account_with_archive
 
@@ -50,10 +52,11 @@ async def _settings(db: DatabaseConnection, *, archive_marks_read: bool = True) 
     whole pg layer, so a default merge would depend on file order."""
     service = SettingsService(db)
     await service.load()
-    await service.update_for_user(
-        "mail", OWNER_USER_ID, {"mark_read_on_file_to_archive_or_junk": archive_marks_read},
-        is_admin=True,
-    )
+    with unsealed(TEST_KEYS.seeding_ring(OWNER_USER_ID)):
+        await service.update_for_user(
+            "mail", OWNER_USER_ID, {"mark_read_on_file_to_archive_or_junk": archive_marks_read},
+            is_admin=True,
+        )
     return service
 
 
@@ -113,10 +116,11 @@ async def _insert_message(
 async def _delivered_alert(
     db: DatabaseConnection, account_id: uuid.UUID, message_id: uuid.UUID,
 ) -> uuid.UUID:
-    alert = await AlertRepository(db).create_mail_alert(
-        account_id=account_id, message_id=message_id, msg_key=f"test-{uuid.uuid4()}",
-        title="Read state", body="sender@example.com", delivered=True,
-    )
+    with unsealed(TEST_KEYS.ring_of_everything()):
+        alert = await AlertRepository(db).create_mail_alert(
+            account_id=account_id, message_id=message_id, msg_key=f"test-{uuid.uuid4()}",
+            title="Read state", body="sender@example.com", delivered=True,
+        )
     assert alert is not None
     return alert.id
 
@@ -261,7 +265,7 @@ class TestAlertResolvesWhenItsMailIsRead:
 
     @pytest.mark.asyncio
     async def test_a_staged_alert_whose_mail_was_read_is_never_delivered(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
         settings = await _settings(migrated_db)
         account_id, inbox_id, *_ = await _seed_account_with_archive(migrated_db)
@@ -291,7 +295,7 @@ class TestAlertResolvesWhenItsMailIsRead:
 
     @pytest.mark.asyncio
     async def test_mail_read_before_its_alert_existed_is_not_announced(
-        self, migrated_db: DatabaseConnection,
+        self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
         settings = await _settings(migrated_db)
         account_id, _inbox, _junk, archive_id, _trash = await _seed_account_with_archive(
