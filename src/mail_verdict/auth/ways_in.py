@@ -33,7 +33,7 @@ import os
 import re
 import secrets
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -258,6 +258,9 @@ class WaysIn:
         """
         self._db, self._keys, self._instance_key, self._events = db, keys, instance_key, events
         self._locked_since: dict[uuid.UUID, datetime] = {}
+        # Called when all locks of a person were changed: what is stored is
+        # sealed again from then on (auth/background.py).
+        self.on_renewed: Callable[[uuid.UUID], None] | None = None
 
     # --- what the keeper is asked ----------------------------------------------------------
 
@@ -1051,6 +1054,8 @@ class WaysIn:
                 raise
             if await self._commit(rows, remove, fresh, reply):
                 await self._in_step(user_id)
+                if renew and self.on_renewed is not None:
+                    self.on_renewed(user_id)
                 return
         raise RuntimeError("a person's key could not be changed")
 
