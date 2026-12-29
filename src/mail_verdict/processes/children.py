@@ -73,7 +73,7 @@ class Children:
                 pause = _FIRST_PAUSE_SECONDS
             logger.error(
                 "A process of this server ended; starting it again",
-                extra={"process": command[0], "exit_code": code, "delay": pause},
+                extra={"role": command[0], "exit_code": code, "delay": pause},
             )
             await asyncio.sleep(pause)
             pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)

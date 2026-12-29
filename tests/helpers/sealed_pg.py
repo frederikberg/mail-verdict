@@ -47,6 +47,13 @@ class SeededKeys(Unlocked):
         )
         return Vault(person, self._accounts, search)
 
+    def adopt(self, user_id: uuid.UUID, vault: Vault) -> None:
+        """Seed for this person with keys that came from a keeper, so that a
+        server which fetches them there can open the rows."""
+        assert vault.person is not None and vault.search_file_key is not None
+        self._persons[user_id] = (vault.person, vault.search_file_key)
+        self._accounts.update(vault.accounts)
+
     def seeding_ring(self, user_id: uuid.UUID) -> KeyRing:
         """What rows are seeded and read back with: PostIMAP's and the test's
         own view, which a locked person does not change."""

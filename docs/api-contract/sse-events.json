@@ -19,6 +19,7 @@
   "folder.changed",
   "folder.synced",
   "identity.changed",
+  "keys.changed",
   "mail.deleted",
   "mail.new",
   "mail.updated",
