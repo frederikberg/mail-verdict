@@ -94,6 +94,7 @@ markers = [
     "e2e: End-to-end tests against the full stack (testcontainers) with the app in-process",
     "ui: Browser tests against the full stack (testcontainers) with the app bound to a real port",
     "install: A fresh install from the compose file and from the charts, on the built images",
+    "upgrade: The upgrade from version 10, on the released images of the old version",
     "llm: Tests that call a real model provider (excluded from CI, run manually)",
 ]
 addopts = "--screenshot only-on-failure --video retain-on-failure --output tests/ui/results"

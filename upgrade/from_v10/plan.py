@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from mail_verdict.core.encryption import encrypt
+from mail_verdict.core.encryption import EncryptionError, decrypt, encrypt
 from mail_verdict.database import models as m
 from mail_verdict.embeddings.vectors import pack
 from mail_verdict.push.browser import endpoint_hash
@@ -141,8 +141,8 @@ class Context:
     owner_id: uuid.UUID
     table: str = ""
     uncertain: Counter[str] = field(default_factory=Counter)
-    # Which people a secret of the instance goes to (plan.secret_owners).
-    secret_owners: dict[str, list[uuid.UUID]] = field(default_factory=dict)
+    # For a table of the instance's: the row that is there under the same key.
+    current: Any = None
 
     def msg_key(
         self, row: Row, *, account: str = "account_id", key: str = "msg_key",
@@ -188,15 +188,67 @@ class Table:
 # --- helpers ---------------------------------------------------------------------------------
 
 
+# Lines a mail client or a newsletter puts before what somebody wrote.
+_NOT_WRITTEN = (
+    re.compile(r"^[_\-=]{3,}$"),
+    re.compile(r"^[_\-=]{3,}.{0,60}[_\-=]{3,}$"),
+    re.compile(
+        r"^\*?(?:Von|From|Gesendet|Sent|Date|Datum|An|To|Cc|Kopie|Betreff|Subject|Reply-To|"
+        r"Antwort an)[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*:",
+        re.I,
+    ),
+    re.compile(
+        r"view (?:this |it )?(?:email |post |message )?(?:in|on) (?:your |the )?(?:browser|web)",
+        re.I,
+    ),
+    re.compile(r"im browser (?:lesen|ansehen|anzeigen|öffnen)", re.I),
+    re.compile(r"^[(<]?https?://[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[)>]?$", re.I),
+)
+_LINE_END = re.compile(r"\r\n|[\r\n]")
+_EDGES = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+
+def _units(text: str, count: int) -> str:
+    """The first `count` UTF-16 units of a text, which is how JavaScript cuts."""
+    cut = text.encode("utf-16-le", "surrogatepass")[: 2 * count]
+    return cut.decode("utf-16-le", "surrogatepass")
+
+
 def snippet_of(text: str | None) -> str:
-    """The first words of a text, as the sync service cuts them (its
-    message-sync.ts → `snippetOf`): white space folded, 200 characters."""
+    """The first words somebody wrote, as the sync service finds them (its
+    message-sync.ts → `snippetOf`): lines a mail client put before them left
+    out, white space folded, 200 characters."""
     if not text:
         return ""
-    units = text.lstrip().encode("utf-16-le")[: 2 * 20_000]
-    folded = _SPACE.sub(" ", units.decode("utf-16-le", "surrogatepass")).rstrip()
-    cut = folded.encode("utf-16-le", "surrogatepass")[: 2 * 2 * SNIPPET_LENGTH]
-    return cut.decode("utf-16-le", "replace")[:SNIPPET_LENGTH]
+    beginning = _units(text.lstrip(_EDGES), 20_000)
+    written = " ".join(
+        line for line in _LINE_END.split(beginning)
+        if not any(pattern.search(_units(line.strip(_EDGES), 500)) for pattern in _NOT_WRITTEN)
+    )
+    folded = _SPACE.sub(" ", written.strip(_EDGES) or beginning).strip(_EDGES)
+    first = _units(folded, 2 * SNIPPET_LENGTH).encode("utf-16-le", "surrogatepass")
+    return first.decode("utf-16-le", "replace")[:SNIPPET_LENGTH]
+
+
+_MEDIA_TYPE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$")
+_COLOUR = re.compile(r"^#[0-9A-Fa-f]{3,8}$")
+_COMPONENTS = frozenset(
+    {"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VAVAILABILITY", "VPOLL", "VALARM", "VTIMEZONE"}
+)
+
+
+def media_type(stated: str | None) -> str:
+    """A kind of file in the form the new schema takes: a media type without
+    parameters, and `application/octet-stream` for anything else a sender
+    wrote (the sync service's mime-parser.ts → `mediaType`)."""
+    kind = (stated or "").split(";")[0].strip(_EDGES).lower()
+    return kind if len(kind) <= 255 and _MEDIA_TYPE.match(kind) else "application/octet-stream"
+
+
+def _file_type(ctx: Context, row: Row, values: Values) -> Values:
+    """A file of the server's own: its kind in that form, or none stated."""
+    values["content_type"] = media_type(row["content_type"]) if row["content_type"] else ""
+    return values
 
 
 def _code(text: str | None) -> str | None:
@@ -251,6 +303,9 @@ def _mail(ctx: Context, row: Row, values: Values) -> Values:
     values["msg_key"] = ctx.hash(row["_user"], row["account_id"], ctx.keys.of_row(row["id"]))
     values["keywords"] = list(row["keywords"]) or None
     values["references"] = None if row["references"] is None else list(row["references"])
+    # A removal that was asked for is done: nothing may wait for the mail
+    # server when the copy starts. One the server refused stays as it was.
+    values["removed_at"] = row["_removed"]
     return values
 
 
@@ -260,6 +315,9 @@ def _archived(ctx: Context, row: Row, values: Values) -> Values:
 
 def _attachment(ctx: Context, row: Row, values: Values) -> Values:
     values["is_inline"] = row["_inline"]
+    values["content_type"] = None if row["content_type"] is None else media_type(
+        row["content_type"]
+    )
     return values
 
 
@@ -318,6 +376,12 @@ def _pending_send(ctx: Context, row: Row, values: Values) -> Values:
 def _collection(ctx: Context, row: Row, values: Values) -> Values:
     values["href_hash"] = row["href"]
     values["sync_error"], values["sync_error_class"] = None, None
+    # Both in the forms the sync service keeps (its dav/client.ts).
+    colour = (row["color"] or "").strip()
+    values["color"] = colour if _COLOUR.match(colour) else None
+    values["supported_components"] = None if row["supported_components"] is None else [
+        name for name in row["supported_components"] if name in _COMPONENTS
+    ]
     return values
 
 
@@ -444,10 +508,19 @@ def _again(column: str) -> Shape:
     def shape(ctx: Context, row: Row, values: Values) -> Values:
         plain = ctx.source.server_secret(row[column])
         assert plain is not None
-        values[column] = encrypt(plain, ctx.instance_key)
+        # Encrypted twice, one value gives two different rows of bytes.
+        same = ctx.current is not None and _opens_to(ctx.current[column], ctx.instance_key, plain)
+        values[column] = ctx.current[column] if same else encrypt(plain, ctx.instance_key)
         return values
 
     return shape
+
+
+def _opens_to(stored: bytes, key: str, plain: str) -> bool:
+    try:
+        return decrypt(bytes(stored), key) == plain
+    except EncryptionError:
+        return False
 
 
 def _secret(ctx: Context, row: Row, values: Values) -> Values:
@@ -494,11 +567,11 @@ def _order_document(ctx: Context, row: Row, values: Values) -> Values:
     values = _drop(values, "sha256")
     values["msg_key"] = ctx.msg_key(row)
     values["content_digest"] = row["_content"]
-    return values
+    return _file_type(ctx, row, values)
 
 
 def _order_file(ctx: Context, row: Row, values: Values) -> Values:
-    return _drop(values, "sha256")
+    return _file_type(ctx, row, _drop(values, "sha256"))
 
 
 def _chat(ctx: Context, row: Row, values: Values) -> Values:
@@ -521,6 +594,16 @@ _OF_ACCOUNT = (
 # Of an account's owner, sealed with the person's own key alone.
 _OF_ACCOUNT_OWNER = (
     "SELECT {cols}, o.user_id AS _user, NULL::uuid AS _account FROM {table} t " + _MAIL_OWNER
+)
+_MAILBOX = (
+    "SELECT {cols}, o.user_id AS _user, t.account_id AS _account, "
+    "CASE WHEN t.expunged_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sync_queue q "
+    "WHERE q.message_id = t.id AND q.action = 'delete' AND q.status IN ('failed', 'dead')) "
+    "THEN t.expunged_at END AS _removed FROM {table} t " + _MAIL_OWNER
+)
+_ARCHIVE = (
+    "SELECT {cols}, o.user_id AS _user, t.account_id AS _account, "
+    "NULL::timestamptz AS _removed FROM {table} t " + _MAIL_OWNER
 )
 _OF_DAV = (
     "SELECT {cols}, o.user_id AS _user, t.account_id AS _account FROM {table} t "
@@ -580,7 +663,7 @@ TABLES: tuple[Table, ...] = (
     _moved("folders", m.Folder, _OF_ACCOUNT, "With the numbering the mail server gave them, "
            "so that nothing is copied from it again.", owner=True,
            shape=_without_error("sync_error")),
-    _moved("messages", m.Message, _OF_ACCOUNT, "Rows keep their ids and the mail server's "
+    _moved("messages", m.Message, _MAILBOX, "Rows keep their ids and the mail server's "
            "numbers. Subject, sender, recipients and first words become one sealed value.",
            owner=True, large=True, shape=_mail),
     _moved(
@@ -640,7 +723,7 @@ TABLES: tuple[Table, ...] = (
     ),
     _moved("calendar_links_revision", m.CalendarLinksRevision, _OWN, key=("user_id",)),
     # The archive: mail that exists nowhere else.
-    _moved("glacier_messages", m.GlacierMessage, _OF_ACCOUNT, "Every byte; the check compares "
+    _moved("glacier_messages", m.GlacierMessage, _ARCHIVE, "Every byte; the check compares "
            "them one by one.", large=True, shape=_archived),
     _moved(
         "glacier_attachments", m.GlacierAttachment,
@@ -752,7 +835,8 @@ TABLES: tuple[Table, ...] = (
     _moved("assistant_items", m.AssistantItem, _OF_CHAT),
     _moved("assistant_model_messages", m.AssistantModelMessage, _OF_CHAT),
     _moved("assistant_secrets", m.AssistantSecret, _OF_CHAT, shape=_chat_secret),
-    _moved("assistant_attachments", m.AssistantAttachment, _OF_CHAT, large=True),
+    _moved("assistant_attachments", m.AssistantAttachment, _OF_CHAT, large=True,
+           shape=_file_type),
     _moved("assistant_notes", m.AssistantNotes, _OWN, key=("user_id",)),
     # Made again.
     Table("correspondents", "rebuilt", "The people somebody wrote to are read from their "

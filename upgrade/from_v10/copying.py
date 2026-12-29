@@ -137,8 +137,10 @@ class Copy:
                     "the new database has not been set up by PostIMAP 2 yet: start it once "
                     "against the empty database, then stop it"
                 )
+        # PostIMAP's queues are its own: only the role that owns them reads them.
+        async with self.owner_engine.connect() as connection:
             for table in ("journal", "sync_queue", "dav_sync_queue"):
-                if await session.scalar(text(f"SELECT count(*) FROM {table}")):
+                if await connection.scalar(text(f"SELECT count(*) FROM {table}")):
                     found.append(
                         f"the new database's {table} is not empty: the new services have "
                         "worked on it. Start with a database they only created"
@@ -182,9 +184,13 @@ class Copy:
         """The new database as the role that owns PostIMAP's tables."""
         if self._owner_engine is None:
             self._owner_engine = create_async_engine(
-                self.new.owner_url, hide_parameters=True, pool_size=1, max_overflow=0,
+                self.new.owner_url, hide_parameters=True, pool_size=2, max_overflow=0,
             )
         return self._owner_engine
+
+    def _engine(self, table: Table) -> AsyncEngine:
+        """Whoever a table belongs to reads and writes it here."""
+        return self.owner_engine if table.owner else self.people.db.engine
 
     async def close(self) -> None:
         """Give the owner's connection back."""
@@ -265,8 +271,8 @@ class Copy:
         )
         counted = self.counted.setdefault(name, Counted())
         counted.old = await self.source.value(f"SELECT count(*) FROM {name}")
-        async with self.people.db.session() as session:
-            there = set(await session.scalars(select(model.id)))
+        async with self.owner_engine.connect() as connection:
+            there = set(await connection.scalars(select(model.id)))
         counted.there = len(there)
         for row in rows:
             if row["id"] in there:
@@ -349,9 +355,16 @@ class Copy:
         counted = self.counted.setdefault(table.name, Counted())
         counted.old = await self.source.value(f'SELECT count(*) FROM "{table.name}"')
         key_columns = [target.c[name] for name in table.key]
-        async with self.people.db.session() as session:
-            there = {tuple(row) for row in await session.execute(select(*key_columns))}
-        counted.there = 0 if table.replace else len(there)
+        async with self._engine(table).connect() as connection:
+            there = {tuple(row) for row in await connection.execute(select(*key_columns))}
+        counted.there = len(there)
+        current: dict[tuple[Any, ...], Any] = {}
+        if table.replace:
+            async with self._engine(table).connect() as connection:
+                current = {
+                    tuple(row[name] for name in table.key): row
+                    for row in (await connection.execute(select(target))).mappings()
+                }
         query, args = await self._select(table), await self._arguments(table, ctx)
         # Rows that are there are not read again where the database can tell.
         in_old = table.key[0] in (await self._old_columns())[table.name]
@@ -374,13 +387,19 @@ class Copy:
             if "user_id" in names and row["_user"] is not None:
                 values["user_id"] = row["_user"]
             if table.shape is not None:
+                ctx.current = current.get(tuple(row[n] for n in table.key)) if current else None
                 shaped = table.shape(ctx, row, values)
                 if shaped is None:
                     counted.left_out += 1
                     continue
                 values = shaped
-            if not table.replace and tuple(values[name] for name in table.key) in there:
+            key = tuple(values[name] for name in table.key)
+            if key in there and not table.replace:
                 continue
+            if key in current and all(current[key][name] == v for name, v in values.items()):
+                continue
+            if key in current:
+                counted.there -= 1
             batch.append((row["_user"], row["_account"], values))
             size += sum(len(v) for v in values.values() if isinstance(v, (bytes, str)))
             if len(batch) >= BATCH_ROWS or size >= BATCH_BYTES:
@@ -420,9 +439,8 @@ class Copy:
             )
         else:
             statement = statement.on_conflict_do_nothing(index_elements=list(table.key))
-        engine = self.owner_engine if table.owner else self.people.db.engine
         generated = _ALWAYS_GENERATED.get(table.name)
-        async with engine.begin() as connection:
+        async with self._engine(table).begin() as connection:
             if table.owner:
                 await connection.execute(text(f"ALTER TABLE {table.name} DISABLE TRIGGER USER"))
             if generated:
@@ -442,10 +460,10 @@ class Copy:
 
     async def _same_number(self, table: Table, counted: Counted) -> None:
         """Every row counted as written is there."""
-        if table.replace:
-            return
-        async with self.people.db.session() as session:
-            now = await session.scalar(select(func.count()).select_from(table.model.__table__))
+        async with self._engine(table).connect() as connection:
+            now = await connection.scalar(
+                select(func.count()).select_from(table.model.__table__)
+            )
         if now != counted.there + counted.written:
             raise Refused(
                 f"{table.name}: {counted.there} rows were there and {counted.written} were "
@@ -491,18 +509,17 @@ class Copy:
                 ) c WHERE c.id = k.id AND k.total_count <> c.total
             """)
         for name, column in _NUMBERED.items():
-            engine = self.owner_engine if BY_NAME[name].owner else self.people.db.engine
-            async with engine.begin() as connection:
+            async with self._engine(BY_NAME[name]).begin() as connection:
                 await connection.execute(text(
                     f"SELECT setval(pg_get_serial_sequence('{name}', '{column}'), "
                     f"greatest((SELECT max({column}) FROM {name}), 1))"
                 ))
-        async with self.people.db.session() as session:
-            lines = await session.scalar(text("SELECT count(*) FROM journal"))
-            queued = await session.scalar(text(
+        async with self.owner_engine.connect() as connection:
+            lines = await connection.scalar(text("SELECT count(*) FROM journal"))
+            queued = await connection.scalar(text(
                 "SELECT (SELECT count(*) FROM sync_queue) + (SELECT count(*) FROM dav_sync_queue)"
             ))
-            off = await session.scalar(text(
+            off = await connection.scalar(text(
                 "SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled <> 'O'"
             ))
         if lines or queued or off:
