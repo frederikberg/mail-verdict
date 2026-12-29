@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 import mail_verdict.database  # noqa: F401 -- the auth/database import cycle resolves from this side
 from mail_verdict.api.assistant_schemas import Chip, ReceiptRow
@@ -25,8 +25,9 @@ from mail_verdict.assistant.tools.mail_store import known_recipients, load_mails
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import AssistantChat, AssistantItem
+from mail_verdict.database.models import AssistantChat, AssistantItem, Message
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user
 
 
@@ -87,19 +88,18 @@ class World:
         in_account = account or self.account
         header = draft_header or f"<{message_id}@example.com>"
         async with self.db.session() as session:
-            await session.execute(
-                text(
-                    "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                    "message_id, subject, from_addr, is_draft) VALUES (:id, :account, :folder, "
-                    "(SELECT coalesce(max(imap_uid), 0) + 1 FROM messages), :id, :header, "
-                    ":subject, 'anna@example.org', :draft)"
+            imap_uid = await session.scalar(
+                select(func.coalesce(func.max(Message.__table__.c.imap_uid), 0) + 1),
+            )
+            await insert_row(
+                session, Message,
+                id=message_id, account_id=in_account,
+                folder_id=folder or (
+                    self.inbox if in_account == self.account else self.other_inbox
                 ),
-                {
-                    "id": message_id, "account": in_account,
-                    "folder": folder or (self.inbox if in_account == self.account
-                                         else self.other_inbox),
-                    "header": header, "subject": subject, "draft": draft_header is not None,
-                },
+                imap_uid=imap_uid, thread_id=message_id, message_id=header,
+                subject=subject, from_addr="anna@example.org",
+                is_draft=draft_header is not None,
             )
         return message_id
 
