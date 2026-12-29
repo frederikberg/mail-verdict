@@ -1,9 +1,7 @@
 """
-pipeline_runs' dedup key includes the sender: a message forging the
-Message-ID of one already run must get its own run, not silently
-collapse into the first one -- database/models.py's PipelineRun
-docstring, and 0008_pipeline_run_from_addr's own docstring, both explain
-why. Reuses test_embedding_gate.py's account/folder seeding.
+A message's key covers its sender: a message forging the Message-ID of one
+already run must get its own run, not silently collapse into the first one.
+Reuses test_embedding_gate.py's account/folder seeding.
 """
 
 from __future__ import annotations
@@ -18,10 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message, PipelineRun
-from mail_verdict.pipeline.enqueue import enqueue_pipeline_run_if_live_eligible
+from mail_verdict.pipeline.enqueue import note_arrival
 from mail_verdict.seal.types import opened
 from tests.helpers.mail_rows import insert_row
-from tests.pg.test_embedding_gate import _seed_synced_account_and_inbox, _settings
+from tests.pg.test_embedding_gate import _seed_synced_account_and_inbox
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
 
@@ -51,14 +49,11 @@ async def test_two_different_senders_reusing_a_message_id_each_get_a_run(
     migrated_db: DatabaseConnection,
 ) -> None:
     """
-    A spammer sets one fixed Message-ID across a campaign. Before the fix,
-    the second message with the same header collapsed into the first
-    run's dedup key (account_id, msg_key, dedup_key) -- no sender in it --
-    so it got no run at all: never embedded into a verdict, never
-    classified, no trace anywhere, and the ON CONFLICT DO UPDATE
-    repointed the first message's run row at the second message's id.
+    A spammer sets one fixed Message-ID across a campaign. Were the header
+    alone the key, the second message would get no run at all -- never
+    classified, no trace anywhere -- and the first one's run would be
+    repointed at it.
     """
-    settings_service = await _settings(migrated_db)
     async with migrated_db.session() as session:
         account_id, folder_id = await _seed_synced_account_and_inbox(session)
         victim_mail_id = await _seed_message_with_header(
@@ -72,15 +67,13 @@ async def test_two_different_senders_reusing_a_message_id_each_get_a_run(
         await session.commit()
 
     async with migrated_db.session() as session:
-        first_inserted = await enqueue_pipeline_run_if_live_eligible(
+        first_inserted = await note_arrival(
             session, account_id=account_id, message_id=victim_mail_id,
-            settings_service=settings_service,
         )
         await session.commit()
     async with migrated_db.session() as session:
-        second_inserted = await enqueue_pipeline_run_if_live_eligible(
+        second_inserted = await note_arrival(
             session, account_id=account_id, message_id=forger_mail_id,
-            settings_service=settings_service,
         )
         await session.commit()
 
@@ -103,8 +96,7 @@ async def test_two_different_senders_reusing_a_message_id_each_get_a_run(
         by_message_id = {row.message_id: row.from_addr for row in rows}
         assert by_message_id[victim_mail_id] == "victim@example.com"
         assert by_message_id[forger_mail_id] == "forger@attacker.example"
-        # The victim's own run must still point at the victim's message --
-        # the pre-fix bug repointed it at the forger's message instead.
+        # The victim's own run still points at the victim's message.
         assert victim_mail_id in by_message_id
     finally:
         async with migrated_db.session() as session:

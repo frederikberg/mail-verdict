@@ -40,8 +40,10 @@ from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_row, set_owner
-from tests.helpers.pipeline_pg import insert_user, own_account
+from tests.helpers.pipeline_pg import act_for, insert_user, own_account
 from tests.helpers.sealed_pg import TEST_KEYS
+
+pytestmark = pytest.mark.usefixtures("owner_keys")
 
 
 async def _seed_account_and_folders(
@@ -71,19 +73,20 @@ async def _seed_account_and_folders(
 async def _seed_message(
     session: AsyncSession, *, account_id: uuid.UUID, folder_id: uuid.UUID,
     subject: str = "Cheap viagra offer", from_addr: str = "sender@example.com",
-) -> tuple[uuid.UUID, str]:
-    """Insert a message; returns (mail_id, message_id_hdr)."""
+) -> tuple[uuid.UUID, bytes]:
+    """Insert a message; returns (mail_id, msg_key)."""
     mail_id = uuid.uuid4()
-    header = f"<{uuid.uuid4()}@example.com>"
     await insert_row(
         session, Message,
         id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
-        thread_id=uuid.uuid4(), message_id=header, from_addr=from_addr,
+        thread_id=uuid.uuid4(), message_id=f"<{uuid.uuid4()}@example.com>", from_addr=from_addr,
         subject=subject, body_text="Buy now, cheap viagra, no prescription needed.",
         received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024,
         is_seen=False,
     )
-    return mail_id, header
+    msg_key = await session.scalar(select(Message.msg_key).where(Message.id == mail_id))
+    assert msg_key is not None
+    return mail_id, msg_key
 
 
 async def _make_runner(db: DatabaseConnection) -> PipelineRunner:
@@ -113,7 +116,8 @@ async def _runner_without_documents(db: DatabaseConnection) -> PipelineRunner:
 
 async def _enqueue_and_run(
     runner: PipelineRunner, db: DatabaseConnection,
-    *, account_id: uuid.UUID, mail_id: uuid.UUID, msg_key: str | bytes, origin: str = "live",
+    *, account_id: uuid.UUID, mail_id: uuid.UUID, msg_key: bytes, origin: str = "live",
+    user_id: uuid.UUID = OWNER_USER_ID,
 ) -> dict[str, object]:
     """Insert a pipeline_runs row and drive it through claim + handle,
     bypassing postimap_events (pipeline/enqueue.py is exercised
@@ -122,7 +126,7 @@ async def _enqueue_and_run(
     async with db.session() as session:
         await insert_row(
             session, PipelineRun, id=run_id, account_id=account_id, msg_key=msg_key,
-            message_id=mail_id, dedup_key="live", origin=origin,
+            message_id=mail_id, dedup_key="live", origin=origin, user_id=user_id,
         )
 
     # Claim until this row comes back, rather than assuming it is the only
@@ -158,7 +162,7 @@ async def test_live_message_is_classified_and_moved_to_junk(
     end to end: a verdict is recorded and the message lands in Junk, seen."""
     async with migrated_db.session() as session:
         account_id, inbox_id, junk_id = await _seed_account_and_folders(session)
-        mail_id, header = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
+        mail_id, msg_key = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
         await session.commit()
 
     account_prefs_repo = AccountPrefsRepository(migrated_db)
@@ -166,7 +170,7 @@ async def test_live_message_is_classified_and_moved_to_junk(
 
     runner = await _make_runner(migrated_db)
     await _enqueue_and_run(
-        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=header,
+        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=msg_key,
     )
 
     async with migrated_db.session() as session:
@@ -201,14 +205,14 @@ async def test_a_message_is_never_classified_twice(migrated_db: DatabaseConnecti
     even when the same run is (hypothetically) executed more than once."""
     async with migrated_db.session() as session:
         account_id, inbox_id, junk_id = await _seed_account_and_folders(session)
-        mail_id, header = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
+        mail_id, msg_key = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
         await session.commit()
 
     await AccountPrefsRepository(migrated_db).update(account_id, spam_enabled=True)
     runner = await _make_runner(migrated_db)
 
     row = await _enqueue_and_run(
-        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=header,
+        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=msg_key,
     )
     # A second execution of the very same claimed row -- idempotency, not
     # queue mechanics (the row is already 'done'; this calls the runner
@@ -233,14 +237,14 @@ async def test_classify_never_runs_on_historical_origin(migrated_db: DatabaseCon
     can never produce a verdict, whatever the message's content."""
     async with migrated_db.session() as session:
         account_id, inbox_id, _junk_id = await _seed_account_and_folders(session)
-        mail_id, header = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
+        mail_id, msg_key = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
         await session.commit()
 
     await AccountPrefsRepository(migrated_db).update(account_id, spam_enabled=True)
     runner = await _make_runner(migrated_db)
 
     await _enqueue_and_run(
-        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=header,
+        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=msg_key,
         origin="historical",
     )
 
@@ -259,7 +263,7 @@ async def test_expunged_message_is_skipped_not_classified(migrated_db: DatabaseC
     the scope re-check at execution time, not just at enqueue."""
     async with migrated_db.session() as session:
         account_id, inbox_id, _junk_id = await _seed_account_and_folders(session)
-        mail_id, header = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
+        mail_id, msg_key = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
         await session.execute(
             text("UPDATE messages SET expunged_at = now() WHERE id = :id"), {"id": mail_id},
         )
@@ -269,7 +273,7 @@ async def test_expunged_message_is_skipped_not_classified(migrated_db: DatabaseC
     runner = await _make_runner(migrated_db)
 
     row = await _enqueue_and_run(
-        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=header,
+        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=msg_key,
     )
 
     async with migrated_db.session() as session:
@@ -280,7 +284,7 @@ async def test_expunged_message_is_skipped_not_classified(migrated_db: DatabaseC
             )
         ).one()
     assert run_row.status == "skipped"
-    assert run_row.skip_reason == "message gone"
+    assert run_row.skip_reason == "message_gone"
 
 
 @pytest.mark.asyncio
@@ -297,7 +301,7 @@ async def test_the_queue_reports_the_breaker_a_classify_call_actually_trips(
     runner.register(manager)
 
     await CircuitBreaker(migrated_db, "anthropic:ai").record_unavailable(
-        reason="no key configured", probe_interval=timedelta(minutes=5),
+        reason="no_api_key", probe_interval=timedelta(minutes=5),
     )
 
     assert (await manager.summary(QUEUE_NAME)).circuit.state == CircuitState.CLOSED
@@ -321,19 +325,13 @@ async def test_a_row_at_max_attempts_is_never_reclaimed_by_the_worker_loop(
 
     async with migrated_db.session() as session:
         account_id, inbox_id, _junk_id = await _seed_account_and_folders(session)
-        mail_id, header = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
+        mail_id, msg_key = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
 
     async with migrated_db.session() as session:
-        result = await session.execute(
-            text(
-                "INSERT INTO pipeline_runs "
-                "(account_id, msg_key, message_id, dedup_key, origin, status, attempts) "
-                "VALUES (:account_id, :msg_key, :message_id, 'live', 'live', 'pending', 2) "
-                "RETURNING id"
-            ),
-            {"account_id": account_id, "msg_key": header, "message_id": mail_id},
+        run_id = await insert_row(
+            session, PipelineRun, account_id=account_id, msg_key=msg_key, message_id=mail_id,
+            dedup_key="live", origin="live", status="pending", attempts=2,
         )
-        run_id = result.scalar_one()
 
     stop_event = asyncio.Event()
     worker_task = asyncio.create_task(runner._worker_body("test-cap-worker", stop_event))
@@ -362,29 +360,33 @@ async def test_a_mail_runs_its_account_owners_document_only(
     document -- one tag rule, so it is neither classified nor moved."""
     user_a, user_b = await insert_user(migrated_db), await insert_user(migrated_db)
     repo = PipelineRevisionRepository(migrated_db)
+    act_for(user_a)
     await repo.append(user_a, build_migrated_definition(raw_rules=[], spam_settings={}), note="a")
+    act_for(user_b)
     await repo.append(user_b, {"enabled": True, "stages": [{
         "stage_id": "b-only", "type": "match", "name": "B only",
         "config": {"when": {"subject_contains": "viagra"}, "effects": [{"tag": {"add": ["b"]}}]},
         "enabled": True, "halt": False, "accounts": None,
     }]}, note="b")
 
-    seeded: dict[str, tuple[uuid.UUID, uuid.UUID, uuid.UUID, str]] = {}
+    seeded: dict[str, tuple[uuid.UUID, uuid.UUID, uuid.UUID, bytes]] = {}
     for name, user in (("a", user_a), ("b", user_b)):
         async with migrated_db.session() as session:
             account_id, inbox_id, junk_id = await _seed_account_and_folders(session)
-            mail_id, header = await _seed_message(
+            mail_id, msg_key = await _seed_message(
                 session, account_id=account_id, folder_id=inbox_id,
             )
             await session.commit()
         await own_account(migrated_db, account_id, user)
         await AccountPrefsRepository(migrated_db).update(account_id, spam_enabled=True)
-        seeded[name] = (account_id, mail_id, junk_id, header)
+        seeded[name] = (account_id, mail_id, junk_id, msg_key)
 
     runner = await _runner_without_documents(migrated_db)
-    for account_id, mail_id, _junk_id, header in seeded.values():
+    for name, user in (("a", user_a), ("b", user_b)):
+        account_id, mail_id, _junk_id, msg_key = seeded[name]
         await _enqueue_and_run(
-            runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=header,
+            runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=msg_key,
+            user_id=user,
         )
 
     async with migrated_db.session() as session:
@@ -413,14 +415,15 @@ async def test_a_user_without_a_document_runs_the_template(
     user = await insert_user(migrated_db)
     async with migrated_db.session() as session:
         account_id, inbox_id, junk_id = await _seed_account_and_folders(session)
-        mail_id, header = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
+        mail_id, msg_key = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
         await session.commit()
     await own_account(migrated_db, account_id, user)
     await AccountPrefsRepository(migrated_db).update(account_id, spam_enabled=True)
 
     runner = await _runner_without_documents(migrated_db)
     await _enqueue_and_run(
-        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=header,
+        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=msg_key,
+        user_id=user,
     )
 
     async with migrated_db.session() as session:
@@ -428,6 +431,7 @@ async def test_a_user_without_a_document_runs_the_template(
             text("SELECT folder_id FROM messages WHERE id = :id"), {"id": mail_id},
         )).scalar_one()
     assert folder_id == junk_id
+    act_for(user)
     assert await PipelineRevisionRepository(migrated_db).current(user) is not None
 
 
@@ -437,7 +441,7 @@ async def test_a_mail_on_an_account_nobody_owns_is_skipped(
 ) -> None:
     async with migrated_db.session() as session:
         account_id, inbox_id, junk_id = await _seed_account_and_folders(session)
-        mail_id, header = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
+        mail_id, msg_key = await _seed_message(session, account_id=account_id, folder_id=inbox_id)
         await session.execute(
             text("DELETE FROM account_owners WHERE account_id = :a"), {"a": account_id},
         )
@@ -445,7 +449,7 @@ async def test_a_mail_on_an_account_nobody_owns_is_skipped(
 
     runner = await _make_runner(migrated_db)
     await _enqueue_and_run(
-        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=header,
+        runner, migrated_db, account_id=account_id, mail_id=mail_id, msg_key=msg_key,
     )
 
     async with migrated_db.session() as session:
@@ -453,4 +457,4 @@ async def test_a_mail_on_an_account_nobody_owns_is_skipped(
             text("SELECT status, skip_reason FROM pipeline_runs WHERE message_id = :id"),
             {"id": mail_id},
         )).one()
-    assert (row.status, row.skip_reason) == ("skipped", "account has no owner")
+    assert (row.status, row.skip_reason) == ("skipped", "account_has_no_owner")

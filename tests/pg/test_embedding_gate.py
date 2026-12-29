@@ -2,10 +2,10 @@
 The embedding-first gate: a message is embedded before it can ever reach
 the pipeline queue -- proven end to end against a real Postgres.
 
-enqueue_live_arrival enqueues an embedding, never a pipeline run directly.
-Only the embedding's own terminal transition (write_result on success,
-fail on a permanent failure) opens the second gate, in the same
-transaction as that transition. Reconciliation respects the same gate.
+enqueue_live_arrival makes the run waiting, which no worker claims. Only
+the embedding's own terminal transition (write_result on success, fail on a
+permanent failure) makes it claimable, in the same transaction as that
+transition. Reconciliation respects the same gate.
 
 pipeline_runs is shared, session-wide state -- see _delete_pipeline_runs:
 any test proving the gate opens leaves a genuine pending row behind, and
@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
@@ -34,7 +34,7 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.embeddings.provider import EMBEDDING_DIMENSIONS
 from mail_verdict.embeddings.repository import EmbeddingRepository
-from mail_verdict.pipeline.enqueue import enqueue_live_arrival, reconcile_once
+from mail_verdict.pipeline.enqueue import enqueue_live_arrival, note_arrival, reconcile_once
 from mail_verdict.postimap.listener import PostimapEvent
 from mail_verdict.queue.work_queue import WorkQueue
 from mail_verdict.settings.service import SettingsService
@@ -117,11 +117,11 @@ async def _delete_pipeline_runs(db: DatabaseConnection, account_id: uuid.UUID) -
 
 
 @pytest.mark.asyncio
-async def test_live_arrival_enqueues_an_embedding_not_a_pipeline_run(
+async def test_live_arrival_enqueues_an_embedding_and_a_run_that_waits_for_it(
     migrated_db: DatabaseConnection,
 ) -> None:
-    """The first half of the gate: arrival never inserts into
-    pipeline_runs directly, only into message_embeddings."""
+    """The first half of the gate: the run is there, and nobody may work it
+    before the message is embedded."""
     settings_service = await _settings(migrated_db)
     async with migrated_db.session() as session:
         account_id, folder_id = await _seed_synced_account_and_inbox(session)
@@ -144,16 +144,15 @@ async def test_live_arrival_enqueues_an_embedding_not_a_pipeline_run(
                 {"a": account_id, "m": mail_id},
             )
         ).one()
-        run_count = (
+        run_status = (
             await session.execute(
-                text("SELECT count(*) FROM pipeline_runs WHERE account_id = :a"),
-                {"a": account_id},
+                text("SELECT status FROM pipeline_runs WHERE account_id = :a"), {"a": account_id},
             )
         ).scalar_one()
 
     assert embedding_row.status == "pending"
     assert embedding_row.priority == 0
-    assert run_count == 0
+    assert run_status == "waiting"
 
 
 @pytest.mark.asyncio
@@ -170,6 +169,7 @@ async def test_embedding_success_opens_the_pipeline_gate(
     async with migrated_db.session() as session:
         account_id, folder_id = await _seed_synced_account_and_inbox(session)
         mail_id = await _seed_message(session, account_id=account_id, folder_id=folder_id)
+        await note_arrival(session, account_id=account_id, message_id=mail_id)
         await session.commit()
 
     await embedding_repo.enqueue_one(account_id=account_id, message_id=mail_id, model=model)
@@ -214,6 +214,7 @@ async def test_permanently_failed_embedding_still_opens_the_pipeline_gate(
     async with migrated_db.session() as session:
         account_id, folder_id = await _seed_synced_account_and_inbox(session)
         mail_id = await _seed_message(session, account_id=account_id, folder_id=folder_id)
+        await note_arrival(session, account_id=account_id, message_id=mail_id)
         await session.commit()
 
     await embedding_repo.enqueue_one(account_id=account_id, message_id=mail_id, model=model)
@@ -254,9 +255,9 @@ async def test_permanently_failed_embedding_still_opens_the_pipeline_gate(
 async def test_historical_backfill_embedding_never_opens_the_pipeline_gate(
     migrated_db: DatabaseConnection,
 ) -> None:
-    """A message in a folder with no watermark yet (or arriving before
-    one) is historical -- its embedding reaching 'done' must never create
-    a pipeline run on its own; only a deliberate sweep may."""
+    """Mail no line of the journal announced is historical -- its embedding
+    reaching 'done' must never create a pipeline run on its own; only a
+    deliberate sweep may."""
     settings_service = await _settings(migrated_db)
     embedding_repo = EmbeddingRepository(migrated_db)
     model = _unique_model()
@@ -268,14 +269,12 @@ async def test_historical_backfill_embedding_never_opens_the_pipeline_gate(
             imap_host="imap.example.com", imap_port=993, imap_user="user@example.com",
             imap_password="pw",
         )
-        # No pipeline_folder_state row at all: this folder has never
-        # finished a first sync as far as MailVerdict's own watermark is
-        # concerned, however initial_sync_done reads on PostIMAP's side.
         await insert_row(
             session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
             initial_sync_done=True,
         )
         mail_id = await _seed_message(session, account_id=account_id, folder_id=folder_id)
+        await note_arrival(session, account_id=account_id, message_id=mail_id)
         await session.commit()
 
     await embedding_repo.enqueue_one(account_id=account_id, message_id=mail_id, model=model)
@@ -305,9 +304,9 @@ async def test_historical_backfill_embedding_never_opens_the_pipeline_gate(
 async def test_reconciliation_only_enqueues_messages_with_a_terminal_embedding(
     migrated_db: DatabaseConnection,
 ) -> None:
-    """The gap-recovery path (a listener reconnect) must not bypass the
-    embedding gate: a live-eligible message with no embedding yet is left
-    alone, one with a 'done' embedding is enqueued."""
+    """Reconciliation must not bypass the embedding gate: the run of a
+    message still to be embedded goes on waiting, one whose embedding is done
+    is let through."""
     settings_service = await _settings(migrated_db)
     model = str(settings_service.get("semantic")["model"])
 
@@ -319,18 +318,19 @@ async def test_reconciliation_only_enqueues_messages_with_a_terminal_embedding(
         unembedded_id = await _seed_message(
             session, account_id=account_id, folder_id=folder_id, subject="missing embedding",
         )
+        for mail_id in (embedded_id, unembedded_id):
+            await note_arrival(session, account_id=account_id, message_id=mail_id)
         await session.commit()
     await own_account(migrated_db, account_id, OWNER_USER_ID)
 
     async with migrated_db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO message_embeddings "
-                "(account_id, msg_key, message_id, model, status, embedding) "
-                "VALUES (:a, :k, :m, :model, 'done', array_fill(0.1, ARRAY[1536])::vector)"
-            ),
-            {"a": account_id, "k": str(embedded_id), "m": embedded_id, "model": model},
-        )
+        for mail_id, status in ((embedded_id, "done"), (unembedded_id, "pending")):
+            await insert_row(
+                session, MessageEmbedding, account_id=account_id, message_id=mail_id, model=model,
+                status=status, msg_key=await session.scalar(
+                    select(Message.msg_key).where(Message.id == mail_id)
+                ),
+            )
         await session.commit()
 
     await reconcile_once(migrated_db, settings_service, await owner_owns_everything())
@@ -338,25 +338,26 @@ async def test_reconciliation_only_enqueues_messages_with_a_terminal_embedding(
     async with migrated_db.session() as session:
         runs = (
             await session.execute(
-                text("SELECT message_id FROM pipeline_runs WHERE account_id = :a"),
+                text("SELECT message_id, status FROM pipeline_runs WHERE account_id = :a"),
                 {"a": account_id},
             )
         ).all()
-    run_message_ids = {row.message_id for row in runs}
-    assert embedded_id in run_message_ids
-    assert unembedded_id not in run_message_ids
+    assert {row.message_id: row.status for row in runs} == {
+        embedded_id: "pending", unembedded_id: "waiting",
+    }
 
+    async with migrated_db.session() as session:
+        await session.execute(
+            text("DELETE FROM message_embeddings WHERE account_id = :a"), {"a": account_id},
+        )
     await _delete_pipeline_runs(migrated_db, account_id)
 
 
 @pytest.mark.asyncio
-async def test_live_eligibility_respects_the_max_age_guard(migrated_db: DatabaseConnection) -> None:
-    """A message older than pipeline.live_max_age_days is never treated as
-    live-eligible, however its folder's watermark reads -- the secondary
-    guard against a missing or stale watermark reclassifying old mail."""
-    from mail_verdict.pipeline.enqueue import enqueue_pipeline_run_if_live_eligible
-
-    settings_service = await _settings(migrated_db)
+async def test_mail_from_before_its_folder_was_watched_is_not_new(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """Old mail somebody copies into a folder from elsewhere gets no run."""
     async with migrated_db.session() as session:
         account_id, folder_id = await _seed_synced_account_and_inbox(session)
         mail_id = uuid.uuid4()
@@ -372,64 +373,6 @@ async def test_live_eligibility_respects_the_max_age_guard(migrated_db: Database
         await session.commit()
 
     async with migrated_db.session() as session:
-        inserted = await enqueue_pipeline_run_if_live_eligible(
-            session, account_id=account_id, message_id=mail_id, settings_service=settings_service,
-        )
+        inserted = await note_arrival(session, account_id=account_id, message_id=mail_id)
         await session.commit()
     assert inserted is False
-
-
-@pytest.mark.asyncio
-async def test_the_upgrade_gives_an_already_synced_folder_a_watermark(
-    migrated_db: DatabaseConnection,
-) -> None:
-    """A folder that finished syncing before the watermark table existed.
-
-    The watermark is written from the single event PostIMAP fires when a
-    folder's first sync completes. A folder that completed before this table
-    existed never receives one -- and without it every message arriving there
-    is judged not live-eligible, so it is embedded and then silently never
-    classified. Nothing errors, which is what makes it dangerous.
-
-    A suite that only ever creates fresh folders cannot catch that, because a
-    fresh folder gets its event. So this reproduces the shape directly: a
-    synced folder with no watermark, and the upgrade's own statement.
-    """
-    account_id = uuid.uuid4()
-    folder_id = uuid.uuid4()
-
-    async with migrated_db.session() as session:
-        await insert_row(
-            session, Account, id=account_id, name=f"watermark-{account_id.hex[:8]}",
-            imap_host="imap.example.test", imap_user="someone", imap_password="pw",
-        )
-        await insert_row(
-            session, Folder, id=folder_id, account_id=account_id, imap_name="INBOX",
-            initial_sync_done=True,
-        )
-
-        before = await session.scalar(
-            text("SELECT count(*) FROM pipeline_folder_state WHERE folder_id = :f"),
-            {"f": folder_id},
-        )
-        assert before == 0, "precondition: this folder has no watermark"
-
-        # The statement the upgrade runs.
-        await session.execute(
-            text(
-                """
-                INSERT INTO pipeline_folder_state (folder_id, account_id, backfill_completed_at)
-                SELECT f.id, f.account_id, now()
-                FROM folders f
-                WHERE f.initial_sync_done AND f.deleted_at IS NULL
-                ON CONFLICT (folder_id) DO NOTHING
-                """
-            )
-        )
-
-        after = await session.scalar(
-            text("SELECT count(*) FROM pipeline_folder_state WHERE folder_id = :f"),
-            {"f": folder_id},
-        )
-
-    assert after == 1, "the upgrade must cover a folder that synced before it"
