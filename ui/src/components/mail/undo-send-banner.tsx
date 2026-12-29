@@ -122,8 +122,7 @@ function PendingSendRow({
 /** Persistent banner for a send still inside its undo window -- the
  * grace period settings.outbox.undo_send_seconds gives every send before
  * it becomes a real, irreversible outbox row. Not scoped tighter than the
- * current account/unified view, the same choice OutboxDeadBanner makes,
- * so a send from another account doesn't need its own view open to still
+ * current account/unified view, so a send from another account doesn't need its own view open to still
  * be cancellable. */
 export function UndoSendBanner() {
   const accountId = useAtomValue(selectedAccountIdAtom);

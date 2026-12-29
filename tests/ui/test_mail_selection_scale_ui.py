@@ -8,6 +8,7 @@ reason related to what's under test here.
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -21,6 +22,7 @@ from tests.ui.helpers import (
     many_mails,
     seed_mailbox,
     select_account,
+    stored,
     unique_email,
 )
 
@@ -203,11 +205,9 @@ class TestLargeMailboxSelectionUi:
         # trailing edge of that throttle a moment to fire before reading.
         page.wait_for_timeout(1500)
 
-        cache_raw = page.evaluate(
-            "() => window.localStorage.getItem('mail-verdict-query-cache')"
-        )
-        assert cache_raw is not None, "expected the query cache key to exist in localStorage"
-        assert '"mails"' not in cache_raw, (
+        cache = stored(page, "mail-verdict-query-cache")
+        assert cache is not None, "expected the query cache key to exist in localStorage"
+        assert '"mails"' not in json.dumps(cache), (
             "the mail list's infinite query was persisted -- it should be excluded"
         )
 

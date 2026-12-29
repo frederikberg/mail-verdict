@@ -16,6 +16,7 @@ request parked in the browser, unanswered, until it times out.
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -32,12 +33,14 @@ from tests.ui.helpers import (
     mail_row,
     select_account,
     select_unified_view,
+    stored,
     wait_for,
     wait_for_folder,
 )
 from tests.ui.test_mail_selection_unified_ui import _create_folder, _open_unified_folder
 
-_ACTION_ROUTE = "**/api/messages/*/action"
+# On one message, and on the conversation a grouped row stands for.
+_ACTION_ROUTE = re.compile(r"/messages/([^/]+/action|bulk-action)$")
 _LEDGER_KEY = "mail-verdict-mail-intents"
 
 
@@ -251,9 +254,9 @@ class TestActionsSurviveTheNetwork:
             "1 action waiting for the network", timeout=5_000,
         )
 
-        stored = json.loads(page.evaluate(f"localStorage.getItem('{_LEDGER_KEY}')"))
-        pending = [i for i in stored["intents"] if i["state"] in ("pending", "inflight")]
-        assert [i["action"] for i in pending] == ["archive"], stored["intents"]
+        ledger = stored(page, _LEDGER_KEY)
+        pending = [i for i in ledger["intents"] if i["state"] in ("pending", "inflight")]
+        assert [i["action"] for i in pending] == ["archive"], ledger["intents"]
         key = pending[0]["id"]
 
         # Back online for page loads, while every action request still fails

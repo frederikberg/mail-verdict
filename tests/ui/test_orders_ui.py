@@ -251,7 +251,7 @@ def test_sidebar_entry_and_a_row_shows_its_five_things(
     expect(row.locator("span.tabular-nums")).to_be_visible()
 
 
-def test_open_filter_shows_the_nothing_bundled_yet_state(
+def test_open_filter_shows_that_nothing_is_open(
     page: Page, app_server: str, stack: Stack, orders_switched_on: dict[str, Any],
 ) -> None:
     """A second, *closed* order -- "All" is non-empty (the previous test's
@@ -264,7 +264,7 @@ def test_open_filter_shows_the_nothing_bundled_yet_state(
     page.goto(f"{app_server}/orders")
     expect(page.locator('[data-testid="order-row"]').first).to_be_visible(timeout=15_000)
     page.get_by_role("button", name="Open", exact=True).click()
-    expect(page.get_by_text("Nothing bundled yet", exact=True)).to_be_visible(timeout=15_000)
+    expect(page.get_by_text("Nothing open", exact=True)).to_be_visible(timeout=15_000)
 
 
 def test_new_order_does_not_move_rows_under_a_scrolled_reader(
@@ -689,7 +689,9 @@ def test_catch_up_preview_then_start_creates_orders_from_mail_already_there(
     page: Page, app_server: str, api_client: httpx.Client, dovecot_endpoint: tuple[str, int, int],
     orders_switched_on: dict[str, Any],
 ) -> None:
-    account = orders_switched_on
+    # Mail that is there before the account bundles orders: what arrives after
+    # that is bundled by itself.
+    account = create_account(api_client, "orders-catchup")
 
     host, _imap_port, lmtp_port = dovecot_endpoint
     subject = f"Order confirmation {uuid.uuid4().hex[:8]}"
@@ -713,6 +715,8 @@ def test_catch_up_preview_then_start_creates_orders_from_mail_already_there(
         return None
 
     wait_for(_synced, description="the catch-up candidate message to sync")
+    switched_on = api_client.patch(f"/api/accounts/{account['id']}", json={"orders_enabled": True})
+    assert switched_on.status_code == 200, switched_on.text
 
     orders_before = api_client.post("/api/orders/list", json={"limit": 500}).json()["items"]
 

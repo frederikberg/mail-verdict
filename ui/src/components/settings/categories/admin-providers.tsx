@@ -1,6 +1,6 @@
 "use client";
 
-import { providerTroubleText } from "@/lib/pipeline-words";
+import { pausedTaskText, providerTroubleText } from "@/lib/pipeline-words";
 import { AlertTriangle, Send, ShieldCheck } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
@@ -102,7 +102,7 @@ export function ProvidersSettings() {
             {unhealthy.map((b) => (
               <li key={b.name} className="flex flex-col gap-0.5 rounded-md border border-destructive/40 bg-destructive/5 p-3">
                 <span>
-                  <span className="font-mono">{b.name}</span>{" "}
+                  {pausedTaskText(b.name)}{" "}
                   {b.state === "suspended" ? "is paused." : "is waiting to try again."}{" "}
                   {b.reason && providerTroubleText(b.reason)}
                 </span>

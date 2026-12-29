@@ -41,7 +41,8 @@ export function FolderPicker({ selectedIds, onChange, accountId }: FolderPickerP
   // "every folder".
   const effectiveSelected = selectedIds === null ? allIds : selectedIds;
   const selectedSet = useMemo(() => new Set(effectiveSelected), [effectiveSelected]);
-  const allSelected = allIds.length > 0 && effectiveSelected.length === allIds.length;
+  const allSelected =
+    selectedIds === null || (allIds.length > 0 && selectedIds.length === allIds.length);
 
   const groups = useMemo(() => {
     const byAccount = new Map<string, { accountName: string; options: typeof options }>();
@@ -70,10 +71,10 @@ export function FolderPicker({ selectedIds, onChange, accountId }: FolderPickerP
   };
 
   const label =
-    effectiveSelected.length === 0
-      ? "No folders"
-      : allSelected
-        ? "All folders"
+    allSelected
+      ? "All folders"
+      : effectiveSelected.length === 0
+        ? "No folders"
         : `${effectiveSelected.length} of ${allIds.length} folders`;
 
   return (

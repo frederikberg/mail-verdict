@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { NotSpamIcon, SpamIcon } from "@/components/common/verdict-icons";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LoadFailed } from "@/components/common/load-failed";
 import { SpamReviewRow } from "@/components/mail/spam-review-row";
 import { useOpenMessage } from "@/hooks/use-open-message";
 import { useSpamReviewDecision, useSpamReviewList } from "@/hooks/use-spam-review";
@@ -27,7 +28,8 @@ type BulkKind = "spam" | "not_spam";
  * one already sitting in Junk (see use-spam-review.ts).
  */
 export function SpamReviewPage() {
-  const { items, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = useSpamReviewList();
+  const review = useSpamReviewList();
+  const { items, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = review;
   const { decide } = useSpamReviewDecision();
   const { openMessageById } = useOpenMessage();
   const { push: pushToast } = useToast();
@@ -79,7 +81,11 @@ export function SpamReviewPage() {
     <div className="flex h-full flex-col gap-3 p-4">
       <div className="flex items-center gap-3">
         <h1 className="text-xl font-semibold">Spam review</h1>
-        {!isLoading && <Badge variant="secondary">{items.length} to review</Badge>}
+        {!isLoading && !review.isError && (
+          <Badge variant="secondary">
+            {items.length}{hasNextPage ? "+" : ""} to review
+          </Badge>
+        )}
         <div className="ml-auto flex gap-2">
           <Button
             variant="outline"
@@ -111,7 +117,11 @@ export function SpamReviewPage() {
           </div>
         )}
 
-        {!isLoading && items.length === 0 && (
+        {review.isError && items.length === 0 && (
+          <LoadFailed what="The list could not be loaded." query={review} />
+        )}
+
+        {!isLoading && !review.isError && items.length === 0 && (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-muted-foreground">
             <ShieldCheck className="h-12 w-12 opacity-50" />
             <p>Nothing to review</p>

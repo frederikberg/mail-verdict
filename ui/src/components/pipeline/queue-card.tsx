@@ -24,6 +24,9 @@ import { providerTroubleText, statusText } from "@/lib/pipeline-words";
 import type { QueueResponse } from "@/types/api";
 
 const STATUS_ORDER = ["waiting", "pending", "claimed", "failed", "done", "skipped", "cancelled"];
+/** The queue whose failures the page lists below; the others try again by
+ * themselves. */
+const LISTS_ITS_FAILURES = "pipeline";
 /** Statuses worth a chip; finished work is history, not state. */
 const SHOWN = new Set(["waiting", "pending", "claimed", "failed"]);
 
@@ -118,12 +121,12 @@ export function QueueCard({ queue }: { queue: QueueResponse }) {
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant={paused ? "outline" : "secondary"}>{paused ? "Paused" : "Running"}</Badge>
           {depth.map(([status, count]) =>
-            status === "failed" && count > 0 ? (
+            status === "failed" && count > 0 && queue.name === LISTS_ITS_FAILURES ? (
               <a key={status} href="#failures" aria-label={`${count} failed, show failures`}>
                 <Badge variant="destructive">{count} failed</Badge>
               </a>
             ) : (
-              <Badge key={status} variant="outline">
+              <Badge key={status} variant={status === "failed" ? "destructive" : "outline"}>
                 {count} {statusText(status)}
               </Badge>
             ),

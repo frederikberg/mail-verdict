@@ -23,7 +23,7 @@ def _suspend_pipeline_circuit(stack: Stack) -> None:
     async def suspend() -> None:
         async with stack.database() as db:
             await CircuitBreaker(db, "openai:ai").record_unavailable(
-                reason="openai rejected the API key", probe_interval=timedelta(minutes=5),
+                reason="api_key_rejected", probe_interval=timedelta(minutes=5),
             )
 
     # pytest-playwright's sync API keeps a loop running on this thread.
@@ -39,18 +39,12 @@ class TestQueueCardCircuitControl:
 
         page.goto(f"{app_server}/pipeline")
         pipeline_card = page.get_by_test_id("queue-tile").filter(has_text="pipeline")
-        expect(pipeline_card.get_by_text("Circuit suspended", exact=False)).to_be_visible(
-            timeout=15_000,
-        )
-        expect(
-            pipeline_card.get_by_text("openai rejected the API key", exact=False)
-        ).to_be_visible()
+        trouble = pipeline_card.get_by_text("The provider refuses the API key.", exact=False)
+        expect(trouble).to_be_visible(timeout=15_000)
 
         pipeline_card.get_by_role("button", name="Controls for the pipeline queue").click()
         page.get_by_role("menuitem", name="Retry now").click()
 
-        expect(pipeline_card.get_by_text("Circuit suspended", exact=False)).not_to_be_visible(
-            timeout=15_000,
-        )
+        expect(trouble).not_to_be_visible(timeout=15_000)
         pipeline_card.get_by_role("button", name="Controls for the pipeline queue").click()
         expect(page.get_by_role("menuitem", name="Retry now")).not_to_be_visible()

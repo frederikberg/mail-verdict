@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from mail_verdict.api.mcp_reply import (
     ForwardDraft,
@@ -64,6 +65,10 @@ class TestDeriveReply:
         msg = _message(reply_to='"Doe, Jane" <jane@example.com>, "Roe, Sam" <sam@example.com>')
         draft = derive_reply(msg, [], "reply")
         assert draft.to == ["jane@example.com", "sam@example.com"]
+
+    def test_the_quoted_date_is_in_the_writers_zone(self) -> None:
+        there = derive_reply(_message(), [], "reply", ZoneInfo("Europe/Berlin"))
+        assert there.attribution == "On Tue, 15 Sep 2026, 10:00, Sender Name wrote:"
 
     def test_subject_gets_a_re_prefix_once(self) -> None:
         assert derive_reply(_message(subject="Hello"), [], "reply").subject == "Re: Hello"

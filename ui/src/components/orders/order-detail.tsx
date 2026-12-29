@@ -18,6 +18,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LoadFailed } from "@/components/common/load-failed";
+import { ApiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -112,7 +114,8 @@ export function OrderDetailPane({
   scrollContainer,
   onBeforeOpenMail,
 }: OrderDetailProps) {
-  const { data: order, isLoading, isError } = useOrderDetail(orderId);
+  const query = useOrderDetail(orderId);
+  const order = query.data;
   const { openMessageById } = useOpenMessage();
   const { push: pushToast } = useToast();
   const detachMail = useDetachMail();
@@ -220,7 +223,7 @@ export function OrderDetailPane({
   // id the URL still names. Without this the pane holds its loading
   // skeleton for good, which reads as a screen that hung rather than as
   // an order that is gone.
-  if (isError) {
+  if (query.error instanceof ApiError && query.error.status === 404) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
         <p className="text-sm text-muted-foreground">This order no longer exists</p>
@@ -228,7 +231,11 @@ export function OrderDetailPane({
     );
   }
 
-  if (isLoading || !order) {
+  if (!order && query.isError) {
+    return <LoadFailed what="The order could not be loaded." query={query} />;
+  }
+
+  if (!order) {
     return (
       <div className="mx-auto max-w-[720px] px-6 py-6 flex flex-col gap-6">
         <div className="flex items-start gap-4">

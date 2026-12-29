@@ -22,8 +22,24 @@ interface SearchResultPage {
   catching_up: boolean;
 }
 
-/** How often an answer that was not complete yet is asked for again. */
+/** How often an answer that was not complete yet, or that nobody was there to
+ * give, is asked for again. */
 const CATCHING_UP_REFETCH_MS = 5_000;
+
+/** Said beside results that may not be all of them. */
+export const SEARCH_CATCHING_UP = "Search is still catching up. Some mail may be missing.";
+
+/** Whether nobody at the server answers searches right now. */
+function searchIsDown(error: Error | null): boolean {
+  return error instanceof ApiError && error.message === "search_unavailable";
+}
+
+/** What a person reads when a text search failed. */
+export function searchFailure(error: Error | null): string {
+  return searchIsDown(error)
+    ? "Search is not answering right now. It is tried again every few seconds."
+    : error?.message || "Search failed.";
+}
 
 export const searchKeys = {
   text: (
@@ -96,8 +112,12 @@ export function useSearchResults(params: {
     getNextPageParam: (lastPage) => (lastPage.has_more ? lastPage.next_cursor : undefined),
     enabled: trimmed.length >= 2 && hasFolderScope(folderIds),
     staleTime: 30_000,
+    retry: (failureCount, error) => !searchIsDown(error) && failureCount < 1,
     refetchInterval: ({ state }) =>
-      state.data?.pages.some((page) => page.catching_up) ? CATCHING_UP_REFETCH_MS : false,
+      state.data?.pages.some((page) => page.catching_up) ||
+      searchIsDown(state.error)
+        ? CATCHING_UP_REFETCH_MS
+        : false,
   });
   // When the results were read, for the mail actions shown over them.
   return withFields(results, { readAt: readTimeOf(queryKey, results.dataUpdatedAt) });

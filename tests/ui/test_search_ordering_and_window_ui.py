@@ -9,19 +9,23 @@ needs the unified view deliberately selected first -- out of scope here.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
 from tests.setup.stack import Stack
-from tests.ui.helpers import seed_mailbox, unique_email
+from tests.ui.helpers import seed_mailbox, unique_email, wait_searchable
 
 _MARKER = "sortordertestmarker"
+# Both inside the slider's 52 weeks.
+_OLDER = datetime.now(UTC) - timedelta(weeks=50)
+_NEWER = datetime.now(UTC) - timedelta(weeks=30)
 
 
 @pytest.fixture(scope="module")
-def sort_and_date_fixture(stack: Stack) -> tuple[str, str]:
+def sort_and_date_fixture(stack: Stack, api_client: httpx.Client) -> tuple[str, str]:
     """(older id, newer id) of one folder: an older message whose subject
     carries the marker (tier 0, ranks first under relevance) and a newer one
     that only carries it in the body (tier 3), the newer one also carrying a
@@ -29,15 +33,16 @@ def sort_and_date_fixture(stack: Stack) -> tuple[str, str]:
     older, newer = seed_mailbox(stack, unique_email("sortdate"), [
         {
             "subject": f"{_MARKER} report", "from_addr": "sender@example.com", "to_addrs": [],
-            "body_text": "nothing relevant", "received_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "body_text": "nothing relevant", "received_at": _OLDER,
         },
         {
             "subject": "unrelated subject", "from_addr": "sender@example.com",
             "to_addrs": ["Alice Recipient <alice@example.com>"],
             "body_text": f"the {_MARKER} appears here",
-            "received_at": datetime(2026, 6, 1, tzinfo=UTC),
+            "received_at": _NEWER,
         },
     ]).message_ids
+    wait_searchable(api_client, _MARKER, 2)
     return older, newer
 
 
@@ -59,16 +64,6 @@ class TestOrdering:
         expect(page.get_by_role("button", name="Best match", exact=True)).to_have_count(0)
 
 
-def _clear_window(page: Page, app_server: str) -> None:
-    """Remove the persisted time window so a later test starts unfiltered."""
-    page.evaluate("localStorage.removeItem('mailverdict:search-window')")
-    page.reload()
-    search_input = page.get_by_placeholder("Search messages…")
-    expect(search_input).to_be_visible(timeout=15_000)
-    search_input.fill(_MARKER)
-    expect(page.locator('[data-testid="search-result-row"]')).to_have_count(2, timeout=15_000)
-
-
 class TestTimeWindow:
     def test_a_custom_range_excludes_the_message_outside_it(
         self, page: Page, app_server: str, sort_and_date_fixture: tuple[str, str],
@@ -82,19 +77,19 @@ class TestTimeWindow:
         rows = page.locator('[data-testid="search-result-row"]')
         expect(rows).to_have_count(2, timeout=15_000)
 
+        since, until = (f"{_NEWER + timedelta(days=days):%Y-%m-%d}" for days in (-30, 30))
         page.get_by_test_id("search-time-picker").click()
         page.get_by_role("menuitem", name="Custom…").click()
-        page.get_by_test_id("search-time-custom-since").fill("2026-05-01")
-        page.get_by_test_id("search-time-custom-until").fill("2026-07-01")
+        page.get_by_test_id("search-time-custom-since").fill(since)
+        page.get_by_test_id("search-time-custom-until").fill(until)
         page.get_by_test_id("search-time-custom-apply").click()
 
         expect(rows).to_have_count(1, timeout=10_000)
         expect(rows.first).to_have_attribute("data-message-id", newer_id)
-        expect(page.get_by_test_id("search-time-chip")).to_contain_text("2026-05-01 – 2026-07-01")
+        expect(page.get_by_test_id("search-time-chip")).to_contain_text(f"{since} – {until}")
 
         page.get_by_role("button", name="Clear time window").click()
         expect(rows).to_have_count(2, timeout=10_000)
-        _clear_window(page, app_server)
 
     def test_dragging_the_slider_fires_one_search_not_one_per_tick(
         self, page: Page, app_server: str, sort_and_date_fixture: tuple[str, str],
@@ -145,9 +140,6 @@ class TestTimeWindow:
             f"drag fired {len(search_requests)} searches, expected at most one "
             f"(on release): {search_requests!r}"
         )
-
-        page.keyboard.press("Escape")
-        _clear_window(page, app_server)
 
 
 class TestRecipientDisplay:

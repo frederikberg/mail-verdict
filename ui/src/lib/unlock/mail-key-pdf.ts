@@ -49,7 +49,7 @@ function code(content: string, top: number): string {
 
 export function mailKeyPdf(key: string, account: string, server: string): Uint8Array {
   const paragraphs = [
-    `Your mail on ${server} is locked with a key only you hold.`,
+    `Your mail on ${server} is encrypted.`,
     "You need this one only to set up a new device when no other device of yours is at hand. " +
       `Sign in as ${account}, choose "Use your Mail Key", and type it or scan the code.`,
     "Keep this page where you keep important papers. If it is lost, make a new Mail Key in " +

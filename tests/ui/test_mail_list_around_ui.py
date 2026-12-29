@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 
+import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -26,6 +27,7 @@ from tests.ui.helpers import (
     seed_mailbox,
     select_account,
     unique_email,
+    wait_searchable,
 )
 
 _FILLER_SUBJECT = "around test filler"
@@ -34,7 +36,7 @@ _FOLDER_SIZE = 500
 
 
 @pytest.fixture(scope="module")
-def deep_target_fixture(stack: Stack) -> SeededMailbox:
+def deep_target_fixture(stack: Stack, api_client: httpx.Client) -> SeededMailbox:
     """One account, one folder: `_FOLDER_SIZE` ordinary messages, and in the
     middle of them the first of `message_ids`, with a subject of its own."""
     # The target sits in the middle of the folder's own history -- plenty of
@@ -44,7 +46,9 @@ def deep_target_fixture(stack: Stack) -> SeededMailbox:
     # reads as a broken reveal when it is actually just nowhere to put it.
     filler = many_mails(_FOLDER_SIZE, _FILLER_SUBJECT)
     target = {**filler.pop(_FOLDER_SIZE // 2), "subject": _TARGET_SUBJECT}
-    return seed_mailbox(stack, unique_email("around-scale"), [target, *filler])
+    seeded = seed_mailbox(stack, unique_email("around-scale"), [target, *filler])
+    wait_searchable(api_client, _TARGET_SUBJECT, 1)
+    return seeded
 
 
 class TestOpenSearchResultLandsDeepInTheFolder:

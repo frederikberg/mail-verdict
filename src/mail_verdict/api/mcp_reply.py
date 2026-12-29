@@ -19,7 +19,7 @@ import html
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Literal
 
 from mail_verdict.database.models import GlacierMessage, Identity, Message
@@ -114,20 +114,20 @@ def _subject_with_prefix(subject: str | None) -> str:
     return base if _RE_PREFIX_RE.match(base) else f"Re: {base}"
 
 
-def _format_attribution_date(received_at: datetime | None) -> str:
+def _format_attribution_date(received_at: datetime | None, tz: tzinfo | None) -> str:
     """"EEE, d MMM yyyy, HH:mm" -- the reading pane's own full-date format
-    (ui/src/lib/format.ts's formatFullDate), in whatever zone received_at
-    itself carries (UTC, as stored) rather than a reader's local zone,
-    which has no meaning for a message composed here rather than
-    displayed in a browser."""
+    (ui/src/lib/format.ts's formatFullDate), in the
+    writer's zone `tz`, or in UTC, as stored, for a caller who has none."""
     if received_at is None:
         return ""
+    if tz is not None:
+        received_at = received_at.astimezone(tz)
     return f"{received_at:%a}, {received_at.day} {received_at:%b %Y, %H:%M}"
 
 
-def _reply_attribution(source: Message | GlacierMessage) -> str:
+def _reply_attribution(source: Message | GlacierMessage, tz: tzinfo | None) -> str:
     sender = _extract_sender_name(source.from_addr)
-    date = _format_attribution_date(source.received_at)
+    date = _format_attribution_date(source.received_at, tz)
     return f"On {date}, {sender} wrote:"
 
 
@@ -188,6 +188,7 @@ class ForwardDraft:
 
 def derive_reply(
     source: Message | GlacierMessage, own_addresses: list[str], mode: Literal["reply", "reply_all"],
+    tz: tzinfo | None = None,
 ) -> ReplyDraft:
     """Recipients, subject and threading headers for a reply or
     reply-all, mirroring reply.ts's buildReply. own_addresses are left out
@@ -219,7 +220,7 @@ def derive_reply(
     if source.message_id:
         references.append(source.message_id)
 
-    attribution = _reply_attribution(source)
+    attribution = _reply_attribution(source, tz)
     return ReplyDraft(
         to=to,
         cc=cc,
@@ -231,7 +232,9 @@ def derive_reply(
     )
 
 
-def derive_forward(source: Message | GlacierMessage) -> ForwardDraft:
+def derive_forward(
+    source: Message | GlacierMessage, tz: tzinfo | None = None,
+) -> ForwardDraft:
     """Subject and forwarded-message attribution, mirroring reply.ts's
     buildForward. Carries no In-Reply-To/References -- a forward starts a
     thread of its own with whoever it goes to, the same as buildForward's
@@ -242,7 +245,7 @@ def derive_forward(source: Message | GlacierMessage) -> ForwardDraft:
         [
             "---------- Forwarded message ----------",
             f"From: {source.from_addr or 'unknown'}",
-            f"Date: {_format_attribution_date(source.received_at)}",
+            f"Date: {_format_attribution_date(source.received_at, tz)}",
             f"Subject: {source.subject or '(no subject)'}",
             f"To: {', '.join(source.to_addrs or [])}",
         ]
