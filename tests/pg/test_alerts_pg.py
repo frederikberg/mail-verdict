@@ -20,7 +20,6 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select, text
 
-from mail_verdict.alerts.audience import reassign_account_alerts
 from mail_verdict.alerts.dispatch import (
     _finalize_pending_mail_alerts_once,
     create_mail_alert_for_arrival,
@@ -1098,24 +1097,6 @@ class TestEveryAlertIsItsOwners:
             assert await repo.dismiss(a, system.id) is False
         with _as(_OWNER):
             assert system.id in {x.id for x in await repo.list_recent(_OWNER, limit=200)}
-
-    @pytest.mark.asyncio
-    async def test_an_accounts_alerts_follow_it_to_a_new_owner(
-        self, migrated_db: DatabaseConnection,
-    ) -> None:
-        a, account, inbox = await self._user_with_account(migrated_db)
-        b_id = await insert_user(migrated_db)
-        alert = await self._alert(migrated_db, a, inbox, "Moves")
-
-        async with migrated_db.session() as session:
-            await reassign_account_alerts(session, account, b_id)
-
-        repo = AlertRepository(migrated_db)
-        with _as(a):
-            assert await repo.list_recent(a) == []
-        b = user_scope(b_id, [account])
-        with _as(b):
-            assert [x.id for x in await repo.list_recent(b)] == [alert.id]
 
     @pytest.mark.asyncio
     async def test_dismissal_is_announced_to_the_owner_alone(

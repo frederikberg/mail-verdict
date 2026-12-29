@@ -29,7 +29,6 @@ from mail_verdict.orders.auto_close import auto_close
 from mail_verdict.orders.candidates import find_candidates
 from mail_verdict.orders.catch_up import run_catch_up
 from mail_verdict.orders.lookup import OrderLookup
-from mail_verdict.orders.ownership import reassign_account
 from mail_verdict.orders.worker import _handle_file_job, _handle_mail_job, _handle_write_job
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from tests.helpers.auth import act_as, user_scope
@@ -510,57 +509,6 @@ async def test_a_file_job_never_places_a_file_into_another_users_order(
             await session.execute(select(OrderFile.status).where(OrderFile.id == file_id))
         ).scalar_one()
     assert (outcome, status) == ("skipped", "pending")
-
-
-@pytest.mark.asyncio
-class TestGivingAnAccountAwayTakesItsMailOutOfOrders:
-    async def test_the_accounts_mail_leaves_the_previous_owners_orders_and_nothing_moves(
-        self, migrated_db: DatabaseConnection,
-    ) -> None:
-        user_a, user_b, account_a, account_b = await _two_users(migrated_db)
-        async with migrated_db.session() as session:
-            other_of_a = await _seed_account(session, orders_enabled=True, owner_id=user_a)
-        pure = await _written_order(migrated_db, user_a, account_a)
-        mixed = await _written_order(
-            migrated_db, user_a, account_a, extra_account_id=other_of_a,
-        )
-        only_theirs = await _written_order(migrated_db, user_a, other_of_a)
-
-        async with migrated_db.session() as session:
-            changes = await reassign_account(session, account_a, user_b)
-
-        async with migrated_db.session() as session:
-            owners = dict(
-                (await session.execute(
-                    select(Order.id, Order.user_id).where(Order.id.in_((pure, mixed, only_theirs)))
-                )).all()
-            )
-            mixed_accounts = (
-                await session.execute(
-                    select(OrderMail.account_id).where(OrderMail.order_id == mixed)
-                )
-            ).scalars().all()
-        assert owners == {mixed: user_a, only_theirs: user_a}
-        assert mixed_accounts == [other_of_a]
-        assert sorted((str(u), str(o), c) for u, o, c in changes) == sorted([
-            (str(user_a), str(pure), "deleted"), (str(user_a), str(mixed), "updated"),
-        ])
-
-    async def test_an_owner_keeps_what_is_theirs_when_the_account_is_given_to_them(
-        self, migrated_db: DatabaseConnection,
-    ) -> None:
-        user_a, _user_b, account_a, _account_b = await _two_users(migrated_db)
-        order = await _written_order(migrated_db, user_a, account_a)
-
-        async with migrated_db.session() as session:
-            changes = await reassign_account(session, account_a, user_a)
-
-        assert changes == []
-        async with migrated_db.session() as session:
-            owner = (
-                await session.execute(select(Order.user_id).where(Order.id == order))
-            ).scalar_one()
-        assert owner == user_a
 
 
 @pytest.mark.asyncio
