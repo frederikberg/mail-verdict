@@ -26,14 +26,15 @@ from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 
+from tests.setup.built_images import postimap_image
 from tests.setup.images import (
     DOVECOT_IMAGE,
     MAILPIT_IMAGE,
     POSTGRES_IMAGE,
-    POSTIMAP_IMAGE,
     RADICALE_IMAGE,
 )
-from tests.setup.runtime import bootstrap_container_runtime, owner_labels
+from tests.setup.keeper import KEEPER_ALIAS, KEEPER_PORT, KEEPER_SECRETS, RunningKeeper
+from tests.setup.runtime import bootstrap_container_runtime, last_words, owner_labels
 
 POSTGRES_ALIAS = "postgres"
 POSTGRES_DB = "postimap"
@@ -75,22 +76,34 @@ RADICALE_PORT = 5232
 RADICALE_READY_TIMEOUT_S = 30
 
 
-def _wait_for_http_ready(host: str, port: int, path: str, timeout_s: float, what: str) -> None:
-    """Poll an HTTP endpoint until it reports 200 or the timeout expires."""
+def _wait_for_http_ready(
+    container: DockerContainer, port: int, path: str, timeout_s: float, what: str,
+    ready: int = 200,
+) -> None:
+    """Poll a container's HTTP endpoint until it answers `ready` or the
+    timeout expires; the error carries its last answer and its log."""
     deadline = time.monotonic() + timeout_s
-    last_error: Exception | None = None
+    said = "nothing"
     while time.monotonic() < deadline:
         try:
-            resp = httpx.get(f"http://{host}:{port}{path}", timeout=2.0)
-            if resp.status_code == 200:
+            host = container.get_container_host_ip()
+            url = f"http://{host}:{container.get_exposed_port(port)}{path}"
+            resp = httpx.get(url, timeout=2.0)
+            if resp.status_code == ready:
                 return
-        except httpx.HTTPError as exc:
-            last_error = exc
-        time.sleep(1)
-    raise TimeoutError(f"{what} did not become ready within {timeout_s}s: {last_error}")
+            said = f"{resp.status_code} {resp.text}"
+        except (httpx.HTTPError, ConnectionError) as exc:
+            said = repr(exc)
+        time.sleep(0.2)
+    raise TimeoutError(
+        f"{what} did not become ready within {timeout_s}s, {path} answers {said}\n"
+        f"{last_words(container)}"
+    )
 
 
-def _wait_for_tcp_port(host: str, port: int, timeout_s: float, what: str) -> None:
+def _wait_for_tcp_port(
+    container: DockerContainer, port: int, timeout_s: float, what: str,
+) -> None:
     """Poll a raw TCP port until a connection succeeds or the timeout expires.
 
     Used for containers (Dovecot) with no HTTP healthcheck to probe instead.
@@ -99,12 +112,17 @@ def _wait_for_tcp_port(host: str, port: int, timeout_s: float, what: str) -> Non
     last_error: Exception | None = None
     while time.monotonic() < deadline:
         try:
-            with socket.create_connection((host, port), timeout=2.0):
+            address = (
+                container.get_container_host_ip(), int(container.get_exposed_port(port)),
+            )
+            with socket.create_connection(address, timeout=2.0):
                 return
         except OSError as exc:
             last_error = exc
-        time.sleep(1)
-    raise TimeoutError(f"{what} did not become ready within {timeout_s}s: {last_error}")
+        time.sleep(0.2)
+    raise TimeoutError(
+        f"{what} did not become ready within {timeout_s}s: {last_error}\n{last_words(container)}"
+    )
 
 
 def build_postgres_container(network: Network) -> PostgresContainer:
@@ -120,9 +138,21 @@ def build_postgres_container(network: Network) -> PostgresContainer:
     )
 
 
-def build_postimap_container(network: Network) -> DockerContainer:
+def postimap_database_environment() -> dict[str, str]:
+    """Where PostIMAP finds the database, as its environment."""
+    return {
+        "DB_PASSWORD": POSTGRES_PASSWORD,
+        "POSTIMAP_DATABASE_HOST": POSTGRES_ALIAS,
+        "POSTIMAP_DATABASE_PORT": "5432",
+        "POSTIMAP_DATABASE_NAME": POSTGRES_DB,
+        "POSTIMAP_DATABASE_USER": POSTGRES_USER,
+    }
+
+
+def build_postimap_container(network: Network, keeper: RunningKeeper) -> DockerContainer:
     """
-    A PostIMAP container on the shared network, not yet started.
+    A PostIMAP container on the shared network, not yet started, that asks
+    `keeper` for the keys of unlocked people.
 
     POSTIMAP_IMAP_TLS_REJECT_UNAUTHORIZED=false and its SMTP counterpart are
     set unconditionally: Dovecot presents a self-signed certificate, so any
@@ -133,25 +163,28 @@ def build_postimap_container(network: Network) -> DockerContainer:
     creates an account with real IMAP settings.
     """
     return (
-        DockerContainer(POSTIMAP_IMAGE)
+        DockerContainer(postimap_image())
         .with_network(network)
-        .with_env("DB_PASSWORD", POSTGRES_PASSWORD)
-        .with_env("POSTIMAP_DATABASE_HOST", POSTGRES_ALIAS)
-        .with_env("POSTIMAP_DATABASE_PORT", "5432")
-        .with_env("POSTIMAP_DATABASE_NAME", POSTGRES_DB)
-        .with_env("POSTIMAP_DATABASE_USER", POSTGRES_USER)
+        .with_envs(**postimap_database_environment())
         .with_env("POSTIMAP_IMAP_TLS_REJECT_UNAUTHORIZED", "false")
         .with_env("POSTIMAP_SMTP_TLS_REJECT_UNAUTHORIZED", "false")
         .with_env("POSTIMAP_SYNC_INTERVAL_SECONDS", str(POSTIMAP_SYNC_INTERVAL_S))
+        # The mail server here files no copy of a sent mail by itself.
+        .with_env("POSTIMAP_SYNC_SENT_COPY_WAIT_SECONDS", "1")
+        .with_env("POSTIMAP_KEEPER_HOST", KEEPER_ALIAS)
+        .with_env("POSTIMAP_KEEPER_PORT", str(KEEPER_PORT))
+        .with_env("POSTIMAP_KEEPER_POLL_SECONDS", "1")
+        .with_volume_mapping(str(keeper.secrets_dir / "sync"), f"{KEEPER_SECRETS}/sync", "ro")
         .with_exposed_ports(POSTIMAP_HEALTH_PORT)
         .with_kwargs(labels=owner_labels())
     )
 
 
 def wait_postimap_ready(postimap: DockerContainer) -> None:
-    host = postimap.get_container_host_ip()
-    port = int(postimap.get_exposed_port(POSTIMAP_HEALTH_PORT))
-    _wait_for_http_ready(host, port, "/readyz", POSTIMAP_READY_TIMEOUT_S, "PostIMAP")
+    """Until it has migrated the database and serves accounts."""
+    _wait_for_http_ready(
+        postimap, POSTIMAP_HEALTH_PORT, "/readyz", POSTIMAP_READY_TIMEOUT_S, "PostIMAP",
+    )
 
 
 def build_dovecot_container(network: Network) -> DockerContainer:
@@ -173,9 +206,8 @@ def build_dovecot_container(network: Network) -> DockerContainer:
 
 
 def wait_dovecot_ready(dovecot: DockerContainer) -> None:
-    host = dovecot.get_container_host_ip()
-    port = int(dovecot.get_exposed_port(DOVECOT_IMAP_PORT))
-    _wait_for_tcp_port(host, port, DOVECOT_READY_TIMEOUT_S, "Dovecot")
+    """Until it takes IMAP connections."""
+    _wait_for_tcp_port(dovecot, DOVECOT_IMAP_PORT, DOVECOT_READY_TIMEOUT_S, "Dovecot")
 
 
 def build_mailpit_container(network: Network) -> DockerContainer:
@@ -198,9 +230,10 @@ def build_mailpit_container(network: Network) -> DockerContainer:
 
 
 def wait_mailpit_ready(mailpit: DockerContainer) -> None:
-    host = mailpit.get_container_host_ip()
-    port = int(mailpit.get_exposed_port(MAILPIT_HTTP_PORT))
-    _wait_for_http_ready(host, port, "/readyz", MAILPIT_READY_TIMEOUT_S, "Mailpit")
+    """Until it takes mail."""
+    _wait_for_http_ready(
+        mailpit, MAILPIT_HTTP_PORT, "/readyz", MAILPIT_READY_TIMEOUT_S, "Mailpit",
+    )
 
 
 def build_radicale_container(network: Network) -> DockerContainer:
@@ -217,20 +250,8 @@ def build_radicale_container(network: Network) -> DockerContainer:
 def wait_radicale_ready(radicale: DockerContainer) -> None:
     """Poll until Radicale answers -- "/" redirects to "/.web", so 302 is the ready signal
     rather than 200."""
-    host = radicale.get_container_host_ip()
-    port = int(radicale.get_exposed_port(RADICALE_PORT))
-    deadline = time.monotonic() + RADICALE_READY_TIMEOUT_S
-    last_error: Exception | None = None
-    while time.monotonic() < deadline:
-        try:
-            resp = httpx.get(f"http://{host}:{port}/", timeout=2.0, follow_redirects=False)
-            if resp.status_code == 302:
-                return
-        except httpx.HTTPError as exc:
-            last_error = exc
-        time.sleep(1)
-    raise TimeoutError(
-        f"Radicale did not become ready within {RADICALE_READY_TIMEOUT_S}s: {last_error}"
+    _wait_for_http_ready(
+        radicale, RADICALE_PORT, "/", RADICALE_READY_TIMEOUT_S, "Radicale", ready=302,
     )
 
 
@@ -270,7 +291,7 @@ def postgres_container(test_network: Network) -> Iterator[PostgresContainer]:
 
 @pytest.fixture(scope="session")
 def postimap_container(
-    test_network: Network, postgres_container: PostgresContainer,
+    test_network: Network, postgres_container: PostgresContainer, keepers: RunningKeeper,
 ) -> Iterator[DockerContainer]:
     """
     Zero accounts configured at fixture-ready time (it needs no IMAP server
@@ -279,7 +300,7 @@ def postimap_container(
     mailpit_container to give the accounts they create somewhere real to
     sync against.
     """
-    with build_postimap_container(test_network) as postimap:
+    with build_postimap_container(test_network, keepers) as postimap:
         wait_postimap_ready(postimap)
         yield postimap
 

@@ -56,7 +56,14 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.orm.properties import MappedColumn
 from sqlalchemy.types import TypeEngine
 
-from mail_verdict.database.envelope import HasConnection, HasDavEnvelope, HasEnvelope
+from mail_verdict.database.envelope import (
+    HasConnection,
+    HasDavConnection,
+    HasDavEnvelope,
+    HasDraft,
+    HasEnvelope,
+    HasFileMeta,
+)
 from mail_verdict.seal.classify import instance_key, readable, wrapped
 from mail_verdict.seal.types import (
     BlindIndex,
@@ -422,7 +429,7 @@ class SyncState(Base):
     )
 
 
-class Outbox(Base):
+class Outbox(HasDraft, Base):
     """Messages to send, drafts to save and messages to put back onto the server.
 
     PostIMAP's table."""
@@ -468,7 +475,7 @@ class Outbox(Base):
     )
 
 
-class OutboxAttachment(Base):
+class OutboxAttachment(HasFileMeta, Base):
     """Files of a message to send.
 
     PostIMAP's table."""
@@ -545,7 +552,7 @@ class PostimapInfo(Base):
     )
 
 
-class DavAccount(Base):
+class DavAccount(HasDavConnection, Base):
     """One calendar and contacts account.
 
     PostIMAP's table."""

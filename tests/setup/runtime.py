@@ -20,9 +20,22 @@ the specific process that started them is still alive instead.
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import socket
 import sys
+from collections import Counter, deque
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from testcontainers.core.container import DockerContainer
+
+# How much of a service's log a failure shows (digest_log).
+_RECENT_LINES = 6
+_TROUBLES = 15
+_LINE_LENGTH = 300
 
 PODMAN_SOCKET_ENV = "XDG_RUNTIME_DIR"
 
@@ -183,3 +196,60 @@ def sweep_orphaned_containers() -> list[str]:
             continue
         removed.append(name)
     return removed
+
+
+def free_port() -> int:
+    """A port of this machine nobody listens on."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port: int = s.getsockname()[1]
+        return port
+
+
+def last_words(container: DockerContainer, lines: int = 200) -> str:
+    """Whether a container still runs, and what its log ends on: what a test
+    that waited for it in vain has to show."""
+    wrapped = container.get_wrapped_container()
+    wrapped.reload()
+    log = wrapped.logs(tail=lines).decode("utf-8", "replace")
+    return f"{container.image} ({wrapped.name}) is {wrapped.status}\n{digest_log(log)}"
+
+
+def digest_log(log: str) -> str:
+    """The end of a service's log for a person: each kind of warning or error
+    once with how often it came, then the last lines, all of them short. JSON
+    lines of the server and of PostIMAP are read, anything else stays."""
+    troubles: Counter[str] = Counter()
+    recent: deque[str] = deque(maxlen=_RECENT_LINES)
+    for line in log.splitlines():
+        trouble, said = _read_log_line(line)
+        if trouble:
+            troubles[said] += 1
+        else:
+            recent.append(said)
+    parts = [f"  {count}x {said}" for said, count in troubles.items()][-_TROUBLES:]
+    return "\n".join([*parts, *(f"  {said}" for said in recent)])
+
+
+def _read_log_line(line: str) -> tuple[bool, str]:
+    """Whether a log line reports trouble, and what it says without its time."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        entry = None
+    if not isinstance(entry, dict):
+        return False, line[:_LINE_LENGTH]
+    level = entry.pop("level", "")
+    trouble = level in ("WARNING", "ERROR", "CRITICAL") or (isinstance(level, int) and level >= 40)
+    said = str(entry.pop("message", None) or entry.pop("msg", ""))
+    if exception := entry.pop("exception", None):
+        said += " | " + _type_of_exception(str(exception))
+    dull = ("timestamp", "time", "pid", "hostname", "name", "color_message")
+    rest = {k: v for k, v in entry.items() if v is not None and k not in dull}
+    return trouble, f"{level} {said} {json.dumps(rest) if rest else ''}".rstrip()[:_LINE_LENGTH]
+
+
+def _type_of_exception(traceback: str) -> str:
+    """The line of a traceback that names the error."""
+    named = [line for line in traceback.splitlines() if re.match(r"[\w.]+: ", line)]
+    return named[-1] if named else traceback.splitlines()[-1]

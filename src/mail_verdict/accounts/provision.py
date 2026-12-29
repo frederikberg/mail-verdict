@@ -23,6 +23,7 @@ from sqlalchemy import select
 from mail_verdict.auth.ownership import owned_account_name, set_account_owner
 from mail_verdict.database.models import Account, AccountOwner, AccountPrefs, Identity, User
 from mail_verdict.postimap.actions import create_account
+from mail_verdict.seal.keeper import get_key_service
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -104,8 +105,9 @@ async def create_mail_account(
     sender_name: str | None = None,
 ) -> NewAccount:
     """
-    Create a mail account owned by `owner` with its preferences and default
-    sending address. PostIMAP starts syncing it once the caller commits.
+    Create a mail account owned by `owner` with its keys, its preferences and
+    default sending address. PostIMAP starts syncing it once the caller commits.
+    The keeper is asked first, so `session` should hold nothing locked yet.
 
     Args:
         session: Database session; the caller commits
@@ -127,30 +129,36 @@ async def create_mail_account(
     Returns:
         The account, its preferences and its identity (None without an
         address)
-    """
-    account = await create_account(
-        session,
-        name=owned_account_name(owner, name),
-        imap_host=imap_host, imap_port=imap_port, imap_user=imap_user,
-        imap_password=imap_password, smtp_host=smtp_host, smtp_port=smtp_port,
-        smtp_user=smtp_user, smtp_password=smtp_password, is_active=is_active,
-    )
-    await set_account_owner(session, account.id, owner)
-    prefs = AccountPrefs(
-        account_id=account.id, emoji=emoji, spam_enabled=spam_enabled,
-        orders_enabled=orders_enabled, trash_retention_days=trash_retention_days,
-        junk_retention_days=junk_retention_days,
-    )
-    session.add(prefs)
 
-    identity = None
-    email = sending_address(address, imap_user, smtp_user)
-    if email is not None:
-        display_name = (sender_name or "").strip() or await sender_name_for(session, owner)
-        identity = Identity(
-            account_id=account.id, email=email, display_name=display_name, is_default=True,
+    Raises:
+        PersonLocked: The owner is not unlocked
+    """
+    keys = await get_key_service().new_account(owner, uuid.uuid4())
+    with keys.unsealed():
+        account = await create_account(
+            session, keys, owner=owner,
+            name=owned_account_name(owner, name),
+            imap_host=imap_host, imap_port=imap_port, imap_user=imap_user,
+            imap_password=imap_password, smtp_host=smtp_host, smtp_port=smtp_port,
+            smtp_user=smtp_user, smtp_password=smtp_password, is_active=is_active,
         )
-        session.add(identity)
-    await session.flush()
-    await session.refresh(prefs)
+        await set_account_owner(session, account.id, owner)
+        prefs = AccountPrefs(
+            account_id=account.id, user_id=owner, emoji=emoji, spam_enabled=spam_enabled,
+            orders_enabled=orders_enabled, trash_retention_days=trash_retention_days,
+            junk_retention_days=junk_retention_days,
+        )
+        session.add(prefs)
+
+        identity = None
+        email = sending_address(address, imap_user, smtp_user)
+        if email is not None:
+            display_name = (sender_name or "").strip() or await sender_name_for(session, owner)
+            identity = Identity(
+                account_id=account.id, user_id=owner, email=email, display_name=display_name,
+                is_default=True,
+            )
+            session.add(identity)
+        await session.flush()
+        await session.refresh(prefs)
     return NewAccount(account=account, prefs=prefs, identity=identity)
