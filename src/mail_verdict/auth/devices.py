@@ -98,11 +98,18 @@ class Locked(AuthError):
 
 @dataclass(frozen=True)
 class Device:
-    """The session a request was let in with."""
+    """The session a request was let in with. One that is not `confirmed`
+    could not be checked, since its person is locked: it reaches the MCP server
+    only to be told so, and `api/deps.py` gives it nothing of anybody's."""
 
     session_id: uuid.UUID
     opener_id: uuid.UUID | None
     kind: str | None
+    confirmed: bool = True
+
+
+# What an agent of a locked person comes in with, where its key cannot unlock.
+UNCONFIRMED = Device(uuid.UUID(int=0), None, None, confirmed=False)
 
 
 _current: ContextVar[Device | None] = ContextVar("mail_verdict_device", default=None)

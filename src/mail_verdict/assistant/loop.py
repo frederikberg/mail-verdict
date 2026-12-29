@@ -8,7 +8,10 @@ made, the calls waiting on a card, the changing calls that have begun. So
 any worker can pick a run up where another left it (runner.py), and a
 reclaimed run never carries out a change twice: a change recorded as begun
 but not finished is reported to the model and in a receipt as of unknown
-outcome, and is not tried again. Reading calls are simply made again.
+outcome, and is not tried again. Reading calls are simply made again. A
+person locked in the middle ends the pass the same way: PersonLocked passes
+every handler here, and nothing can be recorded without their keys, so a tool
+that swallowed it cannot pass its failure off as an answer.
 
 One step is one model call. Per turn:
 
@@ -101,7 +104,6 @@ from mail_verdict.auth.scope import Scope
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
     Account,
-    AccountOwner,
     AssistantAttachment,
     AssistantChat,
     AssistantItem,
@@ -109,9 +111,11 @@ from mail_verdict.database.models import (
     AssistantNotes,
     AssistantRun,
     DavAccount,
-    DavAccountOwner,
 )
+from mail_verdict.postimap.catching_up import catching_up_since
 from mail_verdict.rules.proposals import RuleProposalRefused
+from mail_verdict.seal.errors import PersonLocked
+from mail_verdict.seal.keys import bind_keys
 from mail_verdict.settings.service import get_settings_service
 from mail_verdict.usage.allowance import allowance_for
 from mail_verdict.usage.recorder import (
@@ -169,6 +173,12 @@ NOT_SAID = "It did not work; the assistant was told why."
 UNKNOWN_OUTCOME = (
     "The work was interrupted while this change was being made. Whether it was made is "
     "not known: look before trying it again."
+)
+# What follows the result of a reading call while there is a gap to close.
+CATCHING_UP = (
+    "[From the app] Their mail and calendars are complete only up to {since} and are still "
+    "being caught up with. What seems to be missing here may still arrive: say so rather than "
+    "concluding that it does not exist."
 )
 _SEND_OUTCOMES = {
     "editing": "The person opened the draft to edit and send it themselves. Do not send it.",
@@ -267,8 +277,8 @@ async def queue_note_run(db: DatabaseConnection, write: ChatWrite, note: str) ->
         return False
     settings = get_settings_service().get_for_user("assistant", write.chat.user_id)
     write.session.add(AssistantRun(
-        id=uuid.uuid4(), chat_id=write.chat.id, kind="message", status="queued",
-        step_budget=int(settings["max_steps_per_run"]), exempt=exempt,
+        id=uuid.uuid4(), user_id=write.chat.user_id, chat_id=write.chat.id, kind="message",
+        status="queued", step_budget=int(settings["max_steps_per_run"]), exempt=exempt,
         pending={"user_message": {"content": [
             {"type": "text", "text": f"{APP_NOTE_PREFIX} {note}"},
         ]}},
@@ -478,8 +488,12 @@ class RunWorker:
     # --- the run ---------------------------------------------------------------
 
     async def execute(self) -> None:
-        """Work on the run. Never raises for a failure of the work itself:
-        that ends the run as failed, with a notice."""
+        """Work on the run. A failure of the work itself ends the run as
+        failed, with a notice.
+
+        Raises:
+            PersonLocked: The person was locked; the run is as far as its row says
+        """
         async with self.db.session() as session:
             run = await session.get(AssistantRun, self.run_id)
             chat = await session.get(AssistantChat, run.chat_id) if run else None
@@ -511,6 +525,8 @@ class RunWorker:
             await self.work()
         except LostRun:
             return
+        except PersonLocked:
+            raise
         except ModelUnavailable as exc:
             logger.warning("Assistant model call failed", extra={"reason": exc.reason})
             text = "The assistant cannot answer right now. Your message is kept."
@@ -605,18 +621,13 @@ class RunWorker:
         """The facts a conversation starts from, as one text for the model."""
 
         async with self.db.session() as session:
-            accounts = (await session.execute(
-                select(Account.id, Account.name, Account.imap_user)
-                .join(AccountOwner, AccountOwner.account_id == Account.id)
-                .where(AccountOwner.user_id == self.user_id)
-                .order_by(Account.name)
-            )).all()
-            dav_accounts = (await session.execute(
+            accounts = sorted((await session.scalars(
+                select(Account).where(self.scope.account_filter(Account.id))
+            )).all(), key=lambda a: a.name)
+            dav_accounts = sorted((await session.execute(
                 select(DavAccount.id, DavAccount.name)
-                .join(DavAccountOwner, DavAccountOwner.dav_account_id == DavAccount.id)
-                .where(DavAccountOwner.user_id == self.user_id)
-                .order_by(DavAccount.name)
-            )).all()
+                .where(self.scope.dav_account_filter(DavAccount.id))
+            )).all(), key=lambda d: d.name)
             notes = await session.scalar(
                 select(AssistantNotes).where(AssistantNotes.user_id == self.user_id)
             )
@@ -707,9 +718,11 @@ class RunWorker:
         )
 
     async def refresh_scope(self) -> None:
-        """Build the owner's scope anew, admin dropped: an account a tool
-        created in this run is the owner's from the next step on."""
+        """Build the owner's scope anew, admin dropped, and use its keys from
+        here on: an account a tool created in this run is the owner's, and
+        open, from the next step on."""
         owner = await Scope.for_user(self.db, self.user_id)
+        bind_keys(owner.keys)
         self.owner_is_admin = owner.is_admin
         self.scope = dataclasses.replace(owner, is_admin=False)
 
@@ -1006,6 +1019,8 @@ class RunWorker:
                 continue
             try:
                 plan = await spec.plan(self.context(), arguments)
+            except PersonLocked:
+                raise
             except Exception as exc:  # a refusal of the tool's own (scope, validation)
                 await self.record_result(call, self.failure_text(exc), True)
                 continue
@@ -1112,6 +1127,12 @@ class RunWorker:
         started = _now()
         try:
             result = await spec.run(self.context(), arguments, None)
+            if not spec.own_data and (
+                    since := await catching_up_since(self.db, self.scope)) is not None:
+                note = CATCHING_UP.format(since=since.isoformat(timespec="minutes"))
+                result = dataclasses.replace(result, content=f"{result.content}\n\n{note}")
+        except PersonLocked:
+            raise
         except Exception as exc:
             result = ToolResult(
                 content=self.failure_text(exc), is_error=True, sentence=starting,
@@ -1172,6 +1193,8 @@ class RunWorker:
         assert spec.plan is not None
         try:
             result = await spec.run(self.context(), arguments, guard)
+        except PersonLocked:
+            raise  # the begun mark stays: whether it was made is not known
         except Exception as exc:
             text = self.failure_text(exc)
             reason = plain_failure(exc)
@@ -1415,6 +1438,8 @@ class RunWorker:
 
         try:
             await discard_draft(self.context(), draft_id)
+        except PersonLocked:
+            raise
         except Exception:
             logger.warning("Discarding a declined draft failed", exc_info=True)
 

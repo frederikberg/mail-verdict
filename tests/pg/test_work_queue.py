@@ -295,6 +295,26 @@ class TestTerminalTransitions:
         assert row.last_error == "timeout"
 
     @pytest.mark.asyncio
+    async def test_retry_with_refund_waits_and_gives_the_attempt_back(
+        self, migrated_db: DatabaseConnection, throwaway_queue_table: Table,
+    ) -> None:
+        """A provider that is suspended or throttled: not the item's fault, and
+        not to be asked again before the time it named."""
+        [row_id] = await _seed_rows(migrated_db, throwaway_queue_table, 1)
+        queue = WorkQueue(migrated_db, throwaway_queue_table)
+        await queue.claim_batch(worker_id="w1", batch_size=1, lease_seconds=30)
+
+        ok = await queue.retry(
+            row_id, worker_id="w1", last_error="throttled", refund=True,
+            next_attempt_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+
+        assert ok is True
+        row = await _row(migrated_db, throwaway_queue_table, row_id)
+        assert (row.status, row.attempts) == ("pending", 0)
+        assert await queue.claim_batch(worker_id="w2", batch_size=1, lease_seconds=30) == []
+
+    @pytest.mark.asyncio
     async def test_release_untouched_refunds_the_attempt(
         self, migrated_db: DatabaseConnection, throwaway_queue_table: Table,
     ) -> None:

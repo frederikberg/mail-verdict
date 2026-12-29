@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from mail_verdict.api.access import ensure_folder_access
 from mail_verdict.api.accounts import update_account
@@ -62,7 +62,6 @@ from mail_verdict.core.folder_roles import (
 )
 from mail_verdict.database.models import (
     Account,
-    AccountOwner,
     AccountPrefs,
     Folder,
     FolderPrefs,
@@ -93,16 +92,16 @@ async def _account(ctx: ToolContext, account_id: uuid.UUID) -> _AccountState:
     with refusing():
         ctx.scope.require_account(account_id)
     async with ctx.db.session() as session:
-        row = (
+        found = (
             await session.execute(
-                select(Account.name, Account.imap_user, AccountPrefs)
+                select(Account, AccountPrefs)
                 .outerjoin(AccountPrefs, AccountPrefs.account_id == Account.id)
                 .where(Account.id == account_id)
             )
         ).one_or_none()
-    if row is None:
+    if found is None:
         raise ToolRefusal(NOT_FOUND)
-    prefs = row.AccountPrefs
+    row, prefs = found.tuple()
     return _AccountState(
         account_id, row.name, row.imap_user,
         prefs.emoji if prefs else None, bool(prefs and prefs.spam_enabled),
@@ -151,16 +150,12 @@ def _account_changes(values: dict[str, Any], state: _AccountState) -> list[Field
 async def _name_taken(ctx: ToolContext, account_id: uuid.UUID, name: str) -> bool:
     owner = ctx.scope.require_user()
     async with ctx.db.session() as session:
-        return bool(
-            await session.scalar(
-                select(Account.id)
-                .join(AccountOwner, AccountOwner.account_id == Account.id)
-                .where(
-                    AccountOwner.user_id == owner, Account.id != account_id,
-                    Account.name == name,
-                )
+        others = await session.scalars(
+            select(Account.name).where(
+                ctx.scope.account_filter(Account.id), Account.id != account_id,
             )
         )
+        return owned_account_name(owner, name) in others
 
 
 async def _plan_account(ctx: ToolContext, args: ChangeAccountArgs) -> Plan:
@@ -262,12 +257,12 @@ async def _address_plan(
         if "@" not in address:
             raise ToolRefusal("A sending address needs the address itself.")
         async with ctx.db.session() as session:
-            known = await session.scalar(
-                select(Identity.id).where(
+            own = await session.execute(
+                select(Identity.id, Identity.email).where(
                     Identity.account_id == state.account_id,
-                    func.lower(Identity.email) == address.lower(),
                 )
             )
+            known = next((i.id for i in own if i.email.lower() == address.lower()), None)
         if known is not None:
             raise ToolRefusal(
                 f"{address} is already a sending address of this account (identity_id {known}); "

@@ -283,14 +283,15 @@ class WorkQueue:
 
     async def retry(
         self, item_id: UUID, *, worker_id: str, next_attempt_at: datetime, last_error: str | None,
-        error_class: str | None = None,
+        error_class: str | None = None, refund: bool = False,
     ) -> bool:
         """
         Return a claimed row to 'pending' for a later attempt.
 
         The attempt already counted at claim time stays counted -- this is
         the ordinary transient-failure path. A provider-level fault that
-        must not count against the item uses `release_untouched` instead.
+        must not count against the item passes `refund`, or uses
+        `release_untouched` when it may be claimed again at once.
 
         Args:
             item_id: Row to requeue
@@ -298,6 +299,7 @@ class WorkQueue:
             next_attempt_at: When this row becomes claimable again
             last_error: Recorded on the row, or None to leave it as-is
             error_class: As for `fail`
+            refund: Give back the attempt that claiming the row consumed
 
         Returns:
             True if this worker still held the claim and the update landed
@@ -313,13 +315,14 @@ class WorkQueue:
                     UPDATE {self._table_name}
                     SET status = 'pending', claimed_by = NULL, claimed_at = NULL,
                         lease_expires_at = NULL, next_attempt_at = :next_attempt_at,
+                        attempts = GREATEST(attempts - CAST(:refund AS integer), 0),
                         {assignments}
                     WHERE id = :id AND status = 'claimed' AND claimed_by = :worker_id
                     """
                 ).bindparams(*typed),
                 {
                     "id": item_id, "worker_id": worker_id,
-                    "next_attempt_at": next_attempt_at, **values,
+                    "next_attempt_at": next_attempt_at, "refund": int(refund), **values,
                 },
             )
             return (result.rowcount or 0) > 0  # type: ignore[attr-defined]

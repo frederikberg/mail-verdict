@@ -1,8 +1,8 @@
 """
 The secrets of a chat: values a person typed into a key field.
 
-A value is encrypted on its way in (core/encryption.py, the key provider
-keys use) and decrypted by `reveal` alone. `reveal` is for the code that
+A value is sealed with the person's own key like the rest of the chat and
+read by `reveal` alone. `reveal` is for the code that
 writes an account's credentials into PostIMAP's tables and for nothing
 else: whatever it returns must not reach a model input, an item, an event,
 a response, an error text or a log line. Everything else that speaks about
@@ -13,7 +13,8 @@ refuses it at sign-in (`mark_refused`), the person removes it (`forget`), or
 `assistant.secret_lifetime_hours` pass; the row
 stays behind with its state, so the chat can still say what became of it.
 A value past its lifetime is never revealed, whether or not the expiry pass
-(`expire_secrets_once`) has dropped it yet.
+(`expire_secrets_once`) has dropped it yet. That pass needs nobody's keys, so
+a locked person's values go in time too.
 """
 
 from __future__ import annotations
@@ -28,10 +29,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mail_verdict.api.assistant_schemas import ChatSecret, SecretState
 from mail_verdict.assistant.announce import announce_secrets
-from mail_verdict.config.loader import get_config
-from mail_verdict.core.encryption import EncryptionError, decrypt, encrypt
+from mail_verdict.background.people import opened
 from mail_verdict.database.models import AssistantChat, AssistantSecret
-from mail_verdict.settings.credentials import EncryptionUnavailableError
 from mail_verdict.settings.service import get_settings_service
 
 if TYPE_CHECKING:
@@ -43,14 +42,10 @@ class SecretMissing(LookupError):
     used up, expired or removed. Carries the name only."""
 
 
-def _encryption_key() -> str:
-    return get_config().security.encryption_key
-
-
 def _state(row: AssistantSecret, now: datetime) -> SecretState:
     """What became of a secret: a stored value past its lifetime is
     expired even before the expiry pass has dropped it."""
-    if row.state == "set" and (row.encrypted_value is None or row.expires_at <= now):
+    if row.state == "set" and (row.value is None or row.expires_at <= now):
         return "expired"
     return row.state  # type: ignore[return-value]
 
@@ -77,25 +72,22 @@ async def store(
     """
     Store a value under a name in a chat, replacing an earlier one, and
     announce the chat's secrets (assistant.secrets).
-
-    Raises:
-        EncryptionUnavailableError: No encryption key is configured
     """
-    key = _encryption_key()
-    if not key:
-        raise EncryptionUnavailableError("ENCRYPTION_KEY must be configured to store a secret")
-    encrypted = encrypt(value.get_secret_value(), key)
     now = datetime.now(timezone.utc)
     hours = get_settings_service().get("assistant")["secret_lifetime_hours"]
     fields = {
-        "encrypted_value": encrypted, "state": "set", "used_for": None,
+        "value": value.get_secret_value(), "state": "set", "used_for": None,
         "created_at": now, "expires_at": now + timedelta(hours=hours),
     }
     async with db.session() as session:
         row = (
             await session.execute(
                 pg_insert(AssistantSecret)
-                .values(id=uuid.uuid4(), chat_id=chat_id, name=name, **fields)
+                .values(
+                    id=uuid.uuid4(), chat_id=chat_id, name=name, **fields,
+                    user_id=select(AssistantChat.user_id)
+                    .where(AssistantChat.id == chat_id).scalar_subquery(),
+                )
                 .on_conflict_do_update(constraint="uq_assistant_secrets_chat_name", set_=fields)
                 .returning(AssistantSecret)
             )
@@ -113,10 +105,9 @@ async def list_for_chat(db: DatabaseConnection, chat_id: uuid.UUID) -> list[Chat
             await session.execute(
                 select(AssistantSecret)
                 .where(AssistantSecret.chat_id == chat_id)
-                .order_by(AssistantSecret.created_at, AssistantSecret.name)
             )
         ).scalars().all()
-        return [_out(row, now) for row in rows]
+        return [_out(row, now) for row in sorted(rows, key=lambda r: (r.created_at, r.name))]
 
 
 async def _drop_value(
@@ -127,8 +118,9 @@ async def _drop_value(
         changed = await session.scalar(
             update(AssistantSecret)
             .where(AssistantSecret.chat_id == chat_id, AssistantSecret.name == name)
-            .values(encrypted_value=None, state=state, used_for=used_for)
+            .values(value=None, state=state, used_for=used_for)
             .returning(AssistantSecret.id)
+            .execution_options(synchronize_session=False)
         )
     if changed is None:
         raise SecretMissing(name)
@@ -174,34 +166,29 @@ async def reveal(db: DatabaseConnection, *, chat_id: uuid.UUID, name: str) -> Se
                 AssistantSecret.chat_id == chat_id, AssistantSecret.name == name,
             )
         )
-        if row is None or _state(row, now) != "set" or row.encrypted_value is None:
+        if row is None or _state(row, now) != "set" or row.value is None:
             raise SecretMissing(name)
-        encrypted = row.encrypted_value
-    key = _encryption_key()
-    if not key:
-        raise SecretMissing(name)
-    try:
-        return SecretStr(decrypt(encrypted, key))
-    except EncryptionError:
-        raise SecretMissing(name) from None
+        return SecretStr(row.value)
 
 
 async def expire_secrets_once(db: DatabaseConnection) -> None:
-    """Drop every value past its lifetime and announce the chats it
-    belonged to."""
+    """Drop every value past its lifetime, whoever's, and announce the chats
+    of those who are unlocked."""
     async with db.session() as session:
-        chat_ids = set(
+        expired = set(
             (
                 await session.execute(
                     update(AssistantSecret)
                     .where(
-                        AssistantSecret.encrypted_value.is_not(None),
+                        AssistantSecret.value.is_not(None),
                         AssistantSecret.expires_at <= datetime.now(timezone.utc),
                     )
-                    .values(encrypted_value=None, state="expired")
-                    .returning(AssistantSecret.chat_id)
+                    .values(value=None, state="expired")
+                    .returning(AssistantSecret.user_id, AssistantSecret.chat_id)
+                    .execution_options(synchronize_session=False)
                 )
-            ).scalars().all()
+            ).tuples().all()
         )
-    for chat_id in chat_ids:
-        await _announce(db, chat_id)
+    for user_id, chat_id in expired:
+        async with opened(db, user_id):
+            await _announce(db, chat_id)

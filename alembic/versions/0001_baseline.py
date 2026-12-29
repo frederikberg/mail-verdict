@@ -287,8 +287,8 @@ def upgrade() -> None:
     op.create_table(
         "assistant_notes",
         sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("body", sa.LargeBinary(), nullable=True),
-        sa.Column("assistant_body", sa.LargeBinary(), nullable=True),
+        sa.Column("body", sa.LargeBinary(), nullable=False),
+        sa.Column("assistant_body", sa.LargeBinary(), nullable=False),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
@@ -1423,8 +1423,9 @@ def upgrade() -> None:
         sa.Column("run_id", sa.Uuid(), nullable=True),
         sa.Column("state", sa.Text(), nullable=True),
         sa.Column("fallback_text", sa.LargeBinary(), nullable=True),
-        sa.Column("payload", sa.LargeBinary(), nullable=True),
-        sa.Column("internal", sa.LargeBinary(), nullable=True),
+        sa.Column("payload", sa.LargeBinary(), nullable=False),
+        sa.Column("internal", sa.LargeBinary(), nullable=False),
+        sa.Column("refs", sa.ARRAY(sa.LargeBinary()), nullable=False),
         sa.Column("client_id", sa.Text(), nullable=True),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
@@ -1439,6 +1440,9 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
+        sa.CheckConstraint(
+            "client_id ~ '^[A-Za-z0-9_-]{1,64}$'", name="ck_assistant_items_client_id"
+        ),
         sa.ForeignKeyConstraint(["chat_id"], ["assistant_chats.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
@@ -1448,6 +1452,9 @@ def upgrade() -> None:
     with op.batch_alter_table("assistant_items", schema=None) as batch_op:
         batch_op.create_index(
             "ix_assistant_items_chat_version", ["chat_id", "version"], unique=False
+        )
+        batch_op.create_index(
+            "ix_assistant_items_refs", ["refs"], unique=False, postgresql_using="gin"
         )
         batch_op.create_index(
             "ix_assistant_items_open_expiry",
@@ -1496,7 +1503,7 @@ def upgrade() -> None:
         sa.Column("stop_requested", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("exempt", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("timezone", sa.LargeBinary(), nullable=True),
-        sa.Column("pending", sa.LargeBinary(), nullable=True),
+        sa.Column("pending", sa.LargeBinary(), nullable=False),
         sa.Column("error", sa.LargeBinary(), nullable=True),
         sa.Column("error_class", sa.Text(), nullable=True),
         sa.Column("claimed_by", sa.Text(), nullable=True),

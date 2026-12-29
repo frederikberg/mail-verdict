@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Boolean, literal_column, text
@@ -65,7 +66,7 @@ WAITING = "waiting"
 # Folders of one account are copied one after another, so two copies of one new
 # message can appear some time apart. A copy that is older than this was here
 # before.
-_SAME_ARRIVAL = "interval '1 hour'"
+SAME_ARRIVAL = timedelta(hours=1)
 
 # The copy of a message to run the pipeline on, if it is new. A server that
 # files one message under several folders (Gmail's labels and All Mail) gives it
@@ -91,7 +92,7 @@ _LIVE_COPY = f"""
           JOIN folders f ON f.id = k.folder_id
           LEFT JOIN folder_prefs fp ON fp.folder_id = f.id
           WHERE k.account_id = src.account_id AND k.msg_key = src.msg_key AND k.id <> src.id
-            AND (k.created_at < src.created_at - {_SAME_ARRIVAL}
+            AND (k.created_at < src.created_at - CAST(:same_arrival AS interval)
                  OR (k.created_at < src.created_at AND {EFFECTIVE_ROLE_SQL} = 'junk'))
       )
       AND NOT EXISTS (
@@ -106,7 +107,7 @@ _LIVE_COPY = f"""
 async def _live_copy(session: AsyncSession, account_id: uuid.UUID, message_id: uuid.UUID) -> Any:
     result = await session.execute(
         opened(text(_LIVE_COPY), Message.envelope),
-        {"message_id": message_id, "account_id": account_id},
+        {"message_id": message_id, "account_id": account_id, "same_arrival": SAME_ARRIVAL},
     )
     return result.one_or_none()
 

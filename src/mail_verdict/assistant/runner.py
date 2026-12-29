@@ -12,13 +12,20 @@ locked out even when this same process claims the run again. A partial
 unique index allows one
 active run per chat, so two requests can never start two.
 
+A run belongs to a person and is worked on with their content open. Only runs
+of people who are unlocked are claimed. When somebody is locked while their
+run is at work, the run goes back to `queued` as it stands and continues once
+their keys arrive, which wakes the worker: what it had finished stays
+finished, and a change it had begun is told apart like after a crash.
+
 Two timers, each behind its own advisory lock:
 
 - reclaim: a `running` run whose lease ran out -- its process died -- is
   queued again and continues from its row. loop.py makes sure a change that
   had begun is not made a second time.
 - expiry: an item left open past its `expires_at` turns `expired`; its run
-  goes on and tells the model nobody answered.
+  goes on and tells the model nobody answered. A locked person's items wait
+  for their keys.
 
 The operations here are what the routes call. Each takes the chat's lock
 (store.chat_write), so a message, an answer and a stop are decided one
@@ -66,9 +73,12 @@ from mail_verdict.assistant.store import (
     chat_summary,
     chat_write,
     item_out,
+    items_naming,
     waiting_item_id,
 )
 from mail_verdict.assistant.tools.base import ToolSpec
+from mail_verdict.auth.scope import Scope
+from mail_verdict.background.people import PersonTimer, opened
 from mail_verdict.config.loader import AssistantConfig
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
@@ -76,7 +86,8 @@ from mail_verdict.database.models import (
     AssistantModelMessage,
     AssistantRun,
 )
-from mail_verdict.queue.notify import ReconciliationTimer, wait_for_work
+from mail_verdict.queue.notify import ReconciliationTimer
+from mail_verdict.seal.keys import Arrivals, unlocked
 from mail_verdict.settings.service import get_settings_service
 from mail_verdict.usage.allowance import allowance_for
 
@@ -288,8 +299,8 @@ async def queue_message(
         item = write.add_item("user_message", payload, client_id=client_id)
         settings = get_settings_service().get_for_user("assistant", write.chat.user_id)
         new_run = AssistantRun(
-            id=uuid.uuid4(), chat_id=chat_id, kind="message", status="queued",
-            step_budget=int(settings["max_steps_per_run"]), timezone=timezone,
+            id=uuid.uuid4(), user_id=write.chat.user_id, chat_id=chat_id, kind="message",
+            status="queued", step_budget=int(settings["max_steps_per_run"]), timezone=timezone,
             exempt=await setup_exempt(write.session, write.chat),
             pending={"user_message": {"content": [
                 *({"type": "text", "text": f"{APP_NOTE_PREFIX} {note}"} for note in held),
@@ -346,7 +357,8 @@ async def queue_compaction(db: DatabaseConnection, chat_id: uuid.UUID) -> ChatSu
         if await _active_run(write) is not None:
             raise RunActive(str(chat_id))
         write.session.add(AssistantRun(
-            id=uuid.uuid4(), chat_id=chat_id, kind="compact", status="queued", step_budget=1,
+            id=uuid.uuid4(), user_id=write.chat.user_id, chat_id=chat_id, kind="compact",
+            status="queued", step_budget=1,
             exempt=await setup_exempt(write.session, write.chat),
         ))
         write.touch(status="running")
@@ -510,7 +522,7 @@ class AssistantRunner:
         self.model_factory = model_factory
         self.tools = all_tools() if tools is None else tools
         self.worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
-        self._wake = asyncio.Event()
+        self._arrivals: Arrivals | None = None
         self._stops: dict[uuid.UUID, asyncio.Event] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._loop_task: asyncio.Task[None] | None = None
@@ -518,12 +530,13 @@ class AssistantRunner:
         self.reclaimer = ReconciliationTimer(
             db, RECLAIM_LOCK_KEY, self.reclaim, config.sweep_interval_seconds,
         )
-        self.expirer = ReconciliationTimer(
-            db, EXPIRY_LOCK_KEY, self.expire, config.sweep_interval_seconds,
+        self.expirer = PersonTimer(
+            db, "assistant-expiry", EXPIRY_LOCK_KEY, self.expire, config.sweep_interval_seconds,
         )
 
     async def start(self) -> None:
         """Start working, and the timers."""
+        self._arrivals = unlocked().arrivals()
         self._loop_task = asyncio.create_task(self._loop(), name="assistant-runner")
         await self.reclaimer.start()
         await self.expirer.start()
@@ -543,7 +556,8 @@ class AssistantRunner:
 
     def wake(self) -> None:
         """Look for queued runs now."""
-        self._wake.set()
+        if self._arrivals is not None:
+            self._arrivals.nudge()
 
     def request_stop(self, run_id: uuid.UUID) -> None:
         """Ask a run this process works on to stop now, mid model call."""
@@ -551,26 +565,35 @@ class AssistantRunner:
         if event is not None:
             event.set()
 
-    async def claim(self) -> tuple[uuid.UUID, str] | None:
-        """Take the oldest queued run under a lease: its id and the id of
-        this claim, which no other claim shares (RunWorker); None when
-        nothing is queued."""
+    async def claim(self) -> tuple[uuid.UUID, str, uuid.UUID] | None:
+        """Take the oldest queued run of somebody who is unlocked under a
+        lease: its id, the id of this claim, which no other claim shares
+        (RunWorker), and whose run it is; None when nothing is queued."""
         claim_id = f"{self.worker_id}:{uuid.uuid4().hex[:12]}"
         async with self.db.session() as session:
-            run_id: uuid.UUID | None = await session.scalar(
+            claimed = (await session.execute(
                 text(
                     "UPDATE assistant_runs SET status = 'running', claimed_by = :me, "
                     "lease_until = now() + make_interval(secs => :lease), "
                     "started_at = coalesce(started_at, now()) "
                     "WHERE id = (SELECT id FROM assistant_runs WHERE status = 'queued' "
-                    "ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id"
+                    "AND user_id = ANY(:people) "
+                    "ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, user_id"
                 ),
-                {"me": claim_id, "lease": self.config.run_lease_seconds},
-            )
-        return None if run_id is None else (run_id, claim_id)
+                {"me": claim_id, "lease": self.config.run_lease_seconds,
+                 "people": unlocked().ready_people()},
+            )).one_or_none()
+        return None if claimed is None else (claimed.id, claim_id, claimed.user_id)
 
-    async def work_on(self, run_id: uuid.UUID, claim_id: str) -> None:
-        """Work on a claimed run, renewing its lease meanwhile."""
+    async def work_on(self, run_id: uuid.UUID, claim_id: str, user_id: uuid.UUID) -> None:
+        """Work on a claimed run for its person, renewing its lease
+        meanwhile. A run whose person is locked goes back to the queue."""
+        async with opened(self.db, user_id) as (_, result):
+            await self._work_on(run_id, claim_id)
+        if result.locked:
+            await self._put_back(run_id, claim_id)
+
+    async def _work_on(self, run_id: uuid.UUID, claim_id: str) -> None:
         stop_event = asyncio.Event()
         self._stops[run_id] = stop_event
         worker = RunWorker(
@@ -583,7 +606,9 @@ class AssistantRunner:
                 await asyncio.wait({work}, timeout=self.config.run_lease_seconds / 3)
                 if not work.done() and not await self._renew(run_id, claim_id):
                     work.cancel()
-            await asyncio.gather(work, return_exceptions=True)
+            [ended] = await asyncio.gather(work, return_exceptions=True)
+            if isinstance(ended, Exception):
+                raise ended
         except asyncio.CancelledError:
             # Shutting down: the run keeps its row and is reclaimed later.
             work.cancel()
@@ -592,6 +617,18 @@ class AssistantRunner:
         finally:
             if self._stops.get(run_id) is stop_event:
                 del self._stops[run_id]
+
+    async def _put_back(self, run_id: uuid.UUID, claim_id: str) -> None:
+        """Queue the run again as its row stands. Nothing here is content."""
+        async with self.db.session() as session:
+            await session.execute(
+                text(
+                    "UPDATE assistant_runs SET status = 'queued', claimed_by = NULL, "
+                    "lease_until = NULL "
+                    "WHERE id = :id AND claimed_by = :me AND status = 'running'"
+                ),
+                {"id": run_id, "me": claim_id},
+            )
 
     async def _renew(self, run_id: uuid.UUID, claim_id: str) -> bool:
         async with self.db.session() as session:
@@ -614,6 +651,7 @@ class AssistantRunner:
         return count
 
     async def _loop(self) -> None:
+        assert self._arrivals is not None
         while True:
             await self._slots.acquire()
             try:
@@ -625,15 +663,17 @@ class AssistantRunner:
                 claimed = None
             if claimed is None:
                 self._slots.release()
-                await wait_for_work(self._wake, poll_interval=self.config.poll_interval_seconds)
+                await self._arrivals.wait(self.config.poll_interval_seconds)
                 continue
             task = asyncio.create_task(self._work_and_release(*claimed))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
-    async def _work_and_release(self, run_id: uuid.UUID, claim_id: str) -> None:
+    async def _work_and_release(
+        self, run_id: uuid.UUID, claim_id: str, user_id: uuid.UUID,
+    ) -> None:
         try:
-            await self.work_on(run_id, claim_id)
+            await self.work_on(run_id, claim_id, user_id)
         except Exception:
             logger.exception("Assistant run raised", extra={"run_id": str(run_id)})
         finally:
@@ -653,12 +693,13 @@ class AssistantRunner:
             logger.warning("Reclaimed assistant runs", extra={"count": len(reclaimed)})
             self.wake()
 
-    async def expire(self) -> None:
-        """Turn items left open past their expiry `expired`, and let their
-        runs go on."""
+    async def expire(self, scope: Scope) -> None:
+        """Turn the person's items left open past their expiry `expired`, and
+        let their runs go on."""
         async with self.db.session() as session:
             due = (await session.execute(
                 select(AssistantItem.id, AssistantItem.chat_id).where(
+                    AssistantItem.user_id == scope.require_user(),
                     AssistantItem.state == "open", AssistantItem.expires_at.is_not(None),
                     AssistantItem.expires_at < _now(),
                 ).limit(200)
@@ -705,13 +746,8 @@ async def mark_send_cancelled(db: DatabaseConnection, outbox_id: uuid.UUID) -> N
     device keeps saying "Sent", and the model is told the mail was not
     sent (no run starts for it)."""
     async with db.session() as session:
-        found = (await session.execute(
-            select(AssistantItem.id, AssistantItem.chat_id).where(
-                AssistantItem.kind == "send_preview",
-                AssistantItem.payload["outbox_id"].astext == str(outbox_id),
-            )
-        )).all()
-    for item_id, chat_id in found:
+        found = await items_naming(session, f"outbox:{outbox_id}")
+    for chat_id, item_id in found:
         with contextlib.suppress(LookupError):
             async with chat_write(db, chat_id) as write:
                 item = await write.item(item_id)

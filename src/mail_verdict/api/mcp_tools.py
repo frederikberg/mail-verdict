@@ -155,7 +155,7 @@ mcp = FastMCP(
 )
 # A scoped access key sees and calls only the tools its grant holds.
 mcp.add_middleware(ScopedKeyMiddleware(mcp))
-mcp.add_middleware(LockedMiddleware())
+mcp.add_middleware(LockedMiddleware(mcp))
 
 
 def _parse_instant(value: str | None) -> _datetime | None:
@@ -342,6 +342,8 @@ async def get_mail(mail_id: str) -> dict[str, Any]:
     scope = await current_scope()
     is_glacier = False
     async with db.session() as session:
+        if await ensure_message_access(session, scope, mail_uuid) is None:
+            return {"error": "Message not found"}
         result = await session.execute(
             select(Message).where(Message.id == mail_uuid, Message.expunged_at.is_(None))
         )
@@ -369,7 +371,6 @@ async def get_mail(mail_id: str) -> dict[str, Any]:
             msg = stale_result.scalar_one_or_none()
         if msg is None:
             return {"error": "Message not found"}
-        scope.require_account(msg.account_id)
 
         attachments = (await list_attachments_for_mails(session, [msg.id]))[msg.id]
 
@@ -586,12 +587,11 @@ async def move_mail(mail_id: str, target_folder: str) -> dict[str, Any]:
     db = get_db_connection()
     scope = await current_scope()
     async with db.session() as session:
+        await ensure_message_access(session, scope, uuid.UUID(mail_id))
         msg_result = await session.execute(
-            select(Message).where(Message.id == uuid.UUID(mail_id))
+            select(Message.id, Message.account_id).where(Message.id == uuid.UUID(mail_id))
         )
-        msg = msg_result.scalar_one_or_none()
-        if msg is not None:
-            scope.require_account(msg.account_id)
+        msg = msg_result.one_or_none()
         if msg is None:
             glacier_row = (
                 await session.execute(
@@ -603,7 +603,6 @@ async def move_mail(mail_id: str, target_folder: str) -> dict[str, Any]:
             ).scalar_one_or_none()
             if glacier_row is None:
                 return {"success": False, "error": "Message not found"}
-            scope.require_account(glacier_row)
             folder = (
                 await session.execute(
                     select(Folder).where(
@@ -1216,7 +1215,9 @@ async def reply_mail(
         return {"success": False, **decoded_attachments}
 
     db = get_db_connection()
+    scope = await current_scope()
     async with db.session() as session:
+        await ensure_message_access(session, scope, mail_uuid)
         source: Message | GlacierMessage | None = await session.get(Message, mail_uuid)
         if source is None:
             glacier_result = await session.execute(
@@ -1227,7 +1228,6 @@ async def reply_mail(
             source = glacier_result.scalar_one_or_none()
         if source is None:
             return {"success": False, "error": "Message not found"}
-        (await current_scope()).require_account(source.account_id)
         if source.is_truncated:
             # Per the consumer contract: body_text/body_html and every
             # attachment were never fetched from IMAP at all for a

@@ -57,6 +57,7 @@ from sqlalchemy.orm.properties import MappedColumn
 from sqlalchemy.types import TypeEngine
 
 from mail_verdict.database.envelope import (
+    HasChatHeadline,
     HasConnection,
     HasDavConnection,
     HasDavEnvelope,
@@ -66,6 +67,7 @@ from mail_verdict.database.envelope import (
     HasFileMeta,
     HasHeadline,
     HasSnapshot,
+    item_refs,
 )
 from mail_verdict.seal.classify import instance_key, readable, wrapped
 from mail_verdict.seal.types import (
@@ -3073,7 +3075,7 @@ class OrderJob(Base, _Queue):
 # --- assistant -----------------------------------------------------------------------
 
 
-class AssistantChat(Base):
+class AssistantChat(HasChatHeadline, Base):
     """One conversation with the assistant. `headline` is what the list of
     chats shows: title and the latest words."""
 
@@ -3081,7 +3083,9 @@ class AssistantChat(Base):
 
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = _owner()
-    headline: Mapped[dict[str, Any]] = mapped_column(_mine("chat.headline", "json"), nullable=False)
+    headline: Mapped[dict[str, Any]] = mapped_column(
+        _mine("chat.headline", "json"), nullable=False, default=dict
+    )
     title_source: Mapped[str] = _col(
         Text,
         "Whether the title was made up or typed by the person.",
@@ -3138,8 +3142,14 @@ class AssistantChat(Base):
     )
 
 
+def _refs_of_item(context: Any) -> list[str]:
+    """What the payload of the item being inserted refers to."""
+    return item_refs(context.get_current_parameters()["payload"])
+
+
 class AssistantItem(Base):
-    """One thing in a chat's transcript, as every client draws it."""
+    """One thing in a chat's transcript, as every client draws it. `refs`
+    finds the items that name a thing which can go away (`item_refs`)."""
 
     __tablename__ = "assistant_items"
 
@@ -3164,11 +3174,14 @@ class AssistantItem(Base):
     fallback_text: Mapped[str | None] = mapped_column(
         _mine("chat_item.fallback_text"), nullable=True
     )
-    payload: Mapped[dict[str, Any] | None] = mapped_column(
-        _mine("chat_item.payload", "json"), nullable=True
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        _mine("chat_item.payload", "json"), nullable=False
     )
-    internal: Mapped[dict[str, Any] | None] = mapped_column(
-        _mine("chat_item.internal", "json"), nullable=True
+    internal: Mapped[dict[str, Any]] = mapped_column(
+        _mine("chat_item.internal", "json"), nullable=False, default=dict
+    )
+    refs: Mapped[Any] = mapped_column(
+        BlindSet("chat_item.ref", keyed_by="person"), nullable=False, default=_refs_of_item
     )
     client_id: Mapped[str | None] = _col(
         Text,
@@ -3182,7 +3195,11 @@ class AssistantItem(Base):
     __table_args__ = (
         UniqueConstraint("chat_id", "seq", name="uq_assistant_items_chat_seq"),
         UniqueConstraint("chat_id", "client_id", name="uq_assistant_items_chat_client_id"),
+        CheckConstraint(
+            "client_id ~ '^[A-Za-z0-9_-]{1,64}$'", name="ck_assistant_items_client_id"
+        ),
         Index("ix_assistant_items_chat_version", "chat_id", "version"),
+        Index("ix_assistant_items_refs", "refs", postgresql_using="gin"),
         Index(
             "ix_assistant_items_open_expiry",
             "expires_at",
@@ -3226,8 +3243,8 @@ class AssistantRun(Base):
     stop_requested: Mapped[bool] = _flag("Whether the person asked it to stop.", False)
     exempt: Mapped[bool] = _flag("Whether it counts against the person's monthly allowance.", False)
     timezone: Mapped[str | None] = mapped_column(_mine("chat_run.timezone"), nullable=True)
-    pending: Mapped[dict[str, Any] | None] = mapped_column(
-        _mine("chat_run.pending", "json"), nullable=True
+    pending: Mapped[dict[str, Any]] = mapped_column(
+        _mine("chat_run.pending", "json"), nullable=False, default=dict
     )
     error: Mapped[str | None] = mapped_column(_mine("chat_run.error"), nullable=True)
     error_class: Mapped[str | None] = _col(
@@ -3367,8 +3384,8 @@ class AssistantNotes(Base):
     __tablename__ = "assistant_notes"
 
     user_id: Mapped[uuid.UUID] = _owner(primary_key=True)
-    body: Mapped[str | None] = mapped_column(_mine("assistant_notes.body"), nullable=True)
-    assistant_body: Mapped[str | None] = mapped_column(
-        _mine("assistant_notes.assistant_body"), nullable=True
+    body: Mapped[str] = mapped_column(_mine("assistant_notes.body"), nullable=False)
+    assistant_body: Mapped[str] = mapped_column(
+        _mine("assistant_notes.assistant_body"), nullable=False
     )
     updated_at: Mapped[datetime] = _updated()

@@ -70,10 +70,10 @@ async def awaited_secret_name(db: DatabaseConnection, chat_id: uuid.UUID) -> str
     """
     async with db.session() as session:
         request = (await session.execute(
-            select(AssistantItem.seq, AssistantItem.payload["secret_name"].astext.label("name"))
+            select(AssistantItem.seq, AssistantItem.payload)
             .where(
                 AssistantItem.chat_id == chat_id, AssistantItem.kind == _KIND,
-                AssistantItem.payload["state"].astext == "open",
+                AssistantItem.state == "open",
             )
             .order_by(AssistantItem.seq.desc())
             .limit(1)
@@ -81,15 +81,15 @@ async def awaited_secret_name(db: DatabaseConnection, chat_id: uuid.UUID) -> str
         if request is None:
             return None
         later = (await session.execute(
-            select(AssistantItem.kind, AssistantItem.payload["text"].astext.label("text"))
+            select(AssistantItem.kind, AssistantItem.payload)
             .where(
                 AssistantItem.chat_id == chat_id, AssistantItem.seq > request.seq,
                 AssistantItem.kind.in_(("user_message", "assistant_text")),
             )
         )).all()
-    if any(i.kind == "user_message" or "?" in (i.text or "") for i in later):
+    if any(i.kind == "user_message" or "?" in (i.payload.get("text") or "") for i in later):
         return None
-    name: str = request.name
+    name: str = request.payload["secret_name"]
     return name
 
 
@@ -111,22 +111,18 @@ async def ask(
     })
 
 
-async def _open_requests(
-    db: DatabaseConnection, chat_id: uuid.UUID, name: str,
+async def _requests_for(
+    db: DatabaseConnection, chat_id: uuid.UUID, name: str, *, open_only: bool,
 ) -> list[uuid.UUID]:
+    """The chat's requests for the secret `name`, oldest first."""
+    query = select(AssistantItem.id, AssistantItem.payload).where(
+        AssistantItem.chat_id == chat_id, AssistantItem.kind == _KIND,
+    )
+    if open_only:
+        query = query.where(AssistantItem.state == "open")
     async with db.session() as session:
-        return list(
-            (
-                await session.execute(
-                    select(AssistantItem.id).where(
-                        AssistantItem.chat_id == chat_id,
-                        AssistantItem.kind == _KIND,
-                        AssistantItem.payload["state"].astext == "open",
-                        AssistantItem.payload["secret_name"].astext == name,
-                    )
-                )
-            ).scalars().all()
-        )
+        rows = (await session.execute(query.order_by(AssistantItem.seq))).all()
+    return [row.id for row in rows if row.payload["secret_name"] == name]
 
 
 async def typed_secret_taken_back(db: DatabaseConnection, chat_id: uuid.UUID, name: str) -> None:
@@ -141,19 +137,10 @@ async def typed_secret_taken_back(db: DatabaseConnection, chat_id: uuid.UUID, na
     if state not in ("set", "refused"):
         return
     await secrets.forget(db, chat_id=chat_id, name=name)
-    async with db.session() as session:
-        request = await session.scalar(
-            select(AssistantItem.id)
-            .where(
-                AssistantItem.chat_id == chat_id, AssistantItem.kind == _KIND,
-                AssistantItem.payload["secret_name"].astext == name,
-            )
-            .order_by(AssistantItem.seq.desc())
-            .limit(1)
-        )
+    asked = await _requests_for(db, chat_id, name, open_only=False)
     writer = chat.writer()
-    if request is not None:
-        await writer.update_item(chat_id, request, {
+    if asked:
+        await writer.update_item(chat_id, asked[-1], {
             "state": "open",
             "actions": _CANCEL,
         })
@@ -168,7 +155,7 @@ async def typed_secret_taken_back(db: DatabaseConnection, chat_id: uuid.UUID, na
 async def secret_saved(db: DatabaseConnection, chat_id: uuid.UUID, name: str) -> None:
     """A value was stored under `name`: fill every request waiting for it
     and let the assistant carry on. Nothing happens when none waits."""
-    waiting = await _open_requests(db, chat_id, name)
+    waiting = await _requests_for(db, chat_id, name, open_only=True)
     if not waiting:
         return
     writer = chat.writer()

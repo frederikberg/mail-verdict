@@ -85,13 +85,12 @@ FREE_TEXT = frozenset({
     "sign_ins.subject",
     "user_identities.subject",
     # Chosen by somebody outside and meant to have a fixed form: the kind of a file, a mail or
-    # calendar server's own marker, a date, a colour, a push relay's address, a
-    # number a client gives its request. A constraint for the form would take
+    # calendar server's own marker, a date, a colour, a push relay's address.
+    # A constraint for the form would take
     # these off the list, and is what they should have.
     "alerts.recurrence_id",
     "assistant_attachments.content_type",
     "assistant_chats.starter_kind",
-    "assistant_items.client_id",
     "attachments.content_type",
     "dav_collections.color",
     "dav_collections.ctag",
