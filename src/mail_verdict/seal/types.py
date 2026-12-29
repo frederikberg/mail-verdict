@@ -298,6 +298,16 @@ def blind_set_of(column: str) -> Any:
     return content
 
 
+def blind_of_folded(column: str) -> Any:
+    """`blind_of` for text that counts as the same whatever its case."""
+
+    def content(context: Any) -> Any:
+        value = context.get_current_parameters().get(column)
+        return None if value is None else value.lower()
+
+    return content
+
+
 def blind_of(column: str) -> Any:
     """The default of a blind column: the content of the column it stands for,
     from the row being inserted. A row whose blind column was forgotten looks
