@@ -395,7 +395,7 @@ class PipelineRunner:
             outcome = replace(outcome, halt=(stage_def.halt and outcome.matched) or outcome.halt)
             trace.append(_trace_entry(stage_def, outcome, applied=applied))
             ctx = ctx.with_trace_entry(outcome)
-            ctx = _project_verdict(ctx, outcome, applied)
+            ctx = await self._with_new_verdict(ctx, view, outcome, applied)
 
             if outcome.halt:
                 halted_at = stage_def.stage_id
@@ -405,6 +405,35 @@ class PipelineRunner:
             status="done", skip_reason=None, trace=tuple(trace),
             model_calls=model_calls, pipeline_rev=definition.revision, halted_at_stage=halted_at,
         )
+
+    async def _with_new_verdict(
+        self, ctx: RunContext, view: MessageView, outcome: StageOutcome,
+        applied: list[AppliedEffect],
+    ) -> RunContext:
+        """
+        The context a later stage in the same run (move-spam, most notably)
+        sees once this one recorded a verdict: the one that counts now, read
+        again, since the person may have ruled while the model was asked.
+        """
+        recorded = next(
+            (
+                effect for effect, done in zip(outcome.effects, applied, strict=True)
+                if done.applied and isinstance(effect, RecordVerdict)
+            ),
+            None,
+        )
+        if recorded is None:
+            return ctx
+        if ctx.apply:
+            verdict = await current_verdict_for_mail(self._db, view.message_id)
+        elif ctx.verdict is not None and ctx.verdict.by_person:
+            verdict = ctx.verdict
+        else:
+            verdict = VerdictView(
+                is_spam=recorded.is_spam, source=VerdictSource.AI, reasoning=recorded.reasoning,
+                created_at=None,
+            )
+        return replace(ctx, verdict=verdict)
 
     async def _load_view(self, row: Mapping[str, Any]) -> MessageView | None:
         message_id = row.get("message_id")
@@ -500,21 +529,6 @@ class PipelineRunner:
                     "halted_at": outcome.halted_at_stage,
                 },
             )
-
-
-def _project_verdict(
-    ctx: RunContext, outcome: StageOutcome, applied: list[AppliedEffect],
-) -> RunContext:
-    """If this stage's RecordVerdict effect actually applied, project it
-    onto the context so a later stage in the same run (move-spam, most
-    notably) sees it without a re-read."""
-    for effect, applied_effect in zip(outcome.effects, applied, strict=True):
-        if applied_effect.applied and isinstance(effect, RecordVerdict):
-            return ctx.with_verdict(VerdictView(
-                is_spam=effect.is_spam, source=VerdictSource.AI,
-                reasoning=effect.reasoning, created_at=None,
-            ))
-    return ctx
 
 
 def _trace_entry(

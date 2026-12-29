@@ -205,7 +205,9 @@ async def _lock_user_history(session: AsyncSession, user_id: uuid.UUID) -> None:
     )
 
 
-async def _current_row(session: AsyncSession, user_id: uuid.UUID) -> Row[Any] | None:
+async def _current_row(
+    session: AsyncSession, user_id: uuid.UUID,
+) -> Row[int, dict[str, Any]] | None:
     result = await session.execute(
         select(PipelineRevision.revision, PipelineRevision.document)
         .where(PipelineRevision.user_id == user_id)

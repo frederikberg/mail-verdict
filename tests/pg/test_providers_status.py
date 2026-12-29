@@ -52,11 +52,11 @@ def _get(client: TestClient, migrated_db: DatabaseConnection) -> dict[str, Any]:
 
 async def _trip(db: DatabaseConnection, prefix: str) -> None:
     await CircuitBreaker(db, f"{prefix}:orders.write").record_unavailable(
-        reason="credit balance exhausted", probe_interval=timedelta(minutes=5),
+        reason="credit_balance_exhausted", probe_interval=timedelta(minutes=5),
     )
     await CircuitBreaker(db, f"{prefix}:orders.decide").status()
     await CircuitBreaker(db, f"{prefix}:semantic").record_backoff(
-        retry_after=timedelta(minutes=1), reason="rate limited",
+        retry_after=timedelta(minutes=1), reason="rate_limited",
     )
     # Not an AI task: its breaker is a queue's own and does not belong here.
     await CircuitBreaker(db, f"{prefix}:webhooks").record_unavailable(
@@ -94,7 +94,7 @@ def test_the_breakers_of_the_ai_tasks_are_listed_with_their_state(
         f"{prefix}:orders.write", f"{prefix}:orders.decide", f"{prefix}:semantic",
     }
     assert breakers[f"{prefix}:orders.write"]["state"] == "suspended"
-    assert breakers[f"{prefix}:orders.write"]["reason"] == "credit balance exhausted"
+    assert breakers[f"{prefix}:orders.write"]["reason"] == "credit_balance_exhausted"
     assert breakers[f"{prefix}:orders.write"]["retry_after"] is not None
     assert breakers[f"{prefix}:orders.decide"]["state"] == "closed"
     assert breakers[f"{prefix}:semantic"]["state"] == "open"
