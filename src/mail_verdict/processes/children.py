@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 _GRACE_SECONDS = 8.0
 _FIRST_PAUSE_SECONDS = 1.0
 _LONGEST_PAUSE_SECONDS = 60.0
+# How long the writer lets the search processes go first.
+_SEARCH_FIRST_SECONDS = 60.0
+_LOOK_AGAIN_SECONDS = 0.2
 # A process that ran this long ended for a new reason, not the last one.
 _SETTLED_SECONDS = 60.0
 
@@ -50,9 +53,20 @@ class Children:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         shutil.rmtree(self._sockets, ignore_errors=True)
 
+    async def _search_answers(self) -> None:
+        """Returns once every search process listens, or after a while. Each
+        takes seconds of a CPU to start, and somebody may be waiting for them;
+        nobody waits for the writer."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(_SEARCH_FIRST_SECONDS):
+                while len(list(self._sockets.glob("search-*"))) < SEARCH_PROCESSES:
+                    await asyncio.sleep(_LOOK_AGAIN_SECONDS)
+
     async def _keep(self, command: list[str]) -> None:
         """Run one process, again whenever it ends."""
         pause = _FIRST_PAUSE_SECONDS
+        if command[0] == "writer":
+            await self._search_answers()
         while True:
             started = time.monotonic()
             if command[0] == "search":

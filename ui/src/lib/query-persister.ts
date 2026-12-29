@@ -7,7 +7,7 @@
  */
 
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
-import { QUERY_CACHE_KEY, personStorage, scopedKey } from "@/lib/user-storage";
+import { QUERY_CACHE_KEY, answersStorage, scopedKey } from "@/lib/user-storage";
 
 /** Queries matching these key prefixes are not persisted. A conversation
  * ("thread") carries every message's body and is also fetched ahead of
@@ -85,7 +85,7 @@ export function shouldPersistQuery(
 export function createQueryPersister() {
   if (typeof window === "undefined") return null;
   return createSyncStoragePersister({
-    storage: personStorage(),
+    storage: answersStorage(),
     key: scopedKey(QUERY_CACHE_KEY),
     throttleTime: 1000,
   });

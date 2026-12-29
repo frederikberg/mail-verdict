@@ -18,7 +18,7 @@ import { useCalendars, useUpdateCalendar } from "@/hooks/use-calendars";
 import { resolveCalendarColor } from "@/components/calendar/colors";
 
 export function CalendarSidebar() {
-  const { data: calendars } = useCalendars();
+  const { data: calendars, isError } = useCalendars();
   const updateCalendar = useUpdateCalendar();
 
   // is_enabled hides a calendar out of the sidebar entirely (the manage
@@ -82,7 +82,11 @@ export function CalendarSidebar() {
             ))}
             {enabledCalendars.length === 0 && (
               <p className="px-1 py-2 text-sm text-muted-foreground">
-                {(calendars ?? []).length === 0 ? "No calendars yet" : "Every calendar is hidden"}
+                {!calendars
+                  ? isError && "The calendars could not be loaded."
+                  : calendars.length === 0
+                    ? "No calendars yet"
+                    : "Every calendar is hidden"}
               </p>
             )}
           </div>

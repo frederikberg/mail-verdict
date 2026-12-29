@@ -55,7 +55,9 @@ export function MailKeyScene({
   onTaken: () => void;
 }) {
   const [key, setKey] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  // Refused, the key from before still works; without an answer nobody knows,
+  // and trying again makes one that does.
+  const [failed, setFailed] = useState<false | "refused" | "unanswered">(false);
   // Saving in a password manager cannot be observed: the browser answers the
   // same whether the person agreed or not. So it opens Continue, and only a
   // key that was filled in once is called saved.
@@ -79,7 +81,7 @@ export function MailKeyScene({
     } catch (err) {
       asked.current = false;
       if (err instanceof ApiError && err.message === "already_set_up") onTaken();
-      else setFailed(true);
+      else setFailed(err instanceof ApiError && err.status < 500 ? "refused" : "unanswered");
     }
   };
   useEffect(() => {
@@ -108,17 +110,34 @@ export function MailKeyScene({
         Your mail on this server is encrypted. This key opens it on a new device when no other
         device is at hand.
       </p>
-      {replaces && (
+      {replaces && key !== null && (
         <p className="text-muted-foreground">
           This is your Mail Key now. The one before opens nothing any more.
         </p>
       )}
       {failed && (
         <div className="flex flex-col items-start gap-3">
-          <Problem>The server does not answer right now. Check the connection and try again.</Problem>
-          <Button variant="outline" onClick={() => void make()}>
-            Try again
-          </Button>
+          <Problem>
+            {replaces && failed === "refused"
+              ? "The server made no new key. The one you have still works."
+              : "The server does not answer right now. Check the connection and try again."}
+          </Problem>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => void make()}>
+              Try again
+            </Button>
+            {replaces && failed === "refused" && (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  finishMailKey();
+                  onDone();
+                }}
+              >
+                Keep the one you have
+              </Button>
+            )}
+          </div>
         </div>
       )}
       {!failed && key === null && <Skeleton className="h-44 w-full" />}

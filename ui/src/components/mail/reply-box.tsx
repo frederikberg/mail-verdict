@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { Forward, Loader2, Reply, ReplyAll } from "lucide-react";
+import { Forward, Loader2, PencilLine, Reply, ReplyAll } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
   type ComposeFormControls,
 } from "@/components/mail/compose-form";
 import { DiscardChangesDialog } from "@/components/mail/discard-changes-dialog";
+import { composeRecoveryKey, readComposeRecovery } from "@/lib/compose-recovery";
 import { buildForward, buildReply } from "@/lib/reply";
 import { matchIdentity } from "@/lib/identities";
 import { useIdentities } from "@/hooks/use-identities";
@@ -94,6 +95,15 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
     identities,
   );
 
+  // Text of a reply that was left without sending: a reload, a closed tab.
+  // Said here, or it would only turn up by pressing Reply again.
+  const kept = useMemo(
+    () => mode === null && !!source.message_id &&
+      readComposeRecovery(composeRecoveryKey(undefined, source.message_id)) !== null,
+    [mode, source.message_id],
+  );
+  const [continues, setContinues] = useState(false);
+
   const start = (next: "reply" | "reply-all" | "forward") => {
     setMode(next);
     const attachmentsNeeded = next === "forward" && source.attachments.length > 0;
@@ -134,6 +144,7 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
 
   const reset = () => {
     setMode(null);
+    setContinues(false);
     setForwardAttachments(null);
     setQuoteHtml(null);
     setIsDirty(false);
@@ -152,7 +163,19 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
 
   if (!mode) {
     return (
-      <div className="flex gap-2 border-t p-3">
+      <div className="flex flex-wrap gap-2 border-t p-3">
+        {kept && (
+          <Button
+            size="sm"
+            onClick={() => {
+              setContinues(true);
+              start("reply");
+            }}
+          >
+            <PencilLine className="mr-1 h-3.5 w-3.5" />
+            Continue your unsent reply
+          </Button>
+        )}
         <Button variant="outline" size="sm" onClick={() => start("reply")}>
           <Reply className="mr-1 h-3.5 w-3.5" />
           Reply
@@ -214,6 +237,7 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
         inReplyTo={inReplyTo}
         references={references}
         initialAttachments={forwardAttachments}
+        continues={continues}
         compact
         onDone={reset}
         onDirtyChange={setIsDirty}

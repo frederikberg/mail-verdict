@@ -101,6 +101,11 @@ function nearestSurvivor(
   return null;
 }
 
+/** A hit's snippet with the matches no longer marked: these rows show plain text. */
+function unmarked(item: SearchResultItem): SearchResultItem {
+  return item.snippet ? { ...item, snippet: item.snippet.replaceAll("**", "") } : item;
+}
+
 export function MailList() {
   const accountId = useAtomValue(selectedAccountIdAtom);
   const folderId = useAtomValue(selectedFolderIdAtom);
@@ -323,7 +328,7 @@ export function MailList() {
   const listReadAt = listQuery.readAt;
   const allMails: Array<(MessageSummary | SearchResultItem) & RowIntentMarks> = useMemo(() => {
     const rows: (MessageSummary | SearchResultItem)[] = isFiltering
-      ? ((listData as typeof filterResult.data)?.pages.flatMap((p) => p.items) ?? [])
+      ? ((listData as typeof filterResult.data)?.pages.flatMap((p) => p.items.map(unmarked)) ?? [])
       : ((listData as typeof result.data)?.pages.flatMap((p) => p.messages) ?? []);
     return projectRows(rows, intents, {
       readAt: listReadAt,
