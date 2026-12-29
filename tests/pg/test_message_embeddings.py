@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import EMBEDDING_DIMENSIONS, MessageEmbedding
+from mail_verdict.database.models import EMBEDDING_DIMENSIONS, Message, MessageEmbedding
 from mail_verdict.database.repository import MessageRepository
 from mail_verdict.embeddings.provider import FakeEmbeddingProvider
 from mail_verdict.embeddings.repository import EmbeddingRepository, EmbeddingStatus
@@ -23,6 +23,7 @@ from mail_verdict.embeddings.search import semantic_search
 from mail_verdict.embeddings.worker import _handle_one
 from mail_verdict.queue.work_queue import WorkQueue
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.mail_rows import insert_row
 
 _imap_uid_counter = itertools.count(1)
 
@@ -80,25 +81,14 @@ async def _seed_message(
 ) -> uuid.UUID:
     """Insert a minimal message row, return its id."""
     mail_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, body_html, is_truncated, received_at, size_bytes, "
-            "expunged_at) "
-            "VALUES (:id, :account_id, :folder_id, :imap_uid, :thread_id, :message_id, "
-            ":from_addr, :subject, :body_text, :body_html, :is_truncated, :received_at, "
-            "1024, :expunged_at)"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "imap_uid": next(_imap_uid_counter),
-            "thread_id": uuid.uuid4(), "message_id": message_id_hdr, "from_addr": from_addr,
-            "subject": subject, "body_text": body_text, "body_html": body_html,
-            "is_truncated": is_truncated,
-            "received_at": received_at,
-            "expunged_at": datetime(2026, 1, 2, tzinfo=timezone.utc) if expunged else None,
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
+        message_id=message_id_hdr, from_addr=from_addr, subject=subject,
+        body_text=body_text, body_html=body_html, is_truncated=is_truncated,
+        received_at=received_at, size_bytes=1024,
+        expunged_at=datetime(2026, 1, 2, tzinfo=timezone.utc) if expunged else None,
     )
     return mail_id
 

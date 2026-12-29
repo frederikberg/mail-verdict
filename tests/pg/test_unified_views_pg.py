@@ -38,7 +38,9 @@ from mail_verdict.api.unified import (
     update_unified_view,
 )
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from tests.helpers.auth import owner_owns_everything as _owner_scope
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_threaded_messages import _seed_account_and_inbox, _seed_message
 
 _BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -272,16 +274,11 @@ async def test_location_follows_a_move_made_in_another_mail_client(
         )
         header = f"<{original}@example.com>"
         twin = uuid.uuid4()
-        await session.execute(
-            text(
-                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                "message_id, received_at, is_seen) VALUES (:id, :account_id, :folder_id, 7, "
-                ":thread_id, :header, :received_at, false)"
-            ),
-            {
-                "id": twin, "account_id": account_id, "folder_id": work_id,
-                "thread_id": uuid.uuid4(), "header": header, "received_at": _BASE_TIME,
-            },
+        await insert_row(
+            session, Message,
+            id=twin, account_id=account_id, folder_id=work_id, imap_uid=7,
+            thread_id=uuid.uuid4(), message_id=header, received_at=_BASE_TIME,
+            is_seen=False,
         )
         untouched = await _seed_message(
             session, account_id=account_id, folder_id=inbox_id, thread_id=uuid.uuid4(),

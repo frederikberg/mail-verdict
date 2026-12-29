@@ -10,14 +10,17 @@ already documents.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
 
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.database.msg_key import resolve_by_msg_key
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from tests.helpers.mail_rows import insert_row
 
 _RAW_SOURCE = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n"
 
@@ -57,20 +60,13 @@ async def _seed_ready_message(
             ),
             {"id": folder_id, "account_id": account_id},
         )
-        await session.execute(
-            text(
-                "INSERT INTO messages "
-                "(id, account_id, folder_id, imap_uid, thread_id, message_id, subject, "
-                " from_addr, raw_source, size_bytes, received_at) "
-                "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id_hdr, "
-                " 'Test', 'sender@example.com', :raw_source, :size_bytes, "
-                " now() - interval '400 days')"
-            ),
-            {
-                "id": message_id, "account_id": account_id, "folder_id": folder_id,
-                "thread_id": message_id, "message_id_hdr": message_id_hdr,
-                "raw_source": _RAW_SOURCE, "size_bytes": len(_RAW_SOURCE),
-            },
+        await insert_row(
+            session, Message,
+            id=message_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+            thread_id=message_id, message_id=message_id_hdr, subject="Test",
+            from_addr="sender@example.com", raw_source=_RAW_SOURCE,
+            size_bytes=len(_RAW_SOURCE),
+            received_at=datetime.now(timezone.utc) - timedelta(days=400),
         )
         await session.execute(
             text(

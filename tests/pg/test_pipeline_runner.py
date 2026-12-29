@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from mail_verdict.database.repository import AccountPrefsRepository, VerdictRepository
 from mail_verdict.pipeline.revisions import PipelineRevisionRepository, build_migrated_definition
 from mail_verdict.pipeline.runner import QUEUE_NAME, PipelineRunner
@@ -36,6 +37,7 @@ from mail_verdict.queue.circuit import CircuitBreaker, CircuitState
 from mail_verdict.queue.manager import QueueManager
 from mail_verdict.settings.credentials import ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
+from tests.helpers.mail_rows import insert_row
 from tests.helpers.pipeline_pg import insert_user, own_account
 
 
@@ -84,20 +86,13 @@ async def _seed_message(
     """Insert a message; returns (mail_id, message_id_hdr)."""
     mail_id = uuid.uuid4()
     header = f"<{uuid.uuid4()}@example.com>"
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, body_text, received_at, size_bytes, is_seen) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id, :from_addr, "
-            ":subject, :body_text, :received_at, 1024, false)"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": uuid.uuid4(), "message_id": header, "from_addr": from_addr,
-            "subject": subject, "body_text": "Buy now, cheap viagra, no prescription needed.",
-            "received_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=uuid.uuid4(), message_id=header, from_addr=from_addr,
+        subject=subject, body_text="Buy now, cheap viagra, no prescription needed.",
+        received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), size_bytes=1024,
+        is_seen=False,
     )
     return mail_id, header
 

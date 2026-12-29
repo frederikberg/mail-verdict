@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,9 @@ from mail_verdict.api.mails import router as mails_router
 from mail_verdict.core.image_sanitizer import strip_remote_images
 from mail_verdict.core.sanitizer import sanitize_email_html
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from tests.helpers.auth import act_as_owner_of_everything
+from tests.helpers.mail_rows import insert_row
 
 FIXTURE = (
     Path(__file__).resolve().parents[1] / "fixtures" / "emails" / "appearance"
@@ -59,18 +62,13 @@ async def _seed(migrated_db: DatabaseConnection, bodies: list[str | None]) -> li
         ids = []
         for uid, body_html in enumerate(bodies, start=1):
             msg_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, "
-                    "message_id, subject, from_addr, body_html, body_text, received_at) "
-                    "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :message_id, "
-                    "'Digest', 'news@example.com', :body_html, 'plain body', now())"
-                ),
-                {
-                    "id": msg_id, "account_id": account_id, "folder_id": folder_id,
-                    "uid": uid, "thread_id": thread_id, "message_id": f"<{msg_id}@example.com>",
-                    "body_html": body_html,
-                },
+            await insert_row(
+                session, Message,
+                id=msg_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
+                thread_id=thread_id, message_id=f"<{msg_id}@example.com>",
+                subject="Digest", from_addr="news@example.com",
+                body_html=body_html, body_text="plain body",
+                received_at=datetime.now(UTC),
             )
             ids.append(msg_id)
         await session.commit()

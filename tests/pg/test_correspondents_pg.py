@@ -9,7 +9,6 @@ folder in it, so every address below is unique to its test.
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -24,7 +23,9 @@ from sqlalchemy import text
 from mail_verdict.api.contacts import router as contacts_router
 from mail_verdict.correspondents.index import harvest_once, suggest
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from tests.helpers.auth import act_as, user_scope
+from tests.helpers.mail_rows import insert_row
 
 
 def _tag() -> str:
@@ -72,19 +73,12 @@ async def _message(
     from_addr: str, to: list[str] | None = None, headers: dict[str, Any] | None = None,
 ) -> None:
     async with db.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO messages (id, account_id, folder_id, imap_uid, thread_id, subject, "
-                "from_addr, to_addrs, raw_headers, received_at) "
-                "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, 'Hello', :from_addr, "
-                "CAST(:to AS jsonb), CAST(:headers AS jsonb), :at)"
-            ),
-            {
-                "id": uuid.uuid4(), "account_id": account_id, "folder_id": folder_id,
-                "uid": uid, "thread_id": uuid.uuid4(), "from_addr": from_addr,
-                "to": json.dumps(to or []), "headers": json.dumps(headers or {}),
-                "at": datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
-            },
+        await insert_row(
+            session, Message,
+            id=uuid.uuid4(), account_id=account_id, folder_id=folder_id, imap_uid=uid,
+            thread_id=uuid.uuid4(), subject="Hello", from_addr=from_addr,
+            to_addrs=to or [], raw_headers=headers or {},
+            received_at=datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
         )
 
 

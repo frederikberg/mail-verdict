@@ -17,7 +17,9 @@ from mail_verdict.api.mails import list_messages
 from mail_verdict.api.unified import list_unified_messages
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
+from mail_verdict.database.models import Message
 from tests.helpers.auth import owner_owns_everything as _owner_scope
+from tests.helpers.mail_rows import insert_row
 
 _BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -51,20 +53,14 @@ async def _seed_message(
     received_at: datetime | None,
     uid: int,
 ) -> uuid.UUID:
-    message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, received_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, :received_at)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": uid, "thread_id": message_id, "msg_id": f"<{message_id}@example.com>",
-            "received_at": received_at,
-        },
+    mail_id = uuid.uuid4()
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=uid,
+        thread_id=mail_id, message_id=f"<{mail_id}@example.com>",
+        received_at=received_at,
     )
-    return message_id
+    return mail_id
 
 
 async def _paginate_all(account_id: uuid.UUID) -> list[uuid.UUID]:

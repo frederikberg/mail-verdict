@@ -28,6 +28,7 @@ from mail_verdict.database.models import Message
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.postimap.actions import move_message
 from mail_verdict.retention.sweep import _sweep_retention_once
+from tests.helpers.mail_rows import insert_row
 from tests.pg.test_bulk_actions_and_outbox import _seed_account_two_folders
 
 _imap_uid_counter = itertools.count(1)
@@ -36,20 +37,14 @@ _imap_uid_counter = itertools.count(1)
 async def _seed_message(
     session, account_id: uuid.UUID, folder_id: uuid.UUID, *, received_at: datetime | None,
 ) -> uuid.UUID:
-    message_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, received_at) "
-            "VALUES (:id, :account_id, :folder_id, :uid, :thread_id, :msg_id, :received_at)"
-        ),
-        {
-            "id": message_id, "account_id": account_id, "folder_id": folder_id,
-            "uid": next(_imap_uid_counter), "thread_id": uuid.uuid4(),
-            "msg_id": f"<{message_id}@example.com>", "received_at": received_at,
-        },
+    mail_id = uuid.uuid4()
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id,
+        imap_uid=next(_imap_uid_counter), thread_id=uuid.uuid4(),
+        message_id=f"<{mail_id}@example.com>", received_at=received_at,
     )
-    return message_id
+    return mail_id
 
 
 async def _seed_role_folder(

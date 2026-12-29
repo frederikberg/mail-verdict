@@ -16,9 +16,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import VerdictSource
+from mail_verdict.database.models import Message, VerdictSource
 from mail_verdict.database.msg_key import compute_msg_key
 from mail_verdict.database.repository import VerdictRepository
+from tests.helpers.mail_rows import insert_row
 
 
 async def _seed_message(
@@ -47,19 +48,11 @@ async def _seed_message(
         text("INSERT INTO folders (id, account_id, imap_name) VALUES (:id, :account_id, 'INBOX')"),
         {"id": folder_id, "account_id": account_id},
     )
-    await session.execute(
-        text(
-            "INSERT INTO messages "
-            "(id, account_id, folder_id, imap_uid, thread_id, message_id, from_addr, "
-            "subject, received_at, size_bytes) "
-            "VALUES (:id, :account_id, :folder_id, 1, :thread_id, :message_id, :from_addr, "
-            ":subject, :received_at, :size_bytes)"
-        ),
-        {
-            "id": mail_id, "account_id": account_id, "folder_id": folder_id,
-            "thread_id": uuid.uuid4(), "message_id": message_id_hdr, "from_addr": from_addr,
-            "subject": subject, "received_at": received_at, "size_bytes": size_bytes,
-        },
+    await insert_row(
+        session, Message,
+        id=mail_id, account_id=account_id, folder_id=folder_id, imap_uid=1,
+        thread_id=uuid.uuid4(), message_id=message_id_hdr, from_addr=from_addr,
+        subject=subject, received_at=received_at, size_bytes=size_bytes,
     )
     return account_id, mail_id
 
