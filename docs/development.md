@@ -106,7 +106,7 @@ shape it publishes, which would leave everybody locked.
 
 `tests/setup/stack.py` starts everything a deployment has: the server (`python -m mail_verdict`
 with the processes it starts), PostIMAP, three copies of the keeper, the database and the mail and
-calendar servers. The e2e layer shares one such stack for the whole session, and
+calendar servers. The e2e and the `ui` layer each share one such stack for the whole session, and
 `scripts/devstack.py` runs on the same one.
 
 ```python
@@ -209,8 +209,11 @@ instance owner. Mint a token for any subject with the `auth_issuer` fixture
 
 - `e2e`: `app_client` sends the owner's token by default; pass `headers=bearer(token)` to act as
   someone else.
-- `ui`: the app is served so that a request without a token acts as the owner -- the browser
-  cannot add a header to every request it makes, its event stream included.
+- `ui`: the app is served so that a request without a token acts as the owner, on a phone that is
+  set up -- the browser cannot add a header to every request it makes, its event stream included.
+  A page that is to go through set-up or be let in belongs to a context that brings its own token
+  (`tests/ui/test_unlock_ui.py`). `seed(stack, *rows)` in `tests/ui/helpers.py` writes rows sealed
+  with the owner's keys.
 - `pg` tests mount bare routers with no gate in front: `act_as(app, owner_scope(...))` from
   `tests/helpers/auth.py` answers every `Depends(current_scope)`, and `as_principal(...)` covers
   code that resolves its own scope (MCP tools called through an in-memory client).
@@ -405,7 +408,7 @@ is caught with nothing shipped.
 
 Add the layer that covers what the change actually touched — `pytest tests/pg` for a query or a
 migration, `pytest tests/e2e` for a route, the one or two `tests/ui` modules covering a screen you
-changed. Each browser module rebuilds five containers before its first assertion, so the whole
+changed. Each browser module starts the whole stack before its first assertion, so the whole
 directory is half an hour and is worth it only when the change reaches across the interface.
 
 The full sweep below is for a change whose blast radius is genuinely wide — a contract every area

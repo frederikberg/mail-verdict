@@ -90,10 +90,12 @@ function Sheet({ device, onLater }: { device: WaitingDevice; onLater: () => void
       <h2 className="text-base font-semibold">Let a device in?</h2>
       <p className="flex items-center gap-2">
         <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 font-medium break-words">{name}</span>
-        {device.visit && (
-          <span className="text-muted-foreground">just this visit, 12 hours at most</span>
-        )}
+        <span className="flex min-w-0 flex-col">
+          <span className="font-medium break-words">{name}</span>
+          {device.visit && (
+            <span className="text-muted-foreground">Just this visit, 12 hours at most</span>
+          )}
+        </span>
       </p>
       <p className="text-muted-foreground">
         It will read and send your mail. Only let in a device you have in front of you.

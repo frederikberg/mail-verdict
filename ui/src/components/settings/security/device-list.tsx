@@ -71,12 +71,15 @@ export function DeviceList() {
             <div className="break-words">{waitingName(device)}</div>
             <div className="text-xs text-muted-foreground">Asks to be let in</div>
           </div>
-          <Button
-            size="sm"
-            onClick={() => setLater(new Set([...later].filter((id) => id !== device.id)))}
-          >
-            Answer
-          </Button>
+          {/* While the sheet asks, it is the one to answer. */}
+          {later.has(device.id) && (
+            <Button
+              size="sm"
+              onClick={() => setLater(new Set([...later].filter((id) => id !== device.id)))}
+            >
+              Answer
+            </Button>
+          )}
         </div>
       ))}
       {devices && (
