@@ -50,7 +50,7 @@ def _item(**overrides: Any) -> InvitationItemOut:
 
 
 def _intake(status: str, *, method: str = "REQUEST", object_id: uuid.UUID | None = None,
-            msg_key: str = "<invite@example.com>") -> CalendarIntake:
+            msg_key: bytes = b"<invite@example.com>") -> CalendarIntake:
     return CalendarIntake(
         account_id=_ACCOUNT, msg_key=msg_key, status=status, method=method, object_id=object_id,
     )
@@ -78,19 +78,21 @@ class TestWhichAlertsStay:
         assert ci.settled([change], {event_item(_EVENT)}) == [change.id]
 
     def test_an_invitation_in_no_calendar_goes_once_imported_by_hand(self) -> None:
-        intake = _intake("imported", object_id=_EVENT, msg_key="<unfiled@example.com>")
+        intake = _intake("imported", object_id=_EVENT, msg_key=b"<unfiled@example.com>")
         alert = _open(intake, None, 0)
 
         assert ci.settled(
-            [alert], {event_item(_EVENT), mail_item(_ACCOUNT, "<other@example.com>")},
+            [alert], {event_item(_EVENT), mail_item(_ACCOUNT, b"<other@example.com>")},
         ) == [alert.id]
 
     def test_a_newer_invitation_about_the_same_event_replaces_the_older(self) -> None:
-        invited = _open(_intake("imported", object_id=_EVENT, msg_key="<a@example.com>"), _EVENT, 0)
-        changed = _open(
-            _intake("pending_review", object_id=_EVENT, msg_key="<b@example.com>"), _EVENT, 5,
+        invited = _open(
+            _intake("imported", object_id=_EVENT, msg_key=b"<a@example.com>"), _EVENT, 0,
         )
-        waiting = {event_item(_EVENT), mail_item(_ACCOUNT, "<b@example.com>")}
+        changed = _open(
+            _intake("pending_review", object_id=_EVENT, msg_key=b"<b@example.com>"), _EVENT, 5,
+        )
+        waiting = {event_item(_EVENT), mail_item(_ACCOUNT, b"<b@example.com>")}
 
         assert ci.settled([changed, invited], waiting) == [invited.id]
 

@@ -2981,6 +2981,7 @@
           "color_override": {
             "anyOf": [
               {
+                "pattern": "^#[0-9A-Fa-f]{3,8}$",
                 "type": "string"
               },
               {
@@ -5246,6 +5247,7 @@
               "created",
               "syncing",
               "active",
+              "locked",
               "error",
               "disabled"
             ],
@@ -5278,7 +5280,7 @@
                 "type": "null"
               }
             ],
-            "description": "What `state_error` says went wrong, as far as its words tell; null unless `state` is error",
+            "description": "What went wrong, as the kind of failure the sync names; null unless `state` is error",
             "title": "State Problem"
           },
           "updated_at": {
@@ -20702,7 +20704,7 @@
     },
     "/contacts": {
       "get": {
-        "description": "List contacts, paged -- never an unpaged fetch, an address book can\nhold thousands of rows.\n\nOrdered by summary, then id; the cursor names the last row read, so a\ncontact added or deleted between two pages shifts nothing on the next\none. The first page also carries `total` and `sync_token`\n(ContactListResponse).\n\n`group` is one of the `id`s `GET /contacts/groups` hands back.\n`group_card:<id>` resolves to that card's own member uids and narrows\nin SQL, the same way `addressbook_id` already does. `category:<name>`\ncannot: CATEGORIES is not a column PostIMAP parses, so it is checked\nper card during the same drop-and-refill pass that already removes\ngroup cards from the page below -- a card failing either check is\ndropped, and the loop reads on rather than handing back a short page.\n\nGroup cards are dropped after the database has already applied the\nlimit, so a page can come back short of what was asked for; it is\nrefilled by reading on from where the last batch ended rather than\nby returning fewer rows than requested.",
+        "description": "List contacts, paged -- never an unpaged fetch, an address book can\nhold thousands of rows.\n\nOrdered by name, accents and case set aside, then by id; the cursor names\nthe last row read, so a contact added or deleted between two pages shifts\nnothing on the next one. The first page also carries `total` and `sync_token`\n(ContactListResponse).\n\n`group` is one of the `id`s `GET /contacts/groups` hands back.\n`group_card:<id>` resolves to that card's own members. `category:<name>`\nis in the cards alone, so those are read until the page is full.",
         "operationId": "list_contacts_contacts_get",
         "parameters": [
           {
