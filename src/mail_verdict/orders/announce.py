@@ -13,19 +13,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
 
-# (user_id, order_id, change) -- what orders/ownership.py's reassign_account
-# returns for the caller to announce once its transaction has committed.
-OrderChange = tuple[uuid.UUID, uuid.UUID, str]
-
-
-async def announce_changes(event_ring: EventRing | None, changes: list[OrderChange]) -> None:
-    """Tell each user's open clients their order changed: (user_id, order_id,
-    change) as `reassign_account` returns them."""
-    if event_ring is None:
-        return
-    for user_id, order_id, change in changes:
-        await announce(event_ring, user_id, order_id, change)
-
 
 async def announce(
     event_ring: EventRing | None, user_id: uuid.UUID | None, order_id: uuid.UUID, change: str,

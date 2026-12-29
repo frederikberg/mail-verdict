@@ -24,7 +24,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from mail_verdict_keeper.client import Version
 from pydantic import BaseModel, Field
-from sqlalchemy import Row, Table, delete, func, or_, select
+from sqlalchemy import Table, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
@@ -425,6 +425,13 @@ async def remove_subject(
     return (await _user_responses(user_id))[0]
 
 
+def _account_state(kind: Literal["mail", "dav"], row: Any) -> AdminAccountState:
+    return AdminAccountState(
+        id=row.id, kind=kind, is_active=row.is_active, state=row.state,
+        error_class=row.state_error_class,
+    )
+
+
 @router.get("/accounts", response_model=list[AdminPersonAccounts])
 async def list_accounts() -> list[AdminPersonAccounts]:
     """Per person, how their mail and calendar accounts are doing: how many,
@@ -453,16 +460,10 @@ async def list_accounts() -> list[AdminPersonAccounts]:
                 .order_by(DavAccount.created_at, DavAccount.id)
             )
         ).all()
-    accounts: list[tuple[Literal["mail", "dav"], Row[Any]]] = [
-        *(("mail", row) for row in mail), *(("dav", row) for row in dav),
-    ]
-    for kind, row in accounts:
-        people.setdefault(row.user_id, []).append(
-            AdminAccountState(
-                id=row.id, kind=kind, is_active=row.is_active, state=row.state,
-                error_class=row.state_error_class,
-            )
-        )
+    for row in mail:
+        people.setdefault(row.user_id, []).append(_account_state("mail", row))
+    for row in dav:
+        people.setdefault(row.user_id, []).append(_account_state("dav", row))
     return [
         AdminPersonAccounts(
             user_id=user_id, accounts=owned,

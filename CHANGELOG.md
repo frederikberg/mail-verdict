@@ -46,6 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A request an access key may not make is recorded and alerted without the person's keys at hand, at the latest when they unlock
 - After an outage a person's devices know since when nothing was done with their mail (`locked_since`)
 - An admin's lists of sign-ins and access keys answer without the names, which only their person can read
+- Mail lists, conversations, filing, tags, folders, unified views, compose, undo send, archive, retention, identities and accounts work on sealed content. A list row opens one envelope and never a body, and a long page is read in portions
+- An archived message leaves the mail server only after everything stored of it has been opened again, right before the removal, and only if the message there is the same byte for byte. A restore that waits for its account is never started twice
+- A mail that some recipients will not get reads "Sent, but not to ...", and one whose sending cannot be confirmed "May have been sent", in the notifications, the outbox (`headline`, `error_class`) and the web
+- `GET /api/admin/accounts` answers per person how their mail and calendar accounts are doing, never what they are called. Giving an account to another user is gone, on the server and in the web
+- Removing a mail account removes every row this server kept about it
+- A held mail goes out although the draft it was written from was deleted meanwhile, and one that cannot move holds up no other
 
 ## [10.9.2] - 2026-12-27
 
