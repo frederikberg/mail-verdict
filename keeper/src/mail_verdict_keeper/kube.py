@@ -94,13 +94,24 @@ class Api:
         )
         return pod
 
-    async def shapes(self, name: str) -> dict[str, Any]:
-        """The expected pods by role, from the chart's ConfigMap."""
-        found = await self._ask("GET", f"/api/v1/namespaces/{self.namespace}/configmaps/{name}")
-        try:
-            shapes: dict[str, Any] = json.loads(found["data"][SHAPES_KEY])
-        except (TypeError, KeyError, ValueError) as error:
-            raise ApiError(f"ConfigMap {name} has no usable {SHAPES_KEY}") from error
+    async def shapes(self, names: list[str]) -> dict[str, Any]:
+        """The expected pods by role, from the ConfigMaps the charts wrote.
+
+        One that does not exist leaves its roles unknown: the service it describes is not
+        installed. Two that name the same role are no answer, since either could be the wrong one.
+        """
+        shapes: dict[str, Any] = {}
+        for name in names:
+            found = await self._ask("GET", f"/api/v1/namespaces/{self.namespace}/configmaps/{name}")
+            if found is None:
+                continue
+            try:
+                more: dict[str, Any] = json.loads(found["data"][SHAPES_KEY])
+            except (TypeError, KeyError, ValueError) as error:
+                raise ApiError(f"ConfigMap {name} has no usable {SHAPES_KEY}") from error
+            if twice := shapes.keys() & more.keys():
+                raise ApiError(f"ConfigMap {name} names the role {min(twice)} a second time")
+            shapes |= more
         return shapes
 
 
@@ -121,12 +132,12 @@ class KubernetesGate(TokenGate):
     def __init__(
         self,
         api: Api,
-        shapes: str,
+        shapes: list[str],
         audience: str,
         token_file: Path,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """`shapes` names the ConfigMap, `token_file` the token this copy shows to other copies."""
+        """`shapes` names the ConfigMaps, `token_file` the token this copy shows to other copies."""
         super().__init__(token_file)
         self._api, self._shapes, self._audience, self._clock = api, shapes, audience, clock
         self._pods: dict[str, _Checked] = {}

@@ -37,7 +37,11 @@ class Cluster:
         """One app pod, as recorded, and its token."""
         self.pods: dict[str, Any] = {"app": json.loads(json.dumps(POD))}
         self.tokens = {"the app's token": REVIEW["status"]}
-        self.shapes = {"app": {"serviceAccount": "app", "ports": [8091], "pod": caller_pod()}}
+        self.shapes = {
+            "keeper-shapes": {
+                "app": {"serviceAccount": "app", "ports": [8091], "pod": caller_pod()}
+            }
+        }
         self.away = False
         self.shown = KEY
         self.now = 1000.0
@@ -52,8 +56,9 @@ class Cluster:
             refusal = {"user": {}, "error": "invalid bearer token"}
             status = self.tokens.get(spec["token"], refusal)
             return httpx.Response(201, json={"kind": "TokenReview", "status": status})
-        if path == f"/api/v1/namespaces/{NAMESPACE}/configmaps/keeper-shapes":
-            return httpx.Response(200, json={"data": {"shapes.json": json.dumps(self.shapes)}})
+        shapes = self.shapes.get(path.removeprefix(f"/api/v1/namespaces/{NAMESPACE}/configmaps/"))
+        if shapes is not None:
+            return httpx.Response(200, json={"data": {"shapes.json": json.dumps(shapes)}})
         name = path.removeprefix(f"/api/v1/namespaces/{NAMESPACE}/pods/")
         if name in self.pods:
             return httpx.Response(200, json=self.pods[name])
@@ -100,7 +105,9 @@ def gate(cluster: Cluster, tmp_path: Path) -> KubernetesGate:
     api._http = httpx.AsyncClient(
         base_url="https://api.test", transport=httpx.MockTransport(cluster.api)
     )
-    gate = KubernetesGate(api, "keeper-shapes", AUDIENCE, tmp_path / "token", lambda: cluster.now)
+    gate = KubernetesGate(
+        api, ["keeper-shapes", "sync-shape"], AUDIENCE, tmp_path / "token", lambda: cluster.now
+    )
     gate._http = httpx.AsyncClient(transport=httpx.MockTransport(cluster.network))
     return gate
 
@@ -141,6 +148,23 @@ async def test_a_token_the_api_server_does_not_vouch_for_is_refused(
     cluster.tokens["another pod's token"] = {**REVIEW["status"], "user": user}
     with pytest.raises(RefusedError, match="has no role"):
         await ask(gate, "another pod's token")
+
+
+async def test_each_chart_describes_its_own_pod_and_none_can_describe_another_charts(
+    gate: KubernetesGate, cluster: Cluster
+) -> None:
+    app = cluster.shapes["keeper-shapes"].pop("app")
+    with pytest.raises(RefusedError, match="has no role"):
+        await ask(gate)
+
+    cluster.shapes["sync-shape"] = {"app": app}
+    assert await ask(gate) == APP
+
+    cluster.shapes["keeper-shapes"]["app"] = app
+    cluster.now += 2 * REVIEW_EVERY
+    cluster.tokens["a newcomer's token"] = REVIEW["status"]
+    with pytest.raises(UnavailableError):
+        await ask(gate, "a newcomer's token")
 
 
 async def test_a_token_whose_pod_was_replaced_is_refused(
