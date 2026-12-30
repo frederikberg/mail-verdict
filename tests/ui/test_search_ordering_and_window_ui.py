@@ -37,7 +37,7 @@ def sort_and_date_fixture(stack: Stack, api_client: httpx.Client) -> tuple[str, 
         },
         {
             "subject": "unrelated subject", "from_addr": "sender@example.com",
-            "to_addrs": ["Alice Recipient <alice@example.com>"],
+            "to_addrs": ["alice@example.com"], "names": {"alice@example.com": "Alice Recipient"},
             "body_text": f"the {_MARKER} appears here",
             "received_at": _NEWER,
         },

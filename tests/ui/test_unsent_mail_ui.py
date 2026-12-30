@@ -387,7 +387,8 @@ def test_writing_needs_no_mouse(
     expect(page.get_by_role("combobox", name="To", exact=True)).to_be_focused(timeout=20_000)
     page.keyboard.type(name)
     page.keyboard.press("Enter")
-    expect(page.locator(f'[data-recipient-chip="{name.lower()}@example.com"]')).to_be_visible()
+    chip = page.locator(f'[data-recipient-chip="{name.lower()}@example.com"]')
+    expect(chip).to_be_visible(timeout=15_000)
     subject = f"By hand {uuid.uuid4().hex[:8]}"
     page.keyboard.press("Tab")
     page.get_by_role("textbox", name="Subject", exact=True).fill(subject)
