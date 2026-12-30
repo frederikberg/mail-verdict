@@ -2,15 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useAtom, useAtomValue } from "jotai";
-import { PenSquare } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   Select,
@@ -21,11 +18,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ComposeForm, type ComposeFormControls } from "@/components/mail/compose-form";
+import {
+  ADDRESS_LIST,
+  ComposeForm,
+  PutAsideButton,
+  type ComposeFormControls,
+} from "@/components/mail/compose-form";
 import { DiscardChangesDialog } from "@/components/mail/discard-changes-dialog";
+import { UnsentRows } from "@/components/mail/unsent-mails";
 import { useAccounts } from "@/hooks/use-accounts";
 import { useIdentities } from "@/hooks/use-identities";
-import { composeIntentAtom, selectedAccountIdAtom } from "@/lib/atoms";
+import { useWaitingMails } from "@/hooks/use-unsent-mail";
+import { composeIntentAtom, selectedAccountIdAtom, type ComposeIntent } from "@/lib/atoms";
+import { unsentTitle } from "@/lib/unsent-mail";
 import { cn } from "@/lib/utils";
 import type { AccountResponse, Identity } from "@/types/api";
 
@@ -92,32 +97,45 @@ function defaultAddressForAccount(
   return forAccount.find((a) => a.isDefault) ?? forAccount[0];
 }
 
+/** A mail being written in the window: what it was asked for with, and a number
+ * that makes each request a composer of its own. */
+interface Writing {
+  nonce: number;
+  intent: ComposeIntent;
+}
+
 /**
- * New-mail dialog, reachable from the sidebar and also opened from anywhere
- * else in the app through `composeIntentAtom` (a contact's email, an
- * event's "email the attendees", an undone send's own reopen) without
- * owning its own trigger there.
+ * The compose window. Opened from anywhere through `composeIntentAtom`; it is
+ * mounted once in the application's layout, so it is there on every page and
+ * whether or not the sidebar is.
  */
 export function ComposeDialog() {
   const { data: accounts } = useAccounts();
   const { data: identities } = useIdentities();
   const currentAccountId = useAtomValue(selectedAccountIdAtom);
+  const [intent, setIntent] = useAtom(composeIntentAtom);
+  const [writing, setWriting] = useState<Writing | null>(null);
   const [open, setOpen] = useState(false);
   const [pickedKey, setPickedKey] = useState<string | undefined>(undefined);
-  const [composeIntent, setComposeIntent] = useAtom(composeIntentAtom);
   const [isDirty, setIsDirty] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const controlsRef = useRef<ComposeFormControls | null>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const begunNew = useWaitingMails().filter((mail) => mail.origin === "new");
 
   const addresses = pickableAddresses(accounts ?? [], identities ?? []);
+  const taken = writing?.intent.unsent;
 
   useEffect(() => {
-    if (composeIntent) {
-      setPickedKey(composeIntent.identityId);
-      setOpen(true);
-    }
-  }, [composeIntent]);
+    if (!intent) return;
+    setIntent(null);
+    setWriting((before) => ({ nonce: (before?.nonce ?? 0) + 1, intent }));
+    setPickedKey(intent.unsent?.mail.identityId);
+    setIsDirty(false);
+    setConfirmClose(false);
+    setOpen(true);
+  }, [intent, setIntent]);
 
   // One From control spanning every account -- which account this message
   // sends from follows from which address is picked, rather than the
@@ -125,7 +143,7 @@ export function ComposeDialog() {
   // first and left the address to ComposeForm's own, separate select).
   const effectiveAddress =
     addresses.find((a) => a.key === pickedKey) ??
-    defaultAddressForAccount(addresses, composeIntent?.accountId) ??
+    defaultAddressForAccount(addresses, taken?.mail.accountId) ??
     defaultAddressForAccount(
       addresses,
       currentAccountId && currentAccountId !== "unified" ? currentAccountId : undefined,
@@ -134,64 +152,75 @@ export function ComposeDialog() {
     addresses[0];
   const effectiveAccountId = effectiveAddress?.accountId ?? accounts?.[0]?.id;
 
-  const closeAndClearIntent = () => {
+  const close = () => {
     setOpen(false);
     // A close asked for while a send was in flight raised the unsaved-work
     // prompt; the send completing is what closes the dialog now, and the
     // prompt goes with it rather than staying over the page with nothing
     // left to save.
     setConfirmClose(false);
-    setComposeIntent(null);
     setIsDirty(false);
-    // A submit already clears its own recovery buffer -- this is what
-    // makes an explicit discard clear the one case it does not cover.
-    controlsRef.current?.clearRecovery();
   };
+
+  const putAside = () => {
+    controlsRef.current?.putAside();
+    close();
+  };
+
+  const prefilled = writing && !writing.intent.unsent ? writing.intent : undefined;
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next, eventDetails) => {
         // Escape, an outside click and the dialog's own close button all
-        // reach here as the same request -- pausing every one of them on
-        // unsaved work is what closes the gap the compose dialog used to
-        // have: any of the three discarded a message in progress with no
-        // warning at all.
-        if (!next && isDirty) {
+        // reach here as the same request -- each of them asks when something
+        // was written.
+        if (next) return;
+        if (isDirty) {
           eventDetails.cancel();
           setConfirmClose(true);
           return;
         }
-        setOpen(next);
-        if (!next) setComposeIntent(null);
+        putAside();
       }}
     >
-      <DialogTrigger render={<Button className="w-full justify-start gap-2" />}>
-        <PenSquare className="h-4 w-4" />
-        Compose
-      </DialogTrigger>
       <DialogContent
+        ref={popupRef}
         size="lg"
         // Composing is not a blocking task -- the mailbox behind it should
         // stay legible while writing, not just dimmed.
         overlayBlur={false}
-        className={cn(maximized && "flex flex-col")}
+        // Where the writing starts: the first field that is still empty. A mail
+        // taken up again goes on in its text, which the editor focuses itself.
+        initialFocus={() => {
+          if (taken) return false;
+          const first = prefilled?.to?.length ? "input[placeholder=Subject]" : '[data-recipient-field="to"] input';
+          return popupRef.current?.querySelector<HTMLElement>(first) ?? true;
+        }}
+        className={cn("max-h-(--app-vh,100dvh) grid-cols-[minmax(0,1fr)] overflow-y-auto", maximized && "flex flex-col")}
         // Inline rather than a class: the maximized size is viewport-relative and has
         // to override the size prop's own max-width, which no utility class can do
         // reliably across breakpoints.
         style={maximized ? { width: "95vw", height: "92vh", maxWidth: "none" } : undefined}
       >
+        <PutAsideButton className="absolute top-2 right-10" onClick={putAside} />
         <DialogHeader>
-          <DialogTitle>New Message</DialogTitle>
+          <DialogTitle className="pr-16">{taken ? unsentTitle(taken.mail) : "New Message"}</DialogTitle>
         </DialogHeader>
+        {writing && !taken && !isDirty && begunNew.length > 0 && (
+          <div className="rounded-md border">
+            <UnsentRows mails={begunNew} />
+          </div>
+        )}
         {addresses.length > 1 && (
-          <div className="grid grid-cols-[auto_1fr] items-center gap-2">
+          <div className="grid grid-cols-[3rem_1fr] items-center gap-2">
             <span className="text-xs text-muted-foreground">From</span>
             <Select
               value={effectiveAddress?.key}
               onValueChange={(value) => setPickedKey(value ?? undefined)}
             >
-              <SelectTrigger className="h-8">
+              <SelectTrigger className="h-8 min-w-0">
                 <SelectValue placeholder="From address">
                   {(v: string) => {
                     const found = addresses.find((a) => a.key === v);
@@ -199,7 +228,7 @@ export function ComposeDialog() {
                   }}
                 </SelectValue>
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className={ADDRESS_LIST}>
                 {(accounts ?? []).map((account) => {
                   const accountAddresses = addresses.filter((a) => a.accountId === account.id);
                   if (accountAddresses.length === 0) return null;
@@ -220,24 +249,20 @@ export function ComposeDialog() {
             </Select>
           </div>
         )}
-        {effectiveAccountId && (
+        {writing && effectiveAccountId && (
           <ComposeForm
-            key={open ? "open" : "closed"}
+            key={writing.nonce}
             accountId={effectiveAccountId}
+            origin="new"
+            unsent={taken}
             defaultIdentityId={effectiveAddress?.identityId}
             hideIdentityPicker
-            defaultTo={composeIntent?.to}
-            defaultCc={composeIntent?.cc}
-            defaultBcc={composeIntent?.bcc}
-            defaultSubject={composeIntent?.subject}
-            defaultBodyHtml={composeIntent?.bodyHtml}
-            inReplyTo={composeIntent?.inReplyTo}
-            references={composeIntent?.references}
-            replacesMessageId={composeIntent?.replacesMessageId}
-            initialAttachments={composeIntent?.attachments}
-            initialInlineImages={composeIntent?.inlineImages}
-            unrestoredAttachments={composeIntent?.unrestoredAttachments}
-            onDone={closeAndClearIntent}
+            defaultTo={prefilled?.to}
+            defaultCc={prefilled?.cc}
+            defaultBcc={prefilled?.bcc}
+            defaultSubject={prefilled?.subject}
+            defaultBodyHtml={prefilled?.bodyHtml}
+            onDone={close}
             onDirtyChange={setIsDirty}
             onMaximizedChange={setMaximized}
             onControlsReady={(controls) => {
@@ -254,14 +279,8 @@ export function ComposeDialog() {
       <DiscardChangesDialog
         open={confirmClose}
         onOpenChange={setConfirmClose}
-        onDiscard={() => {
-          setConfirmClose(false);
-          closeAndClearIntent();
-        }}
-        onSaveDraft={() => {
-          setConfirmClose(false);
-          controlsRef.current?.saveDraft();
-        }}
+        controls={controlsRef}
+        onClose={close}
       />
     </Dialog>
   );

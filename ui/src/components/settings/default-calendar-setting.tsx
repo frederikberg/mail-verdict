@@ -8,6 +8,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useCalendars } from "@/hooks/use-calendars";
+import { calendarLabel } from "@/lib/calendar-names";
 
 // The Select primitive treats an empty item value as "no selection", the
 // same trap the event editor's own recurrence preset works around --
@@ -43,16 +44,17 @@ export function DefaultCalendarSetting({
       >
         <SelectTrigger id="default-calendar-select" className="w-56">
           <SelectValue placeholder="None">
-            {(v: string) =>
-              v === NO_DEFAULT_CALENDAR ? "None" : (writable.find((c) => c.id === v)?.display_name ?? v)
-            }
+            {(v: string) => {
+              const chosen = writable.find((c) => c.id === v);
+              return v === NO_DEFAULT_CALENDAR ? "None" : chosen ? calendarLabel(chosen, writable) : v;
+            }}
           </SelectValue>
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={NO_DEFAULT_CALENDAR}>None</SelectItem>
           {writable.map((c) => (
             <SelectItem key={c.id} value={c.id}>
-              {c.display_name}
+              {calendarLabel(c, writable)}
             </SelectItem>
           ))}
         </SelectContent>

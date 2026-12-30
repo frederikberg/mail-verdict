@@ -85,6 +85,7 @@ from mail_verdict.config import get_config
 from mail_verdict.core.content_disposition import content_disposition
 from mail_verdict.core.image_sanitizer import restore_remote_images
 from mail_verdict.core.outbound_sanitizer import sanitize_outbound_html
+from mail_verdict.core.sanitizer import rewrite_remote_images
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     Message,
@@ -481,7 +482,8 @@ async def _pending_send_responses(
             cc=list(pending.cc_addrs) if pending.cc_addrs else None,
             bcc=list(pending.bcc_addrs) if pending.bcc_addrs else None,
             subject=pending.subject,
-            body_html=pending.body_html,
+            body_text=pending.body_text,
+            body_html=_for_composing(pending.body_html),
             in_reply_to=pending.in_reply_to,
             references=list(pending.msg_references) if pending.msg_references else None,
             replaces_message_id=pending.replaces_message_id,
@@ -489,6 +491,13 @@ async def _pending_send_responses(
         )
         for pending in rows
     ]
+
+
+def _for_composing(html: str | None) -> str | None:
+    """A stored message's HTML for a composer, which draws it: a quoted mail's
+    remote images wait behind the placeholder the quote endpoint uses, and
+    sending puts their addresses back."""
+    return rewrite_remote_images(html) if html else None
 
 
 async def replay_submission(
@@ -721,7 +730,8 @@ async def get_unsent_message(
             from_addr=outbox.from_addr, to=list(outbox.to_addrs or []),
             cc=list(outbox.cc_addrs) if outbox.cc_addrs else None,
             bcc=list(outbox.bcc_addrs) if outbox.bcc_addrs else None,
-            subject=outbox.subject, body_text=outbox.body_text, body_html=outbox.body_html,
+            subject=outbox.subject, body_text=outbox.body_text,
+            body_html=_for_composing(outbox.body_html),
             in_reply_to=outbox.in_reply_to,
             references=list(outbox.msg_references) if outbox.msg_references else None,
             replaces_message_id=outbox.replaces_message_id,

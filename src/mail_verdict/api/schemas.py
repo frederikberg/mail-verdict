@@ -1425,6 +1425,7 @@ class PendingSendResponse(BaseModel):
     cc: list[str] | None = None
     bcc: list[str] | None = None
     subject: str | None = None
+    body_text: str | None = None
     body_html: str | None = None
     in_reply_to: str | None = None
     references: list[str] | None = None

@@ -61,7 +61,7 @@ def test_a_given_up_message_comes_back_as_it_was_written_and_no_other_does(
     written = {
         "account_id": str(account_id), "kind": "send", "to": ["bo@example.com"],
         "bcc": ["cy@example.com"], "subject": "The plan", "body_text": "Read this",
-        "body_html": '<p>Read <img src="cid:pic"></p>', "in_reply_to": "<a@example.com>",
+        "body_html": '<p>Read <img src="cid:pic"><img src="https://seen.example/1.png"></p>', "in_reply_to": "<a@example.com>",
         "references": ["<z@example.com>", "<a@example.com>"],
         "inline_attachment_content_ids": [None, "pic"],
     }
@@ -88,6 +88,8 @@ def test_a_given_up_message_comes_back_as_it_was_written_and_no_other_does(
     for name in ("to", "bcc", "subject", "body_text", "in_reply_to", "references"):
         assert body[name] == written[name], name
     assert "cid:pic" in body["body_html"]
+    # A composer draws it, and opening a mail again tells nobody.
+    assert 'src="https://' not in body["body_html"] and "seen.example" in body["body_html"]
     files = {
         f["filename"]: (
             f["content_id"], client.get(f"{path}/attachments/{f['id']}").content,

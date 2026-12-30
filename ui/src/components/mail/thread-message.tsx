@@ -214,9 +214,12 @@ export function ThreadMessage({
         className="flex w-full items-center gap-3 border-b px-4 py-2.5 text-left hover:bg-accent/50"
       >
         <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        {!mail.is_seen && (
+          <span role="img" aria-label="Unread" title="Unread" className="h-2 w-2 shrink-0 rounded-full bg-sky-500" />
+        )}
         <InitialsAvatar name={senderName} size="sm" photoUrl={senderPhotoUrl} colorSeed={senderEmail || senderName} />
         <span
-          className={mail.is_seen ? "font-medium" : "font-semibold"}
+          className={mail.is_seen ? "font-medium" : "font-bold"}
         >
           {senderName}
         </span>

@@ -17,7 +17,7 @@ test("what cannot be one is said before anything is asked", () => {
 
 test("the PDF opens and carries the key and whose it is", async () => {
   const key = "M6SC7-N75YR-3HGA9-T9DE6-TZMF3";
-  const file = mailKeyPdf(key, "jörg(x)@example.com", "mail.example.com");
+  const file = mailKeyPdf(key, "jörg(x)@example.com", "mail.example.com", "30 Dec 2026, 01:40");
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const pdf = await getDocument({ data: file }).promise;
   const page = await pdf.getPage(1);

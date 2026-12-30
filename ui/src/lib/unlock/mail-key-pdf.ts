@@ -47,7 +47,7 @@ function code(content: string, top: number): string {
   return `${cells.join("\n")}\nf`;
 }
 
-export function mailKeyPdf(key: string, account: string, server: string): Uint8Array {
+export function mailKeyPdf(key: string, account: string, server: string, madeAt: string): Uint8Array {
   const paragraphs = [
     `Your mail on ${server} is encrypted.`,
     "You need this one only to set up a new device when no other device of yours is at hand. " +
@@ -57,7 +57,8 @@ export function mailKeyPdf(key: string, account: string, server: string): Uint8A
   ];
   const content = [
     line("Your Mail Key", "F1", 28, 760),
-    line(key, "F2", 20, 705),
+    line(key, "F2", 20, 712),
+    line(`Made ${madeAt}. A key made later replaces it.`, "F3", 11, 692),
     code(compactMailKey(key), 675),
   ];
   let y = 455;

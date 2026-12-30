@@ -1,29 +1,27 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useAtomValue, useSetAtom } from "jotai";
-import { Forward, Loader2, PencilLine, Reply, ReplyAll } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useAtom, useSetAtom } from "jotai";
+import { Forward, Loader2, Reply, ReplyAll } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { learnRecipientName } from "@/components/contacts/recipient-field";
 import {
-  ComposeCloseButton,
+  ComposeCloseButtons,
   ComposeForm,
   type ComposeFormControls,
 } from "@/components/mail/compose-form";
-import { DiscardChangesDialog } from "@/components/mail/discard-changes-dialog";
-import { composeRecoveryKey, readComposeRecovery } from "@/lib/compose-recovery";
+import { UnsentRows } from "@/components/mail/unsent-mails";
 import { buildForward, buildReply } from "@/lib/reply";
 import { matchIdentity } from "@/lib/identities";
 import { useIdentities } from "@/hooks/use-identities";
 import { useToast } from "@/hooks/use-toast";
+import { useTakeUp, useWaitingMails, type TakenUp } from "@/hooks/use-unsent-mail";
 import { api } from "@/lib/api";
 import { fetchAttachmentFiles } from "@/lib/attachment-files";
-import {
-  activeReplyDirtyForThreadIdAtom,
-  blockedMailSelectionAtom,
-  requestReplyModeAtom,
-  selectedMailIdAtom,
-} from "@/lib/atoms";
+import { activeReplyDirtyForThreadIdAtom, requestReplyModeAtom } from "@/lib/atoms";
+import { extractEmail, extractSenderName } from "@/lib/format";
+import type { UnsentMail } from "@/lib/unsent-mail";
 import { cn } from "@/lib/utils";
 import type { MessageDetail } from "@/types/api";
 
@@ -44,47 +42,16 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
   const controlsRef = useRef<ComposeFormControls | null>(null);
   const { push: pushToast } = useToast();
   const setActiveReplyDirtyForThreadId = useSetAtom(activeReplyDirtyForThreadIdAtom);
-  // Set by requestSelectMailAtom (lib/atoms.ts) when this box's own dirty
-  // flag blocked a navigation elsewhere -- the dialog below resolves it,
-  // and `undefined` (not `null`) is "nothing pending", since the blocked
-  // navigation can itself target `null` (closing the reading pane).
-  const blockedMailSelection = useAtomValue(blockedMailSelectionAtom);
-  const setBlockedMailSelection = useSetAtom(blockedMailSelectionAtom);
-  const setSelectedMailId = useSetAtom(selectedMailIdAtom);
 
-  // Read by useMailAction and useBulkAction: while this is dirty, a
-  // "leaves folder" action taken on any message in this same thread from
-  // somewhere else (a row's own hover control, a keyboard shortcut, a
-  // bulk selection covering it) must not clear the open selection --
-  // that would leave the reading pane pointed at nothing once whatever
-  // unmounted this box goes away again. Keyed by thread rather than by
-  // source.id: trashing another message of the same thread must not
-  // discard a reply against the open one either.
-  //
-  // Deliberately no cleanup clearing this on unmount: checking a second
-  // row replaces the reading pane with the bulk panel, unmounting this
-  // box well before any bulk action runs, and a cleanup here would clear
-  // the flag before useBulkAction ever got to read it. isDirty flipping
-  // back to false -- reset()'s own doing, on save/discard/send -- is what
-  // actually resolves this, via the effect re-running with isDirty=false;
-  // a freshly mounted box's own first run (isDirty starting false) is
-  // what clears a stale value once the reading pane comes back.
-  //
-  // The same "isDirty going false" moment also clears blockedMailSelection.
-  // A box that unmounts while dirty (navigating to Calendar, Contacts,
-  // Settings) leaves activeReplyDirtyForThreadId stale with no box mounted
-  // to resolve a block against it -- so a later requestSelectMail call from
-  // elsewhere (a folder switch, the account picker) sets
-  // blockedMailSelection with nothing to clear it back to undefined. reset()
-  // already clears it explicitly on an actual discard/save/send; this covers
-  // the box that never got the chance to, the next time any box mounts (or
-  // finishes) not dirty.
+  // While something is being written here, an action that takes the open
+  // conversation out of its folder from somewhere else (a row's hover control,
+  // a shortcut) leaves it open: the text would be kept, but the person is in
+  // the middle of it. Keyed by thread, since another message of the same
+  // conversation leaving would close it too.
   useEffect(() => {
     setActiveReplyDirtyForThreadId(isDirty ? source.thread_id : null);
-    if (!isDirty) {
-      setBlockedMailSelection(undefined);
-    }
-  }, [isDirty, source.thread_id, setActiveReplyDirtyForThreadId, setBlockedMailSelection]);
+    return () => setActiveReplyDirtyForThreadId(null);
+  }, [isDirty, source.thread_id, setActiveReplyDirtyForThreadId]);
 
   const { data: identities } = useIdentities(source.account_id);
   // A reply and a forward alike go out as whichever of the account's
@@ -95,16 +62,27 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
     identities,
   );
 
-  // Text of a reply that was left without sending: a reload, a closed tab.
-  // Said here, or it would only turn up by pressing Reply again.
-  const kept = useMemo(
-    () => mode === null && !!source.message_id &&
-      readComposeRecovery(composeRecoveryKey(undefined, source.message_id)) !== null,
-    [mode, source.message_id],
+  // Answers to this mail that were begun and not sent, the last one first.
+  const about = source.message_id ?? source.id;
+  const begun = useWaitingMails().filter(
+    (mail) => mail.about === about && ["reply", "reply-all", "forward"].includes(mail.origin),
   );
-  const [continues, setContinues] = useState(false);
+  const [taken, setTaken] = useState<TakenUp | null>(null);
+  const takeUp = useTakeUp();
+
+  const goOn = (mail: UnsentMail) => {
+    void takeUp(mail).then((opened) => {
+      if (!opened) return;
+      setTaken(opened);
+      setMode(mail.origin as "reply" | "reply-all" | "forward");
+    });
+  };
 
   const start = (next: "reply" | "reply-all" | "forward") => {
+    // Pressed again on a mail that was half answered: it goes on there.
+    const kept = begun.find((mail) => mail.origin === next);
+    if (kept) return goOn(kept);
+    learnRecipientName(extractEmail(source.from_addr), extractSenderName(source.from_addr));
     setMode(next);
     const attachmentsNeeded = next === "forward" && source.attachments.length > 0;
     setLoading(true);
@@ -129,8 +107,7 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
   // stale request already consumed by a previous message's box (still in
   // the atom when this one mounts) is never replayed, and a mode already
   // open is left alone rather than restarted underneath the reader.
-  const requestReplyMode = useAtomValue(requestReplyModeAtom);
-  const setRequestReplyMode = useSetAtom(requestReplyModeAtom);
+  const [requestReplyMode, setRequestReplyMode] = useAtom(requestReplyModeAtom);
   const consumedReplyModeNonceRef = useRef(0);
   useEffect(() => {
     if (!requestReplyMode || requestReplyMode.nonce === consumedReplyModeNonceRef.current) return;
@@ -142,40 +119,20 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestReplyMode]);
 
-  const reset = () => {
+  const close = () => {
     setMode(null);
-    setContinues(false);
+    setTaken(null);
     setForwardAttachments(null);
     setQuoteHtml(null);
     setIsDirty(false);
     setMaximized(false);
-    // A submit already clears its own recovery buffer -- this is what
-    // makes an explicit discard clear the one case it does not cover.
-    controlsRef.current?.clearRecovery();
-    // A discard or a successful save/send resolves whatever navigation
-    // this box's own dirty flag was holding up -- advancing to it here,
-    // not leaving the application stuck on a selection nothing moves.
-    if (blockedMailSelection !== undefined) {
-      setSelectedMailId(blockedMailSelection);
-      setBlockedMailSelection(undefined);
-    }
   };
 
   if (!mode) {
     return (
-      <div className="flex flex-wrap gap-2 border-t p-3">
-        {kept && (
-          <Button
-            size="sm"
-            onClick={() => {
-              setContinues(true);
-              start("reply");
-            }}
-          >
-            <PencilLine className="mr-1 h-3.5 w-3.5" />
-            Continue your unsent reply
-          </Button>
-        )}
+      <div className="border-t">
+        {begun.length > 0 && <UnsentRows mails={begun} onContinue={goOn} />}
+        <div className="flex flex-wrap gap-2 p-3">
         <Button variant="outline" size="sm" onClick={() => start("reply")}>
           <Reply className="mr-1 h-3.5 w-3.5" />
           Reply
@@ -188,11 +145,12 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
           <Forward className="mr-1 h-3.5 w-3.5" />
           Forward
         </Button>
+        </div>
       </div>
     );
   }
 
-  if (loading || forwardAttachments === null || quoteHtml === null) {
+  if (!taken && (loading || forwardAttachments === null || quoteHtml === null)) {
     return (
       <div
         data-slot="compose-preparing"
@@ -220,39 +178,29 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
       )}
     >
       <div className="mb-1 flex justify-end">
-        <ComposeCloseButton
-          isDirty={isDirty}
-          onDiscard={reset}
-          saveDraft={() => controlsRef.current?.saveDraft()}
-        />
+        <ComposeCloseButtons isDirty={isDirty} controls={controlsRef} onClose={close} />
       </div>
       <ComposeForm
         accountId={source.account_id}
+        origin={mode}
+        about={about}
+        unsent={taken ?? undefined}
         defaultTo={to}
         defaultCc={cc}
         defaultSubject={subject}
         defaultIdentityId={defaultIdentityId}
-        quote={{ html: quoteHtml, attribution }}
+        quote={{ html: quoteHtml ?? "", attribution }}
         quotedText={quotedText}
         inReplyTo={inReplyTo}
         references={references}
-        initialAttachments={forwardAttachments}
-        continues={continues}
+        initialAttachments={forwardAttachments ?? undefined}
         compact
-        onDone={reset}
+        onDone={close}
         onDirtyChange={setIsDirty}
         onMaximizedChange={setMaximized}
         onControlsReady={(controls) => {
           controlsRef.current = controls;
         }}
-      />
-      <DiscardChangesDialog
-        open={isDirty && blockedMailSelection !== undefined}
-        onOpenChange={(open) => {
-          if (!open) setBlockedMailSelection(undefined);
-        }}
-        onDiscard={reset}
-        onSaveDraft={() => controlsRef.current?.saveDraft()}
       />
     </div>
   );
