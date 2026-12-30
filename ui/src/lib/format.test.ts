@@ -10,8 +10,7 @@ import {
   formatRecipientList,
   formatRelativeAgo,
   formatRelativeDate,
-  parseContactBirthday,
-} from "./format.ts";
+  parseContactBirthday, recipientLine } from "./format.ts";
 
 /** "Now" for every test below: a Thursday, well clear of midnight so the
  * day-boundary cases (today/yesterday) land unambiguously. */
@@ -149,4 +148,10 @@ test("the form's value for an unchanged birthday is the one it opened with", () 
   const opened = parseContactBirthday("1604-03-12")!;
   assert.equal(contactBirthdayValue(opened), "--03-12");
   assert.equal(contactBirthdayValue(parseContactBirthday("1964-03-02")!), "1964-03-02");
+});
+
+test("a sent row names two recipients and counts the rest", () => {
+  const to = ['"Anna Mueller" <anna@example.com>', "ben@example.com", "c@example.com"];
+  assert.equal(recipientLine(to, false), "To: Anna Mueller, ben +1");
+  assert.equal(recipientLine([], true), "No recipient yet");
 });

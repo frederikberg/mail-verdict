@@ -219,6 +219,15 @@ export function MailList() {
       ),
     [currentView],
   );
+  const viewOutgoingFolderIds = useMemo(
+    () =>
+      new Set(
+        currentView?.folders
+          .filter((f) => f.special_use === "sent" || f.special_use === "drafts")
+          .map((f) => f.folder_id),
+      ),
+    [currentView],
+  );
   const isFiltering =
     trimmedFilter.length >= 2 && (!isUnifiedView || viewFolderIds.length > 0);
 
@@ -276,7 +285,9 @@ export function MailList() {
   );
 
   const { data: folders } = useFolders(isUnifiedView ? null : accountId);
-  const isJunkFolder = folders?.find((f) => f.id === folderId)?.special_use === "junk";
+  const openRole = folders?.find((f) => f.id === folderId)?.special_use;
+  const isJunkFolder = openRole === "junk";
+  const isOutgoingFolder = openRole === "sent" || openRole === "drafts";
 
   // A unified row names its account on the avatar -- looked up once here
   // rather than by every row.
@@ -911,6 +922,7 @@ export function MailList() {
               isChecked={isSelected(mail)}
               selectionMode={selectionMode}
               isJunk={isUnifiedView ? viewJunkFolderIds.has(mail.folder_id) : isJunkFolder}
+              isOutgoing={isUnifiedView ? viewOutgoingFolderIds.has(mail.folder_id) : isOutgoingFolder}
               isGlacier={mail.is_glacier}
               isThreaded={!isFiltering && threaded}
               onOpen={openRow}

@@ -22,7 +22,8 @@ import { assistantKeys } from "@/lib/assistant/cache";
 import { chipAction, type PreviewTarget } from "@/lib/assistant/chips";
 import { messageDeclinesWaiting, workingLine } from "@/lib/assistant/items";
 import { deviceTimezone, draftChatRequest, newClientId, type DraftStarter } from "@/lib/assistant/starters";
-import { sendRefusalWords, unavailableWords } from "@/lib/assistant/words";
+import { UnavailableWords } from "@/components/assistant/unavailable-words";
+import { sendRefusalWords } from "@/lib/assistant/words";
 import type { AssistantView } from "@/lib/assistant/url";
 import type { ChatDetail, MailIntent } from "@/types/assistant";
 
@@ -269,7 +270,7 @@ export function ChatView({
         />
         {unavailable && (
           <p role="status" className="mx-4 mb-1 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
-            {unavailableWords(state.unavailable_reason)}
+            <UnavailableWords reason={state.unavailable_reason} />
           </p>
         )}
         <Composer

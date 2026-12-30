@@ -1,8 +1,10 @@
 "use client";
 
-import { Star, Archive, Ban, Undo2, Trash2, MailOpen, Mail as MailIcon, Loader2 } from "lucide-react";
+import {
+  Star, Archive, Ban, Undo2, Trash2, MailOpen, Mail as MailIcon, Loader2, Paperclip, Reply,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
-import { extractEmail, extractSenderName, formatRelativeDate } from "@/lib/format";
+import { extractEmail, extractSenderName, formatRelativeDate, recipientLine } from "@/lib/format";
 import { InitialsAvatar } from "@/components/common/initials-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -30,6 +32,11 @@ import type { MailRowAction, MessageSummary } from "@/types/api";
 const revealOnHoverClass =
   "opacity-0 pointer-events-none group-hover/row:opacity-100 group-hover/row:pointer-events-auto group-data-[kbd-focus]/row:opacity-100 group-data-[kbd-focus]/row:pointer-events-auto";
 
+/** The first recipient, for a row's avatar. */
+function recipientName(to: string[] | null): string {
+  return to?.[0] ? extractSenderName(to[0]) : "?";
+}
+
 interface MailListItemProps {
   /** The row as shown: the server's fields with pending mail actions on top. */
   mail: MessageSummary & RowIntentMarks;
@@ -44,6 +51,9 @@ interface MailListItemProps {
   selectionMode: boolean;
   /** True when the row's folder is Junk -- swaps the Junk control for Remove from Junk. */
   isJunk?: boolean;
+  /** The row's folder holds mail this person wrote (Sent, Drafts): the row
+   * names who it went to instead of who sent it. */
+  isOutgoing?: boolean;
   /** True for a message already in the glacier -- a stray hover-click
    * here must never restore it to the mail server with no confirmation,
    * so the row offers only what it can do without one (star, read
@@ -84,6 +94,7 @@ export function MailListItem({
   isChecked,
   selectionMode,
   isJunk,
+  isOutgoing,
   isGlacier,
   isThreaded,
   onOpen,
@@ -93,7 +104,10 @@ export function MailListItem({
   onRetryIntent,
   onDiscardIntent,
 }: MailListItemProps) {
-  const senderName = extractSenderName(mail.from_addr);
+  // Sent and Drafts would say one's own name on every row.
+  const person = isOutgoing ? mail.to_addrs?.[0] ?? null : mail.from_addr;
+  const senderName = isOutgoing ? recipientName(mail.to_addrs) : extractSenderName(person);
+  const senderLine = isOutgoing ? recipientLine(mail.to_addrs, mail.is_draft) : senderName;
   const threadSuffix = isThreaded ? " (latest message in thread)" : "";
   const unread = isRowUnread(mail);
   // An action the server has not confirmed yet shows only once it has taken
@@ -106,7 +120,7 @@ export function MailListItem({
   // across every row sharing it), never one per row -- see
   // useContactPhotoIndex.
   const { data: photoIndex } = useContactPhotoIndex(mail.account_id);
-  const senderEmail = extractEmail(mail.from_addr).toLowerCase();
+  const senderEmail = extractEmail(person).toLowerCase();
   const photoUrl = photoIndex?.by_email[senderEmail]?.photo_url ?? null;
 
   const act = (action: MailRowAction) => onAction?.(mail.id, action, mail.account_id);
@@ -217,7 +231,7 @@ export function MailListItem({
               unread ? "font-bold text-foreground" : "font-normal text-foreground/75",
             )}
           >
-            {senderName}
+            {senderLine}
           </span>
           {(mail.pending_sync || actionPending) && (
             <Loader2
@@ -346,6 +360,12 @@ export function MailListItem({
                 <MailIcon className="h-3.5 w-3.5" />
               )}
             </button>
+            {mail.is_answered && (
+              <Reply className="h-3 w-3 shrink-0 text-muted-foreground" role="img" aria-label="Answered" />
+            )}
+            {mail.has_attachments && (
+              <Paperclip className="h-3 w-3 shrink-0 text-muted-foreground" role="img" aria-label="Has attachments" />
+            )}
             <span
               data-slot="row-date"
               className={cn(

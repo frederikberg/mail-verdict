@@ -91,7 +91,11 @@ function AlertRow({
             {formatRelativeDate(alert.delivered_at ?? alert.created_at)}
           </span>
         </div>
-        {alert.body && <span className="truncate text-xs text-muted-foreground">{alert.body}</span>}
+        {alert.body && (
+          <span className={`text-xs text-muted-foreground ${isMailAlertKind(alert.kind) ? "truncate" : "line-clamp-3"}`}>
+            {alert.body}
+          </span>
+        )}
         {accountName && (
           <span className="shrink-0 self-start truncate rounded-full border px-1.5 py-0 text-[10px] text-muted-foreground">
             {accountName}
@@ -180,6 +184,16 @@ function SystemRow({
   );
 }
 
+/** What a tab holds, beside its name: the bell's number is of both. */
+function TabCount({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <span className="ml-1 rounded-full bg-destructive/15 px-1.5 text-[10px] font-medium text-destructive">
+      {count}
+    </span>
+  );
+}
+
 export function NotificationBell() {
   const router = useRouter();
   const [tab, setTab] = useState<"mail" | "system">("mail");
@@ -243,8 +257,14 @@ export function NotificationBell() {
         <Tabs value={tab} onValueChange={(v) => setTab(v as "mail" | "system")}>
           <div className="flex items-center justify-between border-b px-3 py-1.5">
             <TabsList>
-              <TabsTrigger value="mail">Mail</TabsTrigger>
-              <TabsTrigger value="system">System</TabsTrigger>
+              <TabsTrigger value="mail">
+                Mail
+                <TabCount count={mailAlerts.length} />
+              </TabsTrigger>
+              <TabsTrigger value="system">
+                System
+                <TabCount count={systemAlerts.length + unacknowledged.length} />
+              </TabsTrigger>
             </TabsList>
             {tab === "mail" && mailAlerts.length > 0 && (
               <Button

@@ -266,3 +266,12 @@ export function formatCount(n: number): string {
   if (n < 10_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   return `${Math.round(n / 1000)}k`;
 }
+
+/** Who a sent mail or a draft went to, as the list names it: "To: Anna
+ * Mueller", two names and then "+1". A list row carries no Bcc, so a sent mail
+ * with no To says that its recipients are hidden. */
+export function recipientLine(to: string[] | null, draft: boolean): string {
+  if (!to || to.length === 0) return draft ? "No recipient yet" : "Hidden recipients";
+  const names = to.slice(0, 2).map(extractSenderName).join(", ");
+  return `To: ${names}${to.length > 2 ? ` +${to.length - 2}` : ""}`;
+}

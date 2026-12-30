@@ -33,7 +33,7 @@ import { api, ApiError } from "@/lib/api";
 import { assistantKeys } from "@/lib/assistant/cache";
 import { newClientId, setupDavRequest, setupMailRequest } from "@/lib/assistant/starters";
 import { assistantHref } from "@/lib/assistant/url";
-import { unavailableWords } from "@/lib/assistant/words";
+import { UnavailableWords } from "@/components/assistant/unavailable-words";
 
 const ACCOUNTS = "/settings/accounts";
 
@@ -64,14 +64,13 @@ export function AddAccount({ kind, first = false }: { kind: "mail" | "dav"; firs
 
   const setupWorks = !!state?.available;
   if (byHand || !setupWorks) {
-    const notice = unavailableWords(state?.unavailable_reason);
     return (
       <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
         {!first && <h2 className="text-xl font-semibold">{title}</h2>}
         {!setupWorks && (
           <p className="flex items-start gap-2 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
-            {notice} You can set the account up by hand here.
+            <span><UnavailableWords reason={state?.unavailable_reason} /> You can set the account up by hand here.</span>
           </p>
         )}
         {kind === "mail" ? (

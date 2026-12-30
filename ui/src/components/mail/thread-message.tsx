@@ -11,7 +11,6 @@ import { useState } from "react";
 import {
   Paperclip,
   Download,
-  Eye,
   ChevronRight,
   ChevronDown,
   Copy,
@@ -377,33 +376,33 @@ export function ThreadMessage({
             {mail.attachments.map((att) => (
               <div
                 key={att.id}
-                className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm"
+                className="flex items-center rounded-md border text-sm"
               >
-                <Paperclip className="h-3 w-3 text-muted-foreground" />
-                <span className="max-w-40 truncate">
-                  {att.filename ?? "Attachment"}
-                </span>
-                {att.size_bytes !== null && (
-                  <span className="text-xs text-muted-foreground">
-                    ({formatSize(att.size_bytes)})
-                  </span>
-                )}
                 <button
                   type="button"
                   onClick={() => setPreviewAttachment(att)}
-                  className="ml-1"
+                  className="flex items-center gap-2 rounded-l-md px-3 py-2 hover:bg-muted"
                   title={`Preview ${att.filename ?? "attachment"}`}
                   aria-label={`Preview ${att.filename ?? "attachment"}`}
                 >
-                  <Eye className="h-3 w-3 text-muted-foreground hover:text-foreground" />
+                  <Paperclip className="h-3 w-3 text-muted-foreground" />
+                  <span className="max-w-40 truncate">
+                    {att.filename ?? "Attachment"}
+                  </span>
+                  {att.size_bytes !== null && (
+                    <span className="text-xs text-muted-foreground">
+                      ({formatSize(att.size_bytes)})
+                    </span>
+                  )}
                 </button>
                 <a
                   href={api.mails.attachmentUrl(mail.id, att.id)}
                   download={att.filename ?? "attachment"}
                   title={`Download ${att.filename ?? "attachment"}`}
                   aria-label={`Download ${att.filename ?? "attachment"}`}
+                  className="self-stretch rounded-r-md border-l px-2.5 hover:bg-muted flex items-center"
                 >
-                  <Download className="h-3 w-3 text-muted-foreground hover:text-foreground" />
+                  <Download className="h-3.5 w-3.5" />
                 </a>
               </div>
             ))}

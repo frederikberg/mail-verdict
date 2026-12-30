@@ -4,7 +4,7 @@
  * pick a default. Rendered inside each AccountCard's collapsible sections. */
 
 import { useState } from "react";
-import { Loader2, Plus, Star, Trash2 } from "lucide-react";
+import { Loader2, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -19,6 +19,7 @@ export function IdentitiesSection({ accountId }: { accountId: string }) {
   const createIdentity = useCreateIdentity();
   const updateIdentity = useUpdateIdentity();
   const deleteIdentity = useDeleteIdentity();
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
   const [address, setAddress] = useState("");
   const [displayName, setDisplayName] = useState("");
 
@@ -38,16 +39,54 @@ export function IdentitiesSection({ accountId }: { accountId: string }) {
           >
             <Star className={identity.is_default ? "h-3.5 w-3.5 fill-yellow-400 text-yellow-400" : "h-3.5 w-3.5"} />
           </Button>
-          <div className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate">{identity.display_name || identity.address}</span>
-            {identity.display_name && (
-              <span className="truncate text-xs text-muted-foreground">{identity.address}</span>
-            )}
-          </div>
+          {editing?.id === identity.id ? (
+            <form
+              className="flex min-w-0 flex-1 items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateIdentity.mutate(
+                  { id: identity.id, data: { display_name: editing.name.trim() } },
+                  { onSuccess: () => setEditing(null) },
+                );
+              }}
+            >
+              <Input
+                autoFocus
+                aria-label={`Name for ${identity.address}`}
+                value={editing.name}
+                onChange={(e) => setEditing({ id: identity.id, name: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setEditing(null);
+                }}
+                placeholder="Name"
+                className="h-7 flex-1"
+              />
+              <Button type="submit" size="sm">Save</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(null)}>Cancel</Button>
+            </form>
+          ) : (
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{identity.display_name || identity.address}</span>
+              <span className="truncate text-xs text-muted-foreground">
+                {identity.display_name ? identity.address : "No name on outgoing mail"}
+              </span>
+            </div>
+          )}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            title="Edit name"
+            aria-label={`Edit name for ${identity.address}`}
+            onClick={() => setEditing({ id: identity.id, name: identity.display_name ?? "" })}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </Button>
           <Button
             variant="ghost"
             size="icon-xs"
             className="text-destructive"
+            title="Delete identity"
+            aria-label={`Delete ${identity.address}`}
             onClick={() => deleteIdentity.mutate(identity.id)}
           >
             <Trash2 className="h-3.5 w-3.5" />
