@@ -125,6 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Sent and Drafts name people: a list and search row carries `to_names`, the name the mail was written with, else what the person's contacts call the address
 - Search finds a mail by the name of an attached file, and a mail sent from here by a recipient's name. Search files are made again once, from the rows
 - A search excerpt shows what was written, or the file's name, not header addresses or the subject again
+- A server whose temporary folder is too deep for the search processes' sockets says so and does not start
 
 ## [10.9.2] - 2026-12-27
 
