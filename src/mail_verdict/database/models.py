@@ -2401,7 +2401,7 @@ class Alert(Base):
             "kind IN ('mail', 'mail_summary', 'mail_in_summary', 'reminder', 'invitation', "
             "'outbox_stalled', 'glacier_conflict', 'webhook_failed', 'provider_unavailable', "
             "'account_unowned', 'access_key_refused', 'encryption_key_missing', "
-            "'assistant_waiting', 'device_approval')",
+            "'assistant_waiting', 'device_approval', 'restore_lost')",
             name="ck_alerts_kind",
         ),
         Index("idx_alerts_due", "deliver_at", postgresql_where=text("delivered_at IS NULL")),

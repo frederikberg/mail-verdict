@@ -126,6 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Search finds a mail by the name of an attached file, and a mail sent from here by a recipient's name. Search files are made again once, from the rows
 - A search excerpt shows what was written, or the file's name, not header addresses or the subject again
 - A server whose temporary folder is too deep for the search processes' sockets says so and does not start
+- A mail sent back from the archive that never arrived is named in the bell, with the word that its copy is safe
 
 ## [10.9.2] - 2026-12-27
 

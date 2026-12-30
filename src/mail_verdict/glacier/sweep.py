@@ -329,9 +329,12 @@ async def _sweep_account_once(
     await reresolve_origins(db, account_id)
     await repair_thread_ids(db, account_id)
     await _progress_mid_flight(db, account_id, event_ring=event_ring)
-    await reopen_arrived_restores(db, account_id)
+    await reopen_arrived_restores(db, account_id, event_ring=event_ring)
     await confirm_restores(db, account_id, event_ring=event_ring)
-    await fail_stale_restores(db, account_id, timeout_seconds=cfg.restore_timeout_seconds)
+    await fail_stale_restores(
+        db, account_id, timeout_seconds=cfg.restore_timeout_seconds, event_ring=event_ring,
+        vapid_repo=vapid_repo,
+    )
     if confirmed or withdrawn:
         logger.info(
             "Glacier bookkeeping",

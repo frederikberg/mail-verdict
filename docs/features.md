@@ -342,6 +342,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   overwhelming majority of mail, its original date. The date is derived from the message's own
   `Date` header rather than the server's original arrival stamp, so the two can diverge for a
   message whose header was wrong or missing.
+- A mail that was handed to the mail server and never turned up there stays in the archive, and the
+  bell names it. A refused one is named by the notice of the failed send.
 - Turning a glacier off, or deleting its account, is refused while it still holds anything.
 - A number of days set on the account moves its archived mail in automatically, in small paced
   batches, once a message has sat there that long.
