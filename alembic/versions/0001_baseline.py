@@ -841,7 +841,7 @@ def upgrade() -> None:
     with op.batch_alter_table("message_embeddings", schema=None) as batch_op:
         batch_op.create_index(
             "ix_message_embeddings_claim",
-            ["priority", "next_attempt_at"],
+            ["user_id", "priority", "next_attempt_at"],
             unique=False,
             postgresql_where=sa.text("status = 'pending'"),
         )
@@ -933,7 +933,7 @@ def upgrade() -> None:
     with op.batch_alter_table("order_jobs", schema=None) as batch_op:
         batch_op.create_index(
             "ix_order_jobs_claim",
-            ["priority", "next_attempt_at"],
+            ["user_id", "priority", "next_attempt_at"],
             unique=False,
             postgresql_where=sa.text("status = 'pending'"),
         )
@@ -1206,7 +1206,7 @@ def upgrade() -> None:
     with op.batch_alter_table("pipeline_runs", schema=None) as batch_op:
         batch_op.create_index(
             "idx_pipeline_run_claim",
-            ["priority", "next_attempt_at"],
+            ["user_id", "priority", "next_attempt_at"],
             unique=False,
             postgresql_where=sa.text("status = 'pending'"),
         )
@@ -1475,7 +1475,7 @@ def upgrade() -> None:
     with op.batch_alter_table("webhook_deliveries", schema=None) as batch_op:
         batch_op.create_index(
             "ix_webhook_deliveries_claim",
-            ["priority", "next_attempt_at"],
+            ["user_id", "priority", "next_attempt_at"],
             unique=False,
             postgresql_where=sa.text("status = 'pending'"),
         )

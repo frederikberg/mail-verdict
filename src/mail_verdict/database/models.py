@@ -2040,6 +2040,7 @@ class MessageEmbedding(Base, _Queue):
         # read them all.
         Index(
             "ix_message_embeddings_claim",
+            "user_id",
             "priority",
             "next_attempt_at",
             postgresql_where=text("status = 'pending'"),
@@ -2125,6 +2126,7 @@ class PipelineRun(Base, _Queue):
         Index("uq_pipeline_run", "account_id", "msg_key", "dedup_key", unique=True),
         Index(
             "idx_pipeline_run_claim",
+            "user_id",
             "priority",
             "next_attempt_at",
             postgresql_where=text("status = 'pending'"),
@@ -2248,6 +2250,7 @@ class WebhookDelivery(Base, _Queue):
         Index("uq_webhook_deliveries_mail", "name_hash", "account_id", "msg_key", unique=True),
         Index(
             "ix_webhook_deliveries_claim",
+            "user_id",
             "priority",
             "next_attempt_at",
             postgresql_where=text("status = 'pending'"),
@@ -3211,6 +3214,7 @@ class OrderJob(Base, _Queue):
         ),
         Index(
             "ix_order_jobs_claim",
+            "user_id",
             "priority",
             "next_attempt_at",
             postgresql_where=text("status = 'pending'"),

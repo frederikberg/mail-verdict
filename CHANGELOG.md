@@ -139,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - compose.yaml has an optional profile `signin` with Caddy and oauth2-proxy in front of the app
 - Kubernetes: example manifests that back the database up into an object store and restore it
 - The guides say what holds: every agent needs an agent key after the upgrade, the old database stays readable, how custody and phone apps are set up
+- People take turns in every queue, so one person's backlog of mail, orders, vectors or webhooks holds nobody else up; the pass that settles alerts of read mail reads one person's alerts
 
 ## [10.9.2] - 2026-12-27
 

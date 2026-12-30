@@ -41,6 +41,7 @@ from mail_verdict.postimap.listener import CHANNEL, PostimapEvent, parse_dsn_fro
 from mail_verdict.seal.keys import unsealed
 from mail_verdict.settings.service import SettingsService
 from tests.helpers.mail_rows import insert_mails, insert_row
+from tests.helpers.pipeline_pg import insert_user
 from tests.helpers.sealed_pg import TEST_KEYS
 from tests.pg.test_alerts_pg import _seed_watermark
 from tests.pg.test_mark_read_on_file_pg import _seed_account_with_archive
@@ -353,6 +354,50 @@ class TestAlertResolvesWhenItsMailIsRead:
 
         assert (await _alert(migrated_db, read_alert)).dismissed_at is not None
         assert (await _alert(migrated_db, unread_alert)).dismissed_at is None
+
+    @pytest.mark.asyncio
+    async def test_the_sweep_looks_at_one_persons_alerts(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """Every person's pass goes over their own, or each costs what all
+        of them have."""
+        settings = await _settings(migrated_db)
+        theirs = await insert_user(migrated_db)
+        TEST_KEYS.vault_of(theirs)
+        alerts = {}
+        for person in (OWNER_USER_ID, theirs):
+            account_id, inbox_id, *_ = await _seed_account_with_archive(migrated_db)
+            async with migrated_db.session() as session:
+                await set_account_owner(session, account_id, person)
+                message_id = await _insert_message(
+                    session, account_id, inbox_id, imap_uid=1, header=f"<{uuid.uuid4()}@x>",
+                    is_seen=True,
+                )
+                alerts[person] = []
+                for kind in ("mail", "mail_summary"):
+                    alert_id = uuid.uuid4()
+                    await session.execute(
+                        text(
+                            "INSERT INTO alerts (id, kind, user_id, account_id, message_id, "
+                            "dedupe_key, deliver_at, delivered_at) VALUES (:id, :kind, :user, "
+                            ":account, :message, :key, now(), now())"
+                        ),
+                        {
+                            "id": alert_id, "kind": kind, "user": person, "account": account_id,
+                            "message": message_id if kind == "mail" else None,
+                            "key": f"one-person:{alert_id}",
+                        },
+                    )
+                    alerts[person].append(alert_id)
+
+        await _reconcile(migrated_db, settings)
+
+        async with migrated_db.session() as session:
+            dismissed = set(await session.scalars(
+                select(Alert.id).where(Alert.dismissed_at.is_not(None))
+            ))
+        assert set(alerts[OWNER_USER_ID]) <= dismissed
+        assert not dismissed & set(alerts[theirs])
 
     @pytest.mark.asyncio
     async def test_the_sweep_resolves_the_alert_of_mail_deleted_unread_elsewhere(

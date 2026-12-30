@@ -21,7 +21,8 @@ _RESOLVED is that predicate, written once. Every entry point below
 differs only in which alerts it considers: the ones reachable from a
 message that just changed (the postimap event path), the staged ones
 about to be delivered, a single alert just created, or every unresolved
-one (the periodic sweep that catches an event the listener missed).
+one of a person (the periodic sweep that catches an event the listener
+missed).
 
 A staged alert resolved before it was ever delivered gets delivered_at
 stamped along with dismissed_at: it leaves the dispatch queue without
@@ -153,12 +154,15 @@ async def resolve_alert(session: AsyncSession, alert_id: uuid.UUID) -> bool:
     return bool(await _resolve(session, "a.id = :alert_id", {"alert_id": alert_id}))
 
 
-async def resolve_all(session: AsyncSession) -> list[uuid.UUID]:
-    """Resolve every unresolved mail alert whose mail is read. Unbatched:
-    the unresolved set is what the bell is showing, which this very
-    mechanism keeps down to mail nobody has read yet."""
-    return await _resolve(session, "true", {}) + await settle_summaries(
-        session, "SELECT id FROM accounts",
+async def resolve_all(session: AsyncSession, user_id: uuid.UUID) -> list[uuid.UUID]:
+    """Resolve every unresolved mail alert of a person whose mail is read.
+    Unbatched: the unresolved set is what their bell is showing, which this
+    very mechanism keeps down to mail they have not read yet."""
+    return await _resolve(
+        session, "a.user_id = :user_id", {"user_id": user_id},
+    ) + await settle_summaries(
+        session, "SELECT account_id FROM account_owners WHERE user_id = :user_id",
+        user_id=user_id,
     )
 
 
