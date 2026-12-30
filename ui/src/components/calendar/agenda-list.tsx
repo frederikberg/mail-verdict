@@ -17,7 +17,7 @@ import { allDayInstant, deriveEventLook, type SelectEventHandler } from "@/compo
 import { Truncate } from "@/components/ui/truncate";
 import { useCalendars } from "@/hooks/use-calendars";
 import { useEventsForRange } from "@/hooks/use-events";
-import { calendarDateAtom, calendarTruncatedAtom } from "@/lib/atoms";
+import { calendarDateAtom, calendarTruncatedAtom, todayAtom } from "@/lib/atoms";
 import { addDays, format, isToday } from "@/lib/dates";
 import { cn } from "@/lib/utils";
 import type { Calendar, EventInstance } from "@/types/api";
@@ -104,6 +104,7 @@ interface AgendaListProps {
 
 export function AgendaList({ onSelectEvent }: AgendaListProps) {
   const anchor = useAtomValue(calendarDateAtom);
+  useAtomValue(todayAtom);
   const { data: calendars } = useCalendars();
   const calendarById = useMemo(() => new Map((calendars ?? []).map((c) => [c.id, c])), [calendars]);
   const vlistRef = useRef<VListHandle>(null);

@@ -15,6 +15,9 @@ import { deriveEventLook } from "@/components/calendar/layout";
 import { resolveCalendarColor } from "@/components/calendar/colors";
 import type { Calendar, EventInstance } from "@/types/api";
 
+/** One line of a grid block's text, in px. */
+const LINE_PX = 15;
+
 export type EventChipVariant = "month" | "grid" | "agenda" | "allday";
 
 interface EventChipProps {
@@ -23,6 +26,8 @@ interface EventChipProps {
   variant: EventChipVariant;
   timeLabel?: string;
   selected?: boolean;
+  /** A grid block's height in px: what it can hold wraps into it. */
+  blockHeight?: number;
   onClick?: (e: MouseEvent) => void;
   onPointerDown?: (e: PointerEvent) => void;
   style?: CSSProperties;
@@ -35,6 +40,7 @@ export function EventChip({
   variant,
   timeLabel,
   selected,
+  blockHeight,
   onClick,
   onPointerDown,
   style,
@@ -70,6 +76,27 @@ export function EventChip({
       )}
       <Truncate text={event.summary || "(no title)"} />
     </>
+  );
+
+  // A block with room for more than one line wraps its title over it, and
+  // names the place when a line is left.
+  const lines = variant === "grid" ? Math.floor(((blockHeight ?? 0) - 6) / LINE_PX) : 1;
+  const wrapped = lines >= 2 && (
+    <div className="sticky top-0 flex min-w-0 flex-col overflow-hidden py-0.5">
+      <div
+        className="break-words"
+        title={event.summary || undefined}
+        style={{
+          display: "-webkit-box", WebkitBoxOrient: "vertical", overflow: "hidden",
+          WebkitLineClamp: event.location && lines > 2 ? lines - 1 : lines,
+        }}
+      >
+        {look.cancelled && <Ban className="mr-1 inline h-3 w-3" />}
+        {look.recurring && !look.cancelled && <Repeat className="mr-1 inline h-2.5 w-2.5 opacity-70" />}
+        <span className="font-medium opacity-80">{timeLabel}</span> {event.summary || "(no title)"}
+      </div>
+      {event.location && lines > 2 && <div className="truncate opacity-70">{event.location}</div>}
+    </div>
   );
 
   return (
@@ -110,7 +137,7 @@ export function EventChip({
         className,
       )}
     >
-      {variant === "grid" ? (
+      {wrapped && !(look.pending || look.failed || look.replyNotSent) ? wrapped : variant === "grid" ? (
         // Sticky within the chip's own bounds: as a tall event scrolls up,
         // the label holds at the top of the visible portion instead of
         // scrolling out with the part of the chip that started off-screen.

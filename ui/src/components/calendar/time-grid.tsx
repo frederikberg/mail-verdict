@@ -15,6 +15,7 @@ import { TimeGridColumn } from "@/components/calendar/time-grid-column";
 import {
   allDayInstant,
   assignLanes,
+  drawnAsBar,
   isEventOrganizedBySelf,
   type SelectEventHandler,
   type SpanningItem,
@@ -27,12 +28,16 @@ import { useGridDrag, type GridGhost } from "@/hooks/use-grid-drag";
 import { useToast } from "@/hooks/use-toast";
 import {
   calendarDateAtom,
+  calendarScrollDayAtom,
+  calendarUndoAtom,
   calendarScrollHourAtom,
   calendarTruncatedAtom,
   calendarZoomAtom,
+  scrollToNowAtom,
   selectedEventAtom,
+  todayAtom,
 } from "@/lib/atoms";
-import { addDays, format, isSameDay, isToday, startOfWeek } from "@/lib/dates";
+import { addDays, format, isSameDay, isToday, isoDate, startOfWeek } from "@/lib/dates";
 import { mailedPhrase, moveUndo, type MailPlan } from "@/lib/event-mail";
 import { cn } from "@/lib/utils";
 import type { EventInstance, RecurrenceScope } from "@/types/api";
@@ -67,6 +72,9 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
   const [zoom, setZoom] = useAtom(calendarZoomAtom);
   const [persistedScrollHour, setPersistedScrollHour] = useAtom(calendarScrollHourAtom);
   const HOUR_HEIGHT = BASE_HOUR_HEIGHT * zoom;
+  const [scrollDay, setScrollDay] = useAtom(calendarScrollDayAtom);
+  // Redraws today's mark when the date changes.
+  useAtomValue(todayAtom);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { push: pushToast } = useToast();
   const { data: calendars } = useCalendars();
@@ -79,6 +87,7 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
   const { data: identities } = useIdentities();
   const updateEvent = useUpdateEvent();
   const revertOccurrence = useRevertOccurrence();
+  const setUndo = useSetAtom(calendarUndoAtom);
   const [pendingMove, setPendingMove] = useState<{
     ghost: GridGhost;
     start: string;
@@ -116,9 +125,7 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
     for (const e of events) {
       const start = new Date(e.dtstart);
       const end = new Date(e.dtend);
-      const spansMultipleDays = !isSameDay(start, new Date(end.getTime() - 1));
-
-      if (e.all_day || spansMultipleDays) {
+      if (drawnAsBar(e)) {
         const spanStart = e.all_day ? allDayInstant(e.dtstart) : start;
         const spanEnd = e.all_day ? allDayInstant(e.dtend) : end;
         const startColIdx = days.findIndex((d) => isSameDay(d, spanStart) || spanStart < d);
@@ -134,8 +141,11 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
           event: e,
         });
       } else {
-        const col = days.findIndex((d) => isSameDay(d, start));
-        if (col !== -1) timed[col].push(e);
+        // A short event over midnight stands in both days' columns.
+        const last = new Date(Math.max(start.getTime(), end.getTime() - 1));
+        days.forEach((d, col) => {
+          if (isSameDay(d, start) || isSameDay(d, last)) timed[col].push(e);
+        });
       }
     }
 
@@ -175,45 +185,45 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
               ? moveUndo({ scope, wasException: original.is_exception, mailed: moved.mailed })
               : null;
             const undoFailed = (err: Error) => pushToast(`Could not undo the move: ${err.message}`, "error", 0);
-            pushToast(
+            let run: (() => void) | null = null;
+            if (original && undo && ghost.recurrenceId !== null && undo === "revert") {
+              run = () =>
+                revertOccurrence.mutate(
+                  { objectId: ghost.objectId, recurrenceId: ghost.recurrenceId!, data: { notify: false } },
+                  { onError: undoFailed },
+                );
+            } else if (original && undo) {
+              run = () =>
+                updateEvent.mutate(
+                  {
+                    objectId: ghost.objectId,
+                    recurrenceId: ghost.recurrenceId,
+                    data: {
+                      dtstart: original.dtstart,
+                      dtend: original.dtend,
+                      ...recurrenceFields,
+                      notify: false,
+                    },
+                  },
+                  { onError: undoFailed },
+                );
+            }
+            const takeBack = run;
+            const toastId = pushToast(
               mailed ? `Event moved. ${mailed}.` : "Event moved",
               "success",
               6000,
-              original && undo && ghost.recurrenceId !== null && undo === "revert"
-                ? {
-                    label: "Undo",
-                    onClick: () =>
-                      revertOccurrence.mutate(
-                        { objectId: ghost.objectId, recurrenceId: ghost.recurrenceId!, data: { notify: false } },
-                        { onError: undoFailed },
-                      ),
-                  }
-                : original && undo
-                  ? {
-                      label: "Undo",
-                      onClick: () =>
-                        updateEvent.mutate(
-                          {
-                            objectId: ghost.objectId,
-                            recurrenceId: ghost.recurrenceId,
-                            data: {
-                              dtstart: original.dtstart,
-                              dtend: original.dtend,
-                              ...recurrenceFields,
-                              notify: false,
-                            },
-                          },
-                          { onError: undoFailed },
-                        ),
-                    }
-                  : undefined,
+              takeBack
+                ? { label: "Undo", onClick: () => { setUndo(null); takeBack(); } }
+                : undefined,
             );
+            setUndo(takeBack ? { run: takeBack, toastId } : null);
           },
           onError: (err) => pushToast(`Could not move event: ${err.message}`, "error", 0),
         },
       );
     },
-    [updateEvent, revertOccurrence, pushToast],
+    [updateEvent, revertOccurrence, pushToast, setUndo],
   );
 
   const drag = useGridDrag({
@@ -299,7 +309,10 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
   useEffect(() => {
     if (scrolledRef.current || !scrollRef.current) return;
     const showsToday = days.some((d) => isToday(d));
-    const hour = anchorHourRef.current ?? (showsToday ? Math.max(0, new Date().getHours() - 1) : 8);
+    // A place kept from another day is not where the reader wants to be on
+    // a grid that shows now.
+    const kept = showsToday && scrollDay !== isoDate(new Date()) ? null : anchorHourRef.current;
+    const hour = kept ?? (showsToday ? Math.max(0, new Date().getHours() - 1) : 8);
     anchorHourRef.current = hour;
     scrollRef.current.scrollTop = hour * HOUR_HEIGHT;
     scrolledRef.current = true;
@@ -329,7 +342,7 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
     revealedRef.current = key;
     const start = new Date(event.dtstart);
     const end = new Date(event.dtend);
-    if (event.all_day || !isSameDay(start, new Date(end.getTime() - 1))) return;
+    if (drawnAsBar(event)) return;
     const top = (start.getHours() + start.getMinutes() / 60) * HOUR_HEIGHT;
     const bottom = top + Math.max(0.25, (end.getTime() - start.getTime()) / 3_600_000) * HOUR_HEIGHT;
     if (bottom > el.scrollTop && top < el.scrollTop + el.clientHeight) return;
@@ -350,10 +363,20 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
     const hour = el.scrollTop / HOUR_HEIGHT;
     anchorHourRef.current = hour;
     if (persistTimeoutRef.current) clearTimeout(persistTimeoutRef.current);
-    persistTimeoutRef.current = setTimeout(
-      () => setPersistedScrollHour(hour), SCROLL_PERSIST_DEBOUNCE_MS,
-    );
-  }, [HOUR_HEIGHT, setPersistedScrollHour]);
+    persistTimeoutRef.current = setTimeout(() => {
+      setPersistedScrollHour(hour);
+      setScrollDay(isoDate(new Date()));
+    }, SCROLL_PERSIST_DEBOUNCE_MS);
+  }, [HOUR_HEIGHT, setPersistedScrollHour, setScrollDay]);
+
+  // Today brings an hour before now into view, whatever was on screen.
+  const nowRequest = useAtomValue(scrollToNowAtom);
+  const handledNowRef = useRef(nowRequest);
+  useEffect(() => {
+    if (nowRequest === handledNowRef.current || !scrollRef.current) return;
+    handledNowRef.current = nowRequest;
+    scrollRef.current.scrollTop = Math.max(0, new Date().getHours() - 1) * HOUR_HEIGHT;
+  }, [nowRequest, HOUR_HEIGHT]);
 
   useEffect(() => {
     return () => {

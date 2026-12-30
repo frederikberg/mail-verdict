@@ -12,7 +12,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useSidebar } from "@/components/ui/sidebar";
 import { useCalendarNavigate } from "@/hooks/use-calendar-navigate";
-import { calendarDateAtom } from "@/lib/atoms";
+import { calendarDateAtom, todayAtom } from "@/lib/atoms";
 import {
   addMonths,
   daysOfMonthGrid,
@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
  * this is the only part of the sidebar that has to follow it. */
 export function MiniMonth() {
   const anchor = useAtomValue(calendarDateAtom);
+  useAtomValue(todayAtom);
   const navigate = useCalendarNavigate();
   const { setOpenMobile } = useSidebar();
   const [displayMonth, setDisplayMonth] = useState(() => startOfMonth(anchor));
@@ -84,9 +85,8 @@ export function MiniMonth() {
             className={cn(
               "flex h-6 w-6 items-center justify-center rounded-full text-xs",
               !isSameMonth(day, displayMonth) && "text-muted-foreground/40",
-              isSameDay(day, anchor) && "bg-primary text-primary-foreground",
-              !isSameDay(day, anchor) && isToday(day) && "font-semibold text-primary",
-              !isSameDay(day, anchor) && "hover:bg-muted",
+              isToday(day) ? "bg-primary font-medium text-primary-foreground" : "hover:bg-muted",
+              isSameDay(day, anchor) && "ring-2 ring-primary ring-offset-1 ring-offset-sidebar",
             )}
           >
             {day.getDate()}
