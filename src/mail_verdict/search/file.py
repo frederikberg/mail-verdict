@@ -14,7 +14,7 @@ from mail_verdict.postimap.journal import Position
 from mail_verdict.seal.keys import KeyRing
 
 # A file of another version is filled again from the rows.
-_VERSION = 2
+_VERSION = 3
 
 _CACHE_KIB = 2048
 _WRITER_CACHE_KIB = 16384
@@ -79,7 +79,7 @@ CREATE INDEX sighting_by_key ON sighting (msg_key);
 CREATE TABLE contact (
     id BLOB PRIMARY KEY, account BLOB NOT NULL, book BLOB NOT NULL, name TEXT NOT NULL,
     sort TEXT NOT NULL, emails TEXT NOT NULL, is_group INTEGER NOT NULL, members INTEGER NOT NULL,
-    categories TEXT NOT NULL, photo TEXT, updated REAL NOT NULL
+    categories TEXT NOT NULL, photo TEXT, updated REAL NOT NULL, organization TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE contact_email (
     email TEXT NOT NULL, contact BLOB NOT NULL, PRIMARY KEY (email, contact)

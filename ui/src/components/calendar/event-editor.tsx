@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import { Loader2, Trash2, X } from "lucide-react";
+import { useKeptForm } from "@/components/common/kept-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -49,6 +50,7 @@ import {
   reminderLabel,
 } from "@/lib/event-reminders";
 import { addDaysIso, format, toLocalDateValue, toLocalWallClock, wholeDayIso } from "@/lib/dates";
+import { calendarLabel } from "@/lib/calendar-names";
 import { attendeesField, deleteToast, mailedPhrase, planSaveMail } from "@/lib/event-mail";
 import { lastCreatedCalendarIdAtom } from "@/lib/atoms";
 import type { EventInstance, EventReminder, EventTransparency, RecurrenceScope } from "@/types/api";
@@ -222,6 +224,9 @@ interface EventEditorProps {
    * "New event", which has no dragged range to honour. */
   dragRange?: DraggedRange;
   onDeleted?: () => void;
+  /** Opens this form for an event that was left unsaved; given to the one
+   * place on a page that says so. */
+  onContinue?: () => void;
 }
 
 export function EventEditor({
@@ -232,6 +237,7 @@ export function EventEditor({
   defaultDate,
   dragRange,
   onDeleted,
+  onContinue,
 }: EventEditorProps) {
   const { data: calendars } = useCalendars();
   const { data: identities } = useIdentities();
@@ -370,6 +376,29 @@ export function EventEditor({
     attendees !== initialSnapshot.current.attendees ||
     transparency !== initialSnapshot.current.transparency ||
     JSON.stringify(reminders) !== initialSnapshot.current.reminders;
+
+  const kept = useKeptForm({
+    form: `event:${event ? `${event.object_id}:${event.recurrence_id ?? ""}` : "new"}`,
+    noun: "event",
+    open,
+    isDirty,
+    title: summary,
+    values: { summary, allDay, range, calendarId, location, description, rrule, attendees, transparency, reminders },
+    onTake: (was) => {
+      setSummary(was.summary);
+      setAllDay(was.allDay);
+      setRange(was.range);
+      if (writableCalendars.some((c) => c.id === was.calendarId)) setCalendarId(was.calendarId);
+      setLocation(was.location);
+      setDescription(was.description);
+      setRrule(was.rrule);
+      setAttendees(was.attendees);
+      setTransparency(was.transparency);
+      setReminders(was.reminders);
+      remindersTouched.current = true;
+    },
+    onOpen: onContinue,
+  });
 
   // Computed fresh from the current range on every render, not inside
   // either date field's own onChange -- a value derived one field's
@@ -547,6 +576,7 @@ export function EventEditor({
             const mailed = mailedPhrase(created.mailed);
             pushToast(mailed ? `Event created. ${mailed}.` : "Event created", "success");
             setLastCreatedCalendarId(calendarId);
+            kept.done();
             onOpenChange(false);
           },
           onError: (err) => pushToast(`Could not create event: ${err.message}`, "error", 0),
@@ -577,6 +607,7 @@ export function EventEditor({
         onSuccess: (updated) => {
           const mailed = mailedPhrase(updated.mailed);
           pushToast(mailed ? `Event updated. ${mailed}.` : "Event updated", "success");
+          kept.done();
           onOpenChange(false);
         },
         onError: (err) => pushToast(`Could not update event: ${err.message}`, "error", 0),
@@ -603,6 +634,7 @@ export function EventEditor({
       {
         onSuccess: (answer) => {
           pushToast(deleteToast(answer, !!deleteMail && !notify), "success");
+          kept.done();
           onOpenChange(false);
           onDeleted?.();
         },
@@ -625,6 +657,14 @@ export function EventEditor({
     onOpenChange(false);
   };
 
+  const canSave =
+    !readOnly && !!summary && !!calendarId && !rangeInvalid && startValid && endValid &&
+    !createEvent.isPending && !updateEvent.isPending;
+  const saveRef = useRef(() => {});
+  saveRef.current = () => {
+    if (canSave) handleSave();
+  };
+
   return (
     <>
       <Sheet
@@ -638,12 +678,23 @@ export function EventEditor({
           onOpenChange(next);
         }}
       >
-        <SheetContent side="right" className="w-full sm:max-w-md">
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-md"
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+            e.preventDefault();
+            // A date still being typed counts once its field is left.
+            (document.activeElement as HTMLElement | null)?.blur();
+            setTimeout(() => saveRef.current());
+          }}
+        >
           <SheetHeader>
             <SheetTitle>{mode === "create" ? "New event" : "Edit event"}</SheetTitle>
           </SheetHeader>
 
           <div className="flex flex-col gap-3 overflow-y-auto px-4 pb-4">
+            {kept.offer}
             {readOnly && (
               <p className="rounded-md border bg-muted/30 p-2 text-xs text-muted-foreground">
                 This calendar is read-only. Changes cannot be saved.
@@ -705,15 +756,16 @@ export function EventEditor({
                       given an item list, which nothing here passes -- without
                       this it renders the calendar's raw id. */}
                   <SelectValue placeholder="Choose a calendar">
-                    {(v: string) =>
-                      calendars?.find((c) => c.id === v)?.display_name ?? "Choose a calendar"
-                    }
+                    {(v: string) => {
+                      const chosen = calendars?.find((c) => c.id === v);
+                      return chosen ? calendarLabel(chosen, calendars ?? []) : "Choose a calendar";
+                    }}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {writableCalendars.map((c) => (
                     <SelectItem key={c.id} value={c.id}>
-                      {c.display_name}
+                      {calendarLabel(c, writableCalendars)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -828,14 +880,7 @@ export function EventEditor({
               <Button variant="outline" onClick={requestClose}>
                 Cancel
               </Button>
-              <Button
-                disabled={
-                  readOnly || !summary || !calendarId || rangeInvalid ||
-                  !startValid || !endValid ||
-                  createEvent.isPending || updateEvent.isPending
-                }
-                onClick={handleSave}
-              >
+              <Button disabled={!canSave} title="Save (Ctrl+Enter)" onClick={handleSave}>
                 {(createEvent.isPending || updateEvent.isPending) && (
                   <Loader2 className="mr-1 h-4 w-4 animate-spin" />
                 )}
@@ -877,6 +922,7 @@ export function EventEditor({
         confirmLabel="Discard"
         onConfirm={() => {
           setConfirmDiscard(false);
+          kept.done();
           onOpenChange(false);
         }}
       />

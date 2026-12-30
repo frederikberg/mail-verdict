@@ -605,9 +605,9 @@ export function MailList() {
   }, [allMails.length, handleScroll]);
 
   // Grouped by conversation, a row counts every unread message in its
-  // thread (isRowUnread), so reading it -- opening it, or its own "Mark as
-  // read" -- has to clear all of them, not only the newest message the row
-  // stands for.
+  // thread (isRowUnread), so its own "Mark as read" has to clear all of them,
+  // not only the newest message the row stands for. Opening it does not: there
+  // each counts as read once it was on the screen (reading-pane.tsx).
   const conversationWithOtherUnread = useCallback(
     (mailId: string): MessageSummary | null => {
       if (!threaded || isFiltering) return null;
@@ -629,7 +629,7 @@ export function MailList() {
       if (!account) return;
       const conversation = action === "mark_read" ? conversationWithOtherUnread(mailId) : null;
       if (conversation) {
-        void markConversationRead(conversation, true, conversationScope);
+        void markConversationRead(conversation, conversationScope);
         return;
       }
       // A conversation row stands for every message of its conversation in
@@ -646,17 +646,6 @@ export function MailList() {
       threaded, isFiltering,
     ],
   );
-
-  // Keyed on the opened message, however it was opened -- a click, keyboard
-  // navigation, or a link -- and never on the row changing afterwards, so a
-  // conversation the reader marks unread again while it is open stays so.
-  // The opened message itself is left to the reading pane's own mark-read.
-  useEffect(() => {
-    if (!selectedMailId) return;
-    const conversation = conversationWithOtherUnread(selectedMailId);
-    if (conversation) void markConversationRead(conversation, false, conversationScope);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedMailId]);
 
   // A plain click on a row's text abandons any active selection entirely
   // and just opens that message -- checking a checkbox never does this.

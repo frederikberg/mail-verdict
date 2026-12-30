@@ -8,7 +8,7 @@
  */
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Plus, X } from "lucide-react";
 
 import { ApiError } from "@/lib/api";
@@ -23,6 +23,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useKeptForm } from "@/components/common/kept-form";
 import { useKeepTyped } from "@/components/common/keep-typed";
 import { OptionSelect, type Option } from "@/components/settings/setting-fields";
 import { useAccounts } from "@/hooks/use-accounts";
@@ -472,12 +473,22 @@ export function RuleEditor(props: RuleEditorProps) {
   // The body is keyed on what was opened, so each opening starts from the
   // rule itself rather than from the previous session's edits.
   const key = props.open ? `${props.stage?.stage_id ?? props.template?.stage_id ?? "new"}` : "closed";
-  const keep = useKeepTyped(props.open, props.onOpenChange, "Discard this rule?");
+  const isDiscarded = useRef(false);
+  const keep = useKeepTyped(props.open, props.onOpenChange, "Discard this rule?", () => {
+    isDiscarded.current = true;
+  });
   return (
     <Dialog open={props.open} onOpenChange={keep.requestOpenChange}>
       <DialogContent size="xl" className="max-h-[90dvh] overflow-y-auto" onInput={keep.onInput}>
         {props.open && (
-          <EditorBody key={key} {...props} onCancel={() => keep.requestOpenChange(false)} />
+          <EditorBody
+            key={key}
+            {...props}
+            isTyped={keep.isTyped}
+            onTyped={keep.onInput}
+            isDiscarded={isDiscarded}
+            onCancel={() => keep.requestOpenChange(false)}
+          />
         )}
         {keep.dialog}
       </DialogContent>
@@ -491,7 +502,15 @@ function EditorBody({
   pipeline,
   stage,
   template,
-}: RuleEditorProps & { onCancel: () => void }) {
+  isTyped,
+  onTyped,
+  isDiscarded,
+}: RuleEditorProps & {
+  onCancel: () => void;
+  isTyped: () => boolean;
+  onTyped: () => void;
+  isDiscarded: { current: boolean };
+}) {
   const source = stage ?? template;
   const editing = !!stage;
   const fixed = !!stage && isFixedStage(stage);
@@ -536,6 +555,41 @@ function EditorBody({
   const [showErrors, setShowErrors] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmPermanent, setConfirmPermanent] = useState(false);
+
+  const kept = useKeptForm({
+    form: `rule:${stage?.stage_id ?? "new"}`,
+    noun: "rule",
+    open: true,
+    isDirty: isTyped(),
+    title: name,
+    values: { name, halt, scopeAll, selected, when, actions, mode, whenText, effectsText },
+    onTake: (was) => {
+      setName(was.name);
+      setHalt(was.halt);
+      setScopeAll(was.scopeAll);
+      setSelected(was.selected);
+      setWhen(was.when);
+      setActions(was.actions);
+      setMode(was.mode);
+      setWhenText(was.whenText);
+      setEffectsText(was.effectsText);
+      setNotice(null);
+      onTyped();
+    },
+  });
+  const keptRef = useRef(kept);
+  keptRef.current = kept;
+  // Before the form's own last look at what it holds, as it closes.
+  useLayoutEffect(() => {
+    isDiscarded.current = false;
+    return () => {
+      if (isDiscarded.current) keptRef.current.done();
+    };
+  }, [isDiscarded]);
+  const saved = () => {
+    kept.done();
+    onOpenChange(false);
+  };
 
   const accountList = accounts ?? [];
   const scopeIds = scopeAll ? null : selected;
@@ -621,7 +675,7 @@ function EditorBody({
             base_revision: pipeline.revision,
           },
         },
-        { onSuccess: () => onOpenChange(false), onError },
+        { onSuccess: saved, onError },
       );
     } else {
       createStage.mutate(
@@ -635,7 +689,7 @@ function EditorBody({
           accounts: accountsPayload,
           base_revision: pipeline.revision,
         },
-        { onSuccess: () => onOpenChange(false), onError },
+        { onSuccess: saved, onError },
       );
     }
   };
@@ -676,6 +730,7 @@ function EditorBody({
         </DialogTitle>
       </DialogHeader>
 
+      {kept.offer}
       {!fixed && (
         <div className="grid gap-1.5">
           <Label htmlFor="rule-name" className="text-sm font-medium">

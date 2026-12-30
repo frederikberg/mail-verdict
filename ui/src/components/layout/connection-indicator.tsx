@@ -4,7 +4,7 @@ import { useAtomValue } from "jotai";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { sseConnectionStateAtom, type ConnectionState } from "@/store/connection-atom";
 import { RefreshCw } from "lucide-react";
-import { useCatchingUp } from "@/hooks/use-unlock";
+import { useCatchingUp, useNoteCaughtUp } from "@/hooks/use-unlock";
 import { catchingUpText } from "@/lib/unlock/catching-up";
 import { cn } from "@/lib/utils";
 
@@ -23,7 +23,9 @@ const STATE_CONFIG: Record<Exclude<ConnectionState, "connected">, { color: strin
  */
 export function ConnectionIndicator() {
   const state = useAtomValue(sseConnectionStateAtom);
-  const { shown, since } = useCatchingUp();
+  const gap = useCatchingUp();
+  useNoteCaughtUp(gap);
+  const { shown, since } = gap;
   // Says more than that the stream broke, which is part of the same gap.
   if (shown) {
     return (

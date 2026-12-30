@@ -138,6 +138,7 @@ export function CalendarToolbar() {
         onOpenChange={setCreateOpen}
         mode="create"
         defaultDate={date}
+        onContinue={() => setCreateOpen(true)}
       />
     </div>
   );

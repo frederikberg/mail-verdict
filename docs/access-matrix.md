@@ -182,6 +182,8 @@ open is refused with 403 `scope_required`.
 | `GET /api/outbox/pending` | full access only |
 | `GET /api/outbox/pending/{pending_send_id}/attachments/{attachment_id}` | full access only |
 | `POST /api/outbox/pending/{pending_send_id}/cancel` | full access only |
+| `GET /api/outbox/{outbox_id}` | full access only |
+| `GET /api/outbox/{outbox_id}/attachments/{attachment_id}` | full access only |
 | `GET /api/pipeline` | full access only |
 | `PUT /api/pipeline` | full access only |
 | `GET /api/pipeline/health` | full access only |

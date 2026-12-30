@@ -10,6 +10,7 @@ import { Loader2, Plus, Upload, X } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useKeptForm } from "@/components/common/kept-form";
 import { useKeepTyped } from "@/components/common/keep-typed";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -64,7 +65,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
   const updateContact = useUpdateContact();
   const { push: pushToast } = useToast();
   const isEditing = !!contact;
-  const keep = useKeepTyped(open, onOpenChange, "Discard this contact?");
+  const keep = useKeepTyped(open, onOpenChange, "Discard this contact?", () => kept.done());
   const writableAddressbooks = (addressbooks ?? []).filter((a) => !a.read_only);
 
   const [name, setName] = useState<NameFields>(() => nameFields(contact));
@@ -142,6 +143,40 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, contact?.id]);
 
+  const kept = useKeptForm({
+    form: `contact:${contact?.id ?? "new"}`,
+    noun: "contact",
+    open,
+    isDirty: keep.isTyped(),
+    title: `${name.given} ${name.family}`.trim() || organization || emails[0]?.email || "",
+    values: {
+      name, emails, organization, title, notes, addressbookId, phones, addresses, urls, categoriesInput,
+      birthdayHasYear, birthdayDate, birthdayMonth, birthdayDay,
+    },
+    onTake: (was) => {
+      setName(was.name);
+      setEmails(was.emails);
+      setOrganization(was.organization);
+      setTitle(was.title);
+      setNotes(was.notes);
+      if (!isEditing && writableAddressbooks.some((a) => a.id === was.addressbookId)) setAddressbookId(was.addressbookId);
+      setPhones(was.phones);
+      setAddresses(was.addresses);
+      setUrls(was.urls);
+      setCategoriesInput(was.categoriesInput);
+      setBirthdayHasYear(was.birthdayHasYear);
+      setBirthdayDate(was.birthdayDate);
+      setBirthdayMonth(was.birthdayMonth);
+      setBirthdayDay(was.birthdayDay);
+      keep.onInput();
+    },
+    onOpen: isEditing ? undefined : () => onOpenChange(true),
+  });
+  const saved = () => {
+    kept.done();
+    onOpenChange(false);
+  };
+
   const isPending = createContact.isPending || updateContact.isPending;
 
   const handlePhotoChosen = async (file: File) => {
@@ -203,7 +238,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
           },
         },
         {
-          onSuccess: () => onOpenChange(false),
+          onSuccess: saved,
           onError: (err) => pushToast(`Could not update contact: ${err.message}`, "error", 0),
         },
       );
@@ -226,7 +261,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
           photo_data_url: photoDataUrl ?? undefined,
         },
         {
-          onSuccess: () => onOpenChange(false),
+          onSuccess: saved,
           onError: (err) => pushToast(`Could not create contact: ${err.message}`, "error", 0),
         },
       );
@@ -240,6 +275,7 @@ export function ContactEditor({ open, onOpenChange, contact }: ContactEditorProp
           <SheetTitle>{isEditing ? "Edit contact" : "New contact"}</SheetTitle>
         </SheetHeader>
         <div className="flex flex-col gap-3 overflow-y-auto px-4 pb-4">
+          {kept.offer}
           <div className="flex items-center gap-3">
             <Avatar size="lg">
               {photoPreview && <AvatarImage src={photoPreview} />}

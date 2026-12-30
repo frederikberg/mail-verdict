@@ -6,8 +6,10 @@
  */
 
 import { useCallback, useMemo, useState } from "react";
+import { useAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { userAtomWithStorage } from "@/lib/user-storage";
 import { settingsKeys, useAllSettings } from "@/hooks/use-settings";
 import {
   changedByCategory,
@@ -35,10 +37,16 @@ export interface SettingsDraft {
   discard: (categories?: string[]) => void;
 }
 
+/** Kept in this browser: leaving the page before Save loses nothing, and the
+ * save bar stands there again on coming back. */
+const settingEditsAtom = userAtomWithStorage<SettingEdits>(
+  "mailverdict:setting-edits", {}, { getOnInit: true },
+);
+
 export function useSettingsDraft(): SettingsDraft {
   const { data: server } = useAllSettings();
   const qc = useQueryClient();
-  const [edits, setEdits] = useState<SettingEdits>({});
+  const [edits, setEdits] = useAtom(settingEditsAtom);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
 
@@ -55,7 +63,7 @@ export function useSettingsDraft(): SettingsDraft {
   const set = useCallback((category: string, key: string, next: unknown) => {
     setEdits((prev) => ({ ...prev, [editKey(category, key)]: next }));
     setErrors((prev) => (category in prev ? { ...prev, [category]: "" } : prev));
-  }, []);
+  }, [setEdits]);
 
   const changed = useMemo(() => changedByCategory(server, edits), [server, edits]);
 
@@ -83,13 +91,13 @@ export function useSettingsDraft(): SettingsDraft {
         await qc.invalidateQueries({ queryKey: settingsKeys.all });
       }
     },
-    [changed, qc],
+    [changed, qc, setEdits],
   );
 
   const discard = useCallback((categories?: string[]) => {
     setEdits((prev) => (categories ? withoutCategories(prev, categories) : {}));
     setErrors({});
-  }, []);
+  }, [setEdits]);
 
   return {
     ready: server !== undefined,

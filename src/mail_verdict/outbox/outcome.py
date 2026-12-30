@@ -3,7 +3,8 @@
 PostIMAP reports a mail that some of its recipients will not get, one whose
 copy did not reach the Sent folder, and one it cannot say whether the mail
 server took. None of them is a failed send, and calling them one makes a
-person send again what has already arrived.
+person send again what has already arrived. A mail that could not be put back
+from the archive has lost nothing either.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ def went_out_headline(
         return f"Sent, but not to {refused}" if refused else "Sent, but not to everybody"
     if action == "sent_copy":
         return "Sent, but not filed in Sent"
+    if action == "append":
+        return "Not put back from the archive. The copy there is safe"
     if error_class == "unconfirmed":
         return "May have been sent"
     return None

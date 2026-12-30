@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useAtomValue, useSetAtom } from "jotai";
+import { useAtomValue } from "jotai";
 import { Mail, Undo2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -9,38 +9,14 @@ import { useCancelPendingSend, usePendingSends } from "@/hooks/use-outbox";
 import { useAccounts } from "@/hooks/use-accounts";
 import { useIdentities } from "@/hooks/use-identities";
 import { useToast } from "@/hooks/use-toast";
+import { fetchFiles, fromServer, useContinueUnsent } from "@/hooks/use-unsent-mail";
 import { api } from "@/lib/api";
-import { composeIntentAtom, selectedAccountIdAtom, isUnifiedViewAtom } from "@/lib/atoms";
-import { extractEmail } from "@/lib/format";
+import { selectedAccountIdAtom, isUnifiedViewAtom } from "@/lib/atoms";
+import { keepFiles, keepUnsent, removeUnsent } from "@/lib/unsent-mail";
 import type { Identity, PendingSendResponse } from "@/types/api";
 
 function secondsRemaining(sendAfter: string): number {
   return Math.max(0, Math.ceil((new Date(sendAfter).getTime() - Date.now()) / 1000));
-}
-
-/** A cancelled send's staged attachments, fetched back as Files -- pasted
- * images (the ones carrying a content id) apart from the rest, since they
- * go back into the body rather than the attachment list. Any that could
- * not be fetched are named in `missing`. */
-async function restoreAttachments(row: PendingSendResponse) {
-  const attachments: File[] = [];
-  const inlineImages: Array<{ contentId: string; file: File }> = [];
-  const missing: string[] = [];
-  const results = await Promise.allSettled(
-    row.attachments.map(async (att) => {
-      const blob = await api.outbox.pendingAttachment(row.id, att.id);
-      return new File([blob], att.filename ?? "attachment", {
-        type: att.content_type ?? blob.type,
-      });
-    }),
-  );
-  results.forEach((result, i) => {
-    const att = row.attachments[i];
-    if (result.status === "rejected") missing.push(att.filename ?? "attachment");
-    else if (att.content_id) inlineImages.push({ contentId: att.content_id, file: result.value });
-    else attachments.push(result.value);
-  });
-  return { attachments, inlineImages, missing };
 }
 
 function PendingSendRow({
@@ -55,7 +31,7 @@ function PendingSendRow({
   const [remaining, setRemaining] = useState(() => secondsRemaining(row.send_after));
   const cancel = useCancelPendingSend();
   const { push: pushToast } = useToast();
-  const setComposeIntent = useSetAtom(composeIntentAtom);
+  const continueUnsent = useContinueUnsent();
 
   useEffect(() => {
     const id = setInterval(() => setRemaining(secondsRemaining(row.send_after)), 250);
@@ -76,41 +52,23 @@ function PendingSendRow({
         size="sm"
         className="ml-auto h-6 gap-1 px-2"
         disabled={cancel.isPending}
-        onClick={() =>
+        onClick={() => {
+          // Written down before the server lets go of it: from then on this
+          // browser has the only copy that anybody is shown.
+          const mail = fromServer(row, identities);
+          keepUnsent(mail);
           cancel.mutate(row.id, {
             onSuccess: async () => {
               pushToast("Send cancelled", "success");
-              // Reopens with everything that was staged -- to/cc/bcc,
-              // subject, the composed body (quote included, since it was
-              // already part of body_html), its attachments and pasted
-              // images and, for a reply or a draft-resend, the headers
-              // that thread or supersede correctly on a second Send. The
-              // row is the one durable copy of all of it once the
-              // original composer unmounted.
-              const restored = await restoreAttachments(row);
-              setComposeIntent({
-                attachments: restored.attachments,
-                inlineImages: restored.inlineImages,
-                unrestoredAttachments: restored.missing,
-                accountId: row.account_id,
-                identityId: (identities ?? []).find(
-                  (i) =>
-                    i.account_id === row.account_id &&
-                    i.address.toLowerCase() === extractEmail(row.from_addr).toLowerCase(),
-                )?.id,
-                to: row.to,
-                cc: row.cc ?? undefined,
-                bcc: row.bcc ?? undefined,
-                subject: row.subject ?? undefined,
-                bodyHtml: row.body_html ?? undefined,
-                inReplyTo: row.in_reply_to ?? undefined,
-                references: row.references ?? undefined,
-                replacesMessageId: row.replaces_message_id ?? undefined,
-              });
+              keepFiles(mail.id, await fetchFiles(row, (id) => api.outbox.pendingAttachment(row.id, id)));
+              await continueUnsent(mail);
             },
-            onError: () => pushToast("Too late — the message already sent", "warning"),
-          })
-        }
+            onError: () => {
+              removeUnsent(mail.id);
+              pushToast("Too late — the message already sent", "warning");
+            },
+          });
+        }}
       >
         <Undo2 className="h-3.5 w-3.5" />
         Undo

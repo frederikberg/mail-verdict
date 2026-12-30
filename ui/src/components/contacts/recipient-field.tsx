@@ -45,6 +45,21 @@ const CHIP_MIME = "application/x-mailverdict-recipient";
  * rather than looked up in the current results. */
 const knownNames = new Map<string, string>();
 
+/** A name learned elsewhere: whoever the mail being answered is from. */
+export function learnRecipientName(email: string, name: string): void {
+  if (name && name !== email) knownNames.set(email, name);
+}
+
+/** The names of these recipients, as far as they are known. */
+export function recipientNames(emails: readonly string[]): Record<string, string> {
+  return Object.fromEntries(
+    emails.flatMap((email) => {
+      const name = knownNames.get(email);
+      return name ? [[email, name]] : [];
+    }),
+  );
+}
+
 interface RecipientFieldProps {
   value: string[];
   onChange: (emails: string[]) => void;
@@ -55,10 +70,21 @@ interface RecipientFieldProps {
   /** Moves one address from one field to another; the composer owns all
    * three lists, so the move is one change there. */
   onMove: (email: string, from: RecipientKind, to: RecipientKind) => void;
+  /** Text standing in the field that is no recipient yet, as it was left. */
+  initialText?: string;
+  onTextChange?: (text: string) => void;
 }
 
-export function RecipientField({ value, onChange, placeholder, kind, onMove }: RecipientFieldProps) {
-  const [query, setQuery] = useState("");
+export function RecipientField({
+  value, onChange, placeholder, kind, onMove, initialText = "", onTextChange,
+}: RecipientFieldProps) {
+  const [query, setQueryOnly] = useState(initialText);
+  const setQuery = (text: string) => {
+    setQueryOnly(text);
+    onTextChange?.(text);
+  };
+  // Enter was pressed on a name before its suggestions were there.
+  const [awaited, setAwaited] = useState<string | null>(null);
   // Which suggestion, if any, the list is currently highlighting -- while
   // one is, Enter belongs to the combobox itself (commit that suggestion),
   // not to the free-text path below.
@@ -71,7 +97,7 @@ export function RecipientField({ value, onChange, placeholder, kind, onMove }: R
   const [listRequested, setListRequested] = useState(false);
   const [dropTarget, setDropTarget] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const { results } = useContactSearch(query);
+  const { results, isLoading } = useContactSearch(query);
   const { push: pushToast } = useToast();
 
   useEffect(() => {
@@ -79,6 +105,30 @@ export function RecipientField({ value, onChange, placeholder, kind, onMove }: R
   }, [results]);
 
   const items = results.map((r) => r.email);
+
+  const take = (email: string) => {
+    onChange(Array.from(new Set([...value, email])));
+    setQuery("");
+  };
+
+  useEffect(() => {
+    if (awaited === null) return;
+    const decide = (first: string | undefined) => {
+      setAwaited(null);
+      if (awaited !== query) return;
+      if (first) take(first);
+      else setQuery(addAddresses(query));
+    };
+    if (!isLoading) {
+      decide(results[0]?.email);
+      return;
+    }
+    // A search that takes this long is no answer to somebody typing.
+    const timer = setTimeout(() => decide(undefined), 1500);
+    return () => clearTimeout(timer);
+    // Decided once the search for what was typed has answered.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [awaited, isLoading, results]);
 
   /** Returns whatever it could not turn into a chip, so the caller can
    * leave it in the field instead of discarding it. Neither silently
@@ -249,7 +299,7 @@ export function RecipientField({ value, onChange, placeholder, kind, onMove }: R
           // accessible name has to survive that, or a screen reader (and
           // any test locating by role+name) finds an unnamed textbox the
           // moment the first recipient is added.
-          aria-label={placeholder ?? "Recipients"}
+          aria-label={KIND_LABEL[kind]}
           placeholder={value.length === 0 ? placeholder : undefined}
           onKeyDown={(e) => {
             // A highlighted suggestion owns Enter/Tab/comma -- let the
@@ -258,10 +308,14 @@ export function RecipientField({ value, onChange, placeholder, kind, onMove }: R
             // the query once that commit lands.
             if (highlighted) return;
             if (e.key === "Enter" || e.key === "," || e.key === "Tab") {
-              if (query.trim()) {
-                e.preventDefault();
-                setQuery(addAddresses(query));
-              }
+              if (!query.trim()) return;
+              e.preventDefault();
+              // Whoever stands first in the list is who was meant, unless what
+              // was typed is an address already.
+              const isName = e.key !== "," && !parseAddressList(query).some(isValidEmail);
+              if (isName && isLoading) setAwaited(query);
+              else if (isName && results.length > 0) take(results[0].email);
+              else setQuery(addAddresses(query));
             }
           }}
           onBlur={() => setQuery(addAddresses(query))}
@@ -282,7 +336,13 @@ export function RecipientField({ value, onChange, placeholder, kind, onMove }: R
           // without it, the item still highlights (aria-activedescendant,
           // arrow-key navigation) but Enter finds nothing there and silently
           // does nothing.
-          <ComboboxItem key={hit.email} value={hit.email} index={index}>
+          <ComboboxItem
+            key={hit.email}
+            value={hit.email}
+            index={index}
+            // What Enter takes while no arrow key has moved to another one.
+            className={cn(index === 0 && !highlighted && !isValidEmail(query.trim()) && "bg-accent/60")}
+          >
             <Avatar size="sm">
               <AvatarFallback>{getInitials(hit.name || hit.email)}</AvatarFallback>
             </Avatar>

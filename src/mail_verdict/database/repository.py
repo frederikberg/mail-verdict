@@ -14,8 +14,11 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from sqlalchemy import (
+    ARRAY,
     ColumnElement,
+    Uuid,
     and_,
+    bindparam,
     delete,
     desc,
     func,
@@ -2070,7 +2073,9 @@ class PushSubscriptionRepository:
             if kind == "mail_summary":
                 stmt = stmt.where(or_(
                     PushSubscription.alert_folder_ids.is_(None),
-                    PushSubscription.alert_folder_ids.overlap(list(folder_ids)),
+                    PushSubscription.alert_folder_ids.op("&&")(
+                        bindparam(None, list(folder_ids), unique=True, type_=ARRAY(Uuid)),
+                    ),
                 ))
             if kind in ("mail", "invitation"):
                 if folder_id is not None:

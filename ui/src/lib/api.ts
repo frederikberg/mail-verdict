@@ -110,6 +110,7 @@ import type {
   UnifiedFolderOrderResponse,
   UnifiedFolderResponse,
   UnifiedViewResponse,
+  UnsentMessageResponse,
   VerdictResponse,
 } from "@/types/api";
 import type {
@@ -569,6 +570,17 @@ export const api = {
       const res = await fetchWithAccess(
         `${BASE_URL}/outbox/pending/${pendingId}/attachments/${attachmentId}`,
       );
+      if (!res.ok) throw new ApiError(res.status, res.statusText);
+      return res.blob();
+    },
+
+    /** One message that was given up, to open it in a composer again. */
+    unsent(id: string): Promise<UnsentMessageResponse> {
+      return request(`/outbox/${id}`);
+    },
+
+    async unsentAttachment(id: string, attachmentId: string): Promise<Blob> {
+      const res = await fetchWithAccess(`${BASE_URL}/outbox/${id}/attachments/${attachmentId}`);
       if (!res.ok) throw new ApiError(res.status, res.statusText);
       return res.blob();
     },

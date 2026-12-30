@@ -300,3 +300,16 @@ html.dark.mail-original {
     display: none !important;
   }
 }
+
+/* While a mail is being written its Send button sits where messages come up:
+ * they go to the other side then, and to the top on a phone. */
+body:has([data-slot="compose-form"]) [data-slot="toast-container"] {
+  right: auto;
+  left: 1rem;
+}
+@media (width < 48rem) {
+  body:has([data-slot="compose-form"]) [data-slot="toast-container"] {
+    bottom: auto;
+    top: 0.5rem;
+  }
+}

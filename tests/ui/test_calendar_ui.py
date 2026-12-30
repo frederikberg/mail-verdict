@@ -98,6 +98,11 @@ def _two_consecutive_days() -> tuple[datetime, datetime]:
 _BOOT_MS = 120_000
 
 
+def _weekday(event: dict[str, Any]) -> str:
+    """The day the repeat presets are named for."""
+    return datetime.fromisoformat(event["dtstart"]).strftime("%A")
+
+
 def _agenda_event_times(days_ahead: int) -> dict[str, str]:
     """dtstart and dtend of a one-hour event at 10:00 UTC `days_ahead` days
     from today: always inside the Agenda's window, which starts today, and
@@ -1180,8 +1185,7 @@ class TestCalendarUi:
         expect(sheet).to_be_visible()
 
         repeat_select.click()
-        # 17 Sep 2026 is a Thursday; the presets are named for the start day.
-        page.get_by_role("option", name="Every week on Thursday", exact=True).click()
+        page.get_by_role("option", name=f"Every week on {_weekday(created)}", exact=True).click()
         expect(sheet).to_be_visible()
 
         page.get_by_role("button", name="Save", exact=True).click()
@@ -1228,10 +1232,9 @@ class TestCalendarUi:
         sheet = page.locator('[data-slot="sheet-content"]')
         expect(sheet).to_be_visible(timeout=15_000)
         expect(sheet.get_by_text("Work", exact=True)).to_be_visible(timeout=10_000)
-        # 18 Sep 2026 is a Friday.
-        expect(sheet.get_by_text("Every week on Friday, 2 times", exact=True)).to_be_visible(
-            timeout=10_000,
-        )
+        expect(
+            sheet.get_by_text(f"Every week on {_weekday(created)}, 2 times", exact=True),
+        ).to_be_visible(timeout=10_000)
         expect(sheet.get_by_text(calendar_collection["id"], exact=False)).to_have_count(0)
         expect(sheet.get_by_text("FREQ=", exact=False)).to_have_count(0)
 

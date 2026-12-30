@@ -144,14 +144,14 @@ function cachedRows(qc: QueryClient): Map<string, CachedRow> {
  * every intent already taken on it applied. */
 function snapshotMessage(
   cached: ReadonlyMap<string, CachedRow>, intents: readonly MailIntent[], id: string,
-  keepRow: boolean, seenIn?: string,
+  keepRow: boolean, seenIn?: string, shownThrough?: string,
 ): IntentMessage {
   const found = cached.get(id);
   if (!found) return { id, folderId: seenIn ?? null, isSeen: true, isFlagged: false, threadId: null };
   const [seen] = projectThreadMessages([found.row], intents, found.readAt);
   return {
     id, folderId: seen.folder_id, isSeen: seen.is_seen, isFlagged: seen.is_flagged,
-    threadId: found.row.thread_id, listedAt: found.listedAt,
+    threadId: found.row.thread_id, listedAt: found.listedAt ?? shownThrough,
     row: keepRow ? found.row : undefined,
   };
 }
@@ -163,7 +163,10 @@ function snapshotMessage(
  * shown, so a message another pending action already took away is never
  * chosen.
  */
-function neighbourOf(qc: QueryClient, mailId: string, direction: MailNavDirection): string | null {
+function neighbourOf(
+  qc: QueryClient, mailId: string, direction: MailNavDirection,
+  isLeaving: (row: MessageSummary) => boolean,
+): string | null {
   const intents = projectableIntents(getLedgerSnapshot());
   const lists = qc
     .getQueryCache()
@@ -183,7 +186,13 @@ function neighbourOf(qc: QueryClient, mailId: string, direction: MailNavDirectio
     const at = ids.indexOf(mailId);
     if (at < 0) continue;
     const step = direction === "older" ? 1 : -1;
-    return ids[at + step] ?? ids[at - step] ?? null;
+    // In a list of single mails the others of its conversation go with it.
+    const next = (by: number) => {
+      let i = at + by;
+      while (i >= 0 && i < shown.length && isLeaving(shown[i])) i += by;
+      return ids[i];
+    };
+    return next(step) ?? next(-step) ?? null;
   }
   return null;
 }
@@ -200,6 +209,9 @@ export interface MailActionInput {
   bulk?: boolean;
   /** Each id is a conversation row standing for its whole conversation. */
   expandThreads?: boolean;
+  /** With expandThreads: the newest `mirrored_at` the caller showed, for a
+   * conversation no list on this page holds. */
+  shownThrough?: string;
   /** Where the caller showed each message, for one no cached list holds. */
   seenFolderIds?: Record<string, string>;
 }
@@ -265,12 +277,6 @@ export function useMailAction() {
   // on it under a reading pane that still shows its old content -- except a
   // reply or forward in progress against its thread, which unmounting the
   // pane would take down too.
-  //
-  // This writes selectedMailIdAtom directly rather than through
-  // requestSelectMailAtom (lib/atoms.ts): that atom answers "is some
-  // composer dirty at all", which is the wrong question here -- an action
-  // taken elsewhere on a message must still go through even while a reply
-  // on some unrelated thread sits open.
   const [selectedMailId, setSelectedMailId] = useAtom(selectedMailIdAtom);
   const activeReplyDirtyForThreadId = useAtomValue(activeReplyDirtyForThreadIdAtom);
   const setExplicitlyUnread = useSetAtom(explicitlyUnreadMailIdAtom);
@@ -313,6 +319,7 @@ export function useMailAction() {
           messages: input.mailIds.map((id) =>
             snapshotMessage(
               cached, current, id, snapshots++ < ROW_SNAPSHOT_LIMIT, input.seenFolderIds?.[id],
+              input.shownThrough,
             )),
           bulk: input.bulk ?? input.mailIds.length > 1,
           expandThreads: input.expandThreads,
@@ -347,16 +354,28 @@ export function useMailAction() {
       });
 
       const leaving = intents.filter(intentLeaves);
-      if (selectedMailId && leaving.some((i) => i.messages.some((m) => m.id === selectedMailId))) {
+      const openRow = selectedMailId ? cached.get(selectedMailId)?.row : undefined;
+      // The open mail, or the row of a whole conversation it is part of.
+      const takesOpen = leaving.flatMap((i) =>
+        i.messages.filter(
+          (m) =>
+            m.id === selectedMailId ||
+            (i.expandThreads && openRow && m.threadId === openRow.thread_id && m.folderId === openRow.folder_id),
+        ),
+      )[0];
+      if (selectedMailId && takesOpen) {
         // A reply or forward in progress against this message's thread
         // must not be discarded by unmounting the reading pane under it.
         // Matched on the thread: the pane's open message may be an older
         // one of the conversation the reply is not addressed to.
-        const open = intents.flatMap((i) => i.messages).find((m) => m.id === selectedMailId);
-        const hasDirtyReply = open?.threadId != null && open.threadId === activeReplyDirtyForThreadId;
+        const hasDirtyReply =
+          takesOpen.threadId !== null && takesOpen.threadId === activeReplyDirtyForThreadId;
         if (!hasDirtyReply) {
           // Read before the intent is recorded, off the list as shown.
-          setSelectedMailId(allIds.length === 1 ? neighbourOf(qc, selectedMailId, navDirection) : null);
+          setSelectedMailId(allIds.length === 1 ? neighbourOf(qc, takesOpen.id, navDirection, (row) =>
+                leaving.some((i) => i.expandThreads && i.messages.some(
+                  (m) => m.threadId === row.thread_id && m.folderId === row.folder_id,
+                ))) : null);
         }
       }
 
@@ -555,18 +574,15 @@ export function openMailInCache(
 /**
  * Mark read every unread message of a conversation row's thread in that
  * row's folder -- or, for a unified view's row, in any of the view's folders
- * (`folderIds`) -- what reading a row grouped by conversation means, since
- * the row counts all of them (isRowUnread). The row's own message is left
- * out unless `includeRow`: opening a row already marks it read through the
- * reading pane. Taken back by Ctrl+Z only when the reader asked for it
- * (`includeRow`), not when opening the row did it.
+ * (`folderIds`) -- what marking a row grouped by conversation read means, since
+ * the row counts all of them (isRowUnread).
  */
 export function useMarkConversationRead() {
   const qc = useQueryClient();
   const { push: pushToast } = useToast();
   const { perform } = useMailAction();
   return useCallback(
-    async (row: MessageSummary, includeRow: boolean, folderIds?: readonly string[]) => {
+    async (row: MessageSummary, folderIds?: readonly string[]) => {
       let thread: ThreadResponse;
       const startedAt = Date.now();
       try {
@@ -581,12 +597,8 @@ export function useMarkConversationRead() {
       const shown = projectThreadMessages(thread.messages, intents, startedAt);
       const ids = shown
         .filter((m) => inScope(m.folder_id) && !m.is_seen)
-        .filter((m) => includeRow || m.id !== row.id)
         .map((m) => m.id);
-      perform(
-        { accountId: row.account_id, mailIds: ids, action: "mark_read", bulk: true },
-        { undoable: includeRow },
-      );
+      perform({ accountId: row.account_id, mailIds: ids, action: "mark_read", bulk: true });
     },
     [qc, pushToast, perform],
   );

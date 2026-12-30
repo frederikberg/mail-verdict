@@ -571,7 +571,9 @@ async def list_items(
         503: {"description": "`assistant_unavailable`: no usable model provider"},
     },
 )
-async def post_message(chat_id: uuid.UUID, body: MessageCreateRequest) -> MessageAccepted:
+async def post_message(
+    chat_id: uuid.UUID, body: MessageCreateRequest, scope: Scope = Depends(current_scope),
+) -> MessageAccepted:
     """Say something in a chat. The message is stored and a run queued; the
     answer arrives as items. A waiting confirmation, send preview or rule
     proposal in the chat is declined first. A refused message is not
@@ -586,6 +588,9 @@ async def post_message(chat_id: uuid.UUID, body: MessageCreateRequest) -> Messag
                 AssistantAttachment.id.in_(body.attachment_ids),
             )
         )).all()) if body.attachment_ids else []
+        is_first = await session.scalar(
+            select(AssistantItem.id).where(AssistantItem.chat_id == chat_id).limit(1)
+        ) is None
     if len(attachments) != len(set(body.attachment_ids)):
         raise HTTPException(status_code=422, detail="unknown attachment")
     if chat.starter_kind in SETUP_STARTERS and not attachments:
@@ -593,10 +598,13 @@ async def post_message(chat_id: uuid.UUID, body: MessageCreateRequest) -> Messag
         if kept is not None:
             return kept
     await _may_take_message(chat.user_id, chat.starter_kind, chat_id)
+    # A chat opened without a message, for the files of its first one.
+    origin = await _origin(scope, chat.starter or {}) if is_first else None
     try:
         summary, item = await runs.queue_message(
             db, chat_id, text_=body.text, attachments=attachments, timezone=body.timezone,
             client_id=body.client_id,
+            chips=[origin.model_dump(mode="json")] if origin is not None else [],
         )
     except runs.RunActive as exc:
         raise HTTPException(status_code=409, detail="run_active") from exc

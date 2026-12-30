@@ -25,7 +25,7 @@ import { deviceTimezone, draftChatRequest, newClientId, type DraftStarter } from
 import { UnavailableWords } from "@/components/assistant/unavailable-words";
 import { sendRefusalWords } from "@/lib/assistant/words";
 import type { AssistantView } from "@/lib/assistant/url";
-import type { ChatDetail, MailIntent } from "@/types/assistant";
+import type { ChatCreateRequest, ChatDetail, MailIntent } from "@/types/assistant";
 
 const STARTER_LINES = [
   "What needs my answer?",
@@ -70,6 +70,28 @@ function draftIntro(draft: DraftStarter): string {
 function refusalOf(err: unknown, resetsAt: { resets_at: string } | null): string {
   if (err instanceof ApiError) return sendRefusalWords(err.status, err.message, resetsAt);
   return sendRefusalWords(0, "", resetsAt);
+}
+
+/** Opens a chat whose first message has files: they belong to a chat, so it
+ * comes first, then they, then the message. A chat that got no message is
+ * taken away again; what was typed and chosen is still in the field. */
+async function createWithFiles(request: ChatCreateRequest, files: File[]): Promise<ChatDetail> {
+  const { id } = await api.assistant.createChat({ starter: request.starter, timezone: request.timezone });
+  try {
+    const uploaded: string[] = [];
+    for (const file of files) {
+      const info = await api.assistant.upload(id, file);
+      if (info.id) uploaded.push(info.id);
+    }
+    await api.assistant.send(id, {
+      text: request.text ?? "", attachment_ids: uploaded, timezone: request.timezone,
+      client_id: request.client_id,
+    });
+  } catch (err) {
+    await api.assistant.deleteChat(id).catch(() => undefined);
+    throw err;
+  }
+  return api.assistant.chat(id);
 }
 
 export function ChatView({
@@ -121,12 +143,17 @@ export function ChatView({
   /** `intent` starts a chat opened from a mail as something other than a
    * question about it (one of MAIL_ACTIONS). */
   const send = useCallback(
-    async (text: string, attachmentIds: string[], intent?: MailIntent): Promise<string | null> => {
+    async (
+      text: string, attachmentIds: string[], files: File[] = [], intent?: MailIntent,
+    ): Promise<string | null> => {
       clientIdRef.current ??= newClientId();
       try {
         if (draft) {
           const starter = intent && draft.kind === "mail" ? { ...draft, intent } : draft;
-          const created = await api.assistant.createChat(draftChatRequest(starter, text, clientIdRef.current));
+          const request = draftChatRequest(starter, text, clientIdRef.current);
+          const created = files.length > 0
+            ? await createWithFiles(request, files)
+            : await api.assistant.createChat(request);
           clientIdRef.current = null;
           qc.setQueryData<ChatDetail>(assistantKeys.chat(created.id), created);
           qc.invalidateQueries({ queryKey: assistantKeys.chatLists });
@@ -250,7 +277,7 @@ export function ChatView({
                         // exists would ask for a second one.
                         if (startingRef.current) return;
                         startingRef.current = true;
-                        void send(action.text, [], action.intent).then((refusal) => {
+                        void send(action.text, [], [], action.intent).then((refusal) => {
                           startingRef.current = false;
                           if (refusal) push(refusal, "error");
                         });

@@ -44,12 +44,12 @@ export interface ComposerHandle {
 export interface ComposerProps {
   /** Where the unsent text is kept: the chat's id, or the draft's address. */
   draftKey: string;
-  /** Null for a chat not created yet: nothing can be attached before it. */
+  /** Null for a chat not created yet: its files go up with the message. */
   chatId: string | null;
   placeholder: string;
   /** Sends the message; resolves to an error sentence, or null once the
    * server has taken it. */
-  onSend: (text: string, attachmentIds: string[]) => Promise<string | null>;
+  onSend: (text: string, attachmentIds: string[], files: File[]) => Promise<string | null>;
   running: boolean;
   onStop: () => void;
   /** A line under the field, such as where passwords go. */
@@ -66,6 +66,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 ) {
   const [text, setText] = useState(() => readDraft(draftKey));
   const [files, setFiles] = useState<AttachmentInfo[]>([]);
+  // Chosen before the chat exists.
+  const [held, setHeld] = useState<File[]>([]);
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -96,22 +98,23 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     setSending(true);
     setError(null);
     try {
-      const refusal = await onSend(message, files.flatMap((f) => (f.id ? [f.id] : [])));
+      const refusal = await onSend(message, files.flatMap((f) => (f.id ? [f.id] : [])), held);
       if (refusal) {
         setError(refusal);
         return;
       }
       setText("");
       setFiles([]);
+      setHeld([]);
       writeDraft(draftKey, "");
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [text, running, uploading, onSend, files, draftKey]);
+  }, [text, running, uploading, onSend, files, held, draftKey]);
 
   const attach = async (list: FileList | null) => {
-    if (!list || !chatId) return;
+    if (!list) return;
     for (const file of Array.from(list)) {
       if (limits && limits.types.length > 0 && !limits.types.includes(file.type)) {
         setError(`${file.name} cannot be attached: only images and PDFs can.`);
@@ -119,6 +122,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       }
       if (limits && file.size > limits.maxBytes) {
         setError(`${file.name} is too large to attach (at most ${Math.round(limits.maxBytes / 1_000_000)} MB).`);
+        continue;
+      }
+      if (!chatId) {
+        setHeld((prev) => [...prev, file]);
         continue;
       }
       setUploading((n) => n + 1);
@@ -141,17 +148,24 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             {error}
           </p>
         )}
-        {files.length > 0 && (
+        {files.length + held.length > 0 && (
           <div className="flex flex-wrap gap-1">
-            {files.map((file) => (
-              <span key={file.id ?? file.filename} className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs">
+            {[
+              ...files.map((file) => ({
+                name: file.filename, leaveOut: () => setFiles((prev) => prev.filter((f) => f !== file)),
+              })),
+              ...held.map((file) => ({
+                name: file.name, leaveOut: () => setHeld((prev) => prev.filter((f) => f !== file)),
+              })),
+            ].map(({ name, leaveOut }, i) => (
+              <span key={i} className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs">
                 <FileText className="h-3 w-3" />
-                {file.filename}
+                {name}
                 <button
                   type="button"
-                  aria-label={`Leave out ${file.filename}`}
+                  aria-label={`Leave out ${name}`}
                   className="text-muted-foreground hover:text-foreground"
-                  onClick={() => setFiles((prev) => prev.filter((f) => f !== file))}
+                  onClick={leaveOut}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -160,31 +174,27 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           </div>
         )}
         <div className="flex items-end gap-1 rounded-xl border bg-background p-1 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
-          {chatId && (
-            <>
-              <input
-                ref={fileRef}
-                type="file"
-                multiple
-                className="hidden"
-                accept={limits?.types.join(",") || "image/*,application/pdf"}
-                onChange={(e) => {
-                  void attach(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 shrink-0"
-                aria-label="Attach an image or PDF"
-                title="Attach an image or PDF"
-                onClick={() => fileRef.current?.click()}
-              >
-                {uploading > 0 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
-              </Button>
-            </>
-          )}
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            className="hidden"
+            accept={limits?.types.join(",") || "image/*,application/pdf"}
+            onChange={(e) => {
+              void attach(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            aria-label="Attach an image or PDF"
+            title="Attach an image or PDF"
+            onClick={() => fileRef.current?.click()}
+          >
+            {uploading > 0 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
+          </Button>
           {tools}
           <Textarea
             ref={fieldRef}

@@ -35,7 +35,8 @@ from mail_verdict.calendar.expansion_cache import LruCache
 from mail_verdict.database.models import DavCollection, DavObject
 from mail_verdict.seal.keys import when_locked
 from mail_verdict.seal.types import BlindProbe, open_stored, stored
-from mail_verdict.search.contacts import recent_contacts
+from mail_verdict.search.contacts import contacts_of, recent_contacts
+from mail_verdict.search.text import fold, place_of
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,9 +60,10 @@ class ContactEntry:
     order: tuple[str, str, str]
 
     def matches(self, needle: str) -> bool:
-        """Whether `needle` (casefolded) is in the name or an address."""
-        return needle in self.name.casefold() or any(
-            needle in email.casefold() for email in self.emails
+        """Whether what was typed is in the name or an address, in any spelling."""
+        return any(
+            place_of(needle, fold(unicodedata.normalize("NFC", text))) is not None
+            for text in (self.name, *self.emails)
         )
 
 
@@ -240,9 +242,18 @@ class ContactRepository:
         )
 
     async def search(self, query: str, scope: Scope) -> list[ContactEntry]:
-        """The caller's contacts with `query` in the name or an address."""
-        needle = query.casefold()
-        return [entry for entry in await self.entries(scope) if entry.matches(needle)]
+        """The caller's contacts with `query` in the name, an address or the
+        organization."""
+        return await self.matching(await self.entries(scope), query, scope)
+
+    async def matching(
+        self, entries: list[ContactEntry], query: str, scope: Scope,
+    ) -> list[ContactEntry]:
+        """Those of `entries` that `search` finds."""
+        there = await contacts_of(
+            self._db, scope, {entry.collection_id for entry in entries}, query,
+        )
+        return [entry for entry in entries if entry.id in there or entry.matches(query)]
 
     async def rows(self, entries: list[ContactEntry]) -> list[ContactRow]:
         """These contacts with their cards, in the order given; one removed

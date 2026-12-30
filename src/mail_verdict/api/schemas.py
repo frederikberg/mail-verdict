@@ -1425,6 +1425,7 @@ class PendingSendResponse(BaseModel):
     cc: list[str] | None = None
     bcc: list[str] | None = None
     subject: str | None = None
+    body_text: str | None = None
     body_html: str | None = None
     in_reply_to: str | None = None
     references: list[str] | None = None
@@ -1432,6 +1433,31 @@ class PendingSendResponse(BaseModel):
     attachments: list[PendingSendAttachmentSummary] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
+
+
+class UnsentMessageResponse(BaseModel):
+    """A message that was given up, with everything needed to open it in a
+    composer again. Its files are listed as a staged send's are and fetched at
+    GET /outbox/{outbox_id}/attachments/{attachment_id}."""
+
+    id: uuid.UUID
+    account_id: uuid.UUID
+    kind: str
+    may_have_been_sent: bool = Field(
+        description="The connection was lost at the moment the mail server took the message. "
+        "A client asks before it sends such a message again: the recipients may have it.",
+    )
+    from_addr: str | None = None
+    to: list[str] = Field(default_factory=list)
+    cc: list[str] | None = None
+    bcc: list[str] | None = None
+    subject: str | None = None
+    body_text: str | None = None
+    body_html: str | None = None
+    in_reply_to: str | None = None
+    references: list[str] | None = None
+    replaces_message_id: uuid.UUID | None = None
+    attachments: list[PendingSendAttachmentSummary] = Field(default_factory=list)
 
 
 # --- Queue schemas ---
