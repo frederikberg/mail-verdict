@@ -62,6 +62,8 @@ import {
   useDeleteAccount,
   useUpdateAccount,
 } from "@/hooks/use-accounts";
+import { useUpdateIdentity } from "@/hooks/use-identities";
+import { signInFailure, signInSentence } from "@/lib/sign-in";
 import { useUpdateAccountEmoji } from "@/hooks/use-account-emoji";
 import { OrderCatchUpDialog } from "@/components/accounts/order-catch-up-dialog";
 import { accountConnectionState, useSyncStatus, useTriggerSync } from "@/hooks/use-sync-status";
@@ -421,7 +423,7 @@ function AccountCard({
 }
 
 export function AccountForm({
-  account,
+  account: editedAccount,
   onClose,
   onCancel = onClose,
 }: {
@@ -431,16 +433,40 @@ export function AccountForm({
 }) {
   const createAccount = useCreateAccount();
   const updateAccount = useUpdateAccount();
+  const updateIdentity = useUpdateIdentity();
+  // An account just added that the server refused stays in the form, where
+  // its password is corrected.
+  const [added, setAdded] = useState<AccountResponse | undefined>(undefined);
+  const [refused, setRefused] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const account = editedAccount ?? added;
   const isEditing = !!account;
   const { push: pushToast } = useToast();
   const [presetId, setPresetId] = useState<AccountPresetId | null>(null);
   const preset = presetId ? presetById(presetId) : null;
 
+  const signIn = async (accountId: string) => {
+    setSigningIn(true);
+    setRefused(null);
+    const failure = await signInFailure(accountId).catch(() => null);
+    setSigningIn(false);
+    if (failure) setRefused(signInSentence(failure));
+    else onClose();
+  };
+
+  /** The name on outgoing mail: the account's own sending identity's. */
+  const nameSender = async (accountId: string, name: string) => {
+    const identities = await api.identities.list(accountId);
+    const main = identities.find((i) => i.is_default) ?? identities[0];
+    if (main) updateIdentity.mutate({ id: main.id, data: { display_name: name } });
+  };
+
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     const name = form.get("name") as string;
-    const imap_password = (form.get("imap_password") as string) || undefined;
+    const imap_password = ((form.get("imap_password") || form.get("app_password")) as string) || undefined;
+    const sender_name = ((form.get("sender_name") as string) ?? "").trim();
     const smtp_host = (form.get("smtp_host") as string) || undefined;
     const smtp_port = form.get("smtp_port")
       ? Number(form.get("smtp_port"))
@@ -481,7 +507,7 @@ export function AccountForm({
       updateAccount.mutate(
         { id: account.id, data },
         {
-          onSuccess: onClose,
+          onSuccess: () => (added ? void signIn(account.id) : onClose()),
           // The most common refusal here is the glacier switch: turning
           // it off while it still holds mail is a 409 naming the count,
           // and otherwise this dialog would just sit there having
@@ -514,7 +540,13 @@ export function AccountForm({
         trash_retention_days,
         junk_retention_days,
       };
-      createAccount.mutate(data, { onSuccess: onClose });
+      createAccount.mutate(data, {
+        onSuccess: (made) => {
+          if (sender_name) void nameSender(made.id, sender_name);
+          setAdded(made);
+          void signIn(made.id);
+        },
+      });
     }
   };
 
@@ -531,10 +563,16 @@ export function AccountForm({
             placeholder="My Email"
           />
         </div>
+        {!editedAccount && (
+          <div className="grid gap-1.5">
+            <Label htmlFor="sender_name">Your name</Label>
+            <Input id="sender_name" name="sender_name" autoComplete="name" placeholder="Shown to who you write to" />
+          </div>
+        )}
         {isEditing && (
           <p className="text-xs text-muted-foreground">
-            IMAP host, port and user can&apos;t be changed on an existing
-            account — delete and re-add it to connect to a different server.
+            IMAP host and port can&apos;t be changed on an existing account —
+            delete and re-add it to connect to a different server.
           </p>
         )}
         {!isEditing && (
@@ -725,7 +763,7 @@ export function AccountForm({
               type="number"
               min={1}
               defaultValue={account?.trash_retention_days ?? ""}
-              placeholder="Off -- Trash is never emptied automatically"
+              placeholder="Off"
             />
           </div>
           <div className="grid gap-1.5">
@@ -736,7 +774,7 @@ export function AccountForm({
               type="number"
               min={1}
               defaultValue={account?.junk_retention_days ?? ""}
-              placeholder="Off -- Junk is never emptied automatically"
+              placeholder="Off"
             />
           </div>
         </div>
@@ -775,18 +813,21 @@ export function AccountForm({
           </div>
         )}
       </div>
+      {refused && (
+        <p role="alert" className="text-sm text-destructive">{refused}</p>
+      )}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
         <Button
           type="submit"
-          disabled={createAccount.isPending || updateAccount.isPending}
+          disabled={createAccount.isPending || updateAccount.isPending || signingIn}
         >
-          {createAccount.isPending || updateAccount.isPending ? (
+          {createAccount.isPending || updateAccount.isPending || signingIn ? (
             <Loader2 className="mr-1 h-4 w-4 animate-spin" />
           ) : null}
-          {isEditing ? "Update" : "Create"}
+          {signingIn ? "Signing in…" : isEditing ? "Update" : "Create"}
         </Button>
       </div>
     </form>

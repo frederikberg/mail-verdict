@@ -6,7 +6,7 @@
  * list, or one chat, with a chip opening in a sheet from the bottom.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Plus, Sparkles } from "lucide-react";
 
@@ -19,6 +19,8 @@ import { ProviderNotice } from "@/components/assistant/provider-notice";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { previewKey, type PreviewTarget } from "@/lib/assistant/chips";
 import { showAssistantView } from "@/lib/assistant/navigation";
+import { api } from "@/lib/api";
+import { userLocalStorage } from "@/lib/user-storage";
 import { parseAssistantView, viewKey } from "@/lib/assistant/url";
 import { useShortcutBindings } from "@/lib/shortcut-bindings";
 import { matchAction } from "@/lib/shortcuts";
@@ -41,6 +43,9 @@ function useNewChatShortcut() {
   }, [bindings]);
 }
 
+/** The chat last on screen, per person. */
+const LAST_CHAT_KEY = "mailverdict:last-chat";
+
 export function AssistantPage() {
   const params = useSearchParams();
   const search = params.toString();
@@ -50,6 +55,28 @@ export function AssistantPage() {
   const isMobile = useIsMobile() === true;
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
   useNewChatShortcut();
+
+  // Coming to the page without naming a chat opens the one last looked at,
+  // if it still exists. Only on arriving: going back to the list from a chat
+  // stays on the list.
+  const arrivedWithoutRef = useRef(view.kind === "none");
+  useEffect(() => {
+    if (!arrivedWithoutRef.current) return;
+    arrivedWithoutRef.current = false;
+    const last = userLocalStorage().getItem(LAST_CHAT_KEY);
+    if (!last) return;
+    api.assistant.chat(last).then(
+      () => {
+        if (window.location.pathname === "/assistant" && !window.location.search) {
+          showAssistantView({ kind: "chat", chatId: last }, "replace");
+        }
+      },
+      () => userLocalStorage().removeItem(LAST_CHAT_KEY),
+    );
+  }, []);
+  useEffect(() => {
+    if (view.kind === "chat") userLocalStorage().setItem(LAST_CHAT_KEY, view.chatId);
+  }, [view]);
 
   // A different chat starts without the last one's preview. Reset during
   // render, so the new chat's own origin (set from its effect) survives.
