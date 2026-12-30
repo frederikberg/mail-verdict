@@ -167,6 +167,18 @@ export function ComposeDialog() {
     close();
   };
 
+  /** Where a new mail starts: its first field that is still empty. */
+  const firstField = () =>
+    popupRef.current?.querySelector<HTMLElement>(
+      prefilled?.to?.length ? "input[placeholder=Subject]" : '[data-recipient-field="to"] input',
+    );
+  // The accounts may come in after the window opened, and the form with them.
+  const isReady = open && !!effectiveAccountId;
+  useEffect(() => {
+    if (isReady && !taken && document.activeElement === popupRef.current) firstField()?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReady]);
+
   const prefilled = writing && !writing.intent.unsent ? writing.intent : undefined;
 
   return (
@@ -191,13 +203,9 @@ export function ComposeDialog() {
         // Composing is not a blocking task -- the mailbox behind it should
         // stay legible while writing, not just dimmed.
         overlayBlur={false}
-        // Where the writing starts: the first field that is still empty. A mail
+        // Never on a button: Enter would press it in the middle of a word. A mail
         // taken up again goes on in its text, which the editor focuses itself.
-        initialFocus={() => {
-          if (taken) return false;
-          const first = prefilled?.to?.length ? "input[placeholder=Subject]" : '[data-recipient-field="to"] input';
-          return popupRef.current?.querySelector<HTMLElement>(first) ?? true;
-        }}
+        initialFocus={() => (taken ? false : (firstField() ?? popupRef.current ?? false))}
         className={cn("max-h-(--app-vh,100dvh) grid-cols-[minmax(0,1fr)] overflow-y-auto", maximized && "flex flex-col")}
         // Inline rather than a class: the maximized size is viewport-relative and has
         // to override the size prop's own max-width, which no utility class can do

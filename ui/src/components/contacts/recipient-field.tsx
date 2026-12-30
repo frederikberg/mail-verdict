@@ -112,11 +112,20 @@ export function RecipientField({
   };
 
   useEffect(() => {
-    if (awaited === null || isLoading) return;
-    setAwaited(null);
-    if (awaited !== query) return;
-    if (results.length > 0) take(results[0].email);
-    else setQuery(addAddresses(query));
+    if (awaited === null) return;
+    const decide = (first: string | undefined) => {
+      setAwaited(null);
+      if (awaited !== query) return;
+      if (first) take(first);
+      else setQuery(addAddresses(query));
+    };
+    if (!isLoading) {
+      decide(results[0]?.email);
+      return;
+    }
+    // A search that takes this long is no answer to somebody typing.
+    const timer = setTimeout(() => decide(undefined), 1500);
+    return () => clearTimeout(timer);
     // Decided once the search for what was typed has answered.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [awaited, isLoading, results]);
