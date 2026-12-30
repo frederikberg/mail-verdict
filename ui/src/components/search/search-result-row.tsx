@@ -9,6 +9,8 @@
  * search-page.tsx's openResult mutation.
  */
 
+import { useFolders } from "@/hooks/use-folders";
+import { folderDisplayName } from "@/lib/folders";
 import { Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -61,6 +63,9 @@ export function SearchResultRow({ result, onOpen }: SearchResultRowProps) {
       ? (accounts?.find((a) => a.id === result.account_id)?.name ?? null)
       : null;
   const recipients = formatRecipientList(result.to_addrs);
+  // A hit can sit in any folder, and which one says whether it was filed.
+  const { data: folders } = useFolders(result.account_id);
+  const folder = folders?.find((f) => f.id === result.folder_id);
 
   return (
     <button
@@ -87,6 +92,11 @@ export function SearchResultRow({ result, onOpen }: SearchResultRowProps) {
           {accountName && (
             <span className="shrink-0 truncate rounded-full border px-1.5 py-0 text-[10px] text-muted-foreground">
               {accountName}
+            </span>
+          )}
+          {folder && (
+            <span data-testid="search-result-folder" className="min-w-0 truncate text-[10px] text-muted-foreground">
+              {folderDisplayName(folder)}
             </span>
           )}
           <span className="ml-auto shrink-0 text-xs text-muted-foreground">

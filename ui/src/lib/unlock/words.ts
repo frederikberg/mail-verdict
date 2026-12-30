@@ -2,7 +2,7 @@
 
 const WORDS: Record<string, string> = {
   refused: "This Mail Key does not open this mailbox. If you made a newer one, use that.",
-  wrong_mail_key: "This is another Mail Key. Only the newest one counts.",
+  wrong_mail_key: "This is not your Mail Key as it is now. Check for a typing mistake, or use the newest one.",
   wrong_digits: "These are not the digits it shows. Look again.",
   slow_down: "That was a lot of tries. Wait a few minutes.",
   last_way_in: "This is your last way in. Check your Mail Key or set up another device first.",
