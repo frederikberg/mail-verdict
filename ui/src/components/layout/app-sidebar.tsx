@@ -49,6 +49,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar";
 
 import { DroppableFolder } from "@/components/sidebar/droppable-folder";
@@ -323,6 +324,12 @@ export function AppSidebar() {
   const { data: unifiedFolders } = useUnifiedFolders();
   const markAccountView = useMarkAccountView();
 
+  // On a phone the sidebar is a sheet over the page: any choice of where to go
+  // closes it. Choosing the account is not one -- its folders are picked next.
+  const { setOpenMobile } = useSidebar();
+  const closeSheet = useCallback(() => setOpenMobile(false), [setOpenMobile]);
+  useEffect(() => closeSheet(), [pathname, closeSheet]);
+
   const currentAccount = isUnified
     ? null
     : accounts?.find((a) => a.id === selectedAccountId) ?? null;
@@ -420,6 +427,7 @@ export function AppSidebar() {
 
   /** Select a folder and navigate to the mail view if on a different page. */
   const handleFolderSelect = (folderId: string) => {
+    closeSheet();
     markAccountView();
     setSelectedFolderId(folderId);
     requestSelectMail(null);
@@ -430,6 +438,7 @@ export function AppSidebar() {
 
   /** Select a unified folder and navigate to the mail view if on a different page. */
   const handleUnifiedFolderSelect = (folderName: string) => {
+    closeSheet();
     setSelectedUnifiedFolder(folderName);
     setSelectedFolderId(null);
     requestSelectMail(null);
@@ -647,7 +656,13 @@ export function AppSidebar() {
         )}
       </SidebarContent>
 
-      <SidebarFooter>
+      <SidebarFooter
+        // The entry for the page already open changes no address, and still
+        // closes the sheet.
+        onClick={(e) => {
+          if ((e.target as Element).closest("a")) closeSheet();
+        }}
+      >
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton

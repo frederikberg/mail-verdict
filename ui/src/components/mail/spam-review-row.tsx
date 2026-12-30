@@ -39,7 +39,7 @@ export function SpamReviewRow({ item, onDecide, onOpen, disabled }: SpamReviewRo
       : null;
 
   return (
-    <div className="flex items-start gap-3 border-b px-4 py-3">
+    <div className="flex flex-col gap-2 border-b px-4 py-3 sm:flex-row sm:items-start sm:gap-3">
       <div
         role="button"
         tabIndex={0}
@@ -53,8 +53,8 @@ export function SpamReviewRow({ item, onDecide, onOpen, disabled }: SpamReviewRo
         }}
         className="min-w-0 flex-1 cursor-pointer rounded-sm"
       >
-        <div className="flex items-center gap-2">
-          <span className="flex min-w-0 items-baseline gap-1 truncate">
+        <div className="flex flex-wrap items-center gap-x-2 sm:flex-nowrap">
+          <span className="flex min-w-0 basis-full items-baseline gap-1 truncate sm:basis-auto">
             <span className="truncate text-sm font-medium text-foreground">{senderName}</span>
             {senderEmail && (
               <span
@@ -100,7 +100,7 @@ export function SpamReviewRow({ item, onDecide, onOpen, disabled }: SpamReviewRo
           <span className="text-[10px] text-muted-foreground">{item.model_used}</span>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
         <Button
           variant="outline"
           size="sm"

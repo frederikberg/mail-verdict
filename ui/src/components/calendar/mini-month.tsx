@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { useAtomValue } from "jotai";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useSidebar } from "@/components/ui/sidebar";
 import { useCalendarNavigate } from "@/hooks/use-calendar-navigate";
 import { calendarDateAtom } from "@/lib/atoms";
 import {
@@ -29,6 +30,7 @@ import { cn } from "@/lib/utils";
 export function MiniMonth() {
   const anchor = useAtomValue(calendarDateAtom);
   const navigate = useCalendarNavigate();
+  const { setOpenMobile } = useSidebar();
   const [displayMonth, setDisplayMonth] = useState(() => startOfMonth(anchor));
 
   // The chevrons browse displayMonth on its own, ahead of the main view --
@@ -75,7 +77,10 @@ export function MiniMonth() {
           <button
             key={day.toISOString()}
             type="button"
-            onClick={() => navigate({ date: day })}
+            onClick={() => {
+              setOpenMobile(false);
+              navigate({ date: day });
+            }}
             className={cn(
               "flex h-6 w-6 items-center justify-center rounded-full text-xs",
               !isSameMonth(day, displayMonth) && "text-muted-foreground/40",
