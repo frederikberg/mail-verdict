@@ -236,7 +236,7 @@ async def list_contacts(
     # Minted before anything is read: a change made while the list is
     # paged through is reported again by the changes feed, never lost.
     sync_token = mint_sync_token(
-        await repo.now(), scope, await _live_address_books(scope),
+        await repo.now(), scope, await live_address_books(scope),
     ) if cursor is None else None
     addressbook_ids = [addressbook_id] if addressbook_id is not None else None
 
@@ -298,7 +298,7 @@ async def list_contacts(
     )
 
 
-async def _live_address_books(scope: Scope) -> list[uuid.UUID]:
+async def live_address_books(scope: Scope) -> list[uuid.UUID]:
     """The caller's address books that are not deleted, which a contacts
     sync token is minted over."""
     pairs = await CollectionRepository(get_db_connection()).list_by_kind("addressbook", scope)
@@ -320,7 +320,7 @@ async def get_contact_changes(
     await _require_support()
     repo = ContactRepository(get_db_connection())
     now = await repo.now()
-    books = await _live_address_books(scope)
+    books = await live_address_books(scope)
     moment = read_sync_token(since, scope, now, books)
     rows = await repo.changed_since(moment - CHANGES_OVERLAP, scope, limit=MAX_CHANGES)
     if rows is None:
@@ -448,7 +448,7 @@ async def get_contact_groups(
     caller's otherwise. Read from the search file, which no card has to be
     opened for; `partial` says that it does not hold every contact yet."""
     await _require_support()
-    books = await _live_address_books(scope)
+    books = await live_address_books(scope)
     if addressbook_id is not None:
         books = [book for book in books if book == addressbook_id]
     with _from_search_file():
@@ -526,7 +526,7 @@ async def get_photo_index(
     if account_id is not None:
         scope.require_account(account_id)
     db = get_db_connection()
-    books = await _live_address_books(scope)
+    books = await live_address_books(scope)
     with _from_search_file():
         photos, catching_up = await contact_photos(db, scope, books)
     by_email: dict[str, ContactPhotoIndexEntry] = {}

@@ -62,7 +62,7 @@ export function SearchResultRow({ result, onOpen }: SearchResultRowProps) {
     (accounts?.length ?? 0) > 1
       ? (accounts?.find((a) => a.id === result.account_id)?.name ?? null)
       : null;
-  const recipients = formatRecipientList(result.to_addrs);
+  const recipients = formatRecipientList(result.to_addrs, 3, result.to_names);
   // A hit can sit in any folder, and which one says whether it was filed.
   const { data: folders } = useFolders(result.account_id);
   const folder = folders?.find((f) => f.id === result.folder_id);

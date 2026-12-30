@@ -141,9 +141,11 @@ export function formatAddresses(
  * growing the row for a message with a long recipient list. `null`/empty
  * -- no To at all, which a genuinely to-less message can have -- renders
  * nothing. */
-export function formatRecipientList(addrs: string[] | null, maxShown = 3): string | null {
+export function formatRecipientList(
+  addrs: string[] | null, maxShown = 3, names?: (string | null)[],
+): string | null {
   if (!addrs || addrs.length === 0) return null;
-  const emails = addrs.map((a) => extractEmail(a));
+  const emails = addrs.map((a, i) => names?.[i] ?? extractEmail(a));
   if (emails.length <= maxShown) return emails.join(", ");
   return `${emails.slice(0, maxShown).join(", ")} +${emails.length - maxShown} more`;
 }
@@ -268,10 +270,13 @@ export function formatCount(n: number): string {
 }
 
 /** Who a sent mail or a draft went to, as the list names it: "To: Anna
- * Mueller", two names and then "+1". A list row carries no Bcc, so a sent mail
+ * Mueller", two names and then "+1". `names` holds what each address is
+ * called where that is known. A list row carries no Bcc, so a sent mail
  * with no To says that its recipients are hidden. */
-export function recipientLine(to: string[] | null, draft: boolean): string {
+export function recipientLine(
+  to: string[] | null, draft: boolean, names?: (string | null)[],
+): string {
   if (!to || to.length === 0) return draft ? "No recipient yet" : "Hidden recipients";
-  const names = to.slice(0, 2).map(extractSenderName).join(", ");
-  return `To: ${names}${to.length > 2 ? ` +${to.length - 2}` : ""}`;
+  const shown = to.slice(0, 2).map((a, i) => names?.[i] ?? extractSenderName(a)).join(", ");
+  return `To: ${shown}${to.length > 2 ? ` +${to.length - 2}` : ""}`;
 }

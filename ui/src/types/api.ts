@@ -24,6 +24,8 @@ export interface MessageSummary {
   subject: string | null;
   from_addr: string | null;
   to_addrs: string[] | null;
+  /** The name of each entry of to_addrs, null where none is known. */
+  to_names?: (string | null)[];
   received_at: string | null;
   is_seen: boolean;
   is_flagged: boolean;
@@ -38,7 +40,10 @@ export interface MessageSummary {
   /** The latest spam verdict; null if the message was never classified. */
   verdict_is_spam: boolean | null;
   /** Only present when the list was fetched with threaded=true. */
+  /** In this list's folder and filter: what acting on the row covers. */
   thread_count?: number;
+  /** In every folder: what the reader shows. */
+  conversation_count?: number;
   unread_in_thread?: number;
   /** In the account's glacier -- no longer on the mail server. */
   is_glacier?: boolean;

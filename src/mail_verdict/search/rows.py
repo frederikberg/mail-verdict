@@ -16,10 +16,12 @@ from mail_verdict.correspondents.harvest import Sighting, sightings
 from mail_verdict.database.envelope import Envelope
 from mail_verdict.database.models import (
     AccountOwner,
+    Attachment,
     DavAccountOwner,
     DavObject,
     Folder,
     FolderPrefs,
+    GlacierAttachment,
     GlacierMessage,
     Message,
     MessageEmbedding,
@@ -174,6 +176,22 @@ async def in_batches(
     return batches
 
 
+async def file_names(
+    session: AsyncSession, ids: Collection[uuid.UUID],
+) -> dict[uuid.UUID, list[str]]:
+    """The names of the files attached to these messages, archived ones too."""
+    names: dict[uuid.UUID, list[str]] = {}
+    for message_id, name in (
+        (Attachment.message_id, Attachment.filename),
+        (GlacierAttachment.glacier_message_id, GlacierAttachment.filename),
+    ):
+        for row in await session.execute(
+            select(message_id, name).where(message_id.in_(ids), name.is_not(None))
+        ):
+            names.setdefault(row[0], []).append(row[1])
+    return names
+
+
 async def mail_entries(
     session: AsyncSession, account_id: uuid.UUID, ids: Collection[uuid.UUID], model: str,
 ) -> list[MailEntry]:
@@ -181,6 +199,7 @@ async def mail_entries(
     if not ids:
         return []
     roles = await folder_roles(session, account_id)
+    files = await file_names(session, ids)
     entries = []
     for table, exists in (
         (Message, Message.expunged_at.is_(None)),
@@ -207,8 +226,10 @@ async def mail_entries(
                 id=row.id, account_id=account_id, folder_id=row.folder_id, msg_key=row.msg_key,
                 received_at=row.received_at, is_seen=row.is_seen, is_archived=is_archived,
                 subject=envelope.subject or "", sender=envelope.from_addr or "",
-                recipients=" ".join(envelope.to_addrs),
-                body=(row.body_text or "")[:_BODY_CHARACTERS],
+                recipients=" ".join([*envelope.to_addrs, *envelope.names.values()]),
+                body="\n".join([
+                    (row.body_text or "")[:_BODY_CHARACTERS], *files.get(row.id, ()),
+                ]),
                 vector=vectors.get(row.msg_key if is_archived else row.id),
                 sightings=_sightings(
                     roles.get(row.folder_id), envelope, row.raw_headers, row.received_at,

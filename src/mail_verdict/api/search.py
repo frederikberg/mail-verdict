@@ -13,6 +13,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 
 from mail_verdict.api.deps import current_scope
+from mail_verdict.api.recipients import recipient_names
 from mail_verdict.api.schemas import (
     SearchRequest,
     SearchResponse,
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/search", tags=["search"])
 
 def _to_search_result(
     msg: MessageDisplay, snippet: str | None, tier: int, marks: dict[uuid.UUID, RowMarks],
+    to_names: list[str | None],
 ) -> SearchResult:
     """A search hit is a MessageSummary plus how the query matched it --
     see SearchResult's docstring for why the two are one shape."""
@@ -48,6 +50,7 @@ def _to_search_result(
         subject=msg.subject,
         from_addr=msg.from_addr,
         to_addrs=msg.to_addrs,
+        to_names=to_names,
         received_at=msg.received_at,
         is_seen=msg.is_seen,
         is_flagged=msg.is_flagged,
@@ -97,9 +100,12 @@ async def search_messages(
         raise HTTPException(status_code=503, detail="search_unavailable") from exc
     async with db.session() as session:
         marks = await list_row_marks(session, [hit.message.id for hit in page.hits])
+        names = await recipient_names(session, [hit.message for hit in page.hits])
     return SearchResponse(
         results=[
-            _to_search_result(hit.message, hit.snippet, hit.tier, marks) for hit in page.hits
+            _to_search_result(
+                hit.message, hit.snippet, hit.tier, marks, names[hit.message.id],
+            ) for hit in page.hits
         ],
         has_more=page.cursor is not None,
         next_cursor=str(page.cursor) if page.cursor else None, query=request.q, total=page.total,

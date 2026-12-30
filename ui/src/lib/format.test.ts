@@ -153,5 +153,6 @@ test("the form's value for an unchanged birthday is the one it opened with", () 
 test("a sent row names two recipients and counts the rest", () => {
   const to = ['"Anna Mueller" <anna@example.com>', "ben@example.com", "c@example.com"];
   assert.equal(recipientLine(to, false), "To: Anna Mueller, ben +1");
+  assert.equal(recipientLine(to, false, [null, "Ben Keller"]), "To: Anna Mueller, Ben Keller +1");
   assert.equal(recipientLine([], true), "No recipient yet");
 });
