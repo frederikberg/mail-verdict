@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from mail_verdict_keeper.client import LockedError, RejectedError, UnreachableError
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select, update
+from sqlalchemy.orm import load_only
 
 from mail_verdict.api.ai_providers import providers_out
 from mail_verdict.api.deps import current_scope, require_admin, require_principal
@@ -856,9 +857,12 @@ async def people() -> list[dict[str, Any]]:
             .outerjoin(KeyHolder, KeyHolder.id == User.id)
             .where(User.parked_at.is_(None)).order_by(User.created_at)
         )).all()
-        kinds: dict[uuid.UUID, list[str]] = {}
-        for user_id, kind in await session.execute(select(Opener.user_id, Opener.kind)):
-            kinds.setdefault(user_id, []).append(kind)
+        openers: dict[uuid.UUID, list[Opener]] = {}
+        # Not the label: it is sealed with the person's key.
+        for way in await session.scalars(select(Opener).options(load_only(
+            Opener.user_id, Opener.kind, Opener.proven_at, Opener.expires_at,
+        ))):
+            openers.setdefault(way.user_id, []).append(way)
         parked: dict[uuid.UUID, int] = {}
         for owner in await session.scalars(
             select(User.parked_for).where(User.parked_for.is_not(None))
@@ -867,15 +871,15 @@ async def people() -> list[dict[str, Any]]:
                 parked[owner] = parked.get(owner, 0) + 1
     answer = []
     for user_id, holder in users:
-        own = kinds.get(user_id, [])
-        custody = "custody" in own
+        own = openers.get(user_id, [])
+        custody = any(way.kind == "custody" for way in own)
         answer.append({
             "user_id": user_id,
             "person": "new" if holder is None else "custody" if custody else "set_up",
             "locked": holder is not None and unlocked().vault_of(user_id) is None,
             "waiting_for_device": holder is not None and not custody
             and ways_in.wanted(user_id),
-            "ways_in": sum(1 for kind in own if kind != "custody"),
+            "ways_in": proven_ways_in(own),
             "parked": parked.get(user_id, 0),
         })
     return answer

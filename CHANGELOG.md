@@ -128,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A server whose temporary folder is too deep for the search processes' sockets says so and does not start
 - A mail sent back from the archive that never arrived is named in the bell, with the word that its copy is safe
 - Pressing Send again after an answer was lost keeps the mail when the server has given the first try up meanwhile, says why, and asks first where that one may have arrived. A given-up mail opens only with all the files the server still has.
+- Admin > Users says for each person how many ways in they have, what to do where there is one, and for whom the server still holds a key. The alert about an account nobody owns names what removes it
 
 ## [10.9.2] - 2026-12-27
 

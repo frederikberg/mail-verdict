@@ -345,7 +345,7 @@ Everything below needs sign-in and device session, and the person unlocked.
 
 | Route | Does |
 |---|---|
-| `GET /api/admin/unlock` | `[{"user_id", "person": "new" \| "custody" \| "set_up", "locked", "waiting_for_device", "ways_in", "parked"}]`. Counts and states; nothing to do and nothing to hold |
+| `GET /api/admin/unlock` | `[{"user_id", "person": "new" \| "custody" \| "set_up", "locked", "waiting_for_device", "ways_in", "parked"}]`. Counts and states; nothing to do and nothing to hold. `ways_in` is the `proven` count of the person's own state answer |
 | `GET /api/admin/users` | each entry has `parked_for` and `parked_at`: a mailbox set aside by the person `parked_for` names, for the client to show as such and not as somebody of their own |
 | `DELETE /api/admin/users/{id}` | removes a person with the mailboxes they set aside, and destroys their keys, in the database and in the key service. 409 while archived mail exists only here; `?with_archive=true` removes it too |
 | `POST /api/admin/users/{id}/custody` | puts a person who has no keys yet into custody. 409 `already_set_up` otherwise |

@@ -15,6 +15,7 @@ import type {
   AccountUpdateRequest,
   AdminPersonAccounts,
   AdminRuleSet,
+  AdminUnlockState,
   AccessKey,
   AccessKeyUpdateRequest,
   AddSubjectRequest,
@@ -748,6 +749,9 @@ export const api = {
     },
     accounts(): Promise<AdminPersonAccounts[]> {
       return request("/admin/accounts");
+    },
+    unlock(): Promise<AdminUnlockState[]> {
+      return request("/admin/unlock");
     },
     ruleSets(): Promise<AdminRuleSet[]> {
       return request("/admin/pipeline/overview");

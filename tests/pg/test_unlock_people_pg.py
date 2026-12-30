@@ -295,6 +295,8 @@ async def test_custody_holds_a_person_until_they_have_two_proven_ways_in(
     await asyncio.sleep(8)
     seen = await operator_sees()
     assert (seen["person"], seen["locked"], seen["waiting_for_device"]) == ("set_up", True, True)
+    # Read without anybody's key: the browser and the proven Mail Key.
+    assert seen["ways_in"] == 2
     assert (await browser.unlock()).status_code == 200
     await _until_reads(browser)
 
