@@ -57,7 +57,7 @@ import {
 } from "@/lib/atoms";
 import { selectionModeAtom } from "@/store/selection-atom";
 import type { SelectableRow } from "@/lib/selection";
-import { focusedMailIndexAtom } from "@/store/focused-mail-atom";
+import { focusedRowAtom, focusedRowIndex } from "@/store/focused-mail-atom";
 import { mailNavDirectionAtom } from "@/store/mail-nav-atom";
 import type { MailRowAction, MessageSummary } from "@/types/api";
 import { cn } from "@/lib/utils";
@@ -113,7 +113,7 @@ export function MailList() {
   const selectedUnifiedFolder = useAtomValue(selectedUnifiedFolderAtom);
   const selectedMailId = useAtomValue(selectedMailIdAtom);
   const requestSelectMail = useSetAtom(requestSelectMailAtom);
-  const focusedIndex = useAtomValue(focusedMailIndexAtom);
+  const [focus, setFocus] = useAtom(focusedRowAtom);
   const [navDirection, setNavDirection] = useAtom(mailNavDirectionAtom);
   const queryClient = useQueryClient();
   const selectionMode = useAtomValue(selectionModeAtom);
@@ -353,6 +353,13 @@ export function MailList() {
     selectedMailId && openThreadId && threaded && !isFiltering && !allMailIds.includes(selectedMailId)
       ? ((allMails as MessageSummary[]).find((m) => m.thread_id === openThreadId)?.id ?? selectedMailId)
       : selectedMailId;
+  // Opening a mail, by whatever way, puts the keyboard's row on it, so that a
+  // key pressed once it is closed again acts on the mail just read.
+  useEffect(() => {
+    if (openRowId) setFocus({ id: openRowId, index: allMailIds.indexOf(openRowId) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRowId]);
+  const focusedIndex = focusedRowIndex(focus, allMailIds);
   const rowsById = useMemo(() => {
     const map = new Map<string, SelectableRow>();
     for (const m of allMails) map.set(m.id, m);

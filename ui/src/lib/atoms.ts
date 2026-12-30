@@ -300,6 +300,22 @@ export const calendarViewAtom = userAtomWithStorage<CalendarViewMode>(
  * writes it back as the reader scrolls, everyone else writes it to navigate. */
 export const calendarDateAtom = atom<Date>(new Date());
 
+/** The day it is, moved on by use-today.ts while a calendar is on screen:
+ * whatever marks today reads it, so a tab left open redraws over midnight. */
+export const todayAtom = atom<Date>(new Date());
+
+/** A press of Today: the day grid brings now into view, also when the day
+ * itself was already on screen. A new number each press. */
+export const scrollToNowAtom = atom<number>(0);
+
+/** What Ctrl+Z takes back in the calendar -- the last move or resize -- and
+ * the toast offering the same. */
+export const calendarUndoAtom = atom<{ run: () => void; toastId: string } | null>(null);
+
+/** The day to go back to once an event opened from outside the grid (the
+ * invitations list) is closed again, and the day it took the calendar to. */
+export const calendarReturnAtom = atom<{ from: Date; to: Date } | null>(null);
+
 /** True while the range currently on screen (week, day or agenda -- month
  * reads its own chunk directly) came back truncated: the server's
  * expansion budget ran out before finishing every object. Written by
@@ -352,6 +368,12 @@ export const calendarZoomAtom = userAtomWithStorage<number>("mailverdict:calenda
  * own first scroll position. */
 export const calendarScrollHourAtom = userAtomWithStorage<number | null>(
   "mailverdict:calendar-scroll-hour", null,
+);
+
+/** The day (yyyy-mm-dd) that hour was stored on: a place kept from another
+ * day says nothing about now. */
+export const calendarScrollDayAtom = userAtomWithStorage<string | null>(
+  "mailverdict:calendar-scroll-day", null,
 );
 
 /** The calendar a new event's editor most recently opened on, kept

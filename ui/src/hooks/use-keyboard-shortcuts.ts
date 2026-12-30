@@ -8,7 +8,7 @@
 
 import { useEffect, useCallback } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { focusedMailIndexAtom } from "@/store/focused-mail-atom";
+import { focusedRowAtom, focusedRowIndex } from "@/store/focused-mail-atom";
 import {
   composeIntentAtom,
   nextBulkRequestNonce,
@@ -123,7 +123,7 @@ export function useKeyboardShortcuts({
   onOpen,
   onAction,
 }: UseKeyboardShortcutsOptions) {
-  const [focusedIndex, setFocusedIndex] = useAtom(focusedMailIndexAtom);
+  const [focus, setFocus] = useAtom(focusedRowAtom);
   const requestSelectMail = useSetAtom(requestSelectMailAtom);
   const { toggle: toggleSelection } = useSelectionGestures();
   const clearSelection = useClearSelection();
@@ -144,7 +144,7 @@ export function useKeyboardShortcuts({
   const openIndex = openMailId
     ? mails.findIndex((m) => m.id === openMailId)
     : -1;
-  const currentIndex = openIndex >= 0 ? openIndex : focusedIndex;
+  const currentIndex = openIndex >= 0 ? openIndex : focusedRowIndex(focus, mails.map((m) => m.id));
 
   const getCurrentMail = useCallback((): MessageSummary | null => {
     if (currentIndex < 0 || currentIndex >= mails.length) return null;
@@ -176,7 +176,7 @@ export function useKeyboardShortcuts({
         if (mails.length === 0) return;
         const from = currentIndex < 0 ? (delta > 0 ? -1 : mails.length) : currentIndex;
         const next = Math.max(0, Math.min(from + delta, mails.length - 1));
-        setFocusedIndex(next);
+        setFocus({ id: mails[next].id, index: next });
         scrollToIndex?.(next);
         if (openIndex >= 0) onOpen(mails[next].id);
       }
@@ -341,7 +341,7 @@ export function useKeyboardShortcuts({
     currentIndex,
     openIndex,
     mails,
-    setFocusedIndex,
+    setFocus,
     requestSelectMail,
     getCurrentMail,
     onOpen,

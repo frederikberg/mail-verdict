@@ -20,6 +20,7 @@ import { format, isSameDay, isToday, isWeekend, weekDays, weekNumber } from "@/l
 import {
   allDayInstant,
   assignLanes,
+  drawnAsBar,
   WEEK_NUMBER_GUTTER_WIDTH,
   type SelectEventHandler,
   type SpanningItem,
@@ -27,7 +28,7 @@ import {
 import { EventChip } from "@/components/calendar/event-chip";
 import { DayEventsPopover } from "@/components/calendar/day-events-popover";
 import { useWeekEvents } from "@/hooks/use-events";
-import { selectedEventAtom } from "@/lib/atoms";
+import { selectedEventAtom, todayAtom } from "@/lib/atoms";
 import { cn } from "@/lib/utils";
 import type { Calendar, EventInstance } from "@/types/api";
 
@@ -77,6 +78,7 @@ function MonthWeekRowImpl({
   const loaded = chunkLoaded && (!light || shownEventsRef.current);
   if (loaded) shownEventsRef.current = true;
   const selected = useAtomValue(selectedEventAtom);
+  useAtomValue(todayAtom);
   const [popoverDay, setPopoverDay] = useState<Date | null>(null);
 
   const weekStart = days[0];
@@ -88,9 +90,8 @@ function MonthWeekRowImpl({
     for (const e of events) {
       const start = new Date(e.dtstart);
       const end = new Date(e.dtend);
-      const spansMultipleDays = !isSameDay(start, new Date(end.getTime() - 1));
 
-      if (e.all_day || spansMultipleDays) {
+      if (drawnAsBar(e)) {
         const spanStart = e.all_day ? allDayInstant(e.dtstart) : start;
         const spanEnd = e.all_day ? allDayInstant(e.dtend) : end;
         const startCol = Math.max(0, dayDiff(weekStart, spanStart));

@@ -16,9 +16,10 @@ export function useToast() {
       durationMs = 5000,
       action?: ToastItem["action"],
       secondaryAction?: ToastItem["secondaryAction"],
+      detail?: string,
     ) => {
       const id = `toast-${Date.now()}-${counter++}`;
-      setToasts((prev) => [...prev, { id, message, variant, action, secondaryAction }]);
+      setToasts((prev) => [...prev, { id, message, variant, action, secondaryAction, detail }]);
       if (durationMs > 0) {
         setTimeout(() => {
           setToasts((prev) => prev.filter((t) => t.id !== id));

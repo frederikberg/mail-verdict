@@ -47,6 +47,8 @@ import { useAccount, useAccounts } from "@/hooks/use-accounts";
 import { useFolders } from "@/hooks/use-folders";
 import { useSelection } from "@/hooks/use-selection";
 import { useAlerts, useDismissAlert } from "@/hooks/use-alerts";
+import { ReaderToolbar, type ReaderAction } from "@/components/mail/reader-toolbar";
+import type { IntentAction } from "@/lib/mail-intents";
 import {
   glacierFolderIds, glacierMoveWarning, glacierRestoreWarning, isGlacierFolder,
 } from "@/lib/glacier";
@@ -157,6 +159,12 @@ export function ReadingPane() {
     const target = container.querySelector(`[data-message-id="${primary.id}"]`);
     if (!target) return;
     scrolledForMailIdRef.current = mailId;
+    // The first message of the page has the subject above it on a phone:
+    // that stays in view.
+    if (target === container.querySelector("[data-message-id]")) {
+      container.scrollTop = 0;
+      return;
+    }
     const offset = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
     container.scrollTop = container.scrollTop + offset;
   });
@@ -319,312 +327,143 @@ export function ReadingPane() {
     return <DraftEditor mail={primary} onDone={() => requestSelectMail(null)} />;
   }
 
+  const act = (action: IntentAction) =>
+    mailAction.perform({ accountId: primary.account_id, mailIds: [primary.id], action });
+
+  // Archive, delete and move first: the ones a narrow pane keeps beside the
+  // menu. A phone keeps only those.
+  const frequent: ReaderAction[] = [
+    {
+      key: "archive", label: "Archive", icon: <Archive className="h-4 w-4" />,
+      onClick: () => (isGlacier ? setPendingGlacierRestore({ action: "archive" }) : act("archive")),
+    },
+    isInTrash
+      ? {
+          key: "expunge", label: "Delete forever", destructive: true,
+          icon: <Trash2 className="h-4 w-4" />, onClick: () => setConfirmExpunge(true),
+        }
+      : {
+          key: "trash", label: "Move to trash", icon: <Trash2 className="h-4 w-4" />,
+          onClick: () => (isGlacier ? setPendingGlacierRestore({ action: "trash" }) : act("trash")),
+        },
+    {
+      key: "move", label: "Move to…", icon: <FolderInput className="h-4 w-4" />,
+      render: (
+        <MoveToFolderPopover
+          accountId={primary.account_id}
+          currentFolderId={primary.folder_id}
+          open={moveOpen}
+          onOpenChange={setMoveOpen}
+          onMove={(targetFolderId) => {
+            if (isGlacierFolder(targetFolderId, glacierIds)) {
+              setPendingGlacierMove(targetFolderId);
+              return;
+            }
+            if (isGlacier) {
+              setPendingGlacierRestore({ action: "move", targetFolderId });
+              return;
+            }
+            mailAction.perform({
+              accountId: primary.account_id, mailIds: [primary.id],
+              action: "move", targetFolderId,
+            });
+          }}
+          trigger={
+            <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" title="Move to…" aria-label="Move to…">
+              <FolderInput className="h-4 w-4" />
+            </Button>
+          }
+        />
+      ),
+    },
+    // Glacier mail takes no spam ruling yet: moving it rules nothing on the
+    // stored copy. A message the classifier ruled on shows Not spam and Spam in
+    // place of the Junk control -- the same two actions, named for what the
+    // message is rather than for whether the verdict was right.
+    ...(isGlacier ? [] : primary.verdict ? [
+      { key: "not_spam", label: "Not spam", icon: <NotSpamIcon className="h-4 w-4" />, onClick: () => act("not_spam") },
+      { key: "spam", label: "Spam", icon: <SpamIcon className="h-4 w-4" />, onClick: () => act("spam") },
+    ] : isInJunk ? [
+      { key: "not_spam", label: "Remove from Junk", icon: <Undo2 className="h-4 w-4" />, onClick: () => act("not_spam") },
+    ] : [
+      { key: "spam", label: "Move to Junk", icon: <Ban className="h-4 w-4" />, onClick: () => act("spam") },
+    ]),
+    {
+      key: "read", label: primary.is_seen ? "Mark as unread" : "Mark as read",
+      icon: primary.is_seen ? <MailIcon className="h-4 w-4" /> : <MailOpen className="h-4 w-4" />,
+      onClick: () => act(primary.is_seen ? "mark_unread" : "mark_read"),
+    },
+    {
+      key: "star", label: primary.is_flagged ? "Unstar" : "Star",
+      icon: <Star className={primary.is_flagged ? "h-4 w-4 fill-yellow-400 text-yellow-400" : "h-4 w-4"} />,
+      onClick: () => act(primary.is_flagged ? "unflag" : "flag"),
+    },
+    // The glacier's own permanent delete: offered whatever folder the message
+    // sits in, since it never reaches Trash on its way there.
+    ...(isGlacier ? [{
+      key: "expunge-glacier", label: "Delete forever", destructive: true,
+      icon: <Trash2 className="h-4 w-4" />, onClick: () => setConfirmExpungeGlacier(true),
+    }] : []),
+  ];
+  const rare: ReaderAction[] = [
+    { key: "find", label: "Find in message", icon: <Search className="h-4 w-4" />, onClick: () => setFindOpen(true) },
+    {
+      key: "ask", label: "Ask the assistant about this mail", icon: <Sparkles className="h-4 w-4" />,
+      onClick: () => launchAssistant({ kind: "mail", messageId: primary.id, intent: "ask" }),
+    },
+    // A glaciered message has no rule to write: rules run on mail the server
+    // delivers, and the assistant searches the mirror.
+    ...(isGlacier ? [] : [{
+      key: "rule", label: "Add a rule for mail like this", icon: <Filter className="h-4 w-4" />,
+      onClick: () => launchAssistant({ kind: "rule", messageId: primary.id }),
+    }]),
+    {
+      key: "link", label: "Copy link to this message", icon: <Link2 className="h-4 w-4" />,
+      onClick: () => {
+        const written = navigator.clipboard?.writeText(messageLink(primary.id)) ?? Promise.reject();
+        written.then(
+          () => pushToast("Link copied", "info", 2000),
+          () => pushToast("Could not copy to the clipboard", "error"),
+        );
+      },
+    },
+    {
+      key: "eml", label: "Download as .eml", icon: <FileDown className="h-4 w-4" />,
+      href: api.mails.rawUrl(primary.id), download: `${primary.subject ?? "message"}.eml`,
+    },
+  ];
+
+  // The subject keeps its own line and the actions theirs, so a long subject
+  // never squeezes them. A phone scrolls both away with the mail.
+  const header = (
+    <div className="flex shrink-0 flex-col gap-1 border-b p-4 pb-2">
+      <h2
+        data-print
+        title={primary.subject ?? undefined}
+        className={cn("break-words text-lg font-semibold leading-tight", !isMobile && "line-clamp-3")}
+      >
+        {primary.subject ?? "(no subject)"}
+        {primary.pendingSince !== undefined &&
+          Date.now() - primary.pendingSince >= PENDING_MARKER_DELAY_MS && (
+            <Loader2
+              data-testid="reader-action-pending"
+              aria-label="Waiting for the server"
+              className="ml-2 inline h-3.5 w-3.5 animate-spin align-middle text-muted-foreground"
+            />
+          )}
+      </h2>
+      {messages.length > 1 && (
+        <Badge variant="secondary" className="self-start">
+          {messages.length} messages
+        </Badge>
+      )}
+      <ReaderToolbar frequent={isMobile ? frequent.slice(0, 3) : frequent} rare={isMobile ? [...frequent.slice(3), ...rare] : rare} />
+    </div>
+  );
+
   return (
     <div className="flex h-full flex-col">
-      {/* Subject and the consolidated action row for the opened message.
-          On a phone the subject gets its own full-width line rather than
-          being squeezed beside up to ten icon buttons -- the toolbar wraps
-          onto its own row(s) below instead of forcing the subject into a
-          narrow column. */}
-      <div
-        className={cn(
-          "gap-2 border-b p-4",
-          isMobile ? "flex flex-col items-stretch" : "flex items-start justify-between gap-4",
-        )}
-      >
-        <h2 data-print className="text-lg font-semibold leading-tight">
-          {primary.subject ?? "(no subject)"}
-          {primary.pendingSince !== undefined &&
-            Date.now() - primary.pendingSince >= PENDING_MARKER_DELAY_MS && (
-              <Loader2
-                data-testid="reader-action-pending"
-                aria-label="Waiting for the server"
-                className="ml-2 inline h-3.5 w-3.5 animate-spin align-middle text-muted-foreground"
-              />
-            )}
-        </h2>
-        <div
-          role="toolbar"
-          aria-label="Message actions"
-          className={cn(
-            "flex shrink-0 items-center gap-1",
-            isMobile && "flex-wrap",
-          )}
-        >
-          {messages.length > 1 && (
-            <Badge variant="secondary" className="mr-1">
-              {messages.length} messages
-            </Badge>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={() => setFindOpen(true)}
-            title="Find in message"
-            aria-label="Find in message"
-          >
-            <Search className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={() =>
-              mailAction.perform({
-                accountId: primary.account_id, mailIds: [primary.id],
-                action: primary.is_flagged ? "unflag" : "flag",
-              })
-            }
-            title={primary.is_flagged ? "Unstar" : "Star"}
-            aria-label={primary.is_flagged ? "Unstar" : "Star"}
-          >
-            <Star
-              className={
-                primary.is_flagged ? "h-4 w-4 fill-yellow-400 text-yellow-400" : "h-4 w-4"
-              }
-            />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={() =>
-              launchAssistant({ kind: "mail", messageId: primary.id, intent: "ask" })
-            }
-            title="Ask the assistant about this mail"
-            aria-label="Ask the assistant about this mail"
-          >
-            <Sparkles className="h-4 w-4" />
-          </Button>
-          {/* A glaciered message has no rule to write: rules run on mail the
-              server delivers, and the assistant searches the mirror. */}
-          {!isGlacier && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() =>
-                launchAssistant({ kind: "rule", messageId: primary.id })
-              }
-              title="Add rule: opens a chat with the assistant about mail like this"
-              aria-label="Add rule"
-            >
-              <Filter className="h-4 w-4" />
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={() => {
-              const written = navigator.clipboard?.writeText(messageLink(primary.id)) ?? Promise.reject();
-              written.then(
-                () => pushToast("Link copied", "info", 2000),
-                () => pushToast("Could not copy to the clipboard", "error"),
-              );
-            }}
-            title="Copy link to this message"
-            aria-label="Copy link to this message"
-          >
-            <Link2 className="h-4 w-4" />
-          </Button>
-          <a
-            href={api.mails.rawUrl(primary.id)}
-            download={`${primary.subject ?? "message"}.eml`}
-            className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-            title="Download as .eml"
-            aria-label="Download as .eml"
-          >
-            <FileDown className="h-4 w-4" />
-          </a>
-          {/* Grouped rather than seven-plus equal icons in a row: tools
-              (find/star/add rule/link/download) above, state and triage below. */}
-          {!isMobile && <Separator orientation="vertical" className="mx-1 h-5" />}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={() => {
-              mailAction.perform({
-                accountId: primary.account_id, mailIds: [primary.id],
-                action: primary.is_seen ? "mark_unread" : "mark_read",
-              });
-            }}
-            title={primary.is_seen ? "Mark as unread" : "Mark as read"}
-            aria-label={primary.is_seen ? "Mark as unread" : "Mark as read"}
-          >
-            {primary.is_seen ? <MailIcon className="h-4 w-4" /> : <MailOpen className="h-4 w-4" />}
-          </Button>
-          {!isMobile && <Separator orientation="vertical" className="mx-1 h-5" />}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={() => {
-              if (isGlacier) {
-                setPendingGlacierRestore({ action: "archive" });
-                return;
-              }
-              mailAction.perform({
-                accountId: primary.account_id, mailIds: [primary.id],
-                action: "archive",
-              });
-            }}
-            title="Archive"
-            aria-label="Archive"
-          >
-            <Archive className="h-4 w-4" />
-          </Button>
-          <MoveToFolderPopover
-            accountId={primary.account_id}
-            currentFolderId={primary.folder_id}
-            open={moveOpen}
-            onOpenChange={setMoveOpen}
-            onMove={(targetFolderId) => {
-              if (isGlacierFolder(targetFolderId, glacierIds)) {
-                setPendingGlacierMove(targetFolderId);
-                return;
-              }
-              if (isGlacier) {
-                setPendingGlacierRestore({ action: "move", targetFolderId });
-                return;
-              }
-              mailAction.perform({
-                accountId: primary.account_id, mailIds: [primary.id],
-                action: "move", targetFolderId,
-              });
-            }}
-            trigger={
-              <Button variant="ghost" size="icon" className="h-8 w-8" title="Move to…" aria-label="Move to…">
-                <FolderInput className="h-4 w-4" />
-              </Button>
-            }
-          />
-          {/* A message the classifier ruled on shows Not spam and Spam in
-              place of the Junk control -- the same two actions, named for
-              what the message is rather than for whether the verdict was
-              right. One without a verdict keeps the Junk control alone. */}
-          {/* Not yet supported against a glaciered message -- moving is
-              recorded but performs no ruling from the stored copy, so
-              nothing here would visibly do what it claims. */}
-          {!isGlacier && (primary.verdict ? (
-            <>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8"
-                onClick={() =>
-                  mailAction.perform({
-                    accountId: primary.account_id, mailIds: [primary.id],
-                    action: "not_spam",
-                  })
-                }
-                title="Not spam"
-                aria-label="Not spam"
-              >
-                <NotSpamIcon className="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8"
-                onClick={() =>
-                  mailAction.perform({
-                    accountId: primary.account_id, mailIds: [primary.id],
-                    action: "spam",
-                  })
-                }
-                title="Spam"
-                aria-label="Spam"
-              >
-                <SpamIcon className="h-4 w-4" />
-              </Button>
-            </>
-          ) : isInJunk ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() =>
-                mailAction.perform({
-                  accountId: primary.account_id, mailIds: [primary.id],
-                  action: "not_spam",
-                })
-              }
-              title="Remove from Junk"
-              aria-label="Remove from Junk"
-            >
-              <Undo2 className="h-4 w-4" />
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() =>
-                mailAction.perform({
-                  accountId: primary.account_id, mailIds: [primary.id],
-                  action: "spam",
-                })
-              }
-              title="Move to Junk"
-              aria-label="Move to Junk"
-            >
-              <Ban className="h-4 w-4" />
-            </Button>
-          ))}
-          {/* The glacier's own permanent delete: offered whatever folder
-              the message currently sits in, since it never reaches Trash
-              on its way there -- distinct from the isInTrash branch
-              below, which empties an ordinary Trash the server still
-              holds a copy in. */}
-          {isGlacier && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 text-destructive"
-              onClick={() => setConfirmExpungeGlacier(true)}
-              title="Delete forever"
-              aria-label="Delete forever"
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          )}
-          {isInTrash ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 text-destructive"
-              onClick={() => setConfirmExpunge(true)}
-              title="Delete forever"
-              aria-label="Delete forever"
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => {
-                if (isGlacier) {
-                  setPendingGlacierRestore({ action: "trash" });
-                  return;
-                }
-                mailAction.perform({
-                  accountId: primary.account_id, mailIds: [primary.id],
-                  action: "trash",
-                });
-              }}
-              title="Move to trash"
-              aria-label="Move to trash"
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          )}
-        </div>
-      </div>
+      {!isMobile && header}
 
       <ConfirmDialog
         open={confirmExpunge}
@@ -780,6 +619,7 @@ export function ReadingPane() {
           data-slot="reader-thread"
           className="min-h-0 flex-1 overflow-auto"
         >
+          {isMobile && header}
           {newestFirst.map((m) => (
             <ThreadMessage
               key={m.id}

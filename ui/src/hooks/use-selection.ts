@@ -17,6 +17,11 @@ import { api } from "@/lib/api";
 import { invalidateAllFolderCaches } from "@/hooks/use-folders";
 import { openMailInCache, useMailAction } from "@/hooks/use-mail-intents";
 import { useToast } from "@/hooks/use-toast";
+import { doneSentence } from "@/lib/action-words";
+import type { IntentAction } from "@/lib/mail-intents";
+import { folderDisplayName } from "@/lib/folders";
+import { folderKeys } from "@/hooks/use-folders";
+import type { FolderResponse } from "@/types/api";
 import { ACTION_LABELS } from "@/lib/mail-intents";
 import { activeReplyDirtyForThreadIdAtom, selectedMailIdAtom } from "@/lib/atoms";
 import {
@@ -219,6 +224,22 @@ export function useBulkAction() {
         openMail?.folderId === state.predicate.folderId
       ) {
         setSelectedMailId(null);
+      }
+    },
+
+    // A folder-wide move cannot be undone, but it still says where the mail
+    // went.
+    onSuccess: (results, { action, requests }) => {
+      const count = results.reduce((n, r) => n + r.affected_count, 0);
+      const [{ accountId, targetFolderId }] = requests;
+      const target = qc.getQueryData<FolderResponse[]>(folderKeys.list(accountId))
+        ?.find((f) => f.id === targetFolderId);
+      if (count > 0 && ["trash", "archive", "spam", "move"].includes(action)) {
+        pushToast(doneSentence({
+          action: action as IntentAction, count, wholeConversations: false,
+          conversationSize: 1, moves: true,
+          folderName: target ? folderDisplayName(target) : undefined,
+        }), "success", 4000);
       }
     },
 

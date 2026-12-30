@@ -17,6 +17,8 @@ import { api } from "@/lib/api";
 import { mailKeys, refreshMailViews, refreshThreads, threadQueryOptions } from "@/hooks/use-mails";
 import { useToast } from "@/hooks/use-toast";
 import { activeReplyDirtyForThreadIdAtom, explicitlyUnreadMailIdAtom, selectedMailIdAtom } from "@/lib/atoms";
+import { doneSentence } from "@/lib/action-words";
+import { folderDisplayName } from "@/lib/folders";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
 import { kickDrainer, startDrainer } from "@/lib/intent-drainer";
 import {
@@ -52,41 +54,39 @@ import { type MailNavDirection, mailNavDirectionAtom } from "@/store/mail-nav-at
 import { folderKeys } from "@/hooks/use-folders";
 import type { FolderResponse, MessageSummary, ThreadResponse } from "@/types/api";
 
-/** What a single message's action says once taken, as in "Archived". */
-const DONE_LABELS: Record<IntentAction, string> = {
-  mark_read: "Marked as read",
-  mark_unread: "Marked as unread",
-  flag: "Starred",
-  unflag: "Unstarred",
-  move: "Moved",
-  archive: "Archived",
-  trash: "Moved to trash",
-  expunge: "Deleted forever",
-  spam: "Marked as spam",
-  not_spam: "Marked as not spam",
-};
-
-/** The same for a selection, after its count, as in "3 messages archived". */
-const BULK_DONE_LABELS: Record<IntentAction, string> = {
-  mark_read: "marked as read",
-  mark_unread: "marked as unread",
-  flag: "starred",
-  unflag: "unstarred",
-  move: "moved",
-  archive: "archived",
-  trash: "moved to trash",
-  expunge: "deleted forever",
-  spam: "marked as spam",
-  not_spam: "marked as not spam",
-};
-
 /** Actions whose undo is offered in a toast the moment they are taken --
  * the ones that take a message out of sight. Every undoable action can
  * also be taken back with Ctrl+Z. */
-const TOASTED_ACTIONS: ReadonlySet<IntentAction> = new Set(["archive", "trash", "spam"]);
+const TOASTED_ACTIONS: ReadonlySet<IntentAction> = new Set([
+  "archive", "trash", "spam", "not_spam", "move",
+]);
 
 /** The toast offering undo for an intent, closed if the intent fails. */
 const undoToastByIntent = new Map<string, string>();
+
+/** The same toast by undo step, closed once that step is undone. */
+const undoToastByEntry = new Map<string, string>();
+
+/** A mail's subject as the toast's second line, shortened to a few words. */
+function subjectLine(row: MessageSummary | undefined): string | undefined {
+  const subject = row?.subject?.trim();
+  if (!subject) return undefined;
+  return subject.length > 48 ? `${subject.slice(0, 47).trimEnd()}…` : subject;
+}
+
+/** The name a move's target folder is drawn with, from the folders loaded. */
+function folderNameOf(qc: QueryClient, accountId: string, folderId: string): string | undefined {
+  const folder = qc.getQueryData<FolderResponse[]>(folderKeys.list(accountId))?.find((f) => f.id === folderId);
+  return folder ? folderDisplayName(folder) : undefined;
+}
+
+/** How many messages the conversation of `mailId` holds, as last seen. */
+function conversationSizeOf(qc: QueryClient, mailId: string, row: MessageSummary | undefined): number {
+  const thread = qc
+    .getQueriesData<ThreadResponse>({ queryKey: mailKeys.allThreads() })
+    .find(([, data]) => data?.messages.some((m) => m.id === mailId))?.[1];
+  return thread?.messages.length ?? row?.thread_count ?? 1;
+}
 
 interface CachedRow {
   row: MessageSummary;
@@ -345,8 +345,18 @@ export function useMailAction() {
         }
       }
 
-      const label =
-        allIds.length === 1 ? DONE_LABELS[action] : `${allIds.length} messages ${BULK_DONE_LABELS[action]}`;
+      const first = cached.get(allIds[0])?.row;
+      const [{ accountId, targetFolderId, expandThreads }] = nonEmpty;
+      const label = doneSentence({
+        action,
+        count: allIds.length,
+        wholeConversations: !!expandThreads,
+        conversationSize: allIds.length > 1
+          ? 1
+          : expandThreads ? first?.thread_count ?? 1 : conversationSizeOf(qc, allIds[0], first),
+        folderName: targetFolderId ? folderNameOf(qc, accountId, targetFolderId) : undefined,
+        moves: intents.some((i) => !i.staysInPlace),
+      });
       // A ruling that moved nothing is recorded, not undone: the opposite
       // ruling is what takes it back.
       const takesBack = intents.some((i) => !i.staysInPlace);
@@ -356,10 +366,13 @@ export function useMailAction() {
       kickDrainer();
 
       if (entry && TOASTED_ACTIONS.has(action)) {
-        const toastId = pushToast(label, "success", 6000, {
-          label: "Undo",
-          onClick: () => undoMailAction(entry.id),
-        });
+        const toastId = pushToast(
+          label, "success", 6000,
+          { label: "Undo", onClick: () => undoMailAction(entry.id) },
+          undefined,
+          allIds.length === 1 ? subjectLine(first) : undefined,
+        );
+        undoToastByEntry.set(entry.id, toastId);
         for (const intent of intents) undoToastByIntent.set(intent.id, toastId);
       } else if (!takesBack && undoable) {
         pushToast(label, "success", 3000);
@@ -378,13 +391,16 @@ export function useMailAction() {
 
 /** Ctrl+Z / Cmd+Z's own action: undo this tab's newest step and say so. */
 export function useUndoMailAction() {
-  const { push: pushToast } = useToast();
+  const { push: pushToast, dismiss } = useToast();
   return useCallback((): boolean => {
     const entry = undoMailAction();
     if (entry === null) return false;
+    const offer = undoToastByEntry.get(entry.id);
+    if (offer) dismiss(offer);
+    undoToastByEntry.delete(entry.id);
     pushToast(`Undone: ${entry.label}`, "info", 3000);
     return true;
-  }, [pushToast]);
+  }, [pushToast, dismiss]);
 }
 
 /** Past tense of an action, for an outcome, as in "Not archived". */

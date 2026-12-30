@@ -55,3 +55,22 @@ export function resolveCalendarColor(
 export function calendarColorStyle(color: string): CSSProperties {
   return { "--cal-color": color } as CSSProperties;
 }
+
+/** The calendars with a colour filled in for each that names none, one that no
+ * other calendar shows while the palette lasts: two hashed ids can land on the
+ * same hue. In id order, so a calendar keeps its colour across reloads. */
+export function withDistinctColors<T extends Pick<Calendar, "id" | "color" | "color_override">>(
+  calendars: T[],
+): T[] {
+  const taken = new Set(calendars.map((c) => (c.color_override || c.color || "").toLowerCase()));
+  const given = new Map<string, string>();
+  for (const calendar of [...calendars].sort((a, b) => a.id.localeCompare(b.id))) {
+    if (calendar.color_override || calendar.color) continue;
+    const start = CALENDAR_PALETTE.indexOf(paletteColorForCalendarId(calendar.id) as (typeof CALENDAR_PALETTE)[number]);
+    const free = CALENDAR_PALETTE.map((_, i) => paletteColorForIndex(start + i)).find((c) => !taken.has(c));
+    const color = free ?? paletteColorForIndex(start);
+    taken.add(color);
+    given.set(calendar.id, color);
+  }
+  return calendars.map((c) => (given.has(c.id) ? { ...c, color: given.get(c.id)! } : c));
+}

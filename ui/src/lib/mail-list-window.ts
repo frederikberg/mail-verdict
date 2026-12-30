@@ -96,8 +96,12 @@ export function mergeRefreshedWindow<T extends WindowRow>(
   if (current.length === 0) return { rows: fresh, hasMore: freshHasMore };
 
   const freshIds = new Set(fresh.map((row) => row.id));
+  // A preserved row is one the reader read: it is drawn as read, rather than
+  // as it last was while unread.
   const preserved = preserveIds
-    ? current.filter((row) => preserveIds.has(row.id) && !freshIds.has(row.id))
+    ? current
+      .filter((row) => preserveIds.has(row.id) && !freshIds.has(row.id))
+      .map((row): T => ({ ...row, is_seen: true, unread_in_thread: 0 }))
     : [];
   // Merged back into fresh, in the same newest-first order the server
   // itself would return them in, before any of the windowing below sees

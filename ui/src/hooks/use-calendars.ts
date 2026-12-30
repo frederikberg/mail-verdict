@@ -1,6 +1,7 @@
 /** TanStack Query hooks for calendars and the identity-to-calendar mapping. */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { withDistinctColors } from "@/components/calendar/colors";
 import { api } from "@/lib/api";
 import { onceAPageLoad } from "@/lib/page-load";
 import type {
@@ -21,6 +22,7 @@ export function useCalendars() {
   return useQuery({
     queryKey: calendarKeys.list,
     queryFn: () => api.calendars.list(),
+    select: withDistinctColors,
     staleTime: 60_000,
     refetchOnMount: onceAPageLoad(true),
   });
