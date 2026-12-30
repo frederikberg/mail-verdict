@@ -216,7 +216,7 @@ export function ComposeDialog() {
         <DialogHeader>
           <DialogTitle className="pr-16">{taken ? unsentTitle(taken.mail) : "New Message"}</DialogTitle>
         </DialogHeader>
-        {writing && !taken && begunNew.length > 0 && (
+        {open && writing && !taken && begunNew.length > 0 && (
           <div className="rounded-md border">
             <UnsentRows mails={begunNew} />
           </div>

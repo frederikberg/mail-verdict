@@ -387,7 +387,9 @@ export function useMailAction() {
         wholeConversations: !!expandThreads,
         conversationSize: allIds.length > 1
           ? 1
-          : expandThreads ? first?.thread_count ?? 1 : conversationSizeOf(qc, allIds[0], first),
+          : expandThreads && first?.thread_count
+            ? first.thread_count
+            : conversationSizeOf(qc, allIds[0], first),
         folderName: targetFolderId ? folderNameOf(qc, accountId, targetFolderId) : undefined,
         moves: intents.some((i) => !i.staysInPlace),
       });

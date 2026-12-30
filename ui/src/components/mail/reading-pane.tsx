@@ -36,7 +36,7 @@ import { ReplyBox } from "@/components/mail/reply-box";
 import { DraftEditor } from "@/components/mail/draft-editor";
 import { ThreadMessage } from "@/components/mail/thread-message";
 import { BulkPanel } from "@/components/mail/bulk-panel";
-import { ConversationBar, useSeenOnScreen } from "@/components/mail/conversation-bar";
+import { conversationActions, useSeenOnScreen } from "@/components/mail/conversation";
 import { MoveToFolderPopover } from "@/components/mail/move-to-folder-popover";
 import { useAssistantLaunch } from "@/hooks/use-assistant-launch";
 import { api } from "@/lib/api";
@@ -54,6 +54,7 @@ import type { IntentAction } from "@/lib/mail-intents";
 import {
   glacierFolderIds, glacierMoveWarning, glacierRestoreWarning, isGlacierFolder,
 } from "@/lib/glacier";
+import { extractSenderName } from "@/lib/format";
 import { cn, isEditableElement } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
@@ -451,6 +452,7 @@ export function ReadingPane() {
     }] : []),
   ];
   const rare: ReaderAction[] = [
+    ...conversationActions(messages, primary, isInTrash, (input) => mailAction.perform(input)),
     { key: "find", label: "Find in message", icon: <Search className="h-4 w-4" />, onClick: () => setFindOpen(true) },
     {
       key: "ask", label: "Ask the assistant about this mail", icon: <Sparkles className="h-4 w-4" />,
@@ -498,9 +500,13 @@ export function ReadingPane() {
           )}
       </h2>
       {messages.length > 1 && (
-        <Badge variant="secondary" className="self-start">
-          {messages.length} messages
-        </Badge>
+        <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <Badge variant="secondary">{messages.length} messages</Badge>
+          {/* Which one the buttons and the reply act on. */}
+          <span title="The buttons below and the reply act on this one">
+            Open: <span className="font-medium text-foreground">{extractSenderName(primary.from_addr)}</span>
+          </span>
+        </p>
       )}
       <ReaderToolbar frequent={isMobile ? frequent.slice(0, 3) : frequent} rare={isMobile ? [...frequent.slice(3), ...rare] : rare} />
     </div>
@@ -589,8 +595,6 @@ export function ReadingPane() {
           setPendingGlacierRestore(null);
         }}
       />
-
-      <ConversationBar messages={messages} primary={primary} onAct={(input) => mailAction.perform(input)} />
 
       {/* The find bar takes its own row above the thread rather than
           floating over it, so the open message's header and its controls
