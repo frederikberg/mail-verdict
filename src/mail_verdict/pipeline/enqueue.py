@@ -22,6 +22,9 @@ provider: their embeddings wait, their mail does not. `reconcile_once` releases
 what that transaction could not, such as a run whose message has no embedding to
 wait for.
 
+The run keeps the folder its message arrived in, which is how one that is worked
+hours later knows mail a person has filed since (pipeline/runner.py).
+
 Only an insert makes a run, never an update: a stage reacting to a move would
 see the move it just made itself, and `origin` cannot tell the two apart.
 """
@@ -79,7 +82,8 @@ SAME_ARRIVAL = timedelta(hours=1)
 # in a folder the pipeline runs on, the asked-about one first. None is also the
 # answer for a message that is gone.
 _LIVE_COPY = f"""
-    SELECT m.id, m.account_id, m.msg_key, m.envelope
+    SELECT m.id, m.account_id, m.msg_key, m.envelope, m.folder_id,
+           src.folder_id AS source_folder_id, src.expunged_at IS NOT NULL AS source_gone
     FROM messages src
     JOIN messages m ON m.account_id = src.account_id AND m.msg_key = src.msg_key
     JOIN folders f ON f.id = m.folder_id
@@ -135,10 +139,18 @@ async def is_live_pipeline_possible(
 
 async def note_arrival(
     session: AsyncSession, *, account_id: uuid.UUID, message_id: uuid.UUID,
+    folder_id: uuid.UUID | None = None,
 ) -> bool:
     """
     Make the run of a message that arrived, once for good, waiting for its
     embedding.
+
+    Args:
+        session: Active AsyncSession (caller commits)
+        account_id: The account it arrived on
+        message_id: The row it was mirrored as
+        folder_id: The folder it was mirrored into, which the row may have
+            left since; where it is now when not given
 
     Returns:
         Whether there was none yet
@@ -146,15 +158,24 @@ async def note_arrival(
     copy = await _live_copy(session, account_id, message_id)
     if copy is None:
         return False
+    # A copy that stands in for a row that is gone was moved out of the folder
+    # the mail arrived in; one beside it arrived where it is.
+    arrived_in = (
+        folder_id or copy.source_folder_id
+        if copy.id == message_id or copy.source_gone else copy.folder_id
+    )
     insert = pg_insert(PipelineRun).values(
-        account_id=account_id, msg_key=copy.msg_key, message_id=copy.id,
+        account_id=account_id, msg_key=copy.msg_key, message_id=copy.id, folder_id=arrived_in,
         from_addr=Envelope.of(copy.envelope).from_addr, user_id=owner_of(account_id),
         dedup_key="live", origin="live", apply=True, priority=0, status=WAITING,
     )
     inserted = await session.scalar(
         insert.on_conflict_do_update(
             index_elements=["account_id", "msg_key", "dedup_key"],
-            set_={"message_id": insert.excluded.message_id},
+            set_={
+                "message_id": insert.excluded.message_id,
+                "folder_id": insert.excluded.folder_id,
+            },
             where=PipelineRun.message_id.is_distinct_from(insert.excluded.message_id),
         ).returning(literal_column("(xmax = 0)", Boolean))
     )
@@ -209,7 +230,10 @@ async def enqueue_live_arrival(
     async with db.session() as session:
         await follow_new_row(session, account_id=account_id, message_id=message_id)
         if not event.replay:
-            await note_arrival(session, account_id=account_id, message_id=message_id)
+            await note_arrival(
+                session, account_id=account_id, message_id=message_id,
+                folder_id=uuid.UUID(event.folder_id) if event.folder_id else None,
+            )
     if event.replay:
         return
 

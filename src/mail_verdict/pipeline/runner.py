@@ -14,6 +14,10 @@ The three invariants the design rests on, each closing a family of races:
   - Effects are projected onto the in-memory MessageView as they apply, so
     a later stage in the same run sees intended state without a re-read.
 
+A run can be hours or days late: its provider was away, or its person agreed to
+one only now. A message somebody has filed in another folder since is judged as
+any other, and stays where it is and as it is (`_filed_since`).
+
 A crash mid-run re-executes from the first stage; every effect is
 idempotent (see pipeline/contracts.py), so this is safe by construction
 and there is no per-stage checkpoint to reconstruct.
@@ -352,6 +356,7 @@ class PipelineRunner:
             orders=OrderLookup(self._db, owner),
             catching_up=bool(row.get("awaits_agreement")),
         )
+        filed = _filed_since(row, view)
         earlier = {entry["stage_id"]: entry for entry in row.get("trace") or []}
         awaits_agreement = False
 
@@ -382,6 +387,7 @@ class PipelineRunner:
             view, applied = await apply_effects(
                 self._db, view, outcome.effects, apply=apply_writes,
                 folders=ctx.folders, event_ring=self._event_ring, stage_id=stage_def.stage_id,
+                filed=filed, run_id=run_id,
             )
             # stage_def.halt is the persisted per-stage config a person sets
             # in the pipeline editor; outcome.halt is a stage halting on its
@@ -544,6 +550,13 @@ class PipelineRunner:
                     "halted_at": outcome.halted_at_stage,
                 },
             )
+
+
+def _filed_since(row: Mapping[str, Any], view: MessageView) -> bool:
+    """Whether the message was filed elsewhere since it arrived: it is in
+    another folder than the run knows of. A run that knows of none cannot
+    tell, and leaves it alone. A dry run has no arrival to compare with."""
+    return "folder_id" in row and row["folder_id"] != view.folder.id
 
 
 async def _execute(stage: Stage, view: MessageView, ctx: RunContext) -> StageOutcome:

@@ -2076,6 +2076,12 @@ class PipelineRun(Base, _Queue):
     account_id: Mapped[uuid.UUID] = _account()
     msg_key: Mapped[bytes] = _msg_key()
     message_id: Mapped[uuid.UUID | None] = _col(Uuid, _MESSAGE, nullable=True)
+    folder_id: Mapped[uuid.UUID | None] = _col(
+        Uuid,
+        "The folder the message arrived in, or the one the run itself moved it to. Found "
+        "anywhere else, somebody has filed it.",
+        nullable=True,
+    )
     sweep_id: Mapped[uuid.UUID | None] = _col(
         Uuid, "Which run over old mail it belongs to.", nullable=True
     )

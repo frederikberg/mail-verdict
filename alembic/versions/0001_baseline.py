@@ -1143,6 +1143,7 @@ def upgrade() -> None:
         sa.Column("account_id", sa.Uuid(), nullable=False),
         sa.Column("msg_key", sa.LargeBinary(), nullable=False),
         sa.Column("message_id", sa.Uuid(), nullable=True),
+        sa.Column("folder_id", sa.Uuid(), nullable=True),
         sa.Column("sweep_id", sa.Uuid(), nullable=True),
         sa.Column("dedup_key", sa.Text(), nullable=False),
         sa.Column("from_addr", sa.LargeBinary(), nullable=True),

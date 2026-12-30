@@ -2301,6 +2301,10 @@
           "form": "readable",
           "reason": "Which message it is about. The id names a row, nothing in it."
         },
+        "folder_id": {
+          "form": "readable",
+          "reason": "The folder the message arrived in, or the one the run itself moved it to. Found anywhere else, somebody has filed it."
+        },
         "sweep_id": {
           "form": "readable",
           "reason": "Which run over old mail it belongs to."
