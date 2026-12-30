@@ -109,6 +109,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `GET /api/outbox/{id}` and its files hand out a message that could not be sent, or may have been, so that it can be opened again
 - The assistant's button for a change nothing brings back says so ("Delete for good", "Accept, delete for good")
 - "Mail since 03:02 is still arriving" says what is missing, and goes once every mailbox was compared with its mail server
+- What is written in the web app is never lost: a mail that was begun is kept under a name of its own, files included, until it is sent, saved or deleted, and is offered above the list. Undo after Send, closing, Back, a reload and the next mail no longer cost it. Events, contacts, rules and settings keep what was typed as well
+- Compose, a contact's address and Undo open the compose window on a phone. It starts in To, Enter takes the first suggestion, Ctrl+Enter sends
+- A mail that could not be sent, or may have been, opens again from its notice and from the bell; the second kind asks before it goes out again
+- A conversation unfolds its unread mails, which count as read once they were on the screen, and can be archived or deleted as a whole
+- A Mail Key saved as a PDF or in a password manager stays the key when the page ends before Continue, and the PDF says when it was made
+- A mail that could not be put back from the archive is named in the bell, with the word that its copy is safe
+- The first message of a chat with the assistant can carry files
+- The line about mail that arrived during a pause ("16 new messages") reaches the devices that chose folders for their notifications. It was never sent to anybody
+- One alert that names no message cannot keep a mail that is stuck from being announced any more
+- Why a mail did not go out is said in words on the web
 
 ## [10.9.2] - 2026-12-27
 

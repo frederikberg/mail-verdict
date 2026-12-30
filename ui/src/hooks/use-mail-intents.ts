@@ -163,7 +163,10 @@ function snapshotMessage(
  * shown, so a message another pending action already took away is never
  * chosen.
  */
-function neighbourOf(qc: QueryClient, mailId: string, direction: MailNavDirection): string | null {
+function neighbourOf(
+  qc: QueryClient, mailId: string, direction: MailNavDirection,
+  isLeaving: (row: MessageSummary) => boolean,
+): string | null {
   const intents = projectableIntents(getLedgerSnapshot());
   const lists = qc
     .getQueryCache()
@@ -183,7 +186,13 @@ function neighbourOf(qc: QueryClient, mailId: string, direction: MailNavDirectio
     const at = ids.indexOf(mailId);
     if (at < 0) continue;
     const step = direction === "older" ? 1 : -1;
-    return ids[at + step] ?? ids[at - step] ?? null;
+    // In a list of single mails the others of its conversation go with it.
+    const next = (by: number) => {
+      let i = at + by;
+      while (i >= 0 && i < shown.length && isLeaving(shown[i])) i += by;
+      return ids[i];
+    };
+    return next(step) ?? next(-step) ?? null;
   }
   return null;
 }
@@ -363,7 +372,10 @@ export function useMailAction() {
           takesOpen.threadId !== null && takesOpen.threadId === activeReplyDirtyForThreadId;
         if (!hasDirtyReply) {
           // Read before the intent is recorded, off the list as shown.
-          setSelectedMailId(allIds.length === 1 ? neighbourOf(qc, takesOpen.id, navDirection) : null);
+          setSelectedMailId(allIds.length === 1 ? neighbourOf(qc, takesOpen.id, navDirection, (row) =>
+                leaving.some((i) => i.expandThreads && i.messages.some(
+                  (m) => m.threadId === row.thread_id && m.folderId === row.folder_id,
+                ))) : null);
         }
       }
 

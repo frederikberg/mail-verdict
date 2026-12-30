@@ -11,7 +11,7 @@
  * database so that they outlive it; on a visit by the page alone.
  */
 
-import { isVisit, personStorage, requireUserId, scopedKeyFor } from "@/lib/user-storage";
+import { isVisit, mayKeepTyped, personStorage, requireUserId, scopedKeyFor } from "@/lib/user-storage";
 
 export type UnsentOrigin = "new" | "reply" | "reply-all" | "forward" | "draft";
 export type TypedRecipients = Partial<Record<"to" | "cc" | "bcc", string>>;
@@ -158,6 +158,7 @@ export function subscribeUnsent(listener: () => void): () => void {
  * the server's answers makes room: they can be asked for again.
  */
 export function keepUnsent(mail: UnsentMail): boolean {
+  if (!mayKeepTyped()) return false;
   const write = () => personStorage().setItem(keyOf(mail.id), JSON.stringify(mail));
   try {
     write();

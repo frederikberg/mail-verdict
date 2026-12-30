@@ -79,6 +79,12 @@ export function forgetPerson(): void {
   }
 }
 
+/** Whether what the person types may still be written down here. Not once a
+ * visit is over: the page they leave must not put it back on the computer. */
+export function mayKeepTyped(): boolean {
+  return !(visiting && forgotten);
+}
+
 /** The id bound by `bindUser`, or null before `/api/me` has answered. */
 export function boundUser(): string | null {
   return boundUserId;

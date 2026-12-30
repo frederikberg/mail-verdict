@@ -11676,6 +11676,17 @@
             ],
             "title": "Body Html"
           },
+          "body_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Text"
+          },
           "cc": {
             "anyOf": [
               {

@@ -10,6 +10,7 @@ import { useIdentities } from "@/hooks/use-identities";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError, api } from "@/lib/api";
 import { composeIntentAtom } from "@/lib/atoms";
+import { requestProblem } from "@/lib/failure-words";
 import { extractEmail } from "@/lib/format";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
 import {
@@ -196,7 +197,7 @@ export function useReopenFromOutbox(): (outboxId: string) => Promise<void> {
         push(
           err instanceof ApiError && err.status === 404
             ? "This message is not on the server any more."
-            : `Could not open the message: ${err instanceof Error ? err.message : "no answer"}`,
+            : `Could not open the message: ${requestProblem(err)}.`,
           "error",
         );
       }

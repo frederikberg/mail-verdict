@@ -13,7 +13,7 @@ import {
   waitingMails,
   type UnsentMail,
 } from "./unsent-mail.ts";
-import { bindUser, keepForThisVisitOnly, unbindUser } from "./user-storage.ts";
+import { bindUser, forgetPerson, keepForThisVisitOnly, unbindUser } from "./user-storage.ts";
 
 class FakeStorage {
   data = new Map<string, string>();
@@ -22,6 +22,7 @@ class FakeStorage {
   key(i: number) { return [...this.data.keys()][i] ?? null; }
   getItem(k: string) { return this.data.get(k) ?? null; }
   removeItem(k: string) { this.data.delete(k); }
+  clear() { this.data.clear(); }
   setItem(k: string, v: string) {
     const others = [...this.data].reduce((sum, [key, value]) => sum + (key === k ? 0 : value.length), 0);
     if (others + v.length > this.limit) throw new Error("QuotaExceededError");
@@ -107,6 +108,11 @@ test("on a visit nothing is written to the borrowed computer", () => {
   keepUnsent(mail("h"));
   assert.equal(local.length, 0);
   assert.equal(unsentMails().length, 1);
+  // The visit ends with a composer open, which is taken down after it.
+  tab.clear();
+  forgetPerson();
+  keepUnsent(mail("h"));
+  assert.equal(tab.length + local.length, 0);
 });
 
 test("it is named by whom it is to and what it is about", () => {

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useAcknowledgeNotification, useAllAccountsNotifications } from "@/hooks/use-notifications";
 import { useReopenFromOutbox } from "@/hooks/use-unsent-mail";
 import { subscribeUnsent, unsentMails, type UnsentMail } from "@/lib/unsent-mail";
+import { mailServerProblem } from "@/lib/failure-words";
 import { cn } from "@/lib/utils";
 import type { NotificationResponse } from "@/types/api";
 
@@ -28,7 +29,8 @@ function named(n: NotificationResponse): string {
 
 function whatHappened(n: NotificationResponse): string {
   const failed = n.action === "draft" ? "was not saved" : "was not sent";
-  return `${named(n)} ${failed}${n.error ? `: ${n.error}` : "."}`;
+  const why = mailServerProblem(n.error_class, n.error);
+  return `${named(n)} ${failed}${why ? `: ${why}` : "."}`;
 }
 
 /** Whether a notification is about a message to send or a draft to save that

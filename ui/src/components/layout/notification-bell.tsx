@@ -44,6 +44,7 @@ import {
   useAllAccountsNotifications,
 } from "@/hooks/use-notifications";
 import { useAccounts } from "@/hooks/use-accounts";
+import { mailServerProblem } from "@/lib/failure-words";
 import { useReopenFromOutbox } from "@/hooks/use-unsent-mail";
 import { isUnsentMail } from "@/components/mail/outbox-dead-banner";
 import { useOpenMessage } from "@/hooks/use-open-message";
@@ -159,7 +160,9 @@ function SystemRow({
         </span>
       )}
       {notification.error && (
-        <span className="text-xs text-destructive">{notification.error}</span>
+        <span className="text-xs text-destructive">
+          {mailServerProblem(notification.error_class, notification.error)}
+        </span>
       )}
       {stillApplied && notification.headline === null && (
         <span className="text-xs text-muted-foreground">

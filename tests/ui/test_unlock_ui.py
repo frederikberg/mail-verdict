@@ -104,10 +104,11 @@ def test_first_set_up_keeps_asking_until_the_mail_key_is_put_away(
 
     with page.expect_download() as saved:
         page.get_by_role("button", name=re.compile("PDF")).click()
-    assert saved.value.suggested_filename == "MailVerdict Mail Key.pdf"
-    page.get_by_role("button", name="Continue").click()
-    expect(page.get_by_role("button", name="Compose")).to_be_visible(timeout=_SOON_MS)
-
+    # It says when it was made: an earlier one may lie beside it.
+    assert re.fullmatch(
+        r"MailVerdict Mail Key, \d{4}-\d\d-\d\d \d\d\.\d\d\.pdf", saved.value.suggested_filename,
+    )
+    # Saved is put away: the page may end before Continue, the key stays.
     page.reload()
     expect(page.get_by_role("button", name="Compose")).to_be_visible(timeout=_SOON_MS)
 

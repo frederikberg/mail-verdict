@@ -26,8 +26,10 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   icon of its own in the sidebar. One folder can sit in several views. Views are yours alone.
 - Folders and views show their unread count; *Show total message counts* (Settings → Mail, off by
   default) adds each one's total beside it, dimmed, on the web and in the app alike.
-- A conversation reads newest first. Any earlier message in it can be made the open one, so the
-  toolbar and the reply act on that message instead of the newest. An open conversation updates
+- A conversation reads newest first, with every unread message unfolded. A message counts as read
+  once it was on the screen; a folded unread one keeps a dot. Any earlier message can be made the
+  open one: the toolbar and the reply act on that message, which the line above the conversation
+  names, and *Archive conversation* and *Delete conversation* stand beside it for all of it. An open conversation updates
   live: a reply arriving, or your own sent reply, shows up in it without reopening it.
 - A message header's sender and recipients copy their addresses on a click, each alone or a whole
   line comma-separated.
@@ -78,6 +80,16 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 - Recipient chips can be dragged between To, Cc and Bcc. A right click (or a long press) copies,
   cuts, edits, moves or removes one; a clicked chip takes Ctrl+C and Ctrl+X, and a double click or
   Enter turns it back into text to edit.
+- **Nothing written is lost.** A mail that was begun stays in this browser under a name of its own
+  ("Reply to Ben"), files included, until it is sent, saved as a draft or deleted: through closing,
+  another page, Back, a reload, a server that does not answer and Undo after Send. It is offered
+  above the mail list, in the mail it answers and in an empty composer. *Keep for later* puts one
+  aside without a question, to look something up. A new event, contact or rule and changed settings
+  are kept the same way. On a borrowed computer it lasts as long as the visit, whose end asks first.
+- **A mail that could not be sent** opens again from the notice above every page or from the bell,
+  with its text and files. One that may have been sent asks before it goes out a second time.
+- **Without a mouse:** Compose starts in To, Enter takes the first suggestion, Ctrl+Enter sends (and
+  saves an event).
 - Reopening a draft continues editing it in place, and sending one leaves no draft behind.
 - **Send exactly once:** pressing Send takes the message out of the composer at once and sends it
   exactly once — the server refuses a repeat whatever the browser does — and a failure brings the

@@ -7,7 +7,7 @@
  * (`personStorage`). A form with a password leaves it out of its values.
  */
 
-import { personStorage, requireUserId, scopedKeyFor } from "@/lib/user-storage";
+import { mayKeepTyped, personStorage, requireUserId, scopedKeyFor } from "@/lib/user-storage";
 
 export interface KeptForm<T = unknown> {
   id: string;
@@ -44,6 +44,7 @@ export function keptForms<T>(form: string): KeptForm<T>[] {
 }
 
 export function keepForm(entry: KeptForm): void {
+  if (!mayKeepTyped()) return;
   try {
     personStorage().setItem(keyOf(entry.id), JSON.stringify(entry));
   } catch {

@@ -35,6 +35,7 @@ import { useAcknowledgeOutbox } from "@/hooks/use-notifications";
 import { useToast } from "@/hooks/use-toast";
 import type { TakenUp } from "@/hooks/use-unsent-mail";
 import { ApiError } from "@/lib/api";
+import { requestProblem } from "@/lib/failure-words";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
 import {
   holdUnsent,
@@ -79,12 +80,6 @@ export interface ComposeFormControls {
   putAside: () => void;
   /** Deletes it on purpose, with Undo; the host closes after it. */
   discard: () => void;
-}
-
-/** Why sending or saving did not work, for a person. */
-function problemOf(err: Error): string {
-  const isUnreachable = !(err instanceof ApiError) || [502, 503, 504].includes(err.status);
-  return isUnreachable ? "The server is not reachable" : err.message.replace(/\.$/, "");
 }
 
 /** A field with its name in front, so that a filled one says what it is. */
@@ -494,7 +489,7 @@ export function ComposeForm({
         if (!leftRef.current) onDone();
       },
       (err: Error) => {
-        const problem = `${kind === "send" ? "Not sent" : "Not saved"}: ${problemOf(err)}. Your text is kept.`;
+        const problem = `${kind === "send" ? "Not sent" : "Not saved"}: ${requestProblem(err)}. Your text is kept.`;
         submittingRef.current = false;
         if (leftRef.current) {
           releaseRef.current();

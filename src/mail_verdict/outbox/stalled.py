@@ -192,8 +192,12 @@ def _describe(row: _Stalled) -> tuple[str, str]:
 def _settled_sql(scope: str) -> str:
     """Resolve every unresolved stalled alert within `scope` whose row was
     sent, or whose staged send was cancelled. The row id is the part of
-    dedupe_key after DEDUPE_PREFIX."""
-    row_id = "substr(a.dedupe_key, :prefix_len + 1)::uuid"
+    dedupe_key after DEDUPE_PREFIX; a key without one names no message, and
+    must not fail the statement, which looks at everybody's alerts at once."""
+    row_id = (
+        "CASE WHEN pg_input_is_valid(substr(a.dedupe_key, :prefix_len + 1), 'uuid') "
+        "THEN substr(a.dedupe_key, :prefix_len + 1)::uuid END"
+    )
     return f"""
         UPDATE alerts a SET dismissed_at = now()
         WHERE a.kind = 'outbox_stalled'

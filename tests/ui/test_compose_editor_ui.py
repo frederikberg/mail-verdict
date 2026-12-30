@@ -793,7 +793,7 @@ class TestUndoReopensTheComposer:
 
         reopened = page.get_by_role("dialog")
         expect(reopened).to_be_visible(timeout=10_000)
-        expect(reopened.get_by_text(recipient, exact=False)).to_be_visible(timeout=10_000)
+        expect(reopened.locator(f'[data-recipient-chip="{recipient}"]')).to_be_visible()
         expect(reopened.get_by_role("textbox", name="Subject", exact=True)).to_have_value(
             subject,
         )

@@ -20,6 +20,7 @@ import { useTakeUp, useWaitingMails, type TakenUp } from "@/hooks/use-unsent-mai
 import { api } from "@/lib/api";
 import { fetchAttachmentFiles } from "@/lib/attachment-files";
 import { activeReplyDirtyForThreadIdAtom, requestReplyModeAtom } from "@/lib/atoms";
+import { requestProblem } from "@/lib/failure-words";
 import { extractEmail, extractSenderName } from "@/lib/format";
 import type { UnsentMail } from "@/lib/unsent-mail";
 import { cn } from "@/lib/utils";
@@ -95,7 +96,7 @@ export function ReplyBox({ source, ownEmail }: ReplyBoxProps) {
         setQuoteHtml(quote.html);
       })
       .catch((err: unknown) => {
-        pushToast(err instanceof Error ? err.message : "Could not prepare the reply", "error");
+        pushToast(`Could not prepare the reply: ${requestProblem(err)}.`, "error");
         setMode(null);
       })
       .finally(() => setLoading(false));
