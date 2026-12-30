@@ -187,9 +187,8 @@ async def _summaries(session: AsyncSession, rows: Sequence[_ListedRow]) -> list[
     ids = [row.id for row in rows]
     shown = await load_display(session, ids)
     marks = await list_row_marks(session, ids)
-    sizes = await _conversation_sizes(
-        session, [shown[row.id] for row in rows if row.thread_count is not None and row.id in shown],
-    )
+    threaded = [row.id for row in rows if row.thread_count is not None]
+    sizes = await _conversation_sizes(session, [shown[i] for i in threaded if i in shown])
     names = await recipient_names(session, list(shown.values()))
     return [
         _summary(

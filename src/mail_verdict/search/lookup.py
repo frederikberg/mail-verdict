@@ -220,6 +220,7 @@ def _written_to(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[st
 _OPERATIONS: dict[str, Answer] = {
     "words": _words, "model": _model, "meaning": _meaning,
     "contact_groups": _contact_groups, "contact_photos": _contact_photos,
-    "contacts_of": _contacts_of, "contact_names": _contact_names, "recent_contacts": _recent_contacts,
+    "contacts_of": _contacts_of, "contact_names": _contact_names,
+    "recent_contacts": _recent_contacts,
     "correspondents": _correspondents, "written_to": _written_to,
 }
