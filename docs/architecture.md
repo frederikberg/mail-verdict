@@ -519,9 +519,11 @@ answer, which would turn a scoped search into an unscoped one with a smaller pag
 The database cannot search, sort or compare sealed content. What needs that is kept again in one
 file per person (`search/`, on `search.directory`): SQLite, encrypted as a whole with a key derived
 from the person's own, its log included. It holds the words and vectors of their mail, archived
-mail too, the people they have exchanged mail with, and their contact list. It holds no text that
+mail too, with the names of attached files, the people they have exchanged mail with, and their contact list. It holds no text that
 could be shown: hits are message ids, and the web process loads their rows. A file is disposable. A
-lost or damaged one, or one of keys the person replaced, is made again from the rows.
+lost or damaged one, one of keys the person replaced, or one of another layout is made again from
+the rows, newest mail first; no mail has to change for that, and vectors are read, not computed
+again.
 
 **One process writes, two read.** The writer (`search/writer.py`) runs at the lowest priority in a
 process of its own, together with the embedding queue whose vectors it takes. The search processes

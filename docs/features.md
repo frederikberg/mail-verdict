@@ -135,6 +135,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   you pick. Results rank by whether the word itself matched rather than merely started a longer
   one, then by where the match lands, newest first within that. A typo-tolerant fallback catches a
   query the primary match misses entirely.
+- The name of an attached file finds its mail, as a word of the body. An excerpt shows what was
+  written, or the file's name, never the header lines of a quoted mail or the subject again.
 - ä, ö, ü and ß and their two letters find each other in mail, contacts and events:
   "Arbeitsunfaehigkeit" and "Arbeitsunfähigkeit", "Müller" and "Mueller", "Strasse" and "Straße".
 - **Semantic search** runs over an embedding of every message, for finding mail by meaning rather

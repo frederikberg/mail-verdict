@@ -14,7 +14,7 @@ from mail_verdict.postimap.journal import Position
 from mail_verdict.seal.keys import KeyRing
 
 # A file of another version is filled again from the rows.
-_VERSION = 3
+_VERSION = 4
 
 _CACHE_KIB = 2048
 _WRITER_CACHE_KIB = 16384
