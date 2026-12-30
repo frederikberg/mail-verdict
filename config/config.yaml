@@ -51,8 +51,7 @@ auth:
   # MAIL_VERDICT_AUTH_AUDIENCES.
   audiences: []
   # Subjects (`sub` claims) that sign in as the instance owner: the first
-  # user, who owns every account that existed before users did and is always
-  # an enabled admin. Every subject listed here is the SAME user -- list one
+  # user, who is always an enabled admin. Every subject listed here is the SAME user -- list one
   # person's own identities (their login, their machine tokens), never two
   # people. They are linked to the owner at startup only while the owner has
   # no subject at all (a new instance, or one whose owner lost every subject);
@@ -87,12 +86,15 @@ auth:
   principal_cache_seconds: 30
   # How a native app's sign-in is told apart from the same person's other
   # sign-ins, so that one phone can be revoked alone (auth/sign_ins.py).
-  # `zitadel_jti`: the OIDC session id Zitadel puts in front of every access
-  # token's jti (`<session>-at_<token>`), the same across every refresh of
-  # one sign-in; a token from the native client whose jti is not in that
-  # shape is refused rather than let through unlisted. `subject`: one entry
-  # per person, for an issuer whose access tokens carry no such handle.
-  native_sign_in_handle: zitadel_jti
+  # `session`: the issuer's sign-in session, the same across every refresh of
+  # one sign-in -- Zitadel's, from the front of its access token's jti, else
+  # the `sid` claim (Keycloak, authentik). A token from the native client with
+  # neither is refused rather than let through unlisted. `subject`: one entry
+  # per person, for an issuer whose access tokens name no session. A phone
+  # removed there gets back in only with a sign-in newer than the removal,
+  # which the token has to show (`auth_time`); without that claim the person
+  # cannot sign in on a phone again.
+  native_sign_in_handle: session
   # Served unauthenticated by GET /api/auth/config so a native app can start
   # a sign-in before it holds a token. An empty client id means this server
   # offers no native sign-in.

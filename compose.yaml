@@ -5,6 +5,9 @@
 #   export COMPOSE_ENV_FILES=.prod.env
 #   docker compose up -d
 #
+# With COMPOSE_PROFILES=signin in .prod.env it also runs the proxy people reach, with a certificate
+# for your name, and the sign-in in front of the app (oauth2-proxy). Without it, bring your own.
+#
 # Updating, with this file in its new version. The middle two lines replace one copy of the keeper
 # and wait until it holds everybody's keys; a bare `up -d` replaces both at once when their version
 # changed, and everybody is locked until one of their devices unlocks.
@@ -64,6 +67,8 @@ services:
       MAIL_VERDICT_AUTH_JWKS_URL: "${MAIL_VERDICT_AUTH_JWKS_URL:-}"
       MAIL_VERDICT_AUTH_AUDIENCES: "${MAIL_VERDICT_AUTH_AUDIENCES:-}"
       MAIL_VERDICT_AUTH_OWNER_SUBJECTS: "${MAIL_VERDICT_AUTH_OWNER_SUBJECTS:-}"
+      # The public client the phone apps sign in with; empty offers them none.
+      MAIL_VERDICT_AUTH_NATIVE_CLIENT_ID: "${MAIL_VERDICT_AUTH_NATIVE_CLIENT_ID:-}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
     depends_on:
@@ -135,6 +140,61 @@ services:
         sys.exit("the keeper did not become ready: see docker logs mv-keeper")
     restart: "no"
 
+  # --- the profile `signin` ---------------------------------------------------------------------
+
+  # What people reach. It gets the certificate for the name itself (ports 80 and 443 open to the
+  # world), sends the paths a phone unlocks on straight to the app and everything else through the
+  # sign-in.
+  proxy:
+    <<: *service
+    # Compose writes the Caddyfile below into the container, which a read-only one refuses.
+    read_only: false
+    profiles: [signin]
+    image: docker.io/library/caddy:2.11.9-alpine
+    container_name: mv-proxy
+    cap_add: [NET_BIND_SERVICE]
+    ports: ["80:80", "443:443"]
+    tmpfs: [/config, /tmp]
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      # The certificates; without it they are asked for again.
+      - caddy-data:/data
+
+  # Signs the browser in at your sign-in service and hands its token on. A request that brings a
+  # token of its own (a phone, an agent) is let through with it.
+  sign-in:
+    <<: *service
+    profiles: [signin]
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    container_name: mv-sign-in
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: "${MAIL_VERDICT_AUTH_ISSUER:-}"
+      OAUTH2_PROXY_CLIENT_ID: "${MAIL_VERDICT_SIGNIN_CLIENT_ID:-}"
+      OAUTH2_PROXY_CLIENT_SECRET: "${MAIL_VERDICT_SIGNIN_CLIENT_SECRET:-}"
+      OAUTH2_PROXY_COOKIE_SECRET: "${MAIL_VERDICT_SIGNIN_COOKIE_SECRET:-}"
+      OAUTH2_PROXY_REDIRECT_URL: "https://${MAIL_VERDICT_HOSTNAME:-}/oauth2/callback"
+      # Who may sign in is for your sign-in service to say.
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # offline_access and the refresh keep the ID token the app gets from running out. The
+      # refresh has to be shorter than your service's ID token lifetime.
+      OAUTH2_PROXY_SCOPE: openid email profile offline_access
+      OAUTH2_PROXY_COOKIE_REFRESH: "${MAIL_VERDICT_SIGNIN_REFRESH:-4m}"
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_UPSTREAMS: https://app:8080
+      # The app makes itself a certificate at every start.
+      OAUTH2_PROXY_SSL_UPSTREAM_INSECURE_SKIP_VERIFY: "true"
+      OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER: "true"
+      OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS: "true"
+      OAUTH2_PROXY_OIDC_EXTRA_AUDIENCES: "${MAIL_VERDICT_AUTH_AUDIENCES:-}"
+      # Answered 401 without a sign-in, not sent to the sign-in page.
+      OAUTH2_PROXY_API_ROUTES: "^/api/,^/mcp"
+
   # Makes, once, the secrets with which the services prove themselves to the keeper. They open
   # nothing by themselves and need no backup: without these volumes new ones are made.
   keeper-secrets:
@@ -190,6 +250,24 @@ services:
     restart: unless-stopped
 
 configs:
+  caddyfile:
+    content: |
+      ${MAIL_VERDICT_HOSTNAME:-localhost} {
+      	# How a phone unlocks the server in the background, and how it finds the sign-in: with a
+      	# sign-in in front of these, nobody is unlocked after a reboot until they open the app.
+      	@public path /api/unlock /api/unlock/transport /api/auth/config /icon.svg /icon-192.png /icon-512.png /apple-touch-icon.png
+      	handle @public {
+      		reverse_proxy https://app:8080 {
+      			transport http {
+      				tls_insecure_skip_verify
+      			}
+      			header_up Host {host}
+      		}
+      	}
+      	handle {
+      		reverse_proxy sign-in:4180
+      	}
+      }
   # Run once, in a new database. The app is a role of its own: it reads and writes PostIMAP's
   # tables only as far as `postimap_app` allows.
   app-role:
@@ -201,6 +279,7 @@ configs:
       SQL
 
 volumes:
+  caddy-data:
   mv-pgdata:
   mv-data:
   keeper-secrets:

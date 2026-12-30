@@ -1830,8 +1830,8 @@ included (each call sees the caller of the request that carried it, not whoever 
 session — `tests/unit/test_auth_middleware.py` holds FastMCP to that).
 
 A token's subject is a user through `user_identities`, so one person can sign in under several
-subjects (their login, their machine tokens). The **owner** is the user the 0050 migration created
-and handed every account that existed before there were users; it is always an enabled admin.
+subjects (their login, their machine tokens). The **owner** is the first user, created at
+startup; it is always an enabled admin.
 `auth/bootstrap.py` links the subjects in `auth.owner_subjects` to it at startup only while it has
 no subject at all, so configuration gives a new instance its first admin and is not read again:
 an admin adds and removes the owner's subjects like anyone's (`/api/admin/users/{id}/subjects`),
@@ -1850,13 +1850,15 @@ authenticated user may still be used. Past the token check, the gate matches eve
 
 - A **phone** is a token from the native app's client (`azp` or `client_id` equal to
   `auth.native_client_id`), or from another app listed in `auth.app_client_ids` that forwards its
-  own user's token to this server (its audience naming this server). Zitadel names each access token `<OIDC session>-at_<token>` in its
-  `jti`, and the session part stays the same across every refresh of one sign-in, so it is the
-  handle (`auth.native_sign_in_handle: zitadel_jti`). The shape is Zitadel's internal format: a
-  native token whose `jti` does not have it is refused (401 `device_unrecognised`) rather than let
-  through unlisted. Signing in again is a new session and a new row. The app names itself with
-  `X-Device-Name`. With `subject`, phones are one row per person, for an issuer whose access tokens
-  carry no such handle.
+  own user's token to this server (its audience naming this server). The handle is the provider's
+  sign-in session (`auth.native_sign_in_handle: session`), which stays the same across every refresh
+  of one sign-in: Zitadel names each access token `<OIDC session>-at_<token>` in its `jti`, and
+  where the `jti` has no such shape the `sid` claim is read, which Keycloak and authentik put into
+  their access tokens. Zitadel's shape is its internal format, so a token with neither is refused
+  (401 `device_unrecognised`) rather than let through unlisted. Signing in again is a new session
+  and a new row. The app names itself with `X-Device-Name`. With `subject`, phones are one row per
+  person, for a provider whose access tokens name no session; a removed phone gets back in with a
+  sign-in later than the removal, which only a token carrying `auth_time` shows.
 - A **browser** is an ID token, as the authenticating proxy forwards it (`auth_time` or `sid`
   present), one row per sign-in at the identity provider: the user with `auth_time`, which a
   refreshed token keeps and a fresh sign-in changes, or with `sid` where there is no `auth_time`.

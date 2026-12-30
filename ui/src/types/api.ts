@@ -1967,6 +1967,15 @@ export interface AdminPersonAccounts {
   accounts: AdminAccountState[];
 }
 
+/** How safe one person's mailbox is, in counts. */
+export interface AdminUnlockState {
+  user_id: string;
+  /** `custody`: the server itself still holds a way in to their mail. */
+  person: "new" | "custody" | "set_up";
+  /** Ways in of their own that have shown they open. */
+  ways_in: number;
+}
+
 /** What can be said about somebody's rules without opening them. */
 export interface AdminRuleSet {
   user_id: string;

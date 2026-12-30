@@ -7,6 +7,7 @@ import type { AdminUserCreateRequest, AdminUserUpdateRequest } from "@/types/api
 export const adminKeys = {
   users: ["admin", "users"] as const,
   accounts: ["admin", "accounts"] as const,
+  unlock: ["admin", "unlock"] as const,
   ruleSets: ["admin", "rule-sets"] as const,
 };
 
@@ -23,6 +24,14 @@ export function useAdminAccounts() {
   return useQuery({
     queryKey: adminKeys.accounts,
     queryFn: () => api.admin.accounts(),
+    staleTime: 15_000,
+  });
+}
+
+export function useAdminUnlock() {
+  return useQuery({
+    queryKey: adminKeys.unlock,
+    queryFn: () => api.admin.unlock(),
     staleTime: 15_000,
   });
 }

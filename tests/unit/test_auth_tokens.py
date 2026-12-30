@@ -38,7 +38,7 @@ def _verifier(issuer: TestIssuer, **overrides: object) -> TokenVerifier:
         "request_timeout_seconds": 5,
         "token_cache_seconds": 60,
         "principal_cache_seconds": 30,
-        "native_sign_in_handle": "zitadel_jti",
+        "native_sign_in_handle": "session",
         "native_client_id": "",
         "app_client_ids": [],
         "refused_client_ids": [],
