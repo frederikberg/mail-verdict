@@ -34,7 +34,8 @@ POST /api/outbox — send a message or save a draft; inserting an outbox row
 
   A message is sent once, whatever the client does (outbox/submissions.py):
   a request repeating an earlier one's idempotency_key is answered with the
-  row that one created, and a send naming a draft that another send is
+  row that one created and, in `repeated`, whether that row holds the mail
+  this request carries; and a send naming a draft that another send is
   already carrying is refused with 409.
 GET /api/outbox — list outbox rows, for the outbox/status view. A send
   still inside its undo window is listed alongside real outbox rows,
@@ -58,7 +59,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -100,6 +101,7 @@ from mail_verdict.outbox.stalled import resolve_settled_stalled_alerts
 from mail_verdict.outbox.submissions import (
     draft_send_in_flight,
     find_submission,
+    fingerprint_of,
     record_submission,
 )
 from mail_verdict.postimap.actions import insert_outbox
@@ -284,6 +286,11 @@ async def create_outbox(
         raise HTTPException(
             status_code=400, detail="body_text is required whenever body_html is set",
         )
+    fingerprint = fingerprint_of(
+        account_id=payload.account_id, identity_id=payload.identity_id, to=payload.to,
+        cc=payload.cc, bcc=payload.bcc, subject=payload.subject, body_text=payload.body_text,
+        body_html=payload.body_html, attachments=attachments,
+    )
     db = get_db_connection()
     async with db.session() as session:
         # First, before anything that could answer differently the second
@@ -291,7 +298,7 @@ async def create_outbox(
         # one's own send is still that same request, not a 404.
         if payload.idempotency_key is not None:
             repeat = await replay_submission(
-                session, user_id, payload.idempotency_key, payload.kind,
+                session, user_id, payload.idempotency_key, payload.kind, fingerprint,
             )
             if repeat is not None:
                 return repeat
@@ -401,6 +408,7 @@ async def create_outbox(
             if payload.idempotency_key is not None:
                 await record_submission(
                     session, user_id, payload.idempotency_key, payload.kind, pending.id,
+                    fingerprint,
                 )
             # PendingSend is MailVerdict's own staging table -- the real
             # outbox insert it eventually becomes fires outbox.updated via
@@ -436,6 +444,7 @@ async def create_outbox(
         if payload.idempotency_key is not None:
             await record_submission(
                 session, user_id, payload.idempotency_key, payload.kind, outbox.id,
+                fingerprint,
             )
         files = await _files_of(session, OutboxAttachment.outbox_id, [outbox.id])
         return _to_response(outbox, files.get(outbox.id, []))
@@ -487,6 +496,7 @@ async def _pending_send_responses(
             in_reply_to=pending.in_reply_to,
             references=list(pending.msg_references) if pending.msg_references else None,
             replaces_message_id=pending.replaces_message_id,
+            cancelled_at=pending.cancelled_at,
             attachments=summaries.get(pending.id, []),
         )
         for pending in rows
@@ -502,11 +512,13 @@ def _for_composing(html: str | None) -> str | None:
 
 async def replay_submission(
     session: AsyncSession, user_id: uuid.UUID, idempotency_key: uuid.UUID, kind: str,
+    fingerprint: str,
 ) -> OutboxResponse | PendingSendResponse | None:
     """
     The answer to a request repeating an earlier one's idempotency key: the
     row that one created, in whichever shape it has now -- still staged, or
-    already in outbox under the same id (see outbox/pending.py). None when
+    already in outbox under the same id (see outbox/pending.py) -- with
+    `repeated` saying whether it is the mail this request carries. None when
     the key is new. The MCP send tool answers repeats through this too.
 
     Args:
@@ -514,17 +526,20 @@ async def replay_submission(
         user_id: The user the key belongs to
         idempotency_key: The caller's key for this composed message
         kind: "send" or "draft", what this request asks for
+        fingerprint: fingerprint_of() this request
 
     Returns:
         The earlier request's row, or None if there was none
 
     Raises:
-        HTTPException: 409 if the key was used for a different kind, or the
-            row it created no longer exists in either place
+        HTTPException: 409 if the key was used for a different kind, or for a
+            send that was taken back and is no longer held
     """
-    previous = await find_submission(session, user_id, idempotency_key)
-    if previous is None:
+    found = await find_submission(session, user_id, idempotency_key, fingerprint)
+    if found is None:
         return None
+    previous, same_mail = found
+    repeated: Literal["same", "different"] = "same" if same_mail else "different"
     if previous.kind != kind:
         raise HTTPException(
             status_code=409,
@@ -536,17 +551,22 @@ async def replay_submission(
     target_id = previous.target_id
     pending = await session.scalar(select(PendingSend).where(PendingSend.id == target_id))
     if pending is not None:
-        return (await _pending_send_responses(session, [pending]))[0]
+        staged = (await _pending_send_responses(session, [pending]))[0]
+        staged.repeated = repeated
+        return staged
     outbox = await session.scalar(
         select(Outbox).options(defer(Outbox.raw_source)).where(Outbox.id == target_id)
     )
     if outbox is None:
         raise HTTPException(
             status_code=409,
-            detail=f"This request was already accepted as {target_id}, which no longer exists.",
+            detail="This message was taken back before it was sent, and is no longer held here. "
+            "It goes out only as a new message, under a key of its own.",
         )
     files = await _files_of(session, OutboxAttachment.outbox_id, [outbox.id])
-    return _to_response(outbox, files.get(outbox.id, []))
+    answer = _to_response(outbox, files.get(outbox.id, []))
+    answer.repeated = repeated
+    return answer
 
 
 @router.get("", response_model=list[OutboxResponse])
@@ -571,7 +591,8 @@ async def list_outbox(
         stmt = (
             select(Outbox)
             .options(defer(Outbox.raw_source))
-            .where(Outbox.account_id.in_(account_ids))
+            # One PostIMAP has emptied says only what became of it.
+            .where(Outbox.account_id.in_(account_ids), Outbox.cleared_at.is_(None))
             .order_by(desc(Outbox.created_at))
         )
         if status is not None:
@@ -700,6 +721,8 @@ async def _given_up(session: AsyncSession, scope: Scope, outbox_id: uuid.UUID) -
             select(Outbox).options(defer(Outbox.raw_source)).where(Outbox.id == outbox_id)
         )
     ).one()
+    if outbox.cleared_at is not None:
+        raise HTTPException(status_code=404, detail="This message is no longer held here")
     if outbox.status != "dead":
         raise HTTPException(
             status_code=409,

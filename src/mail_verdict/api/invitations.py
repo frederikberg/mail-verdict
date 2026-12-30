@@ -91,7 +91,7 @@ from mail_verdict.calendar.repository import (
 )
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import DavObject, Message
-from mail_verdict.postimap.actions import create_object, replace_object_data
+from mail_verdict.postimap.actions import create_object, delete_object, replace_object_data
 from mail_verdict.postimap.contract import read_postimap_info, supports_dav
 
 router = APIRouter(prefix="/calendar/invitations", tags=["calendar"])
@@ -661,6 +661,22 @@ async def get_invitation(
     return await _build_response(message, invitation, scope)
 
 
+async def _refused_import(message: Message, scope: Scope) -> uuid.UUID | None:
+    """The event an earlier import of this mail made here and the calendar
+    server refused, so that it never was on the server; None otherwise."""
+    db = get_db_connection()
+    objects = DavObjectRepository(db)
+    intake = await CalendarIntakeRepository(db).get_by_account_msg_key(
+        message.account_id, message.msg_key,
+    )
+    if intake is None or intake.object_id is None:
+        return None
+    event = await objects.get_live(intake.object_id, "calendar", scope)
+    if event is None or event.href is not None:
+        return None
+    return event.id if await objects.get_unresolved_errors([event.id]) else None
+
+
 @router.post("/{message_id}/import", response_model=InvitationResponse)
 async def import_invitation(
     message_id: uuid.UUID, request: ImportInvitationRequest,
@@ -709,6 +725,12 @@ async def import_invitation(
     collection_repo = CollectionRepository(db)
     object_repo = DavObjectRepository(db)
     existing = await object_repo.find_by_uid_in_scope(invitation.master.uid, scope)
+    # An import the server refused never became an event anywhere else. Its
+    # retry may name another calendar, so it starts over instead of updating
+    # the one that was refused.
+    refused = await _refused_import(message, scope)
+    if existing is not None and existing.id == refused:
+        existing = None
 
     if existing is not None:
         target_collection = await collection_repo.get_by_id(existing.collection_id)
@@ -745,6 +767,8 @@ async def import_invitation(
         require_writable(collection)
         fixed = ical.set_schedule_agent_client_on_organizer(ical.strip_method(data))
         async with db.session() as session:
+            if refused is not None:
+                await delete_object(session, refused)
             obj = await create_object(
                 session, dav_account_id=collection.account_id,
                 collection_id=request.calendar_id, data=fixed,

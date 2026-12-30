@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from functools import partial
 
+from mail_verdict.alerts import calendar_server
 from mail_verdict.alerts.calendar_reminders import (
     ReminderProducer,
     build_reminder_delivery_timer,
@@ -127,6 +128,20 @@ def register(background: Background) -> None:
     background.journal(
         "reminders", on_calendar, types=["dav_account", "dav_collection", "dav_object"],
         catch_up=missed_changes,
+    )
+    background.journal(
+        "calendar-refusals", partial(calendar_server.tell_refused, services),
+        types=["dav_notification"], catch_up=partial(calendar_server.tell_missed, services),
+    )
+    background.person_timer(
+        "calendar-server", calendar_server.LOCK_KEY,
+        partial(
+            calendar_server.watch, services,
+            threshold=timedelta(
+                seconds=services.config.alerts.calendar_waiting_after_seconds,
+            ),
+        ),
+        every_seconds=calendar_server.EVERY_SECONDS,
     )
     background.on_reconnect(on_reconnect)
     background.service(

@@ -229,7 +229,8 @@ def upgrade() -> None:
             "kind IN ('mail', 'mail_summary', 'mail_in_summary', 'reminder', 'invitation', "
             "'outbox_stalled', 'glacier_conflict', 'webhook_failed', 'provider_unavailable', "
             "'account_unowned', 'access_key_refused', 'encryption_key_missing', "
-            "'assistant_waiting', 'device_approval', 'restore_lost')",
+            "'assistant_waiting', 'device_approval', 'restore_lost', "
+            "'calendar_refused', 'calendar_waiting')",
             name="ck_alerts_kind",
         ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
@@ -1015,6 +1016,7 @@ def upgrade() -> None:
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("kind", sa.Text(), nullable=False),
         sa.Column("target_id", sa.Uuid(), nullable=False),
+        sa.Column("fingerprint", sa.LargeBinary(), nullable=True),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),

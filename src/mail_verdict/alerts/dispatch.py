@@ -20,13 +20,13 @@ A message no pipeline run will ever exist for -- arriving directly into
 a folder the pipeline never runs against (pipeline/scope.py), a folder
 with no watermark yet (pipeline/enqueue.py's own
 is_live_pipeline_possible re-derives the whole eligibility predicate,
-not just the folder's role, for exactly this reason), or mail older than
-pipeline.live_max_age_days -- skips staging entirely and is delivered
+not just the folder's role, for exactly this reason), or mail from before
+its folder was watched -- skips staging entirely and is delivered
 immediately, the same as before this module grew a staged path: no
 pipeline run will ever reach a terminal status for it, so waiting could
 only ever mean waiting out the bound.
 
-Mail that is old by the time it would be announced takes neither path to its
+Mail that arrived long before it would be announced takes neither path to its
 end: it is staged, and once its folder is settled the finalizer counts it into
 its account's one line (alerts/summary.py). Old mail whose key the account
 already had in another row is only being moved and gets no alert at all.
@@ -128,7 +128,7 @@ async def _load_arrival_facts(
             await session.execute(
                 select(
                     Message.msg_key, Message.envelope,
-                    (Message.received_at < func.now() - ANNOUNCED_LATE).label("is_late"),
+                    (Message.arrived_at < func.now() - ANNOUNCED_LATE).label("is_late"),
                     select(other.id).where(
                         other.account_id == Message.account_id, other.msg_key == Message.msg_key,
                         other.id != Message.id,
@@ -355,7 +355,7 @@ async def _finalize_for(
                            fp.pipeline_enabled,
                            pr.status AS pipeline_status,
                            extract(epoch FROM now() - a.created_at) AS age_seconds,
-                           m.received_at < now() - CAST(:late AS interval) AS is_late
+                           m.arrived_at < now() - CAST(:late AS interval) AS is_late
                     FROM alerts a
                     LEFT JOIN messages m ON m.id = a.message_id AND m.account_id = a.account_id
                     LEFT JOIN folders f ON f.id = m.folder_id

@@ -328,6 +328,9 @@ class Message(HasEnvelope, Base):
     received_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
+    arrived_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=FetchedValue()
+    )
     size_bytes: Mapped[int | None] = mapped_column(
         Integer, nullable=True, server_default=FetchedValue()
     )
@@ -476,6 +479,9 @@ class Outbox(HasDraft, Base):
     sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
+    cleared_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=FetchedValue()
     )
@@ -593,6 +599,9 @@ class DavAccount(HasDavConnection, Base):
         Boolean, nullable=False, server_default=FetchedValue()
     )
     last_polled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+    waiting_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, server_default=FetchedValue()
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -2310,6 +2319,7 @@ class OutboxSubmission(Base):
     user_id: Mapped[uuid.UUID] = _owner()
     kind: Mapped[str] = _col(Text, "A message to send or a draft.", nullable=False)
     target_id: Mapped[uuid.UUID] = _col(Uuid, "Which outgoing entry it became.", nullable=False)
+    fingerprint: Mapped[bytes | None] = mapped_column(_mine_hash("outbox.request"), nullable=True)
     created_at: Mapped[datetime] = _created()
 
 
@@ -2401,7 +2411,8 @@ class Alert(Base):
             "kind IN ('mail', 'mail_summary', 'mail_in_summary', 'reminder', 'invitation', "
             "'outbox_stalled', 'glacier_conflict', 'webhook_failed', 'provider_unavailable', "
             "'account_unowned', 'access_key_refused', 'encryption_key_missing', "
-            "'assistant_waiting', 'device_approval', 'restore_lost')",
+            "'assistant_waiting', 'device_approval', 'restore_lost', "
+            "'calendar_refused', 'calendar_waiting')",
             name="ck_alerts_kind",
         ),
         Index("idx_alerts_due", "deliver_at", postgresql_where=text("delivered_at IS NULL")),

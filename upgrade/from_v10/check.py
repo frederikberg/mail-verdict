@@ -36,7 +36,7 @@ SHOWN = 10
 _RESHAPED = frozenset({
     "content_type", "color", "recurrence_id", "starter_kind", "supported_components",
     "envelope", "connection", "draft", "meta", "headline", "content", "snapshot", "name",
-    "keywords", "references", "embedding",
+    "keywords", "references", "embedding", "arrived_at",
 })
 
 
@@ -203,7 +203,9 @@ KINDS: tuple[Kind, ...] = (
          }),
     Kind("folders", m.Folder, bucket=("t.account_id", "account_id"),
          skip=frozenset({"total_count", "unread_count", "sync_error", "updated_at"})),
-    Kind("messages", m.Message, skip=_MAIL_SKIP, old=_ENVELOPE, new=_envelope,
+    Kind("messages", m.Message, skip=_MAIL_SKIP,
+         old={**_ENVELOPE, "arrived": "least(t.received_at, t.created_at)"},
+         new=lambda row: {**_envelope(row), "arrived": row.arrived_at},
          bucket=("t.folder_id", "folder_id")),
     Kind("attachments", m.Attachment, bucket=(_OF_MESSAGE, ""), skip=_TYPED,
          old={"kind_of_file": _KIND}, new=_kind,

@@ -327,6 +327,14 @@ def _mail(ctx: Context, row: Row, values: Values) -> Values:
     return values
 
 
+def _message(ctx: Context, row: Row, values: Values) -> Values:
+    """When it arrived was never stored. The earlier of the sender's date and
+    the day it was first copied is never too late, so no old mail is new."""
+    values = _mail(ctx, row, values)
+    values["arrived_at"] = min(filter(None, (row["received_at"], row["created_at"])))
+    return values
+
+
 def _archived(ctx: Context, row: Row, values: Values) -> Values:
     return _mail(ctx, row, values)
 
@@ -696,7 +704,7 @@ TABLES: tuple[Table, ...] = (
            shape=_without_error("sync_error")),
     _moved("messages", m.Message, _MAILBOX, "Rows keep their ids and the mail server's "
            "numbers. Subject, sender, recipients and first words become one sealed value.",
-           owner=True, large=True, shape=_mail),
+           owner=True, large=True, shape=_message),
     _moved(
         "attachments", m.Attachment,
         "SELECT {cols}, o.user_id AS _user, e.account_id AS _account, "

@@ -83,7 +83,10 @@ async def insert_row(session: AsyncSession, model: type[Base], /, **values: Any)
             values.setdefault("user_id", person)
     with unsealed(TEST_KEYS.seeding_ring(person), account_id):
         if model in (Message, GlacierMessage):
-            _fold_mail(values, TEST_KEYS.account_key(account_id) if account_id else None)
+            _fold_mail(
+                values, TEST_KEYS.account_key(account_id) if account_id else None,
+                archived=model is GlacierMessage,
+            )
         elif model is DavObject:
             _fold_dav_object(values)
         elif model in (Outbox, PendingSend):
@@ -242,8 +245,11 @@ def _seal_connection(model: type[Base], values: dict[str, Any]) -> None:
     }
 
 
-def _fold_mail(values: dict[str, Any], key: Any) -> None:
-    """Make a mail's envelope and key from the parts a test named."""
+def _fold_mail(values: dict[str, Any], key: Any, *, archived: bool = False) -> None:
+    """Make a mail's envelope and key from the parts a test named. One whose
+    arrival it does not name arrived when it was written."""
+    if values.get("received_at") is not None and not archived:
+        values.setdefault("arrived_at", values["received_at"])
     parts = {field: values.pop(name, None) for name, field in _ENVELOPE.items()}
     if "envelope" not in values:
         for name in ("to", "cc", "bcc"):

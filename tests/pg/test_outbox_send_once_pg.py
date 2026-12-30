@@ -8,9 +8,10 @@ same endpoint the composer calls, whatever the client did or failed to do.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -23,6 +24,7 @@ from mail_verdict.api.outbox import router as outbox_router
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Folder, Message, Outbox, PendingSend
+from mail_verdict.outbox.pending import clear_taken_back_once
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.mail_rows import insert_row
@@ -158,6 +160,152 @@ class TestRepeatedRequestCollapses:
         assert draft.status_code == 201, draft.text
         assert send.status_code == 409, send.text
         assert client.portal.call(_count_sends, migrated_db, account_id) == 0
+
+
+async def _outbox(
+    migrated_db: DatabaseConnection, outbox_id: str, assignments: str,
+) -> None:
+    """What PostIMAP writes on a row it is done with."""
+    async with migrated_db.session() as session:
+        await session.execute(
+            text(f"UPDATE outbox SET {assignments} WHERE id = :id"), {"id": outbox_id},
+        )
+        await session.commit()
+
+
+class TestARepeatSaysWhetherItIsTheSameMail:
+    """The answer to a first request was lost, the person changed the mail and
+    sent it again under the same key: only the first version is anywhere."""
+
+    @pytest.mark.parametrize("undo_send_seconds", [30.0, 0.0])
+    @pytest.mark.parametrize("change", [
+        {"subject": "Once only!"}, {"body_text": "hi, and one more thing"},
+        {"to": ["them@example.com", "her@example.com"]}, {"cc": ["boss@example.com"]},
+        {"body_html": "<p><b>hi</b></p>"},
+    ])
+    def test_a_changed_mail_is_told_apart_and_not_sent(
+        self, client: TestClient, migrated_db: DatabaseConnection, undo_send_seconds: float,
+        change: dict[str, object],
+    ) -> None:
+        account_id, draft_id = client.portal.call(_setup, migrated_db, undo_send_seconds)
+        body = _send_body(account_id, idempotency_key=str(uuid.uuid4()))
+        with patch(_OUTBOX_TARGET, return_value=migrated_db):
+            first = client.post("/outbox", json=body)
+            # What was not typed may differ: the draft it came from was saved meanwhile.
+            same = client.post("/outbox", json={**body, "replaces_message_id": str(draft_id)})
+            changed = client.post("/outbox", json={**body, **change})
+
+        assert [r.status_code for r in (first, same, changed)] == [201, 201, 201]
+        assert [r.json()["repeated"] for r in (first, same, changed)] == [
+            None, "same", "different",
+        ]
+        assert changed.json()["id"] == first.json()["id"]
+        assert changed.json()["subject"] == "Once only"
+        assert client.portal.call(_count_sends, migrated_db, account_id) == 1
+
+    def test_a_changed_file_is_told_apart(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        """A picture inside the text gets another name each time, which is no change."""
+        account_id, _ = client.portal.call(_setup, migrated_db, 0.0)
+        key = str(uuid.uuid4())
+
+        def post(content: bytes, picture: str) -> str | None:
+            body = _send_body(
+                account_id, idempotency_key=key, body_html=f'<p><img src="cid:{picture}"></p>',
+                inline_attachment_content_ids=[None, picture],
+            )
+            with patch(_OUTBOX_TARGET, return_value=migrated_db):
+                answer = client.post("/outbox", data={"data": json.dumps(body)}, files=[
+                    ("attachments", ("a.txt", content, "text/plain")),
+                    ("attachments", ("p.png", b"png", "image/png")),
+                ])
+            assert answer.status_code == 201, answer.text
+            repeated: str | None = answer.json()["repeated"]
+            return repeated
+
+        assert [post(b"one", "a"), post(b"one", "b"), post(b"two", "c")] == [
+            None, "same", "different",
+        ]
+
+    def test_long_after_it_was_sent_and_its_content_is_gone(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        account_id, _ = client.portal.call(_setup, migrated_db, 0.0)
+        body = _send_body(account_id, idempotency_key=str(uuid.uuid4()))
+        with patch(_OUTBOX_TARGET, return_value=migrated_db):
+            first = client.post("/outbox", json=body).json()
+            client.portal.call(
+                _outbox, migrated_db, first["id"],
+                "status = 'sent', draft = NULL, cleared_at = now()",
+            )
+            same = client.post("/outbox", json=body)
+            changed = client.post("/outbox", json={**body, "subject": "Later"})
+            listed = client.get("/outbox", params={"account_id": str(account_id)})
+
+        assert (same.json()["status"], same.json()["repeated"]) == ("sent", "same")
+        assert (changed.json()["status"], changed.json()["repeated"]) == ("sent", "different")
+        assert client.portal.call(_count_sends, migrated_db, account_id) == 1
+        # A row without content is no mail to show.
+        assert listed.json() == []
+
+    def test_a_given_up_mail_without_content_cannot_be_opened(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        account_id, _ = client.portal.call(_setup, migrated_db, 0.0)
+        with patch(_OUTBOX_TARGET, return_value=migrated_db):
+            sent = client.post("/outbox", json=_send_body(account_id)).json()
+            client.portal.call(
+                _outbox, migrated_db, sent["id"],
+                "status = 'dead', draft = NULL, cleared_at = now()",
+            )
+            assert client.get(f"/outbox/{sent['id']}").status_code == 404
+
+    def test_a_mail_taken_back_elsewhere_is_not_answered_as_sent(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        account_id, _ = client.portal.call(_setup, migrated_db, 30.0)
+        body = _send_body(account_id, idempotency_key=str(uuid.uuid4()))
+        with patch(_OUTBOX_TARGET, return_value=migrated_db):
+            first = client.post("/outbox", json=body).json()
+            assert first["cancelled_at"] is None
+            client.post(f"/outbox/pending/{first['id']}/cancel")
+            again = client.post("/outbox", json=body)
+            assert again.json()["cancelled_at"] is not None
+
+            # Kept for its Undo for a while, then gone; the key still sends nothing.
+            async def later() -> int:
+                async with migrated_db.session() as session:
+                    await session.execute(
+                        text("UPDATE pending_sends SET cancelled_at = now() - interval '15 days' "
+                             "WHERE id = :id"), {"id": first["id"]},
+                    )
+                    await session.commit()
+                return await clear_taken_back_once(migrated_db, timedelta(days=14))
+
+            assert client.portal.call(later) >= 1
+            assert client.post("/outbox", json=body).status_code == 409
+        assert client.portal.call(_count_sends, migrated_db, account_id) == 0
+
+    def test_what_was_taken_back_lately_and_what_still_waits_is_kept(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        account_id, _ = client.portal.call(_setup, migrated_db, 30.0)
+        with patch(_OUTBOX_TARGET, return_value=migrated_db):
+            waiting = client.post("/outbox", json=_send_body(account_id)).json()
+            undone = client.post("/outbox", json=_send_body(account_id)).json()
+            client.post(f"/outbox/pending/{undone['id']}/cancel")
+
+        async def left() -> int:
+            await clear_taken_back_once(migrated_db, timedelta(days=14))
+            async with migrated_db.session() as session:
+                return int(await session.scalar(
+                    select(func.count()).select_from(PendingSend).where(
+                        PendingSend.id.in_([waiting["id"], undone["id"]]),
+                    )
+                ) or 0)
+
+        assert client.portal.call(left) == 2
 
 
 class TestADraftIsSentOnce:

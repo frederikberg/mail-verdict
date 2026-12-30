@@ -26,7 +26,7 @@ from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import PendingSend, PendingSendAttachment
@@ -41,6 +41,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _PENDING_SEND_LOCK_KEY = 761_034_500
+_TAKEN_BACK_LOCK_KEY = 761_039_800
+_CLEAR_INTERVAL_SECONDS = 3600.0
 
 # A row's own grace window is measured in single-digit seconds, so the
 # worker checking for one that has passed needs a poll far tighter than
@@ -195,6 +197,35 @@ async def _process_due_sends(db: DatabaseConnection) -> None:
                 "Failed to move a due pending send into outbox",
                 extra={"pending_send_id": str(pending_send_id)},
             )
+
+
+async def clear_taken_back_once(db: DatabaseConnection, retention: timedelta) -> int:
+    """
+    Delete the sends taken back longer ago than `retention`, files included.
+    The person has had the text back in a composer since then. Their keys stay
+    (outbox/submissions.py), so a repeated request still sends nothing.
+
+    Returns:
+        How many were deleted
+    """
+    async with db.session() as session:
+        result = await session.execute(
+            delete(PendingSend).where(PendingSend.cancelled_at < func.now() - retention)
+            .execution_options(synchronize_session=False)
+        )
+    deleted = int(getattr(result, "rowcount", 0) or 0)
+    if deleted:
+        logger.info("Cleared sends that were taken back", extra={"deleted": deleted})
+    return deleted
+
+
+def build_taken_back_timer(db: DatabaseConnection, retention: timedelta) -> ReconciliationTimer:
+    """The advisory-locked periodic pass of clear_taken_back_once."""
+
+    async def _callback() -> None:
+        await clear_taken_back_once(db, retention)
+
+    return ReconciliationTimer(db, _TAKEN_BACK_LOCK_KEY, _callback, _CLEAR_INTERVAL_SECONDS)
 
 
 def build_pending_send_timer(db: DatabaseConnection) -> ReconciliationTimer:

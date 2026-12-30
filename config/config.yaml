@@ -157,6 +157,10 @@ outbox:
   # finished with, or a send whose undo window passed without it moving on.
   # A healthy send takes seconds; this catches the one that stopped.
   stalled_alert_after_seconds: 600
+  # How long a message taken back with Undo is kept, text and files, before it
+  # is deleted. What was sent is emptied by PostIMAP after its own
+  # retention.clear_outbox_after_days.
+  keep_taken_back_days: 14
 
 # An AI provider whose circuit breaker has stayed suspended (no key, a
 # rejected key, spent credit or allowance) this long is raised as an alert
@@ -396,6 +400,10 @@ alerts:
   # are read up to this many days beyond the next 48 hours. The web's longest
   # reminder is a week before.
   reminder_lead_days: 14
+  # How long something a person entered may wait for a calendar server that
+  # does not answer before they are told (alerts/calendar_server.py). A
+  # restart of the server takes minutes and needs no word.
+  calendar_waiting_after_seconds: 1800
 
 # The changes feeds of contacts and events (GET /api/contacts/changes,
 # GET /api/calendar/events/changes; api/sync_tokens.py).

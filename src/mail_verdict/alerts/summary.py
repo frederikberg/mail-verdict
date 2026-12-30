@@ -3,7 +3,8 @@ Mail that came in while nobody could be told: one line per account.
 
 After a pause -- the server was down, its person was locked, their provider
 could not be reached -- everything that arrived meanwhile appears at once.
-Mail older than ANNOUNCED_LATE by the time it would be announced is not: its
+Mail that arrived more than ANNOUNCED_LATE before it would be announced is
+not, whatever date its sender wrote: its
 alert becomes a record (kind `mail_in_summary`, `object_id` naming the
 summary) that is shown nowhere and only keeps the mail from being announced
 again, and the account gets one alert, "12 new messages".
