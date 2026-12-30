@@ -60,7 +60,7 @@ export function AttachmentPreviewDialog({
           <a
             href={url}
             download={filename}
-            className="flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs text-foreground hover:bg-muted"
             title={`Download ${filename}`}
             aria-label={`Download ${filename}`}
           >
