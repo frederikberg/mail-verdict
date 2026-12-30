@@ -306,7 +306,7 @@ class DavObjectRepository:
     ) -> DavObject | None:
         """The live event with this UID in one calendar, read in the caller's
         session (a create holds a lock across this read and its insert)."""
-        return await self._find_live_event(session, DavObject.collection_id == collection_id, uid)
+        return await self._find_live_event(session, uid, DavObject.collection_id == collection_id)
 
     async def find_event_in_scope_by_uid(
         self, session: AsyncSession, scope: Scope, uid: str,
@@ -314,13 +314,14 @@ class DavObjectRepository:
         """The live event with this UID in any calendar of the caller's DAV
         accounts, read in the caller's session."""
         return await self._find_live_event(
-            session, scope.dav_account_filter(DavObject.account_id), uid,
+            session, uid, scope.dav_account_filter(DavObject.account_id),
         )
 
     async def _find_live_event(
-        self, session: AsyncSession, where: ColumnElement[bool], uid: str,
+        self, session: AsyncSession, uid: str, *where: ColumnElement[bool],
     ) -> DavObject | None:
-        """A live event with this UID among the rows `where` selects.
+        """The oldest live event with this UID among the rows `where` selects;
+        one of a deleted calendar, mirrored until it is purged, is none.
 
         A row just inserted has no `uid_hash` until PostIMAP's outbound
         processor has read it, so the UID of a row without one is read from
@@ -328,11 +329,12 @@ class DavObjectRepository:
         rows = (
             await session.execute(
                 select(DavObject).where(
-                    where,
+                    *where,
                     DavObject.kind == "calendar",
                     DavObject.deleted_at.is_(None),
+                    in_live_collection(),
                     or_(has_uid(uid), DavObject.uid_hash.is_(None)),
-                )
+                ).order_by(DavObject.created_at)
             )
         ).scalars().all()
         for row in rows:
@@ -358,16 +360,7 @@ class DavObjectRepository:
         there nothing but the UID itself is under this application's
         control. Another user's DAV account never matches."""
         async with self._db.session() as session:
-            result = await session.execute(
-                select(DavObject)
-                .where(
-                    has_uid(uid),
-                    DavObject.deleted_at.is_(None),
-                    scope.dav_account_filter(DavObject.account_id),
-                )
-                .order_by(DavObject.created_at)
-            )
-            return result.scalars().first()
+            return await self.find_event_in_scope_by_uid(session, scope, uid)
 
     async def find_by_uid_reachable(
         self, uid: str, account_id: uuid.UUID, scope: Scope,
@@ -391,29 +384,18 @@ class DavObjectRepository:
         uses -- that scoping only matters where nothing but the UID is
         under this application's control. `scope` is the mail account's
         owner: an object in a DAV account that owner does not own never
-        matches, whatever the identity links say. An object of a deleted
-        calendar, still mirrored until it is purged, never matches."""
+        matches, whatever the identity links say."""
+        reachable_dav_accounts = (
+            select(DavCollection.account_id)
+            .join(CalendarPrefs, CalendarPrefs.collection_id == DavCollection.id)
+            .join(Identity, Identity.id == CalendarPrefs.identity_id)
+            .where(Identity.account_id == account_id)
+        )
         async with self._db.session() as session:
-            reachable_dav_accounts = (
-                select(DavCollection.account_id)
-                .join(CalendarPrefs, CalendarPrefs.collection_id == DavCollection.id)
-                .join(Identity, Identity.id == CalendarPrefs.identity_id)
-                .where(Identity.account_id == account_id)
+            return await self._find_live_event(
+                session, uid, DavObject.account_id.in_(reachable_dav_accounts),
+                scope.dav_account_filter(DavObject.account_id),
             )
-            result = await session.execute(
-                select(DavObject)
-                .where(
-                    has_uid(uid),
-                    DavObject.deleted_at.is_(None),
-                    DavObject.collection_id.in_(
-                        select(DavCollection.id).where(DavCollection.deleted_at.is_(None))
-                    ),
-                    DavObject.account_id.in_(reachable_dav_accounts),
-                    scope.dav_account_filter(DavObject.account_id),
-                )
-                .order_by(DavObject.created_at)
-            )
-            return result.scalars().first()
 
     async def list_in_collections(
         self, collection_ids: list[uuid.UUID], scope: Scope,
@@ -972,14 +954,17 @@ class CalendarIntakeRepository:
             )
             return result.scalar_one_or_none()
 
-    async def create_if_absent(self, **fields: Any) -> tuple[CalendarIntake, bool]:
+    async def create_if_absent(
+        self, session: AsyncSession | None = None, **fields: Any,
+    ) -> tuple[CalendarIntake, bool]:
         """
         Insert a row, or return the existing one -- the gate itself.
         `created` is False whenever a redelivered or resynced message
         already has a row, which is what tells the caller to stop rather
-        than process the message a second time.
+        than process the message a second time. In the caller's `session`
+        the row is stored together with what else is written there.
         """
-        async with self._db.session() as session:
+        async with self._db.session_or(session) as session:
             stmt = (
                 pg_insert(CalendarIntake)
                 .values(user_id=owner_of(fields["account_id"]), **fields)
@@ -1000,9 +985,12 @@ class CalendarIntakeRepository:
             return existing.scalar_one(), False
 
     async def update_status(
-        self, intake_id: uuid.UUID, *, status: str, reason: str | None = None, **fields: Any,
+        self, intake_id: uuid.UUID, *, status: str, reason: str | None = None,
+        session: AsyncSession | None = None, **fields: Any,
     ) -> None:
-        async with self._db.session() as session:
+        """Record what became of a mail; in the caller's `session`, together
+        with the write it tells of."""
+        async with self._db.session_or(session) as session:
             result = await session.execute(
                 select(CalendarIntake).where(CalendarIntake.id == intake_id)
             )
@@ -1275,8 +1263,9 @@ class CalendarReplyRepository:
     async def create(
         self, *, object_id: uuid.UUID, recurrence_id: str | None,
         identity_id: uuid.UUID, partstat: str, outbox_id: uuid.UUID,
+        session: AsyncSession | None = None,
     ) -> CalendarReply:
-        async with self._db.session() as session:
+        async with self._db.session_or(session) as session:
             reply = CalendarReply(
                 user_id=owner_of_object(object_id), object_id=object_id,
                 recurrence_id=recurrence_id,
