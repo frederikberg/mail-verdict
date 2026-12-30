@@ -440,7 +440,7 @@ class TestRulings:
 
         page.locator("body").click(position={"x": 1, "y": 1})
         page.keyboard.press("Control+z")
-        expect(page.get_by_text("Undone: Marked as spam", exact=True)).to_be_visible(timeout=5_000)
+        expect(page.get_by_text("Undone: Moved to Junk", exact=True)).to_be_visible(timeout=5_000)
         _wait_through_page(
             page, api_client, target["id"], account["inbox"]["id"], "moved back", 20.0,
         )
