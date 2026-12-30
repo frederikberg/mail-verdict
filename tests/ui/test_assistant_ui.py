@@ -339,7 +339,10 @@ class TestAssistantNotesUi:
         expect(written).to_have_value('"Prefers invoices filed under Receipts."')
 
         written.fill("")
-        page.get_by_role("button", name="Save").nth(1).click()
+        with page.expect_response(
+            lambda r: "/api/assistant/notes" in r.url and r.request.method != "GET",
+        ):
+            page.get_by_role("button", name="Save").nth(1).click()
         expect(written).to_have_value("")
         expect(page.get_by_text("Not saved")).to_have_count(0)
 
