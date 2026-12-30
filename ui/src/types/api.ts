@@ -747,9 +747,15 @@ export interface OutboxResponse {
   /** What to call the outcome where "failed" would be wrong ("May have been sent"). */
   headline: string | null;
   attachments: OutboxAttachmentSummary[];
+  repeated: RepeatedRequest | null;
   created_at: string;
   updated_at: string;
 }
+
+/** Set in the answer to a request whose idempotency key was used before:
+ * whether the message that one made is the mail of this request, or an earlier
+ * version of it. */
+export type RepeatedRequest = "same" | "different";
 
 /** A send still held in its undo window -- not yet an outbox row at all.
  * Distinguished from OutboxResponse by the presence of send_after. */
@@ -778,6 +784,9 @@ export interface PendingSendResponse {
   in_reply_to: string | null;
   references: string[] | null;
   replaces_message_id: string | null;
+  /** Taken back: only the answer to a repeated request carries one. */
+  cancelled_at: string | null;
+  repeated: RepeatedRequest | null;
   attachments: PendingSendAttachmentSummary[];
 }
 
@@ -1965,6 +1974,15 @@ export interface AdminPersonAccounts {
   /** Their mail waits for one of their devices to unlock it. */
   locked: boolean;
   accounts: AdminAccountState[];
+}
+
+/** How safe one person's mailbox is, in counts. */
+export interface AdminUnlockState {
+  user_id: string;
+  /** `custody`: the server itself still holds a way in to their mail. */
+  person: "new" | "custody" | "set_up";
+  /** Ways in of their own that have shown they open. */
+  ways_in: number;
 }
 
 /** What can be said about somebody's rules without opening them. */

@@ -1,0 +1,63 @@
+# Backups of the database of cnpg-cluster.yaml into an S3-compatible object store: every write-ahead
+# log as it is filled, and a full backup each night, kept for 30 days. Restoring is
+# cnpg-restore.yaml.
+#
+# Needs CloudNativePG 1.30 or newer and its Barman Cloud Plugin in the operator's namespace, which
+# needs cert-manager: https://cloudnative-pg.io/plugin-barman-cloud/docs/installation/
+#
+# Fill in the store and its two keys, then:
+#
+#   kubectl apply -n mail -f cnpg-backup.yaml
+#   kubectl patch -n mail cluster mail-postgres --type merge -p '{"spec":{"plugins":[{"name":"barman-cloud.cloudnative-pg.io","isWALArchiver":true,"parameters":{"barmanObjectName":"mail-backups"}}]}}'
+#
+# The patch restarts the database's copies one after the other. To see that backups arrive:
+#
+#   kubectl get -n mail backups.postgresql.cnpg.io
+#
+# Keep the store outside this cluster, and the instance key (ENCRYPTION_KEY) somewhere else again.
+# What a backup holds and who it opens for: docs/operating.md, "Backing up".
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mail-backup-store
+stringData:
+  ACCESS_KEY_ID: replace-with-the-access-key
+  ACCESS_SECRET_KEY: replace-with-the-secret-key
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: mail-backups
+spec:
+  retentionPolicy: 30d
+  configuration:
+    destinationPath: s3://<bucket>/mail
+    # Not needed for Amazon S3 itself.
+    endpointURL: https://s3.example.com
+    s3Credentials:
+      accessKeyId:
+        name: mail-backup-store
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: mail-backup-store
+        key: ACCESS_SECRET_KEY
+    wal:
+      compression: gzip
+    data:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: mail-postgres-nightly
+spec:
+  # Seconds come first: every day at 03:00.
+  schedule: "0 0 3 * * *"
+  # And one right away.
+  immediate: true
+  backupOwnerReference: self
+  cluster:
+    name: mail-postgres
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io

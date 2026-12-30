@@ -229,7 +229,8 @@ def upgrade() -> None:
             "kind IN ('mail', 'mail_summary', 'mail_in_summary', 'reminder', 'invitation', "
             "'outbox_stalled', 'glacier_conflict', 'webhook_failed', 'provider_unavailable', "
             "'account_unowned', 'access_key_refused', 'encryption_key_missing', "
-            "'assistant_waiting', 'device_approval', 'restore_lost')",
+            "'assistant_waiting', 'device_approval', 'restore_lost', "
+            "'calendar_refused', 'calendar_waiting')",
             name="ck_alerts_kind",
         ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
@@ -547,6 +548,12 @@ def upgrade() -> None:
         sa.Column("keywords", sa.LargeBinary(), nullable=True),
         sa.Column("keywords_hashes", sa.ARRAY(sa.LargeBinary()), nullable=False),
         sa.Column("received_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
+            "arrived_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
         sa.Column("size_bytes", sa.Integer(), nullable=True),
         sa.Column("is_truncated", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("is_seen", sa.Boolean(), server_default=sa.text("false"), nullable=False),
@@ -1015,6 +1022,7 @@ def upgrade() -> None:
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("kind", sa.Text(), nullable=False),
         sa.Column("target_id", sa.Uuid(), nullable=False),
+        sa.Column("fingerprint", sa.LargeBinary(), nullable=True),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),

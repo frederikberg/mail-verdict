@@ -295,6 +295,11 @@ async def load_draft(ctx: ToolContext, draft_id: uuid.UUID) -> StoredDraft:
                 raise ToolRefusal(NOT_FOUND)
             if row.kind != "draft":
                 raise ToolRefusal("That is not a draft.")
+            if row.cleared_at is not None:
+                raise ToolRefusal(
+                    "That draft was saved too long ago to be sent from here. Save it once more "
+                    "with draft_mail and send that one.",
+                )
             attachments = (
                 await session.execute(
                     select(OutboxAttachment).where(OutboxAttachment.outbox_id == row.id)

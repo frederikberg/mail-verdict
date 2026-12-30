@@ -29,13 +29,14 @@ from mail_verdict.database.models import (
     CalendarPrefs,
     DavAccount,
     DavCollection,
+    DavNotification,
     DavObject,
     Folder,
     Identity,
     Message,
 )
 from tests.helpers.auth import act_as, act_as_owner_of_everything, user_scope
-from tests.helpers.dav_rows import dav_body
+from tests.helpers.dav_rows import dav_body, written_here
 from tests.helpers.mail_rows import insert_row, read_row
 
 _TARGET = "mail_verdict.api.invitations.get_db_connection"
@@ -459,10 +460,9 @@ class TestImportInvitation:
     def test_retry_after_a_failed_write_creates_a_fresh_object(
         self, client: TestClient, migrated_db: DatabaseConnection,
     ) -> None:
-        """A dead-lettered create tombstones the object it was for (see
-        the consumer contract's "Pending writes and conflicts") -- import
-        called again with the same calendar_id must not find that
-        tombstoned row and must produce a working one."""
+        """An import the server refused stays in the calendar it was put
+        into, marked as failed. Importing it again, into another calendar
+        too, replaces it instead of leaving two."""
         uid = _new_uid()
 
         async def _seed(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID]:
@@ -470,23 +470,28 @@ class TestImportInvitation:
                 account_id, folder_id, _identity_id = (
                     await _seed_mail_account_folder_and_identity(session, email=None)
                 )
-                dav_account_id, collection_id = await _seed_dav_calendar(session)
+                dav_account_id, refusing_id = await _seed_dav_calendar(session)
+                collection_id = uuid.uuid4()
+                await insert_row(
+                    session, DavCollection, id=collection_id, account_id=dav_account_id,
+                    kind="calendar", slug="other",
+                )
                 mail_id = await _seed_message_with_ics(
                     session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
                 )
-                dead_object_id = uuid.uuid4()
+                refused_id = await written_here(
+                    session, refusing_id, ical.strip_method(_request_ics(uid)),
+                )
                 await insert_row(
-                    session, DavObject, id=dead_object_id, account_id=dav_account_id,
-                    collection_id=collection_id, kind="calendar",
-                    data=ical.strip_method(_request_ics(uid)), uid=uid,
-                    deleted_at=datetime.now(timezone.utc),
+                    session, DavNotification, account_id=dav_account_id, object_id=refused_id,
+                    action="put", error="HTTP 403", error_class="server_refused",
                 )
                 message = await read_row(session, Message, mail_id, "msg_key")
                 await insert_row(
                     session, CalendarIntake, account_id=account_id,
                     msg_key=message.msg_key, ical_uid=uid, method="REQUEST",
-                    sequence=0, dav_account_id=dav_account_id, collection_id=collection_id,
-                    object_id=dead_object_id, status="imported",
+                    sequence=0, dav_account_id=dav_account_id, collection_id=refusing_id,
+                    object_id=refused_id, status="imported",
                 )
                 await session.commit()
             return mail_id, collection_id
@@ -494,10 +499,12 @@ class TestImportInvitation:
         mail_id, collection_id = client.portal.call(_seed, migrated_db)
 
         with patch(_TARGET, return_value=migrated_db):
+            before = client.get(f"/calendar/invitations/{mail_id}")
             resp = client.post(
                 f"/calendar/invitations/{mail_id}/import",
                 json={"calendar_id": str(collection_id)},
             )
+        assert before.json()["status"] == "failed", before.text
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["status"] == "imported"
@@ -508,7 +515,8 @@ class TestImportInvitation:
                 result = await session.execute(
                     text(
                         "SELECT count(*) FROM dav_objects "
-                        "WHERE collection_id = :c AND deleted_at IS NULL"
+                        "WHERE account_id = (SELECT account_id FROM dav_collections "
+                        "WHERE id = :c) AND deleted_at IS NULL"
                     ),
                     {"c": collection_id},
                 )

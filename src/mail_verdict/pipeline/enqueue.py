@@ -11,7 +11,7 @@ added again set no old mail off.
 
 Mail another client moves or imports is a new line too, and is not new mail
 (`_LIVE_COPY`): it is recognised by a copy that was here before, in the mirror
-or the archive, or by a date from before its folder was watched.
+or the archive, or by having arrived before its folder was watched.
 
 The run is made `waiting` and becomes claimable once the message's embedding is
 finished, in the transaction that finishes it (`release_waiting_run`, called by
@@ -89,7 +89,7 @@ _LIVE_COPY = f"""
       AND m.expunged_at IS NULL AND m.is_draft = false AND f.deleted_at IS NULL
       AND {FOLDER_IN_PIPELINE_SCOPE_SQL}
       -- Mail from before the folder was watched was brought here by somebody.
-      AND m.received_at > s.backfill_completed_at - interval '1 day'
+      AND m.arrived_at > s.backfill_completed_at - interval '1 day'
       -- A copy that was here before: another client moved or copied the message.
       -- Out of Junk however recently, or it would be judged against the person.
       AND NOT EXISTS (

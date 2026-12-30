@@ -155,15 +155,15 @@ async def arrivals_since(
     if looked is None:
         return []
     rows = await session.execute(
-        select(Message.id, Message.folder_id, Message.received_at, Message.msg_key).where(
+        select(Message.id, Message.folder_id, Message.arrived_at, Message.msg_key).where(
             Message.account_id == account_id, Message.expunged_at.is_(None),
-            Message.received_at > looked - _ARRIVAL_MARGIN,
-        ).order_by(Message.received_at)
+            Message.arrived_at > looked - _ARRIVAL_MARGIN,
+        ).order_by(Message.arrived_at)
     )
     return [
         PostimapEvent(
             v=2, type="message", op="insert", id=str(row.id), account_id=str(account_id),
-            folder_id=str(row.folder_id), origin="sync", at=row.received_at,
+            folder_id=str(row.folder_id), origin="sync", at=row.arrived_at,
             msg_key=row.msg_key,
         )
         for row in rows

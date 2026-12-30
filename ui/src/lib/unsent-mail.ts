@@ -49,6 +49,8 @@ export interface UnsentMail {
   outboxId?: string;
   /** That one may have reached its recipients already. */
   mayHaveArrived?: boolean;
+  /** An earlier version of it went out: this one is a second message. */
+  earlierSent?: boolean;
   savedAt: number;
 }
 

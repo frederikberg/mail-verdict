@@ -571,11 +571,19 @@ CREATE FUNCTION public.trg_dav_object_put() RETURNS trigger
     $$;
 
 CREATE FUNCTION public.trg_dav_object_same_data() RETURNS trigger
-    LANGUAGE plpgsql
+    LANGUAGE plpgsql SECURITY DEFINER
     AS $$
     BEGIN
       IF NOT (COALESCE(current_setting('postimap.rekey', true), '') = 'on') AND NEW.data_digest = OLD.data_digest THEN
         NEW.data := OLD.data;
+        IF NOT (COALESCE(current_setting('postimap.writer', true), '') = 'sync') AND (
+          SELECT status FROM dav_sync_queue WHERE object_id = NEW.id AND action = 'put'
+          ORDER BY id DESC LIMIT 1
+        ) = 'dead' THEN
+          INSERT INTO dav_sync_queue (account_id, collection_id, object_id, action, payload)
+          VALUES (NEW.account_id, NEW.collection_id, NEW.id, 'put',
+                  jsonb_build_object('href', encode(NEW.href, 'hex'), 'etag', NEW.etag));
+        END IF;
       END IF;
       RETURN NEW;
     END
@@ -781,6 +789,7 @@ CREATE TABLE public.dav_accounts (
     has_calendars boolean DEFAULT false NOT NULL,
     has_addressbooks boolean DEFAULT false NOT NULL,
     last_polled_at timestamp with time zone,
+    waiting_since timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT dav_accounts_check CHECK (((state_error IS NULL) = (state_error_class IS NULL))),
@@ -981,6 +990,7 @@ CREATE TABLE public.messages (
     raw_source public.sealed,
     raw_source_digest public.digest,
     received_at timestamp with time zone,
+    arrived_at timestamp with time zone DEFAULT now() NOT NULL,
     size_bytes integer,
     modseq bigint,
     is_truncated boolean DEFAULT false NOT NULL,
@@ -1018,12 +1028,14 @@ CREATE TABLE public.outbox (
     sent_message_id public.sealed,
     sent_msg_key public.blind_hash,
     sent_at timestamp with time zone,
+    cleared_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT outbox_check CHECK (((error IS NULL) = (error_class IS NULL))),
     CONSTRAINT outbox_check1 CHECK (((sent_message_id IS NULL) = (sent_msg_key IS NULL))),
     CONSTRAINT outbox_content_for_kind CHECK (
 CASE
+    WHEN (cleared_at IS NOT NULL) THEN ((draft IS NULL) AND (raw_source IS NULL) AND (status = ANY (ARRAY['sent'::text, 'dead'::text])))
     WHEN (kind = 'append'::text) THEN (raw_source IS NOT NULL)
     ELSE (draft IS NOT NULL)
 END),
@@ -1297,6 +1309,8 @@ CREATE INDEX idx_notifications_unacknowledged ON public.sync_notifications USING
 CREATE INDEX idx_outbox_att_outbox ON public.outbox_attachments USING btree (outbox_id);
 
 CREATE INDEX idx_outbox_pending ON public.outbox USING btree (account_id, status, next_retry_at) WHERE (status = ANY (ARRAY['pending'::text, 'failed'::text]));
+
+CREATE INDEX idx_outbox_to_clear ON public.outbox USING btree (updated_at) WHERE ((cleared_at IS NULL) AND (status = ANY (ARRAY['sent'::text, 'dead'::text])));
 
 CREATE INDEX idx_sign_in_probes_pending ON public.sign_in_probes USING btree (created_at) WHERE (status = 'pending'::text);
 

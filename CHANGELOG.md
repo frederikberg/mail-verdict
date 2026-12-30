@@ -128,6 +128,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A server whose temporary folder is too deep for the search processes' sockets says so and does not start
 - A mail sent back from the archive that never arrived is named in the bell, with the word that its copy is safe
 - Pressing Send again after an answer was lost keeps the mail when the server has given the first try up meanwhile, says why, and asks first where that one may have arrived. A given-up mail opens only with all the files the server still has.
+- Admin > Users says for each person how many ways in they have, what to do where there is one, and for whom the server still holds a key. The alert about an account nobody owns names what removes it
+- Phones sign in with Keycloak and authentik too: `auth.native_sign_in_handle` is `session` (Zitadel's token id, else the `sid` claim) or `subject`; with `subject`, a sign-in newer than the removal gets a removed phone back in. compose.yaml passes the phone client's id
+- compose.yaml has an optional profile `signin` with Caddy and oauth2-proxy in front of the app
+- Kubernetes: example manifests that back the database up into an object store and restore it
+- The guides say what holds: every agent needs an agent key after the upgrade, the old database stays readable, how custody and phone apps are set up
+- What the calendar server refuses, or does not answer to, is told in the bell by the entry's name, contacts included: `calendar_refused` and `calendar_waiting`. A refused event or contact stays where it was entered, and saving it again tries once more
+- Whether mail is announced by itself, gets its spam check and belongs into a gap goes by when it arrived (`messages.arrived_at`), not by the date its sender wrote: a mail held back on its way was announced as "came in while MailVerdict was catching up", and spam with an old date was never checked
+- The answer to a repeated send says in `repeated` whether the server holds the same mail or an earlier version of it, and in `cancelled_at` that it was taken back. The composer keeps changes made after a lost answer instead of taking them for sent
+- Sends taken back with Undo are deleted after `outbox.keep_taken_back_days`; an outbox row PostIMAP has emptied is neither listed nor opened, and still answers a repeated request
 
 ## [10.9.2] - 2026-12-27
 

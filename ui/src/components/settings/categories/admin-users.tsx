@@ -7,7 +7,7 @@
  */
 
 import { useMemo, useState } from "react";
-import { ChevronDown, MoreVertical, UserPlus } from "lucide-react";
+import { ChevronDown, CircleAlert, MoreVertical, UserPlus } from "lucide-react";
 
 import { AdminAssistantUsage } from "@/components/settings/admin-assistant";
 import { CategoryHeader } from "@/components/settings/blocks";
@@ -34,6 +34,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   useAdminAccounts,
+  useAdminUnlock,
   useAdminUsers,
   useCreateAdminUser,
   useRemoveAdminUser,
@@ -51,7 +52,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/api";
 import { formatRelativeAgo, formatRelativeDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { AdminAccountState, AdminUser } from "@/types/api";
+import type { AdminAccountState, AdminUnlockState, AdminUser } from "@/types/api";
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback;
@@ -352,6 +353,28 @@ function UserAccess({ user }: { user: AdminUser }) {
 
 // --- Rows ---------------------------------------------------------------
 
+/** How safe their mailbox is: how many ways in they have, and whether the
+ * server still holds one. Amber with what to do about it while that is short. */
+function Safety({ state, isSelf }: { state: AdminUnlockState; isSelf: boolean }) {
+  if (state.person === "new") return <span>Not set up yet: no Mail Key</span>;
+  if (state.person === "set_up" && state.ways_in >= 2) return <span>{state.ways_in} ways in</span>;
+  const words =
+    state.person === "custody"
+      ? "The server still holds a key to their mail, so whoever runs it could read it. " +
+        "That ends once they have two ways in of their own: two devices, or a device and " +
+        "their Mail Key tried under Security."
+      : (state.ways_in === 1 ? "Only one way in. " : "No way in that is sure to work. ") +
+        (isSelf
+          ? "Try your Mail Key under Security, or set up a second device."
+          : "Ask them to try their Mail Key under Security, or to set up a second device.");
+  return (
+    <span className="flex items-start gap-1.5 text-foreground">
+      <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+      {words}
+    </span>
+  );
+}
+
 function AccountLine({ account }: { account: AdminAccountState }) {
   return (
     <div className="flex items-center gap-2 py-1.5">
@@ -375,6 +398,7 @@ type Pending =
 function UserRow({
   user,
   accounts,
+  safety,
   waiting,
   setAside,
   isSelf,
@@ -385,6 +409,7 @@ function UserRow({
 }: {
   user: AdminUser;
   accounts: AdminAccountState[];
+  safety?: AdminUnlockState;
   /** Their mail waits for one of their devices to unlock it. */
   waiting: boolean;
   /** Mailboxes they set aside when they started over. */
@@ -423,6 +448,7 @@ function UserRow({
             {(user.email || !user.is_owner) && (
               <span className="break-all">{user.email ?? "machine user"}</span>
             )}
+            {safety && <Safety state={safety} isSelf={isSelf} />}
             {waiting && <span>Waiting for one of their devices</span>}
             {setAside.map((mailbox) => (
               <span key={mailbox.id}>
@@ -493,6 +519,7 @@ export function AdminUsers() {
   const { push } = useToast();
   const { data: users, isLoading, error } = useAdminUsers();
   const { data: owners } = useAdminAccounts();
+  const { data: unlock } = useAdminUnlock();
   // A mailbox set aside belongs to its person and is nobody of its own.
   const people = users?.filter((user) => user.parked_for === null);
   const update = useUpdateAdminUser();
@@ -555,6 +582,7 @@ export function AdminUsers() {
               user={user}
               isSelf={user.id === me.user_id}
               accounts={byUser.get(user.id)?.accounts ?? []}
+              safety={unlock?.find((s) => s.user_id === user.id)}
               setAside={(users ?? []).filter((u) => u.parked_for === user.id)}
               waiting={byUser.get(user.id)?.locked ?? false}
               onRename={() => setRenaming(user)}
@@ -572,10 +600,16 @@ export function AdminUsers() {
         <div className="rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
           <h2 className="text-sm font-medium">Unowned accounts</h2>
           <p className="mb-1 text-xs text-muted-foreground">
-            Nobody can open what is in these.
+            Nobody can use these, and MailVerdict cannot assign or remove them. Delete their rows
+            from the database, then add each account again under Settings &gt; Accounts.
           </p>
           {unowned.map((a) => (
-            <AccountLine key={a.id} account={a} />
+            <div key={a.id}>
+              <AccountLine account={a} />
+              <p className="break-all pl-4 font-mono text-xs text-muted-foreground">
+                {a.kind === "dav" ? "dav_accounts" : "accounts"} {a.id}
+              </p>
+            </div>
           ))}
         </div>
       )}

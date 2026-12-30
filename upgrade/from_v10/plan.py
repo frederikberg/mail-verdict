@@ -321,6 +321,9 @@ def _mail(ctx: Context, row: Row, values: Values) -> Values:
     values["msg_key"] = ctx.hash(row["_user"], row["account_id"], ctx.keys.of_row(row["id"]))
     values["keywords"] = list(row["keywords"]) or None
     values["references"] = None if row["references"] is None else list(row["references"])
+    # When it arrived was never stored. The earlier of the sender's date and the
+    # day it was first copied is never too late, so no old mail is new.
+    values["arrived_at"] = min(filter(None, (row["received_at"], row["created_at"])))
     # A removal that was asked for is done: nothing may wait for the mail
     # server when the copy starts. One the server refused stays as it was.
     values["removed_at"] = row["_removed"]

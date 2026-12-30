@@ -171,6 +171,34 @@ async def test_restore_is_not_confirmed_while_the_outbox_entry_is_still_pending(
 
 
 @pytest.mark.asyncio
+async def test_a_mail_put_back_keeps_the_time_it_arrived(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """Not the date its sender wrote: that says nothing about when it came."""
+    await _skip_unless_append_capable(migrated_db)
+    account_id, archive_id, target_id = await _seed_account(migrated_db)
+    message_id = await _seed_message(
+        migrated_db, account_id=account_id, folder_id=archive_id, uid=1,
+    )
+    arrived = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
+    async with migrated_db.session() as session:
+        await session.execute(
+            text("UPDATE messages SET arrived_at = :at WHERE id = :id"),
+            {"at": arrived, "id": message_id},
+        )
+    outcome = await glacier_message_now(migrated_db, message_id)
+    assert outcome.ok and outcome.glacier_id is not None
+    async with migrated_db.session() as session:
+        await server_removed(session, account_id)
+    await confirm_or_withdraw_removing(migrated_db, account_id)
+    restore = await start_restore(migrated_db, outcome.glacier_id, target_id)
+    async with migrated_db.session() as session:
+        assert await session.scalar(
+            text("SELECT internal_date FROM outbox WHERE id = :id"), {"id": restore.outbox_id},
+        ) == arrived
+
+
+@pytest.mark.asyncio
 async def test_restore_is_not_confirmed_by_a_same_size_different_content_lookalike(
     migrated_db: DatabaseConnection,
 ) -> None:

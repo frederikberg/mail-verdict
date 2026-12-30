@@ -37,6 +37,7 @@ import type { TakenUp } from "@/hooks/use-unsent-mail";
 import { ApiError } from "@/lib/api";
 import { mailServerProblem, requestProblem } from "@/lib/failure-words";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
+import { outcomeOf, type Attempted } from "@/lib/repeated-send";
 import {
   holdUnsent,
   isWorthKeeping,
@@ -250,8 +251,9 @@ export function ComposeForm({
   // Per kind, since a draft save and a send are never the same request.
   const idempotencyKeys = useRef({ send: begun.sendKey, draft: newIdempotencyKey() });
   // The message on the server that this mail is another attempt at.
-  const [attempted, setAttempted] = useState(() => ({
+  const [attempted, setAttempted] = useState<Attempted>(() => ({
     outboxId: unsent?.mail.outboxId, mayHaveArrived: unsent?.mail.mayHaveArrived,
+    earlierSent: unsent?.mail.earlierSent,
   }));
   // Asked once before a mail that may have arrived already goes out again.
   const [asksAgain, setAsksAgain] = useState(false);
@@ -455,7 +457,7 @@ export function ComposeForm({
       pushToast("Add at least one recipient", "warning");
       return;
     }
-    if (kind === "send" && attempted.mayHaveArrived && !isSure) {
+    if (kind === "send" && (attempted.mayHaveArrived || attempted.earlierSent) && !isSure) {
       setAsksAgain(true);
       return;
     }
@@ -492,19 +494,22 @@ export function ComposeForm({
     // composer is gone by the time the answer comes.
     send(data).then(
       (result) => {
-        if ("status" in result && result.status === "dead") {
-          // An earlier attempt whose answer never came here, and which the
-          // server has given up since: nothing went out this time either.
-          const earlier = {
-            outboxId: result.id, mayHaveArrived: result.error_class === "unconfirmed",
-          };
+        const outcome = outcomeOf(result, kind);
+        if (!outcome.isAccepted) {
+          // The answer to an earlier attempt that never came here: this text
+          // is not what the server has, or nobody got it. The next press is a
+          // request of its own.
+          const earlier = { ...attempted, ...outcome.attempted };
           idempotencyKeys.current[kind] = newIdempotencyKey();
           setAttempted(earlier);
           keepUnsent({ ...written, ...earlier, sendKey: idempotencyKeys.current.send });
+          const { failure } = outcome;
           fail(
-            earlier.mayHaveArrived
-              ? "This message may have been sent already. Your text is kept."
-              : problemWith(mailServerProblem(result.error_class, result.error) ?? "the mail server gave no reason"),
+            outcome.says ??
+              problemWith(
+                mailServerProblem(failure?.errorClass ?? null, failure?.error ?? null) ??
+                  "the mail server gave no reason",
+              ),
           );
           return;
         }
@@ -578,6 +583,12 @@ export function ComposeForm({
       {attempted.mayHaveArrived && (
         <p role="note" className="text-sm text-muted-foreground">
           This message may have been sent already. Check with the recipient before sending it again.
+        </p>
+      )}
+      {attempted.earlierSent && (
+        <p role="note" className="text-sm text-muted-foreground">
+          An earlier version of this message went out without your latest changes. Sending this one
+          sends a second message.
         </p>
       )}
       {recipients("to", to, setTo)}
@@ -740,9 +751,13 @@ export function ComposeForm({
       <ConfirmDialog
         open={asksAgain}
         onOpenChange={setAsksAgain}
-        title="Send it again?"
-        description="It is not certain that this message did not arrive. If it did, the recipient gets it twice."
-        confirmLabel="Send again"
+        title={attempted.earlierSent ? "Send a second message?" : "Send it again?"}
+        description={
+          attempted.earlierSent
+            ? "An earlier version of this message went out already. This one is sent as a second message."
+            : "It is not certain that this message did not arrive. If it did, the recipient gets it twice."
+        }
+        confirmLabel={attempted.earlierSent ? "Send second message" : "Send again"}
         confirmVariant="default"
         onConfirm={() => {
           setAsksAgain(false);

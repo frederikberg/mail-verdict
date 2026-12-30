@@ -30,12 +30,14 @@ def words(alert: Alert) -> tuple[str | None, str | None]:
     if alert.kind == ACCOUNT_UNOWNED:
         kind, _, account_id = code.partition(":")
         if kind == "dav":
-            lost = "so nobody sees its calendars and contacts"
+            lost, table = "so nobody sees its calendars and contacts", "dav_accounts"
         else:
             lost = "so nobody sees its mail, and it is not classified and raises no alerts"
+            table = "accounts"
         return "Account without an owner", (
-            f"The account {account_id} belongs to nobody, {lost}. "
-            "Give it to someone in Administration › Users."
+            f"The account {account_id} belongs to nobody, {lost}. MailVerdict cannot assign or "
+            f"remove it: delete its row from the table {table} in the database, then add the "
+            "account again under Settings > Accounts."
         )
     if alert.kind == ENCRYPTION_KEY_MISSING:
         return "Accounts cannot be added through the assistant", (

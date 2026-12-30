@@ -1353,7 +1353,8 @@ class OutboxCreateRequest(BaseModel):
         default=None,
         description="A key the caller generates once per composed message. A "
         "repeat of a request carrying the same key returns the row the first "
-        "one created instead of creating a second; reusing it for a different "
+        "one created instead of creating a second, and `repeated` says whether that row holds "
+        "the same mail; reusing it for a different "
         "kind is refused with 409.",
     )
 
@@ -1397,6 +1398,13 @@ class OutboxResponse(BaseModel):
         default=None,
         description="What to call the outcome where 'failed' would be wrong: 'May have been "
         "sent'. Null otherwise.",
+    )
+    repeated: Literal["same", "different"] | None = Field(
+        default=None,
+        description="Set where this answers a request whose idempotency_key was used before, "
+        "which creates nothing: `same` if this is the mail that request carries, `different` "
+        "if its recipients, text or files were changed since, and the changes are nowhere on "
+        "the server.",
     )
     attachments: list[OutboxAttachmentSummary] = Field(default_factory=list)
     created_at: datetime
@@ -1444,6 +1452,18 @@ class PendingSendResponse(BaseModel):
     in_reply_to: str | None = None
     references: list[str] | None = None
     replaces_message_id: uuid.UUID | None = None
+    cancelled_at: datetime | None = Field(
+        default=None,
+        description="When it was taken back. Only the answer to a repeated request can carry "
+        "one: nothing was sent.",
+    )
+    repeated: Literal["same", "different"] | None = Field(
+        default=None,
+        description="Set where this answers a request whose idempotency_key was used before, "
+        "which creates nothing: `same` if this is the mail that request carries, `different` "
+        "if its recipients, text or files were changed since, and the changes are nowhere on "
+        "the server.",
+    )
     attachments: list[PendingSendAttachmentSummary] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}

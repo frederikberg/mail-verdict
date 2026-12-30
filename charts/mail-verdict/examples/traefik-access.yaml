@@ -30,4 +30,9 @@ spec:
     # The ID token the app validates.
     authResponseHeaders:
       - Authorization
-      - Set-Cookie
+    # The session the proxy renews while somebody is at work goes back to their browser. A session
+    # too long for one cookie comes in numbered parts; with a session store it is always one.
+    addAuthCookiesToResponse:
+      - _oauth2_proxy
+      - _oauth2_proxy_0
+      - _oauth2_proxy_1

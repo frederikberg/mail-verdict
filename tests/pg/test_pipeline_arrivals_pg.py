@@ -90,7 +90,7 @@ class _Box:
     async def mail(
         self, subject: str = _SPAM, *, folder: str = "INBOX", ago: timedelta = timedelta(0),
         header: str | None = None, mirrored: timedelta = timedelta(0), silent: bool = False,
-        replay: bool = False,
+        replay: bool = False, written: timedelta | None = None,
     ) -> uuid.UUID:
         """
         PostIMAP mirrors a mail.
@@ -101,6 +101,7 @@ class _Box:
             mirrored: When its row was written
             silent: A first sync: no line in the journal
             replay: Mirrored again after the server renumbered the folder
+            written: How long ago its sender dates it, if not when it arrived
         """
         row_id = uuid.uuid4()
         now = datetime.now(timezone.utc)
@@ -112,7 +113,8 @@ class _Box:
                 session, Message, id=row_id, account_id=self.account,
                 folder_id=self.folders[folder], thread_id=uuid.uuid4(), subject=subject,
                 from_addr="ada@example.org", body_text="Buy now.",
-                message_id=header or f"<{row_id}@example.org>", received_at=now - ago,
+                message_id=header or f"<{row_id}@example.org>",
+                received_at=now - (ago if written is None else written), arrived_at=now - ago,
                 created_at=now - mirrored,
             )
             if silent:
@@ -346,6 +348,13 @@ async def test_mail_from_before_the_mailbox_was_watched_is_not_new(box: _Box) ->
     await box.mail(ago=timedelta(days=700))
     await box.read()
     assert await box.work() == 0
+
+
+async def test_new_mail_with_an_old_date_is_judged(box: _Box) -> None:
+    """Spam often carries a date from years ago."""
+    await box.mail(written=timedelta(days=800))
+    await box.read()
+    assert await box.work() == 1
 
 
 async def test_a_copy_under_a_second_folder_is_the_same_arrival(box: _Box) -> None:

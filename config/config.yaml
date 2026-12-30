@@ -51,8 +51,7 @@ auth:
   # MAIL_VERDICT_AUTH_AUDIENCES.
   audiences: []
   # Subjects (`sub` claims) that sign in as the instance owner: the first
-  # user, who owns every account that existed before users did and is always
-  # an enabled admin. Every subject listed here is the SAME user -- list one
+  # user, who is always an enabled admin. Every subject listed here is the SAME user -- list one
   # person's own identities (their login, their machine tokens), never two
   # people. They are linked to the owner at startup only while the owner has
   # no subject at all (a new instance, or one whose owner lost every subject);
@@ -87,12 +86,15 @@ auth:
   principal_cache_seconds: 30
   # How a native app's sign-in is told apart from the same person's other
   # sign-ins, so that one phone can be revoked alone (auth/sign_ins.py).
-  # `zitadel_jti`: the OIDC session id Zitadel puts in front of every access
-  # token's jti (`<session>-at_<token>`), the same across every refresh of
-  # one sign-in; a token from the native client whose jti is not in that
-  # shape is refused rather than let through unlisted. `subject`: one entry
-  # per person, for an issuer whose access tokens carry no such handle.
-  native_sign_in_handle: zitadel_jti
+  # `session`: the issuer's sign-in session, the same across every refresh of
+  # one sign-in -- Zitadel's, from the front of its access token's jti, else
+  # the `sid` claim (Keycloak, authentik). A token from the native client with
+  # neither is refused rather than let through unlisted. `subject`: one entry
+  # per person, for an issuer whose access tokens name no session. A phone
+  # removed there gets back in only with a sign-in newer than the removal,
+  # which the token has to show (`auth_time`); without that claim the person
+  # cannot sign in on a phone again.
+  native_sign_in_handle: session
   # Served unauthenticated by GET /api/auth/config so a native app can start
   # a sign-in before it holds a token. An empty client id means this server
   # offers no native sign-in.
@@ -155,6 +157,10 @@ outbox:
   # finished with, or a send whose undo window passed without it moving on.
   # A healthy send takes seconds; this catches the one that stopped.
   stalled_alert_after_seconds: 600
+  # How long a message taken back with Undo is kept, text and files, before it
+  # is deleted. What was sent is emptied by PostIMAP after its own
+  # retention.clear_outbox_after_days.
+  keep_taken_back_days: 14
 
 # An AI provider whose circuit breaker has stayed suspended (no key, a
 # rejected key, spent credit or allowance) this long is raised as an alert
@@ -394,6 +400,10 @@ alerts:
   # are read up to this many days beyond the next 48 hours. The web's longest
   # reminder is a week before.
   reminder_lead_days: 14
+  # How long something a person entered may wait for a calendar server that
+  # does not answer before they are told (alerts/calendar_server.py). A
+  # restart of the server takes minutes and needs no word.
+  calendar_waiting_after_seconds: 1800
 
 # The changes feeds of contacts and events (GET /api/contacts/changes,
 # GET /api/calendar/events/changes; api/sync_tokens.py).

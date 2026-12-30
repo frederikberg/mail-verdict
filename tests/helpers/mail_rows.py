@@ -243,7 +243,10 @@ def _seal_connection(model: type[Base], values: dict[str, Any]) -> None:
 
 
 def _fold_mail(values: dict[str, Any], key: Any) -> None:
-    """Make a mail's envelope and key from the parts a test named."""
+    """Make a mail's envelope and key from the parts a test named. One whose
+    arrival it does not name arrived when it was written."""
+    if values.get("received_at") is not None:
+        values.setdefault("arrived_at", values["received_at"])
     parts = {field: values.pop(name, None) for name, field in _ENVELOPE.items()}
     if "envelope" not in values:
         for name in ("to", "cc", "bcc"):
