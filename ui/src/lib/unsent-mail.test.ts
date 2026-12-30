@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  adoptUnsent,
   holdUnsent,
   isWorthKeeping,
   keepUnsent,
@@ -73,6 +74,17 @@ test("it is one person's, and still there on their next sign-in", () => {
   assert.deepEqual(unsentMails(), []);
   reload("ann");
   assert.deepEqual(unsentMails().map((m) => m.subject), ["Mine"]);
+});
+
+test("starting the mailbox over takes it along, and nobody else's", () => {
+  keepUnsent(mail("l", { subject: "Before" }));
+  reload("bo");
+  keepUnsent(mail("m", { subject: "Bo's" }));
+  reload("ann-anew");
+  adoptUnsent(["ann"]);
+  assert.deepEqual(unsentMails().map((m) => m.subject), ["Before"]);
+  reload("bo");
+  assert.deepEqual(unsentMails().map((m) => m.subject), ["Bo's"]);
 });
 
 test("a deleted one comes back whole", () => {

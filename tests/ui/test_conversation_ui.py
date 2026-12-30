@@ -80,8 +80,9 @@ def test_a_whole_conversation_is_deleted_at_once_and_comes_back(
     select_account(page, {"id": garden.account_id, "name": garden.name})
     row = mail_row(page, garden.message_ids[0])
     row.click()
+    page.get_by_role("button", name="More actions").click()
     with page.expect_response("**/bulk-action") as answered:
-        page.get_by_role("button", name="Delete conversation").click()
+        page.get_by_role("menuitem", name="Delete conversation").click()
     assert answered.value.json()["success"], answered.value.text()
     expect(row).to_have_count(0)
 
@@ -91,6 +92,7 @@ def test_a_whole_conversation_is_deleted_at_once_and_comes_back(
             params={"folder_id": garden.inbox_id, "threaded": "false"},
         ).json()["messages"])
 
+    expect(page.get_by_text("Conversation moved to Trash")).to_be_visible()
     assert left() == 0
     page.get_by_role("button", name="Undo", exact=True).click()
     expect(row).to_have_count(1, timeout=15_000)

@@ -113,6 +113,16 @@ export function useMailUrlSync(): void {
     if (paramMessage && paramMessage !== messageId) {
       let cancelled = false;
       applyingUrlRef.current = true;
+      // The mail left open is a suggestion: whoever has clicked or typed before
+      // it was found is somewhere else already and is not taken back.
+      const goElsewhere = () => {
+        if (restored) cancelled = true;
+        applyingUrlRef.current = false;
+      };
+      if (restored) {
+        window.addEventListener("pointerdown", goElsewhere, { once: true, capture: true });
+        window.addEventListener("keydown", goElsewhere, { once: true, capture: true });
+      }
       (async () => {
         try {
           const place = await resolveMessageById(paramMessage);
@@ -125,6 +135,8 @@ export function useMailUrlSync(): void {
           // a dead link nobody asked to follow.
         } finally {
           if (!cancelled) applyingUrlRef.current = false;
+          window.removeEventListener("pointerdown", goElsewhere, { capture: true });
+          window.removeEventListener("keydown", goElsewhere, { capture: true });
         }
       })();
       return () => {

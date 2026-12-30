@@ -386,7 +386,7 @@ export function SearchPage() {
         <TimePicker value={timeWindow} onChange={setTimeWindow} />
         <label className="flex items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
           <Switch checked={semantic} onCheckedChange={setSemantic} />
-          Semantic search
+          Search by meaning
         </label>
       </div>
 
@@ -457,7 +457,7 @@ export function SearchPage() {
         )}
         {/* Switched off is said whatever the list below shows: an empty or
             failed one would read as if meaning had been searched too. */}
-        {asked && (meaningIsOff || (view.notice === "unavailable" && !isLoading && !showError)) && (
+        {asked && (meaningIsOff || (view.notice === "unavailable" && !isLoading && !showError && !catchingUp)) && (
           <div
             className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground"
             data-testid="search-semantic-unavailable"
@@ -471,7 +471,7 @@ export function SearchPage() {
                 </Link>
               </>
             ) : (
-              "Semantic search is unavailable right now"
+              "Search by meaning is not answering right now. These results go by the words."
             )}
           </div>
         )}

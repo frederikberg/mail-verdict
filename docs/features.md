@@ -28,8 +28,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   default) adds each one's total beside it, dimmed, on the web and in the app alike.
 - A conversation reads newest first, with every unread message unfolded. A message counts as read
   once it was on the screen; a folded unread one keeps a dot. Any earlier message can be made the
-  open one: the toolbar and the reply act on that message, which the line above the conversation
-  names, and *Archive conversation* and *Delete conversation* stand beside it for all of it. An open conversation updates
+  open one: the toolbar and the reply act on that message, which the line under the subject names,
+  and *Archive conversation* and *Delete conversation* in its menu take all of it. An open conversation updates
   live: a reply arriving, or your own sent reply, shows up in it without reopening it.
 - A message header's sender and recipients copy their addresses on a click, each alone or a whole
   line comma-separated.

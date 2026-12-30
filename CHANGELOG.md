@@ -119,6 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The line about mail that arrived during a pause ("16 new messages") reaches the devices that chose folders for their notifications. It was never sent to anybody
 - One alert that names no message cannot keep a mail that is stuck from being announced any more
 - Why a mail did not go out is said in words on the web
+- The mail left open comes back on opening the web app only as long as nobody has clicked or typed anything yet
+- The switch on the search page is called "Search by meaning", like the sentences around it
 
 ## [10.9.2] - 2026-12-27
 

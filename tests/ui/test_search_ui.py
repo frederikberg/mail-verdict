@@ -168,14 +168,14 @@ class TestSemanticMode:
         subject_toggle = page.get_by_role("button", name="Subject", exact=True)
         expect(subject_toggle).to_be_visible(timeout=15_000)
 
-        page.get_by_role("switch", name="Semantic search").click()
+        page.get_by_role("switch", name="Search by meaning").click()
 
         # to_have_count(0) alone would pass before React ever re-renders.
         # not_to_be_visible polls until the toggle actually goes, which is
         # what proves it is gone rather than merely not-yet-checked.
         expect(subject_toggle).not_to_be_visible(timeout=5_000)
 
-        page.get_by_role("switch", name="Semantic search").click()
+        page.get_by_role("switch", name="Search by meaning").click()
         expect(subject_toggle).to_be_visible(timeout=5_000)
 
     def test_semantic_search_with_no_provider_names_the_cause(
@@ -192,17 +192,17 @@ class TestSemanticMode:
         search_input = page.get_by_placeholder("Search messages…")
         expect(search_input).to_be_visible(timeout=15_000)
 
-        page.get_by_role("switch", name="Semantic search").click()
+        page.get_by_role("switch", name="Search by meaning").click()
         search_input.fill(_MARKER)
 
-        expect(page.get_by_text("Semantic search is unavailable", exact=False)).to_be_visible(
+        expect(page.get_by_text("Search by meaning is not answering", exact=False)).to_be_visible(
             timeout=15_000
         )
         with pytest.raises(AssertionError):
             expect(page.get_by_text("No results found", exact=True)).to_be_visible(timeout=5_000)
 
         # Restore the default for any test running later in this module.
-        page.get_by_role("switch", name="Semantic search").click()
+        page.get_by_role("switch", name="Search by meaning").click()
 
 
 class TestQueryPersistence:
