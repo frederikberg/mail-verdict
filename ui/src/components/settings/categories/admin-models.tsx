@@ -197,8 +197,12 @@ function TaskRow({
   // that holds it opens by itself until one is entered.
   const needsAddress = provider === "custom" && !draft.value(category, key("base_url"));
   const changed = changedKeys.some((k) => draft.isChanged(category, key(k)));
-  const error = changed ? draft.errors[category] : "";
+  const refused = changed ? draft.errors[category] : "";
+  const error = refused?.includes("base_url is required") ? "Enter the server address." : refused;
 
+  // Once opened for the address it stays open: closing on the first letter
+  // would take the field away from under the typing.
+  if (needsAddress && !open) setOpen(true);
   const showAdvanced = open || needsAddress;
 
   const advanced: FieldSpec[] = [
@@ -248,7 +252,7 @@ function TaskRow({
           <OptionSelect
             aria-label={`${spec.name}: provider`}
             value={provider}
-            options={providerOptions(kind).map((p) => ({ value: p.value, label: p.label }))}
+            options={providerOptions(kind, provider).map((p) => ({ value: p.value, label: p.label }))}
             onChange={(v) => changeProvider(String(v))}
             className="w-full"
           />

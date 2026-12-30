@@ -22,8 +22,11 @@ const CHAT_PROVIDERS: ProviderOption[] = [
 /** Anthropic has no embedding model to select. */
 const EMBEDDING_PROVIDERS = CHAT_PROVIDERS.filter((p) => p.value !== "anthropic");
 
-export function providerOptions(kind: TaskKind): ProviderOption[] {
-  return kind === "embedding" ? EMBEDDING_PROVIDERS : CHAT_PROVIDERS;
+/** The "fake" provider is for trying a setup out, not one to choose: it is
+ * offered only where it is already the stored one. */
+export function providerOptions(kind: TaskKind, stored = ""): ProviderOption[] {
+  const all = kind === "embedding" ? EMBEDDING_PROVIDERS : CHAT_PROVIDERS;
+  return all.filter((p) => p.value !== "fake" || stored === "fake");
 }
 
 const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
