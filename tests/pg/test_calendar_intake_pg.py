@@ -4,18 +4,11 @@ an emailed .ics attachment into a calendar entry, and the invariants the
 design settles: never-twice, stale SEQUENCE ignored, a known UID updated
 wherever it lives rather than duplicated, a cancellation staying visible.
 
-No live DAV server backs these tests (the same choice
-test_contacts_api_pg.py and test_calendar_events_api_pg.py made): a
-dav_objects row's parsed `uid` column is filled in by PostIMAP's own
-outbound sync against a real server, which nothing here runs, so a row
-this suite creates through create_object() never becomes findable by
-find_by_uid_reachable(). Wherever a test needs an "already imported"
-object to exist, it seeds one directly with `uid` set, the same pattern
-those two files use for the parsed columns they need read back --
-proving intake's own query and decision logic, not that a real server
-round-trip fills in `uid` the way it does in production. That assumption
-is what tests/e2e/test_calendar_flow.py and test_contacts_flow.py prove,
-against an actual Radicale server rather than seeded columns.
+No live DAV server backs these tests: PostIMAP's outbound sync, which
+parses a row and fills in its `uid_hash`, never runs here. A row made by
+create_object() therefore stays as it is in the moment after it was written,
+which is the state TestMailsInARow is about; an event that has been on the
+server for a while is seeded with its `uid` set.
 """
 
 from __future__ import annotations
@@ -54,6 +47,7 @@ from mail_verdict.database.models import (
     Message,
 )
 from mail_verdict.database.repository import MessageRepository
+from mail_verdict.postimap.actions import create_object
 from mail_verdict.postimap.listener import PostimapEvent
 from tests.helpers.dav_rows import dav_bodies, dav_body
 from tests.helpers.mail_rows import insert_row, read_row, set_owner
@@ -480,11 +474,7 @@ class TestImport:
     async def test_redelivered_message_is_a_no_op(self, migrated_db: DatabaseConnection) -> None:
         """The never-classify-twice gate's calendar counterpart: the same
         message/insert event handled twice (a resync) must not produce a
-        second dav_objects row -- even though decide() itself would
-        compute "imported" again on the second call in this test
-        environment (find_by_uid_anywhere never finds the first call's
-        row here, see the module docstring), the msg_key gate in
-        _write_intake_row() is what actually prevents it."""
+        second dav_objects row nor a second intake row."""
         uid = _new_uid()
         async with migrated_db.session() as session:
             account_id, folder_id, identity_id = await _seed_mail_account_folder_and_identity(
@@ -1248,6 +1238,180 @@ class TestPendingRetry:
                 )
             ).scalar_one()
         assert object_count == 1
+
+
+class TestMailsInARow:
+    """Mails that waited are read within milliseconds of each other: the
+    event the first one made is not on the calendar server yet when the next
+    one asks for it."""
+
+    @staticmethod
+    async def _calendar(db: DatabaseConnection) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+        """(mail account, its inbox, the calendar its invitations go into)"""
+        async with db.session() as session:
+            account_id, folder_id, identity_id = await _seed_mail_account_folder_and_identity(
+                session, email="freddy@work.example",
+            )
+            assert identity_id is not None
+            _, collection_id = await _seed_dav_calendar(session)
+            await _link_intake_calendar(
+                session, collection_id=collection_id, identity_id=identity_id,
+            )
+        return account_id, folder_id, collection_id
+
+    @staticmethod
+    async def _arrive(
+        db: DatabaseConnection, account_id: uuid.UUID, folder_id: uuid.UUID,
+        *mails: tuple[str, str],
+    ) -> list[tuple[str, uuid.UUID | None]]:
+        """Deliver (sender, attachment) mails back to back; what became of each."""
+        async with db.session() as session:
+            ids = [
+                await _seed_message_with_ics(
+                    session, account_id=account_id, folder_id=folder_id, data=data,
+                    message_id_hdr=f"<{uuid.uuid4()}@example.com>", from_addr=sender,
+                )
+                for sender, data in mails
+            ]
+        for mail_id in ids:
+            await _deliver(db, mail_id, account_id)
+        async with db.session() as session:
+            rows = await session.execute(
+                text(
+                    "SELECT status, object_id FROM calendar_intake WHERE account_id = :a "
+                    "ORDER BY created_at"
+                ),
+                {"a": account_id},
+            )
+            return [(row.status, row.object_id) for row in rows]
+
+    @staticmethod
+    async def _events(db: DatabaseConnection, collection_id: uuid.UUID) -> list[uuid.UUID]:
+        async with db.session() as session:
+            return list(await session.scalars(
+                select(DavObject.id).where(
+                    DavObject.collection_id == collection_id, DavObject.deleted_at.is_(None),
+                )
+            ))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("follow_up", ["cancellation", "change"])
+    async def test_what_follows_an_invitation_waits_to_be_confirmed(
+        self, migrated_db: DatabaseConnection, follow_up: str,
+    ) -> None:
+        account_id, folder_id, collection_id = await self._calendar(migrated_db)
+        uid = _new_uid()
+        second = _cancel_ics(uid) if follow_up == "cancellation" else _request_ics(uid, sequence=1)
+
+        outcome = await self._arrive(
+            migrated_db, account_id, folder_id,
+            ("anna@example.com", _request_ics(uid)), ("anna@example.com", second),
+        )
+
+        [event] = await self._events(migrated_db, collection_id)
+        assert outcome == [("imported", event), ("pending_review", event)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("owner_keys")
+    async def test_the_answers_of_two_guests_both_reach_an_event_just_made(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        account_id, folder_id, collection_id = await self._calendar(migrated_db)
+        uid = _new_uid()
+        data = ical.set_attendees(
+            _stored_event_data(uid), [("ben@example.com", None), ("cleo@example.com", None)],
+            organizer_email="freddy@work.example",
+        )
+        async with migrated_db.session() as session:
+            dav_account_id = await session.scalar(
+                select(DavCollection.account_id).where(DavCollection.id == collection_id)
+            )
+            assert dav_account_id is not None
+            event = await create_object(
+                session, dav_account_id=dav_account_id, collection_id=collection_id, data=data,
+            )
+
+        outcome = await self._arrive(
+            migrated_db, account_id, folder_id,
+            ("ben@example.com", _reply_ics(uid, attendee="ben@example.com")),
+            ("cleo@example.com", _reply_ics(
+                uid, attendee="cleo@example.com", partstat="DECLINED",
+            )),
+        )
+
+        assert outcome == [("updated", event.id), ("updated", event.id)]
+        async with migrated_db.session() as session:
+            master, _ = ical.parse_master_and_exceptions(await dav_body(session, event.id))
+        assert {a.email: a.partstat for a in master.attendees} == {
+            "ben@example.com": "accepted", "cleo@example.com": "declined",
+        }
+
+    @pytest.mark.asyncio
+    async def test_an_event_and_what_became_of_its_mail_are_stored_together(
+        self, migrated_db: DatabaseConnection, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Interrupted between the two, the event would stay with a mail that
+        never counts as read, and its event would have no source."""
+        account_id, folder_id, collection_id = await self._calendar(migrated_db)
+
+        async def stopped(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("stopped")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(CalendarIntakeRepository, "update_status", stopped)
+            async with migrated_db.session() as session:
+                mail_id = await _seed_message_with_ics(
+                    session, account_id=account_id, folder_id=folder_id,
+                    data=_request_ics(_new_uid()), message_id_hdr=f"<{uuid.uuid4()}@example.com>",
+                )
+            with pytest.raises(RuntimeError, match="stopped"):
+                await _deliver(migrated_db, mail_id, account_id)
+        assert await self._events(migrated_db, collection_id) == []
+
+        await _deliver(migrated_db, mail_id, account_id)
+
+        [event] = await self._events(migrated_db, collection_id)
+        async with migrated_db.session() as session:
+            row = (await session.execute(
+                text("SELECT status, object_id FROM calendar_intake WHERE account_id = :a"),
+                {"a": account_id},
+            )).one()
+        assert tuple(row) == ("imported", event)
+
+    @pytest.mark.asyncio
+    async def test_a_mail_tried_again_takes_what_is_decided_then(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """The first try stopped before it wrote anything, and the event came
+        into the calendar by another way since."""
+        account_id, folder_id, collection_id = await self._calendar(migrated_db)
+        uid = _new_uid()
+        async with migrated_db.session() as session:
+            dav_account_id = await session.scalar(
+                select(DavCollection.account_id).where(DavCollection.id == collection_id)
+            )
+            assert dav_account_id is not None
+            event = await _seed_existing_object(
+                session, dav_account_id=dav_account_id, collection_id=collection_id, uid=uid,
+                data=_stored_event_data(uid),
+            )
+            mail_id = await _seed_message_with_ics(
+                session, account_id=account_id, folder_id=folder_id, data=_request_ics(uid),
+                message_id_hdr="<again@example.com>", msg_key=f"again-{uid}",
+            )
+            await insert_row(
+                session, CalendarIntake, account_id=account_id, msg_key=f"again-{uid}",
+                ical_uid=uid, method="REQUEST", sequence=0, status="pending",
+            )
+
+        await _deliver(migrated_db, mail_id, account_id)
+
+        async with migrated_db.session() as session:
+            row = (await session.execute(
+                text("SELECT status, object_id FROM calendar_intake WHERE account_id = :a"),
+                {"a": account_id},
+            )).one()
+        assert tuple(row) == ("pending_review", event)
 
 
 class TestReadOnlyIntakeCalendar:

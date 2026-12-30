@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
 import pytest
@@ -101,6 +102,46 @@ class TestQueuedWork:
             loop.cancel()
         # The row's own sealed columns were opened with its person's keys.
         assert handled == {rows[p]: f"error of {p}" for p in two_people}
+
+    @pytest.mark.asyncio
+    async def test_people_take_turns_within_a_priority(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """Somebody back after a week has older work than everybody else; it
+        does not go before all of theirs."""
+        back, other, urgent = [await insert_user(migrated_db) for _ in range(3)]
+        now = datetime.now(timezone.utc)
+        plan = [
+            *((back, 0, timedelta(days=7) - timedelta(minutes=n)) for n in range(5)),
+            *((other, 0, timedelta(minutes=2 - n)) for n in range(2)),
+            (urgent, -1, timedelta(0)), (urgent, 100, timedelta(days=30)),
+        ]
+        for person in (back, other, urgent):
+            account_id = await _account(migrated_db, person)
+            async with migrated_db.session() as session:
+                for number, (whose, priority, age) in enumerate(plan):
+                    if whose == person:
+                        await insert_row(
+                            session, WebhookDelivery, id=uuid.uuid4(), user_id=person,
+                            account_id=account_id, msg_key=f"m{number}", name="hook", config={},
+                            origin="live", priority=priority, next_attempt_at=now - age,
+                        )
+        queue = WorkQueue(migrated_db, cast("Table", WebhookDelivery.__table__))
+
+        served = []
+        while rows := await queue.claim_batch(
+            worker_id="w", batch_size=1, lease_seconds=60, people=[back, other, urgent],
+        ):
+            [row] = rows
+            served.append((row["user_id"], row["priority"], row["next_attempt_at"]))
+            await queue.complete(row["id"], worker_id="w", status="done")
+
+        assert [person for person, *_ in served[:5]] in (
+            [urgent, back, other, back, other], [urgent, other, back, other, back],
+        )
+        assert [person for person, *_ in served[5:]] == [back] * 3 + [urgent]
+        theirs = [at for person, _, at in served if person == back]
+        assert theirs == sorted(theirs), "each person's own work stays in its order"
 
     @pytest.mark.parametrize("how", ["raise", "retry", "fail"])
     @pytest.mark.asyncio

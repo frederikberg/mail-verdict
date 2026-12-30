@@ -29,7 +29,9 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.database.repository import AccountPrefsRepository, VerdictRepository
 from mail_verdict.pipeline.background import register
+from mail_verdict.pipeline.contracts import StageTransient
 from mail_verdict.pipeline.enqueue import reconcile_once
+from mail_verdict.pipeline.revisions import PipelineRevisionRepository
 from mail_verdict.pipeline.runner import PipelineRunner
 from mail_verdict.pipeline.stages.classify import ClassifyStage
 from mail_verdict.queue.worker_loop import run_claimed
@@ -428,6 +430,111 @@ async def test_a_persons_ruling_beats_the_verdict_of_a_run_that_comes_later(box:
     )
     await box.work()
     assert await box.folder_of(mail) == "INBOX"
+
+
+async def _state(box: _Box, mail: uuid.UUID) -> tuple[str, bool, bool]:
+    """(folder, read, judged spam) of a mail that is still there."""
+    async with box.db.session() as session:
+        row = (await session.execute(
+            text(
+                "SELECT m.is_seen, coalesce(v.is_spam, false) AS is_spam FROM messages m "
+                "LEFT JOIN verdicts v ON v.account_id = m.account_id AND v.msg_key = m.msg_key "
+                "WHERE m.id = :m AND m.expunged_at IS NULL"
+            ),
+            {"m": mail},
+        )).one()
+    return await box.folder_of(mail), row.is_seen, row.is_spam
+
+
+async def test_a_late_check_leaves_a_mail_where_the_person_has_filed_it(box: _Box) -> None:
+    """The provider was away in the morning; the mail was filed at nine and is
+    judged at eleven."""
+    await box.folder("Projects")
+    mail, left = await box.mail(), await box.mail()
+    await box.read()
+    await box.run_sql(
+        "UPDATE pipeline_runs SET status = 'failed', attempts = 5, error_class = 'no_answer', "
+        "finished_at = now() - interval '2 hours' WHERE account_id = :a", a=box.account,
+    )
+    await box.run_sql(
+        "UPDATE messages SET folder_id = :f WHERE id = :m", f=box.folders["Projects"], m=mail,
+    )
+
+    assert await box.work() == 2
+
+    assert await _state(box, mail) == ("Projects", False, True)
+    assert await _state(box, left) == ("Junk", True, True)
+
+
+async def test_a_mail_filed_in_another_client_while_nobody_read_the_journal_stays_there(
+    box: _Box,
+) -> None:
+    """Another client's move gives the mail a new row: the journal then holds
+    its arrival, and one more line that looks like an arrival."""
+    await box.folder("Projects")
+    header = "<filed@example.org>"
+    first = await box.mail(header=header, ago=timedelta(minutes=9))
+    await box.run_sql("UPDATE messages SET expunged_at = now() WHERE id = :m", m=first)
+    filed = await box.mail(header=header, ago=timedelta(minutes=9), folder="Projects")
+
+    await box.read()
+    assert await box.work() == 1
+
+    assert await _state(box, filed) == ("Projects", False, True)
+
+
+async def test_a_run_begun_again_goes_on_with_a_mail_a_rule_has_moved(
+    box: _Box, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rule sorts the mail, then the provider does not answer. The folder is
+    the run's own doing when it is worked again, not the person's."""
+    await box.folder("Lists")
+    await PipelineRevisionRepository(box.db).append(box.person, {"enabled": True, "stages": [
+        {"stage_id": "sort", "type": "match", "config": {
+            "when": {"subject_contains": "viagra"}, "effects": [{"move": {"folder_name": "Lists"}}],
+        }},
+        {"stage_id": "check", "type": "classify", "config": {}},
+        {"stage_id": "spam", "type": "match", "config": {
+            "when": {"verdict_is": "spam"}, "effects": [{"move": {"special_use": "junk"}}],
+        }},
+    ]}, note="rules")
+    mail = await box.mail()
+    await box.read()
+
+    async def away(*_args: Any) -> Any:
+        raise StageTransient("away", code="no_answer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ClassifyStage, "execute", away)
+        await box.work()
+    assert await box.folder_of(mail) == "Lists"
+    await box.run_sql(
+        "UPDATE pipeline_runs SET next_attempt_at = now() WHERE message_id = :m", m=mail,
+    )
+    assert await box.work() == 1
+
+    assert await box.folder_of(mail) == "Junk"
+
+
+async def test_a_mail_filed_while_the_model_is_asked_is_neither_moved_nor_marked(
+    box: _Box, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await box.folder("Projects")
+    mail = await box.mail()
+    await box.read()
+    judge = ClassifyStage.execute
+
+    async def slowly(self: ClassifyStage, msg: Any, ctx: Any) -> Any:
+        outcome = await judge(self, msg, ctx)
+        await box.run_sql(
+            "UPDATE messages SET folder_id = :f WHERE id = :m", f=box.folders["Projects"], m=mail,
+        )
+        return outcome
+
+    monkeypatch.setattr(ClassifyStage, "execute", slowly)
+    assert await box.work() == 1
+
+    assert await _state(box, mail) == ("Projects", False, True)
 
 
 async def test_what_a_run_leaves_behind_names_nothing(box: _Box) -> None:

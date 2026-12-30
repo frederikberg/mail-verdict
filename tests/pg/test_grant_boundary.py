@@ -486,13 +486,17 @@ async def test_every_contract_write_survives_the_restricted_grant(
         ("move_message_guarded", lambda s: move_message_guarded(
             s, message_id, folder_id, expected_folder_id=folder_id,
         )),
-        ("set_flags_guarded", lambda s: set_flags_guarded(s, message_id, is_seen=True)),
+        ("set_flags_guarded", lambda s: set_flags_guarded(
+            s, message_id, expected_folder_id=folder_id, is_seen=True,
+        )),
         ("set_keywords_delta_guarded", lambda s: set_keywords_delta_guarded(
             s, message_id, add=["sweep2"], remove=[],
         )),
         ("set_folder_idle", lambda s: set_folder_idle(s, folder_id, requested=False)),
         ("update_account", lambda s: update_account(s, account_id, is_active=True)),
-        ("expunge_guarded", lambda s: expunge_guarded(s, message_id)),
+        ("expunge_guarded", lambda s: expunge_guarded(
+            s, message_id, expected_folder_id=folder_id,
+        )),
         ("expunge_if_matches", lambda s: expunge_if_matches(
             s, message_id, account_id=account_id, message_id_hash=None,
             raw_source_digest=b"\0" * 32, size_bytes=None, received_at=None,

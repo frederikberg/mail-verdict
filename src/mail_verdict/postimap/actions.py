@@ -1246,23 +1246,29 @@ async def move_message_guarded(
     return result.rowcount or 0  # type: ignore[attr-defined]
 
 
-async def set_flags_guarded(session: AsyncSession, message_id: uuid.UUID, **flags: bool) -> int:
+async def set_flags_guarded(
+    session: AsyncSession, message_id: uuid.UUID, *, expected_folder_id: uuid.UUID, **flags: bool,
+) -> int:
     """
-    Set flags, only if the message has not been expunged.
+    Set flags, only if the message is still where the run last saw it.
 
     Args:
         session: Active AsyncSession (caller commits)
         message_id: Message to update
+        expected_folder_id: The folder it was in
         **flags: Any of is_seen, is_flagged, is_answered, is_deleted
 
     Returns:
-        1 if applied, 0 if the message is gone
+        1 if applied, 0 if the message is gone or was moved
     """
     if not flags:
         return 0
     result = await session.execute(
         update(Message)
-        .where(Message.id == message_id, Message.expunged_at.is_(None))
+        .where(
+            Message.id == message_id, Message.folder_id == expected_folder_id,
+            Message.expunged_at.is_(None),
+        )
         .values(**flags)
     )
     return result.rowcount or 0  # type: ignore[attr-defined]
@@ -1308,20 +1314,26 @@ async def set_keywords_delta_guarded(
     return 1
 
 
-async def expunge_guarded(session: AsyncSession, message_id: uuid.UUID) -> int:
+async def expunge_guarded(
+    session: AsyncSession, message_id: uuid.UUID, *, expected_folder_id: uuid.UUID,
+) -> int:
     """
-    Expunge a message, only if it has not already been expunged.
+    Expunge a message, only if it is still where the run last saw it.
 
     Args:
         session: Active AsyncSession (caller commits)
         message_id: Message to expunge
+        expected_folder_id: The folder it was in
 
     Returns:
-        1 if applied, 0 if it was already gone
+        1 if applied, 0 if it was already gone or was moved
     """
     result = await session.execute(
         update(Message)
-        .where(Message.id == message_id, Message.expunged_at.is_(None))
+        .where(
+            Message.id == message_id, Message.folder_id == expected_folder_id,
+            Message.expunged_at.is_(None),
+        )
         .values(expunged_at=text("now()"))
     )
     return result.rowcount or 0  # type: ignore[attr-defined]

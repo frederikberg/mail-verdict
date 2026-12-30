@@ -9,7 +9,7 @@ message in either folder (filing/landing.py), which is what makes it
 prompt. The reconcile timer is the net under it, for what no event covers:
 a NOTIFY lost across a listener reconnect, a folder's first sync (which
 suppresses per-message events), and mail already sitting there before this
-existed. The same tick also sweeps for mail alerts whose mail is read
+existed. The same tick also sweeps for the person's mail alerts whose mail is read
 (alerts/resolve.py), for the same lost-event reason.
 
 The reconcile has to stay cheap against an archive of a million messages,
@@ -230,7 +230,7 @@ async def reconcile_read_state_once(
                 marked += await _reconcile_folder(db, folder_id, cursors)
 
     async with db.session() as session:
-        resolved = await resolve_all(session)
+        resolved = await resolve_all(session, scope.require_user())
     if resolved:
         await announce_alerts_dismissed(db, event_ring, resolved)
 

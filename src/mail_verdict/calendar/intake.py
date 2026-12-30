@@ -194,10 +194,16 @@ class CalendarIntakeHandler:
             # retryable, not a closed gate. Anything else is a genuine
             # terminal outcome already recorded; the never-classify-twice
             # gate does its job and this is a no-op.
-            if row.status == "pending":
-                await self._apply(row, decision, invitation, data)
-                await self._announce(account_id, decision)
-            return
+            if row.status != "pending":
+                return
+            if decision.status not in _WRITING_STATUSES:
+                # Decided anew, there is nothing left to write.
+                existing = decision.existing
+                await self._intake_repo.update_status(
+                    row.id, status=decision.status, reason=decision.reason,
+                    dav_account_id=decision.dav_account_id, collection_id=decision.collection_id,
+                    object_id=existing.id if existing is not None else None,
+                )
         await self._apply(row, decision, invitation, data)
         await self._announce(account_id, decision)
 
@@ -373,9 +379,9 @@ class CalendarIntakeHandler:
             )
             async with self._db.session() as session:
                 await replace_object_data(session, decision.existing.id, new_data)
-            await self._intake_repo.update_status(
-                row.id, status="updated", object_id=decision.existing.id,
-            )
+                await self._intake_repo.update_status(
+                    row.id, status="updated", object_id=decision.existing.id, session=session,
+                )
             return
 
         if decision.status == "imported":
@@ -386,7 +392,9 @@ class CalendarIntakeHandler:
                     session, dav_account_id=decision.dav_account_id,
                     collection_id=decision.collection_id, data=fixed,
                 )
-            await self._intake_repo.update_status(row.id, status="imported", object_id=obj.id)
+                await self._intake_repo.update_status(
+                    row.id, status="imported", object_id=obj.id, session=session,
+                )
             return
 
         # ignored / ignored_stale / unlinked / unauthorized / pending_review

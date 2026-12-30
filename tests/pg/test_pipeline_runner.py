@@ -124,9 +124,11 @@ async def _enqueue_and_run(
     separately) -- this is the runner's own contract under test."""
     run_id = uuid.uuid4()
     async with db.session() as session:
+        folder_id = await session.scalar(select(Message.folder_id).where(Message.id == mail_id))
         await insert_row(
             session, PipelineRun, id=run_id, account_id=account_id, msg_key=msg_key,
-            message_id=mail_id, dedup_key="live", origin=origin, user_id=user_id,
+            message_id=mail_id, folder_id=folder_id, dedup_key="live", origin=origin,
+            user_id=user_id,
         )
 
     # Claim until this row comes back, rather than assuming it is the only

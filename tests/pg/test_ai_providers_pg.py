@@ -27,7 +27,7 @@ from mail_verdict.api.ai_providers import admin_router, router
 from mail_verdict.assistant.model import AssistantUnavailable, build_model
 from mail_verdict.core.retry import RetryConfig
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Message, MessageEmbedding, PipelineRun
+from mail_verdict.database.models import Folder, Message, MessageEmbedding, PipelineRun
 from mail_verdict.database.repository import AccountPrefsRepository
 from mail_verdict.embeddings.query import SemanticUnavailableError, embed_search_query
 from mail_verdict.embeddings.worker import register_embeddings
@@ -303,9 +303,12 @@ async def _work_run(world: _World, person: uuid.UUID, mail_id: uuid.UUID) -> Any
             )).one()
 
 
+@pytest.mark.parametrize("filed", [False, True])
 async def test_mail_is_sorted_by_the_rules_at_once_and_checked_for_spam_after_the_agreement(
-    world: _World, make_provider: Any,
+    world: _World, make_provider: Any, filed: bool,
 ) -> None:
+    """`filed`: the person put the mail into a folder before they agreed, so
+    the check that is made up for leaves it there."""
     provider = make_provider()
     await world.use("ai", provider)
     await world.use("semantic", provider)
@@ -324,7 +327,7 @@ async def test_mail_is_sorted_by_the_rules_at_once_and_checked_for_spam_after_th
         ]}, note="rules")
 
     event = type("Event", (), {
-        "id": str(mail_id), "account_id": str(account_id), "replay": False,
+        "id": str(mail_id), "account_id": str(account_id), "replay": False, "folder_id": None,
     })()
     with keys_of(anna):
         await enqueue_live_arrival(world.db, event, world.settings)
@@ -338,6 +341,16 @@ async def test_mail_is_sorted_by_the_rules_at_once_and_checked_for_spam_after_th
         await session.execute(
             text("UPDATE messages SET is_flagged = false WHERE id = :m"), {"m": mail_id},
         )
+        ends_in = junk
+        if filed:
+            ends_in = uuid.uuid4()
+            await insert_row(
+                session, Folder, id=ends_in, account_id=account_id, imap_name="Projects",
+            )
+            await session.execute(
+                text("UPDATE messages SET folder_id = :f WHERE id = :m"),
+                {"f": ends_in, "m": mail_id},
+            )
         await session.execute(
             text("UPDATE message_embeddings SET status = 'skipped' WHERE account_id = :a"),
             {"a": account_id},
@@ -348,7 +361,7 @@ async def test_mail_is_sorted_by_the_rules_at_once_and_checked_for_spam_after_th
     run = await _work_run(world, anna, mail_id)
 
     assert (run.status, run.awaits_agreement) == ("done", False)
-    assert await _mail(world, mail_id) == (junk, False)
+    assert await _mail(world, mail_id) == (ends_in, False)
     assert len(provider.received) == 1
     star = next(entry for entry in run.trace if entry["stage_id"] == "star")
     assert star["applied"], "what the rule did on arrival is gone from the record"

@@ -23,6 +23,8 @@ need to agree on names, not on a shared base class or a shared migration.
 
 A table with `user_id` holds people's work: only rows of people whose keys are
 here are claimed, and an attempt is never charged to somebody who is locked.
+People take turns: of those with work of the same priority, the one served
+longest ago is next, so nobody's backlog holds up everybody else's work.
 The rows of such a table are opened with their person's scope
 (`background/people.py`'s `opened`), which the shared worker loop does.
 
@@ -53,6 +55,12 @@ REQUIRED_COLUMNS = frozenset({
     "id", "status", "priority", "next_attempt_at", "created_at",
     "claimed_by", "claimed_at", "lease_expires_at", "attempts", "last_error",
 })
+
+# A row of the queue `t` that may be claimed now.
+_DUE = """(
+    t.status = 'pending' AND t.next_attempt_at <= now()
+    AND (CAST(:max_attempts AS integer) IS NULL OR t.attempts < CAST(:max_attempts AS integer))
+)"""
 
 
 def _require_columns(table: Table) -> None:
@@ -89,6 +97,10 @@ class WorkQueue:
         self._table_name = table.name
         self.is_personal = "user_id" in table.columns
         self._has_error_class = "error_class" in table.columns
+        # When each person was last served, as a running number: the longest
+        # ago is next. Per process, so a restart only begins the round anew.
+        self._served: dict[UUID, int] = {}
+        self._round = 0
 
     @property
     def db(self) -> DatabaseConnection:
@@ -123,7 +135,8 @@ class WorkQueue:
         max_attempts: int | None = None, people: Collection[UUID] | None = None,
     ) -> list[Mapping[str, Any]]:
         """
-        Claim up to `batch_size` pending, due rows, skipping locked ones.
+        Claim up to `batch_size` pending, due rows, skipping locked ones; on
+        a table of people's work, all of them of the person whose turn it is.
 
         Increments `attempts` on every claimed row -- deliberately, so that
         a row that kills its worker every time still exhausts its attempts
@@ -153,22 +166,62 @@ class WorkQueue:
         Returns:
             One mapping per claimed row, with every column of the table
         """
-        theirs, whose = "", {}
-        if self.is_personal:
-            theirs, whose = "AND user_id = ANY(:people)", {
-                "people": unlocked().ready_people() if people is None else list(people),
-            }
+        if not self.is_personal:
+            return await self._claim(None, worker_id, batch_size, lease_seconds, max_attempts)
+        waiting = set(unlocked().ready_people() if people is None else people)
+        while waiting:
+            person = await self._next_person(waiting, max_attempts)
+            if person is None:
+                break
+            rows = await self._claim(person, worker_id, batch_size, lease_seconds, max_attempts)
+            if rows:
+                self._round += 1
+                self._served[person] = self._round
+                return rows
+            # Another worker has just taken what they had.
+            waiting.discard(person)
+        return []
+
+    async def _next_person(
+        self, people: Collection[UUID], max_attempts: int | None,
+    ) -> UUID | None:
+        """Whose turn it is among those with due work: the best priority
+        first, then who was served longest ago. Reads one row per person."""
+        in_turn = sorted(people, key=lambda person: self._served.get(person, 0))
+        async with self._db.session() as session:
+            found: UUID | None = await session.scalar(
+                text(
+                    f"""
+                    SELECT p.user_id
+                    FROM unnest(CAST(:people AS uuid[])) WITH ORDINALITY AS p(user_id, turn)
+                    CROSS JOIN LATERAL (
+                        SELECT t.priority FROM {self._table_name} t
+                        WHERE t.user_id = p.user_id AND {_DUE}
+                        ORDER BY t.priority, t.next_attempt_at LIMIT 1
+                    ) first
+                    ORDER BY first.priority, p.turn
+                    LIMIT 1
+                    """
+                ),
+                {"people": in_turn, "max_attempts": max_attempts},
+            )
+            return found
+
+    async def _claim(
+        self, person: UUID | None, worker_id: str, batch_size: int, lease_seconds: float,
+        max_attempts: int | None,
+    ) -> list[Mapping[str, Any]]:
+        """Claim the next rows, of one person where the table is people's."""
+        theirs, whose = ("", {}) if person is None else (
+            "t.user_id = :person AND", {"person": person},
+        )
         async with self._db.session() as session:
             result = await session.execute(
                 text(
                     f"""
                     WITH candidate AS (
-                        SELECT id FROM {self._table_name}
-                        WHERE status = 'pending' AND next_attempt_at <= now() {theirs}
-                          AND (
-                              CAST(:max_attempts AS integer) IS NULL
-                              OR attempts < CAST(:max_attempts AS integer)
-                          )
+                        SELECT id FROM {self._table_name} t
+                        WHERE {theirs} {_DUE}
                         ORDER BY priority, next_attempt_at, created_at
                         FOR UPDATE SKIP LOCKED
                         LIMIT :batch_size

@@ -837,3 +837,10 @@ class TestYearLessBirthdays:
         fresh = vcard.build_contact(summary="Neu", emails=[], birthday="--12-24")
         assert "\r\nBDAY;X-APPLE-OMIT-YEAR=1604:1604-12-24\r\n" in fresh
         assert vcard.parse_contact(fresh).birthday == "--12-24"
+
+
+def test_a_group_of_contacts_is_told_from_a_contact() -> None:
+    card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Team\r\n{}\r\nEND:VCARD\r\n"
+    assert vcard.is_group(card.format("X-ADDRESSBOOKSERVER-KIND:group"))
+    assert vcard.is_group(card.format("KIND:Group"))
+    assert not vcard.is_group(card.format("NOTE:kind:group"))
