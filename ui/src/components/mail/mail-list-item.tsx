@@ -36,8 +36,8 @@ const revealOnHoverClass =
   "w-px overflow-hidden px-0 group-hover/row:w-auto group-hover/row:px-1 group-data-[kbd-focus]/row:w-auto group-data-[kbd-focus]/row:px-1 opacity-0 pointer-events-none group-hover/row:opacity-100 group-hover/row:pointer-events-auto group-data-[kbd-focus]/row:opacity-100 group-data-[kbd-focus]/row:pointer-events-auto";
 
 /** The first recipient, for a row's avatar. */
-function recipientName(to: string[] | null): string {
-  return to?.[0] ? extractSenderName(to[0]) : "?";
+function recipientName(to: string[] | null, names?: (string | null)[]): string {
+  return names?.[0] ?? (to?.[0] ? extractSenderName(to[0]) : "?");
 }
 
 interface MailListItemProps {
@@ -109,8 +109,8 @@ export function MailListItem({
 }: MailListItemProps) {
   // Sent and Drafts would say one's own name on every row.
   const person = isOutgoing ? mail.to_addrs?.[0] ?? null : mail.from_addr;
-  const senderName = isOutgoing ? recipientName(mail.to_addrs) : extractSenderName(person);
-  const senderLine = isOutgoing ? recipientLine(mail.to_addrs, mail.is_draft) : senderName;
+  const senderName = isOutgoing ? recipientName(mail.to_addrs, mail.to_names) : extractSenderName(person);
+  const senderLine = isOutgoing ? recipientLine(mail.to_addrs, mail.is_draft, mail.to_names) : senderName;
   const threadSuffix = isThreaded ? " (latest message in thread)" : "";
   const unread = isRowUnread(mail);
   // An action the server has not confirmed yet shows only once it has taken

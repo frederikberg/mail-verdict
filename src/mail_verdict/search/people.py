@@ -59,6 +59,23 @@ def contacts_of(
     ]
 
 
+def names_of(
+    connection: apsw.Connection, books: Sequence[uuid.UUID], addresses: Sequence[str],
+) -> dict[str, str]:
+    """What the contacts call these addresses, by address in lower case. Of
+    two contacts with one address, the first by name is taken."""
+    found: dict[str, str] = {}
+    for email, name in connection.execute(
+        "SELECT e.email, contact.name FROM contact_email e "
+        "JOIN contact ON contact.id = e.contact "
+        f"WHERE e.email IN ({marks(addresses)}) AND contact.name <> '' "
+        f"AND {_LISTED.format(books=marks(books))} ORDER BY contact.sort, contact.id",
+        (*(address.lower() for address in addresses), *(book.bytes for book in books)),
+    ):
+        found.setdefault(email, name)
+    return found
+
+
 def recent_contacts(
     connection: apsw.Connection, books: Sequence[uuid.UUID], accounts: Sequence[uuid.UUID],
     own: Sequence[str], limit: int,

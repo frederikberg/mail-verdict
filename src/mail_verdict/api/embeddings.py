@@ -24,6 +24,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from mail_verdict.api.deps import current_scope, require_admin
+from mail_verdict.api.recipients import recipient_names
 from mail_verdict.api.schemas import (
     EmbeddingStatusResponse,
     SemanticSearchHit,
@@ -194,6 +195,7 @@ async def search(
 
     async with get_db_connection().session() as session:
         marks = await list_row_marks(session, [hit.message.id for hit in page.hits])
+        names = await recipient_names(session, [hit.message for hit in page.hits])
     return SemanticSearchResponse(
         results=[
             SemanticSearchHit(
@@ -202,7 +204,8 @@ async def search(
                 id=hit.message.id, account_id=hit.message.account_id,
                 folder_id=hit.message.folder_id, thread_id=hit.message.thread_id,
                 subject=hit.message.subject, from_addr=hit.message.from_addr,
-                to_addrs=hit.message.to_addrs, received_at=hit.message.received_at,
+                to_addrs=hit.message.to_addrs, to_names=names[hit.message.id],
+                received_at=hit.message.received_at,
                 is_seen=hit.message.is_seen, is_flagged=hit.message.is_flagged,
                 is_answered=hit.message.is_answered, is_draft=hit.message.is_draft,
                 pending_sync=False if hit.message.is_glacier else hit.message.imap_uid is None,

@@ -82,6 +82,12 @@ class MessageSummary(BaseModel):
     subject: str | None = None
     from_addr: str | None = None
     to_addrs: Any | None = None
+    to_names: list[str | None] = Field(
+        default_factory=list,
+        description="The name of each entry of to_addrs, in the same order and always as "
+        "many: the name the mail was written with, or in a Sent or Drafts folder what the "
+        "person's contacts call the address. null where neither has one.",
+    )
     received_at: datetime | None = None
     is_seen: bool = False
     is_flagged: bool = False

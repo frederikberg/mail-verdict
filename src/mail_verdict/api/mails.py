@@ -53,6 +53,7 @@ from mail_verdict.api.image_exceptions import (
     is_sender_image_allowed,
     load_image_allowlist,
 )
+from mail_verdict.api.recipients import recipient_names
 from mail_verdict.api.schemas import (
     AttachmentSummary,
     BodyAppearance,
@@ -189,9 +190,10 @@ async def _summaries(session: AsyncSession, rows: Sequence[_ListedRow]) -> list[
     sizes = await _conversation_sizes(
         session, [shown[row.id] for row in rows if row.thread_count is not None and row.id in shown],
     )
+    names = await recipient_names(session, list(shown.values()))
     return [
         _summary(
-            m, row, marks[row.id], sizes.get((m.account_id, m.thread_id)),
+            m, row, marks[row.id], sizes.get((m.account_id, m.thread_id)), names[row.id],
         ) for row in rows if (m := shown.get(row.id)) is not None
     ]
 
@@ -230,6 +232,7 @@ async def _conversation_sizes(
 
 def _summary(
     m: MessageDisplay, row: _ListedRow, marks: RowMarks, conversation: int | None,
+    to_names: list[str | None],
 ) -> MessageSummary:
     counts = {} if row.thread_count is None else {
         "thread_count": row.thread_count, "unread_in_thread": row.unread_in_thread,
@@ -245,6 +248,7 @@ def _summary(
         subject=m.subject,
         from_addr=m.from_addr,
         to_addrs=m.to_addrs,
+        to_names=to_names,
         received_at=m.received_at,
         is_seen=m.is_seen,
         is_flagged=m.is_flagged,

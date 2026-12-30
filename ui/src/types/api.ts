@@ -24,6 +24,8 @@ export interface MessageSummary {
   subject: string | null;
   from_addr: string | null;
   to_addrs: string[] | null;
+  /** The name of each entry of to_addrs, null where none is known. */
+  to_names?: (string | null)[];
   received_at: string | null;
   is_seen: boolean;
   is_flagged: boolean;
