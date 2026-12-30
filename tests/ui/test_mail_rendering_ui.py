@@ -805,7 +805,8 @@ class TestPerMessageScheme:
             expect(to_original).to_be_focused(timeout=10_000)
             assert _root_background(body) == _DARK_CANVAS
 
-            page.get_by_role("button", name="Find in message", exact=True).click()
+            page.get_by_role("button", name="More actions", exact=True).click()
+            page.get_by_role("menuitem", name="Find in message", exact=True).click()
             page.get_by_role("textbox", name="Find in message").fill("word")
             to_original.click(timeout=10_000)
             expect(to_dark).to_be_visible(timeout=10_000)
