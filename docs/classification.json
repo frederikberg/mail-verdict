@@ -1103,7 +1103,11 @@
         },
         "received_at": {
           "form": "readable",
-          "reason": "When the message arrived. Lists are sorted by it."
+          "reason": "The date the sender wrote into the message, or when it arrived if there is none. Lists are sorted by it."
+        },
+        "arrived_at": {
+          "form": "readable",
+          "reason": "When the message arrived at the mail server. It keeps that date when it is put back."
         },
         "size_bytes": {
           "form": "readable",
@@ -2119,6 +2123,11 @@
         "target_id": {
           "form": "readable",
           "reason": "Which outgoing entry it became."
+        },
+        "fingerprint": {
+          "form": "hash",
+          "key": "person",
+          "domain": "outbox.request"
         },
         "created_at": {
           "form": "readable",

@@ -143,7 +143,7 @@ from mail_verdict.database.repository import (
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.glacier.restore import start_restore
 from mail_verdict.glacier.rows import resolve_glacier_id
-from mail_verdict.outbox.submissions import record_submission
+from mail_verdict.outbox.submissions import fingerprint_of, record_submission
 from mail_verdict.postimap.actions import insert_outbox, move_message, set_flags
 from mail_verdict.processes.search import SearchUnavailable
 from mail_verdict.search.client import MailFilter
@@ -915,12 +915,23 @@ async def _create_outbox_row(
         key = uuid.UUID(idempotency_key) if idempotency_key else None
         # Only a keyed send is stored per user, so only it needs to know who.
         user_id = scope.require_user() if key is not None else None
+        fingerprint = fingerprint_of(
+            account_id=account_uuid, identity_id=uuid.UUID(identity_id) if identity_id else None,
+            to=to, cc=cc, bcc=bcc, subject=subject, body_text=body_text, body_html=body_html,
+            attachments=[(name, ctype, data, None) for name, ctype, data in attachments or []],
+        )
         async with db.session() as session:
             if key is not None and user_id is not None:
-                repeat = await replay_submission(session, user_id, key, kind)
+                repeat = await replay_submission(session, user_id, key, kind, fingerprint)
                 if repeat is not None:
-                    status = repeat.status if isinstance(repeat, OutboxResponse) else "pending"
-                    return {"success": True, "outbox_id": str(repeat.id), "status": status}
+                    if isinstance(repeat, OutboxResponse):
+                        status = repeat.status
+                    else:
+                        status = "pending" if repeat.cancelled_at is None else "taken_back"
+                    return {
+                        "success": True, "outbox_id": str(repeat.id), "status": status,
+                        "repeated": repeat.repeated,
+                    }
             from_addr = await resolve_send_from_addr(
                 session, account_uuid, uuid.UUID(identity_id) if identity_id else None,
             )
@@ -940,7 +951,7 @@ async def _create_outbox_row(
                 attachments=attachments,
             )
             if key is not None and user_id is not None:
-                await record_submission(session, user_id, key, kind, outbox.id)
+                await record_submission(session, user_id, key, kind, outbox.id, fingerprint)
             return {"success": True, "outbox_id": str(outbox.id), "status": outbox.status}
     except (HTTPException, ValueError) as exc:
         return {"success": False, **_endpoint_error(exc)}
@@ -1008,7 +1019,10 @@ async def send_mail(
     Returns:
         {"success": bool, "outbox_id": str, "status": str} -- status starts
         "pending"; poll get_stats or list_mails, or watch outbox.updated SSE,
-        to see it transition to sent/failed/dead. {"success": False,
+        to see it transition to sent/failed/dead. A repeated idempotency_key
+        adds "repeated": "same", or "different" if the first call carried
+        another recipient, text or file -- that first mail is the one with
+        this status, and this call's was not sent. {"success": False,
         "error": str} on a bad attachment, a bad identity_id, or a send
         with no recipient at all.
     """

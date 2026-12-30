@@ -268,7 +268,7 @@ class AuthConfig(BaseModel):
     request_timeout_seconds: float
     token_cache_seconds: float
     principal_cache_seconds: float
-    native_sign_in_handle: Literal["zitadel_jti", "subject"]
+    native_sign_in_handle: Literal["session", "subject"]
     native_client_id: str
     app_client_ids: list[str]
     refused_client_ids: list[str]
@@ -357,6 +357,7 @@ class OutboxConfig(BaseModel):
     max_attachments_total_bytes: int
     max_attachments: int
     stalled_alert_after_seconds: int
+    keep_taken_back_days: int
 
 
 class ProvidersConfig(BaseModel):
@@ -407,7 +408,8 @@ class MailActionsConfig(BaseModel):
 
 class AlertsConfig(BaseModel):
     """How mail alerts resolve (alerts/resolve.py) and calendar reminders
-    are produced and delivered (alerts/calendar_reminders.py) -- see
+    are produced and delivered (alerts/calendar_reminders.py), and when a
+    person hears of a calendar server that is away -- see
     config.yaml."""
 
     no_live_copy_grace_seconds: float
@@ -415,6 +417,7 @@ class AlertsConfig(BaseModel):
     reminder_sweep_interval_seconds: float = Field(gt=0)
     # The events read for reminders span at most the events API's 100 days.
     reminder_lead_days: int = Field(ge=0, le=90)
+    calendar_waiting_after_seconds: float = Field(gt=0)
 
 
 class DavConfig(BaseModel):

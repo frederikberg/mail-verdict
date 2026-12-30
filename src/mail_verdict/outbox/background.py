@@ -11,7 +11,7 @@ from sqlalchemy import select
 from mail_verdict.auth.scope import Scope
 from mail_verdict.background.registry import Background
 from mail_verdict.database.models import Outbox
-from mail_verdict.outbox.pending import build_pending_send_timer
+from mail_verdict.outbox.pending import build_pending_send_timer, build_taken_back_timer
 from mail_verdict.outbox.stalled import (
     POLL_INTERVAL_SECONDS,
     STALLED_LOCK_KEY,
@@ -46,6 +46,9 @@ def register(background: Background) -> None:
 
     background.journal("outbox", handle, types=["outbox"])
     background.service(build_pending_send_timer(db))
+    background.service(build_taken_back_timer(
+        db, timedelta(days=services.config.outbox.keep_taken_back_days),
+    ))
     background.person_timer(
         "outbox-stalled", STALLED_LOCK_KEY,
         lambda scope: raise_stalled_outbox_alerts_once(

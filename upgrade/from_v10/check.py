@@ -36,7 +36,7 @@ SHOWN = 10
 _RESHAPED = frozenset({
     "content_type", "color", "recurrence_id", "starter_kind", "supported_components",
     "envelope", "connection", "draft", "meta", "headline", "content", "snapshot", "name",
-    "keywords", "references", "embedding",
+    "keywords", "references", "embedding", "arrived_at",
 })
 
 
@@ -109,7 +109,7 @@ _ENVELOPE = {
     "subject": "t.subject", "from": "t.from_addr", "to": "to_jsonb(t.to_addrs)",
     "cc": "to_jsonb(t.cc_addrs)", "bcc": "to_jsonb(t.bcc_addrs)", "reply_to": "t.reply_to",
     "keywords": "CASE WHEN cardinality(t.keywords) = 0 THEN NULL ELSE to_jsonb(t.keywords) END",
-    "references": 'to_jsonb(t."references")',
+    "references": 'to_jsonb(t."references")', "arrived": "least(t.received_at, t.created_at)",
 }
 
 
@@ -118,6 +118,7 @@ def _envelope(row: Any) -> Fields:
     return {
         **{name: envelope[name] for name in ("subject", "from", "to", "cc", "bcc", "reply_to")},
         "keywords": row.keywords or None, "references": row.references,
+        "arrived": row.arrived_at,
     }
 
 

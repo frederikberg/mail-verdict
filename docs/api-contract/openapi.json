@@ -11516,6 +11516,22 @@
             "title": "Kind",
             "type": "string"
           },
+          "repeated": {
+            "anyOf": [
+              {
+                "enum": [
+                  "same",
+                  "different"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set where this answers a request whose idempotency_key was used before, which creates nothing: `same` if this is the mail that request carries, `different` if its recipients, text or files were changed since, and the changes are nowhere on the server.",
+            "title": "Repeated"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -11714,6 +11730,19 @@
             ],
             "title": "Body Text"
           },
+          "cancelled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was taken back. Only the answer to a repeated request can carry one: nothing was sent.",
+            "title": "Cancelled At"
+          },
           "cc": {
             "anyOf": [
               {
@@ -11773,6 +11802,22 @@
               }
             ],
             "title": "References"
+          },
+          "repeated": {
+            "anyOf": [
+              {
+                "enum": [
+                  "same",
+                  "different"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set where this answers a request whose idempotency_key was used before, which creates nothing: `same` if this is the mail that request carries, `different` if its recipients, text or files were changed since, and the changes are nowhere on the server.",
+            "title": "Repeated"
           },
           "replaces_message_id": {
             "anyOf": [

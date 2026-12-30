@@ -28,7 +28,6 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select, text, update
@@ -129,7 +128,7 @@ async def start_restore(
                 select(
                     GlacierMessage.account_id, GlacierMessage.is_seen, GlacierMessage.is_flagged,
                     GlacierMessage.is_answered, GlacierMessage.keywords,
-                    GlacierMessage.received_at, GlacierMessage.state,
+                    GlacierMessage.arrived_at, GlacierMessage.state,
                     GlacierMessage.raw_source.is_not(None).label("has_source"),
                 )
                 .where(GlacierMessage.id == glacier_id)
@@ -165,7 +164,7 @@ async def start_restore(
             .where(GlacierMessage.id == glacier_id)
             .scalar_subquery(),
             target_folder_id=target_folder_id, flags=flags,
-            internal_date=row["received_at"] or datetime.now(timezone.utc),
+            internal_date=row["arrived_at"],
         )
         await session.execute(
             text(

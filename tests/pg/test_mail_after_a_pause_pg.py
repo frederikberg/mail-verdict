@@ -52,13 +52,16 @@ class _Box:
 
     async def mail(
         self, subject: str, *, ago: timedelta = timedelta(0), folder: uuid.UUID | None = None,
-        message_id: str | None = None, session: Any = None, **values: Any,
+        message_id: str | None = None, session: Any = None, written: timedelta | None = None,
+        **values: Any,
     ) -> uuid.UUID:
-        """PostIMAP mirrors a mail that arrived `ago`."""
+        """PostIMAP mirrors a mail that arrived `ago`; `written`: how long ago
+        its sender dates it, if not then."""
         if session is None:
             async with self.db.session() as own:
                 return await self.mail(
-                    subject, ago=ago, folder=folder, message_id=message_id, session=own, **values,
+                    subject, ago=ago, folder=folder, message_id=message_id, session=own,
+                    written=written, **values,
                 )
         row_id = uuid.uuid4()
         await session.execute(text("SET LOCAL postimap.writer = 'sync'"))
@@ -66,7 +69,8 @@ class _Box:
             session, Message, id=row_id, account_id=self.account, folder_id=folder or self.inbox,
             thread_id=uuid.uuid4(), subject=subject, from_addr="ada@example.org",
             message_id=message_id or f"<{row_id}@example.org>",
-            received_at=datetime.now(timezone.utc) - ago, **values,
+            received_at=datetime.now(timezone.utc) - (ago if written is None else written),
+            arrived_at=datetime.now(timezone.utc) - ago, **values,
         )
         return row_id
 
@@ -138,6 +142,17 @@ async def test_mail_that_waited_while_its_person_was_locked_is_one_line(box: _Bo
     await box.read()
     await box.deliver()
     assert sorted(await box.bell(), key=str) == ["3 new messages", "just now"]
+
+
+async def test_late_is_told_by_when_a_mail_arrived_not_by_its_date(box: _Box) -> None:
+    """A mail held back on its way, or written long before it was sent, is new
+    when it comes; a sender's clock that is ahead does not make old mail new."""
+    await box.mail("held back", written=timedelta(minutes=40))
+    await box.mail("newsletter", written=_LONG_AGO)
+    await box.mail("clock ahead", ago=_LONG_AGO, written=timedelta(days=-1))
+    await box.read()
+    await box.deliver()
+    assert sorted(await box.bell(), key=str) == ["1 new message", "held back", "newsletter"]
 
 
 async def test_late_mail_that_keeps_coming_raises_the_number_on_the_same_line(box: _Box) -> None:
@@ -248,7 +263,7 @@ async def test_lines_gone_by_age_are_made_up_for_from_the_tables(box: _Box) -> N
             text("UPDATE journal_cursors SET updated_at = now() - interval '3 hours' "
                  "WHERE account_id = :a"), {"a": box.account},
         )
-    await box.mail("in the gap", ago=timedelta(hours=1))
+    await box.mail("in the gap", ago=timedelta(hours=1), written=timedelta(days=2))
     await box.mail("from long before the gap", ago=timedelta(days=30))
     async with box.db.session() as session:
         await session.execute(text("SELECT journal_purge(clock_timestamp())"))

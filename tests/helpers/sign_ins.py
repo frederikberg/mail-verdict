@@ -6,7 +6,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from mail_verdict.auth.sign_ins import Presented, Recorded, SignInRegistry, refuses
+from mail_verdict.auth.sign_ins import (
+    NativeHandle,
+    Presented,
+    Recorded,
+    SignInRegistry,
+    refuses,
+)
 
 
 @dataclass
@@ -56,9 +62,10 @@ class InMemorySignInStore:
 
 def registry(
     store: InMemorySignInStore, *, cache_seconds: float = 0,
+    native_handle: NativeHandle = "session",
 ) -> SignInRegistry:
     """A registry over `store` that remembers nothing unless told to."""
     return SignInRegistry(
-        store, app_client_ids=frozenset({"native-app"}), native_handle="zitadel_jti",
+        store, app_client_ids=frozenset({"native-app"}), native_handle=native_handle,
         cache_seconds=cache_seconds,
     )

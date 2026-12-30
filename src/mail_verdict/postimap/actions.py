@@ -1077,6 +1077,19 @@ async def create_object(
     return obj
 
 
+async def _settle_refusals(session: AsyncSession, object_id: uuid.UUID) -> None:
+    """The person has acted on the entry again: what the server refused about
+    it before is no longer news, and a new refusal gets a notice of its own."""
+    await session.execute(
+        update(DavNotification)
+        .where(
+            DavNotification.object_id == object_id, DavNotification.acknowledged_at.is_(None),
+        )
+        .values(acknowledged_at=text("now()"))
+        .execution_options(synchronize_session=False)
+    )
+
+
 async def replace_object_data(session: AsyncSession, object_id: uuid.UUID, data: str) -> int:
     """
     Replace the whole body of an existing object -- an edit.
@@ -1084,7 +1097,8 @@ async def replace_object_data(session: AsyncSession, object_id: uuid.UUID, data:
     Conditional on the etag the row holds, enforced server-side; a
     concurrent server-side change answers 412 and PostIMAP re-reads the
     server's copy over the row rather than accepting this write. The body the
-    row holds already changes nothing: PostIMAP compares the digest.
+    row holds already changes nothing, since PostIMAP compares the digest,
+    unless the server refused it: then this is another try.
 
     Args:
         session: Active AsyncSession (caller commits)
@@ -1099,6 +1113,7 @@ async def replace_object_data(session: AsyncSession, object_id: uuid.UUID, data:
     )
     if account_id is None:
         return 0
+    await _settle_refusals(session, object_id)
     with sealing_for(account_id):
         result = await session.execute(
             update(DavObject).where(DavObject.id == object_id)
@@ -1125,6 +1140,7 @@ async def move_object(
     Returns:
         The number of rows actually updated (0 or 1)
     """
+    await _settle_refusals(session, object_id)
     result = await session.execute(
         update(DavObject).where(DavObject.id == object_id)
         .values(collection_id=target_collection_id)
@@ -1146,6 +1162,7 @@ async def delete_object(session: AsyncSession, object_id: uuid.UUID) -> int:
     Returns:
         The number of rows actually updated (0 or 1)
     """
+    await _settle_refusals(session, object_id)
     result = await session.execute(
         update(DavObject).where(DavObject.id == object_id).values(deleted_at=text("now()"))
     )

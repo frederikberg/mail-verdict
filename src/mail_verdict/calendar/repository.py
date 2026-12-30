@@ -649,6 +649,7 @@ class DavObjectRepository:
                 .where(
                     DavNotification.object_id.in_(object_ids),
                     DavNotification.reverted_at.is_(None),
+                    DavNotification.acknowledged_at.is_(None),
                 )
                 .order_by(DavNotification.created_at)
             )
@@ -669,8 +670,9 @@ class DavObjectRepository:
         the server won and the row's own edit is gone -- silently, unless
         something says so. get_unresolved_errors() above excludes exactly
         that case, which is the one case a user's edit was actually
-        thrown away rather than merely still pending. Batched over the
-        whole visible set rather than one query per object.
+        thrown away rather than merely still pending. The person's next
+        change of the event settles it (postimap/actions.py). Batched over
+        the whole visible set rather than one query per object.
         """
         if not object_ids:
             return {}
@@ -680,7 +682,10 @@ class DavObjectRepository:
                     DavNotification.object_id, DavNotification.error,
                     DavNotification.reverted_at,
                 )
-                .where(DavNotification.object_id.in_(object_ids))
+                .where(
+                    DavNotification.object_id.in_(object_ids),
+                    DavNotification.acknowledged_at.is_(None),
+                )
                 .order_by(DavNotification.created_at)
             )
             # Last write wins if an object has more than one notification.
@@ -1111,6 +1116,7 @@ class CalendarIntakeRepository:
             .where(
                 DavNotification.object_id == CalendarIntake.object_id,
                 DavNotification.reverted_at.is_(None),
+                DavNotification.acknowledged_at.is_(None),
             )
             .exists()
         )
@@ -1147,6 +1153,7 @@ class CalendarIntakeRepository:
                     .where(
                         DavNotification.object_id.in_(refused),
                         DavNotification.reverted_at.is_(None),
+                        DavNotification.acknowledged_at.is_(None),
                     )
                     .order_by(DavNotification.created_at)
                 )

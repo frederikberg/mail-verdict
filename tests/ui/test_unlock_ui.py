@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import httpx
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Page, expect
 
@@ -202,3 +203,22 @@ def test_a_power_cut_under_an_open_composer_loses_nothing_and_shows_no_empty_mai
     finally:
         stack.unlock_everybody()
     wait_for_mailpit_message(stack.mailpit_url, "Written in the dark")
+
+
+def test_the_admin_sees_who_has_one_way_in_and_whose_key_the_server_holds(
+    page: Page, app_server: str, api_client: httpx.Client, stack: Stack,
+    auth_issuer: TestIssuer,
+) -> None:
+    one_way, child = (f"{name}-{uuid.uuid4().hex[:8]}" for name in ("solo", "child"))
+    stack.person(one_way, email=f"{one_way}@example.com", name="Solo")
+    token = auth_issuer.mint(child, email=f"{child}@example.com", name="Child")
+    known = httpx.get(f"{app_server}/api/me", headers=bearer(token), verify=False).json()
+    api_client.post(f"/api/admin/users/{known['user_id']}/custody").raise_for_status()
+
+    page.goto(f"{app_server}/admin/users")
+    rows = page.get_by_test_id("user-row")
+    expect(rows.filter(has_text=child)).to_contain_text(
+        "The server still holds a key to their mail", timeout=_SOON_MS,
+    )
+    # A phone and a Mail Key nobody has tried: one way in that is sure.
+    expect(rows.filter(has_text=one_way)).to_contain_text("Only one way in")
