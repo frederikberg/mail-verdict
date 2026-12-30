@@ -37,6 +37,7 @@ from mail_verdict.database.models import AccountPrefs, Message
 from mail_verdict.database.repository import AlertRepository
 from mail_verdict.glacier.operations import (
     _ELIGIBILITY_SQL,
+    ThreadCursors,
     confirm_or_withdraw_removing,
     copy_message,
     expunge_message,
@@ -324,10 +325,11 @@ async def _note_refusal(db: DatabaseConnection, account_id: uuid.UUID, reason: s
 async def _sweep_account_once(
     db: DatabaseConnection, account_id: uuid.UUID, *, event_ring: EventRing | None,
     cfg: GlacierConfig, vapid_repo: VapidKeyRepository | None = None,
+    cursors: ThreadCursors | None = None,
 ) -> None:
     confirmed, withdrawn = await confirm_or_withdraw_removing(db, account_id)
-    await reresolve_origins(db, account_id)
-    await repair_thread_ids(db, account_id)
+    await reresolve_origins(db, account_id, event_ring=event_ring)
+    await repair_thread_ids(db, account_id, {} if cursors is None else cursors)
     await _progress_mid_flight(db, account_id, event_ring=event_ring)
     await reopen_arrived_restores(db, account_id, event_ring=event_ring)
     await confirm_restores(db, account_id, event_ring=event_ring)
@@ -391,7 +393,7 @@ async def _sweep_account_once(
 
 async def sweep_once(
     db: DatabaseConnection, scope: Scope, *, event_ring: EventRing | None, cfg: GlacierConfig,
-    vapid_repo: VapidKeyRepository | None = None,
+    vapid_repo: VapidKeyRepository | None = None, cursors: ThreadCursors | None = None,
 ) -> None:
     """One pass over one person's accounts: the automatic sweep, and the
     bookkeeping every archived account needs whether or not the automatic
@@ -410,4 +412,5 @@ async def sweep_once(
         with sealing_for(account_id):
             await _sweep_account_once(
                 db, account_id, event_ring=event_ring, cfg=cfg, vapid_repo=vapid_repo,
+                cursors=cursors,
             )

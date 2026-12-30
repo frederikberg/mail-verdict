@@ -180,7 +180,8 @@ async def _sweep_role_once(
         # even though they no longer belong to this role's folder (rescued
         # out of Trash/Junk, or already expunged some other way). This
         # query establishes "still in the role's folder" for itself, so
-        # cleanup is bookkeeping only, never a precondition for safety.
+        # cleanup is bookkeeping only, never a precondition for safety. The
+        # rows are locked, so none is rescued between this and its removal.
         overdue = (
             await session.execute(
                 text(
@@ -198,6 +199,7 @@ async def _sweep_role_once(
                           < now() - make_interval(days => ap.{retention_column})
                     ORDER BY re.entered_at
                     LIMIT :batch
+                    FOR UPDATE OF m
                     """
                 ),
                 {"role": role, "user_id": user_id, "batch": _EXPUNGE_BATCH_SIZE},

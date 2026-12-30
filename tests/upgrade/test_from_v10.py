@@ -437,7 +437,16 @@ def test_check_finds_both_sides_equal(world: World) -> None:
     # It looked at something: the archive, mail, calendar entries.
     assert re.search(r"^glacier_messages +7 +0 +0 +0$", said, re.M), said
     assert re.search(r"^messages +\d\d +0 +0 +0$", said, re.M), said
-    assert re.search(r"^dav_objects +5 +0 +0 +0$", said, re.M), said
+    assert re.search(r"^dav_objects +7 +0 +0 +0$", said, re.M), said
+    # Contact groups stay groups, whichever way their card says it.
+    assert world.one("SELECT count(*) FROM dav_objects WHERE is_group") == 2
+    # Mail that is in the archive is shown there, also where version 10 did not.
+    assert world.old.one(
+        "SELECT count(*) FROM glacier_messages WHERE state = 'glaciered' AND visible_at IS NULL"
+    ) == 1
+    assert world.one(
+        "SELECT count(*) FROM glacier_messages WHERE state = 'glaciered' AND visible_at IS NULL"
+    ) == 0
     assert re.search(r"archive: (\d+) bytes old, \1 bytes new", said)
     # A verdict of an account that was removed is left behind, and said.
     assert re.search(r"^verdicts +2 +0 +0 +0\n +1 more in the old database", said, re.M), said
@@ -486,8 +495,11 @@ def test_check_names_a_changed_a_missing_and_two_swapped_items(world: World) -> 
         "(SELECT id, body_text FROM messages WHERE id IN ($1, $2)) b "
         "WHERE a.id IN ($1, $2) AND a.id <> b.id"
     )
+    group = world.one("SELECT id FROM dav_objects WHERE is_group ORDER BY id LIMIT 1")
     world.sql("ALTER TABLE messages DISABLE TRIGGER USER")
+    world.sql("ALTER TABLE dav_objects DISABLE TRIGGER USER")
     try:
+        world.sql("UPDATE dav_objects SET is_group = false WHERE id = $1", group)
         world.sql(swap, one, two)
         world.sql("DELETE FROM glacier_attachments WHERE id = $1", gone["id"])
         # A value that opens, in a row it does not belong to.
@@ -498,6 +510,7 @@ def test_check_names_a_changed_a_missing_and_two_swapped_items(world: World) -> 
         assert f"messages {two}: changed in body_text" in said
         assert f"glacier_attachments {gone['id']}: only in the old database" in said
         assert re.search(r"orders [0-9a-f-]{36}: changed in summary", said)
+        assert f"dav_objects {group}: changed in group" in said
         assert "DIFFERENT" in said
         # Ids and counts, nothing anybody wrote.
         for content in ("Owner mail", "Old mail", "ada@example.org", "Two books"):
@@ -508,6 +521,8 @@ def test_check_names_a_changed_a_missing_and_two_swapped_items(world: World) -> 
         marks = ", ".join(f"${n}" for n in range(1, len(gone) + 1))
         world.sql(f"INSERT INTO glacier_attachments ({columns}) VALUES ({marks})", *gone.values())
         world.sql("ALTER TABLE messages ENABLE TRIGGER USER")
+        world.sql("UPDATE dav_objects SET is_group = true WHERE id = $1", group)
+        world.sql("ALTER TABLE dav_objects ENABLE TRIGGER USER")
     # Put right through the tool itself: one row, by its id.
     order = world.one("SELECT id FROM orders LIMIT 1")
     world.sql("DELETE FROM orders WHERE id = $1", order)
@@ -668,6 +683,15 @@ def test_the_new_version_goes_on_from_the_moved_rows(world: World) -> None:
     answer = agent.get(f"/api/messages/{message['id']}")
     assert answer.status_code == 200, answer.text
     assert "With a file" in answer.text
+    # The groups are offered as groups, and not listed as people.
+    wait_for(
+        lambda: len(agent.get("/api/contacts/groups").json()["groups"]) == 2,
+        "the contact groups",
+    )
+    names = {c["summary"] for c in agent.post(
+        "/api/contacts/list", json={},
+    ).json()["contacts"]}
+    assert names == {"Sample Contact"}
 
 
 def test_what_was_halfway_into_the_archive_or_out_of_it_ends_where_it_would_have(

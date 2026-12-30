@@ -128,6 +128,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A server whose temporary folder is too deep for the search processes' sockets says so and does not start
 - A mail sent back from the archive that never arrived is named in the bell, with the word that its copy is safe
 - Pressing Send again after an answer was lost keeps the mail when the server has given the first try up meanwhile, says why, and asks first where that one may have arrived. A given-up mail opens only with all the files the server still has.
+- A change, a cancellation or a guest's answer finds its event also in the moment before the calendar server has it: mails that waited together end as they would one by one
+- An event and the mail to its guests are stored together or not at all, an answer and its reply too
+- A move into the archive that stopped half way and is asked for again leaves the mail in the archive, shown; a mail filed elsewhere in the meantime stays there; asking again for a move that is done is answered as done
+- Conversations in a large archive are all looked at in turn, not the first 200 for ever
+- Contact groups stay groups through the upgrade from version 10, Apple's among them, and its check compares them. A mail in the archive that no list of version 10 showed is shown
+- A spam check or rule that comes late leaves a mail where it has been filed since it arrived: the verdict is recorded, nothing is moved, deleted or marked
 - Admin > Users says for each person how many ways in they have, what to do where there is one, and for whom the server still holds a key. The alert about an account nobody owns names what removes it
 - Phones sign in with Keycloak and authentik too: `auth.native_sign_in_handle` is `session` (Zitadel's token id, else the `sid` claim) or `subject`; with `subject`, a sign-in newer than the removal gets a removed phone back in. compose.yaml passes the phone client's id
 - compose.yaml has an optional profile `signin` with Caddy and oauth2-proxy in front of the app
@@ -137,6 +143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Whether mail is announced by itself, gets its spam check and belongs into a gap goes by when it arrived (`messages.arrived_at`), not by the date its sender wrote: a mail held back on its way was announced as "came in while MailVerdict was catching up", and spam with an old date was never checked
 - The answer to a repeated send says in `repeated` whether the server holds the same mail or an earlier version of it, and in `cancelled_at` that it was taken back. The composer keeps changes made after a lost answer instead of taking them for sent
 - Sends taken back with Undo are deleted after `outbox.keep_taken_back_days`; an outbox row PostIMAP has emptied is neither listed nor opened, and still answers a repeated request
+- People take turns in every queue, so one person's backlog of mail, orders, vectors or webhooks holds nobody else up; the pass that settles alerts of read mail reads one person's alerts
 
 ## [10.9.2] - 2026-12-27
 

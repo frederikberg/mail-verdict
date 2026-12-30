@@ -406,11 +406,16 @@ def fill(old: OldWorld, provider: Provider) -> dict[str, Any]:
         for number in range(2):
             uid = f"contact-{number}"
             put_object(dav, f"{book}{uid}.vcf", sample_contact(uid), "text/vcard")
+        for uid, kind in (("group-0", "KIND"), ("group-1", "X-ADDRESSBOOKSERVER-KIND")):
+            put_object(dav, f"{book}{uid}.vcf", (
+                f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Family {uid}\r\n{kind}:group\r\n"
+                "MEMBER:urn:uuid:contact-0\r\nEND:VCARD\r\n"
+            ), "text/vcard")
     _ok(owner.post("/api/dav-accounts", json={
         "name": "Calendar", "discovery_url": f"http://{RADICALE_ALIAS}:{RADICALE_PORT}/",
         "username": "owner", "password": "any",
     }))
-    wait_for(lambda: old.one("SELECT count(*) FROM dav_objects") >= 5, "events and contacts")
+    wait_for(lambda: old.one("SELECT count(*) FROM dav_objects") >= 7, "events and contacts")
     # Version 10 took any text for a calendar's colour, version 11 does not.
     [shown, *_] = old.sql("SELECT id FROM dav_collections WHERE kind = 'calendar'")
     _ok(owner.patch(f"/api/calendars/{shown['id']}", json={"color_override": "tomato"}))
@@ -560,6 +565,10 @@ def seed_what_needs_a_provider(
          "(SELECT id FROM attachments ORDER BY id LIMIT 1)", ()),
         ("UPDATE glacier_attachments SET content_type = 'Anna''s holiday pictures' WHERE id = "
          "(SELECT id FROM glacier_attachments ORDER BY id LIMIT 1)", ()),
+        # In the archive, and in no list of version 10.
+        ("UPDATE glacier_messages SET visible_at = NULL WHERE id = (SELECT id FROM "
+         "glacier_messages WHERE state = 'glaciered' AND subject <> ALL($1) LIMIT 1)",
+         ([TO_BE_RESTORED, JUST_RESTORED],)),
         ("UPDATE dav_collections SET color = 'red', supported_components = '{VEVENT,VOTHER}' "
          "WHERE kind = 'calendar'", ()),
         ("INSERT INTO alerts (id, user_id, kind, deliver_at, title, dedupe_key, recurrence_id, "
