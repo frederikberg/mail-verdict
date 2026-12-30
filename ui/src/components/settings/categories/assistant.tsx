@@ -6,6 +6,7 @@
  * keeps about them, which they can read and change like any text.
  */
 
+import { UnavailableWords } from "@/components/assistant/unavailable-words";
 import { useEffect, useRef, useState } from "react";
 import { Gauge, KeyRound, Loader2, NotebookPen, ShieldCheck } from "lucide-react";
 
@@ -29,7 +30,6 @@ import {
   allowanceUsedWords,
   euroAmount,
   resetDay,
-  unavailableWords,
 } from "@/lib/assistant/words";
 
 /** "€0.42 used this month", or why the amount is not known. */
@@ -364,7 +364,7 @@ export function AssistantSettings() {
         }
       />
       {state && !state.available && (
-        <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">{unavailableWords(state.unavailable_reason)}</p>
+        <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground"><UnavailableWords reason={state.unavailable_reason} /></p>
       )}
       <SectionCard icon={Gauge} title="This month">
         <Allowance />
