@@ -123,8 +123,9 @@ export function RecipientField({
       decide(results[0]?.email);
       return;
     }
-    // A search that takes this long is no answer to somebody typing.
-    const timer = setTimeout(() => decide(undefined), 1500);
+    // A name alone reaches nobody, so a slow answer is waited for before
+    // saying so; typing on ends the wait.
+    const timer = setTimeout(() => decide(undefined), 8000);
     return () => clearTimeout(timer);
     // Decided once the search for what was typed has answered.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -8,6 +8,7 @@ import { useState, type ReactNode } from "react";
 import { UserGate } from "@/components/user-gate";
 import { meKey } from "@/hooks/use-me";
 import { unlockKeys } from "@/hooks/use-unlock";
+import { ApiError } from "@/lib/api";
 import type { MeResponse } from "@/types/api";
 import type { UnlockState } from "@/types/unlock";
 import {
@@ -49,7 +50,9 @@ function SignedInProviders({
       const client = new QueryClient({
         defaultOptions: {
           queries: {
-            retry: 1,
+            // A request without any answer, as when a laptop changes networks,
+            // is worth more tries than a refusal the server gave.
+            retry: (failures, error) => failures < (error instanceof ApiError ? 1 : 3),
             refetchOnWindowFocus: true,
             refetchOnMount: "always",
             staleTime: DEFAULT_STALE_TIME,

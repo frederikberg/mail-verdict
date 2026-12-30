@@ -23,6 +23,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from playwright.sync_api import Page, Request, Response
 
 from tests.setup.auth import OWNER_SUBJECT, TestIssuer
 from tests.setup.stack import Person, Stack, running_stack
@@ -73,6 +74,26 @@ def _assert_ui_build_is_fresh() -> None:
 def _ui_build_fresh() -> None:
     """Every test in this directory depends on this implicitly, via autouse."""
     _assert_ui_build_is_fresh()
+
+
+def _print_failed_request(request: Request) -> None:
+    """A request without an answer; one the page itself gave up is ordinary."""
+    if request.failure != "net::ERR_ABORTED":
+        print(f"no answer: {request.method} {request.url}: {request.failure}")
+
+
+def _print_refused_request(response: Response) -> None:
+    if response.status >= 400:
+        print(f"answered {response.status}: {response.request.method} {response.url}")
+
+
+@pytest.fixture(autouse=True)
+def _failed_requests_are_told(request: pytest.FixtureRequest) -> None:
+    """A failed test shows which of its page's requests went wrong, and how."""
+    if "page" in request.fixturenames:
+        page: Page = request.getfixturevalue("page")
+        page.on("requestfailed", _print_failed_request)
+        page.on("response", _print_refused_request)
 
 
 def _prove_mail_key(person: Person) -> None:
