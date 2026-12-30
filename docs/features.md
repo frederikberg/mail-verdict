@@ -88,6 +88,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   are kept the same way. On a borrowed computer it lasts as long as the visit, whose end asks first.
 - **A mail that could not be sent** opens again from the notice above every page or from the bell,
   with its text and files. One that may have been sent asks before it goes out a second time.
+- **A mail changed after a Send that got no answer** is never taken for sent: when the first version
+  did go out, the composer says so and keeps the changed text, and sending it asks first.
 - **Without a mouse:** Compose starts in To, Enter takes the first suggestion, Ctrl+Enter sends (and
   saves an event).
 - Reopening a draft continues editing it in place, and sending one leaves no draft behind.
@@ -421,6 +423,9 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   Zoom, Teams, Webex, Jitsi or Whereby link, organizer, and each guest's answer. An event that
   came from an invitation mail opens that mail. An event whose organizer changed or cancelled it
   by mail says so, shown as it was until the change is confirmed, and leads to Invitations.
+- What is entered while the calendar server is away waits, for days if need be, and goes out by itself;
+  the bell says so after half an hour. An event or contact the server refuses stays where it was
+  entered, and the bell names it with the reason. Saving it again tries once more.
 - A change to a calendar or address book the server shares read-only is refused rather than taken
   and lost later: an event or contact in one offers no Edit or Delete, and an invitation in one
   says it cannot be answered there.

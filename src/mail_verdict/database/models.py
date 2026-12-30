@@ -1801,7 +1801,14 @@ class GlacierMessage(HasEnvelope, Base):
         BlindSet("message.keyword"), nullable=False, default=blind_set_of("keywords")
     )
     received_at: Mapped[datetime | None] = _when(
-        "When the message arrived. Lists are sorted by it."
+        "The date the sender wrote into the message, or when it arrived if there is none. "
+        "Lists are sorted by it."
+    )
+    arrived_at: Mapped[datetime] = _col(
+        DateTime(timezone=True),
+        "When the message arrived at the mail server. It keeps that date when it is put back.",
+        nullable=False,
+        server_default=func.now(),
     )
     size_bytes: Mapped[int | None] = _col(Integer, "How large the message is.", nullable=True)
     is_truncated: Mapped[bool] = _flag(

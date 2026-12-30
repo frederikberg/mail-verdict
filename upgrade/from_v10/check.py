@@ -109,7 +109,7 @@ _ENVELOPE = {
     "subject": "t.subject", "from": "t.from_addr", "to": "to_jsonb(t.to_addrs)",
     "cc": "to_jsonb(t.cc_addrs)", "bcc": "to_jsonb(t.bcc_addrs)", "reply_to": "t.reply_to",
     "keywords": "CASE WHEN cardinality(t.keywords) = 0 THEN NULL ELSE to_jsonb(t.keywords) END",
-    "references": 'to_jsonb(t."references")',
+    "references": 'to_jsonb(t."references")', "arrived": "least(t.received_at, t.created_at)",
 }
 
 
@@ -118,6 +118,7 @@ def _envelope(row: Any) -> Fields:
     return {
         **{name: envelope[name] for name in ("subject", "from", "to", "cc", "bcc", "reply_to")},
         "keywords": row.keywords or None, "references": row.references,
+        "arrived": row.arrived_at,
     }
 
 
@@ -203,9 +204,7 @@ KINDS: tuple[Kind, ...] = (
          }),
     Kind("folders", m.Folder, bucket=("t.account_id", "account_id"),
          skip=frozenset({"total_count", "unread_count", "sync_error", "updated_at"})),
-    Kind("messages", m.Message, skip=_MAIL_SKIP,
-         old={**_ENVELOPE, "arrived": "least(t.received_at, t.created_at)"},
-         new=lambda row: {**_envelope(row), "arrived": row.arrived_at},
+    Kind("messages", m.Message, skip=_MAIL_SKIP, old=_ENVELOPE, new=_envelope,
          bucket=("t.folder_id", "folder_id")),
     Kind("attachments", m.Attachment, bucket=(_OF_MESSAGE, ""), skip=_TYPED,
          old={"kind_of_file": _KIND}, new=_kind,

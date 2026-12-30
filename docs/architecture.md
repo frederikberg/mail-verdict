@@ -840,7 +840,18 @@ two rows carrying the same message. So sending once is MailVerdict's guarantee t
 server makes it rather than trusting the browser: each composed message carries an idempotency key
 that a repeated request is collapsed onto, and a draft already on its way out cannot be sent a
 second time. The composer's own guards are what keep the button from being pressed twice; the
-server's are what hold when those fail.
+server's are what hold when those fail. A person can go on writing after a send whose answer was
+lost, so the request that repeats it may carry another text. It creates nothing either: the
+submission keeps a fingerprint of what the first one asked for (sender, recipients, subject, text,
+files), and the answer's `repeated` says `same` or `different`. A client told `different` keeps the
+text and says that an earlier version went out; only a person's next Send, under a new key, makes a
+second message.
+
+Finished outgoing mail does not stay twice. PostIMAP empties an outbox row
+`retention.clear_outbox_after_days` after it was sent or given up and keeps the row itself, so a
+repeated request, a restore from the archive and an answered invitation can always read what became
+of it; one whose notification nobody acknowledged keeps its text. A send taken back with Undo is
+deleted after `outbox.keep_taken_back_days`, and a request repeating its key gets `409`.
 
 What a person writes is kept in the browser from the first second (`ui/src/lib/unsent-mail.ts`):
 one entry per composer, under an id of its own, where everything else of the person is kept
@@ -848,7 +859,7 @@ one entry per composer, under an id of its own, where everything else of the per
 entry goes only when the server has answered a send or a draft, or the person deletes it, so a send
 whose answer was lost is sent again under its idempotency key and stays one message. A composer holds
 a Web Lock on its entry, which keeps two tabs from writing over each other. A message PostIMAP gave
-up is handed out by `GET /api/outbox/{id}` and becomes such an entry when it is opened; the
+up is handed out by `GET /api/outbox/{id}`, as long as PostIMAP holds its text, and becomes such an entry when it is opened; the
 notification about it is acknowledged once it was sent or saved. Forms that are saved in one go keep
 theirs through `useKeptForm` (`ui/src/components/common/kept-form.tsx`), never a password.
 
@@ -923,10 +934,12 @@ files elsewhere from announcing itself against the folder it merely arrived in.
 
 New mail is read from PostIMAP's journal (`alerts/background.py`), so mail that came while the server
 was down or its person locked is announced afterwards; where lines of the journal are gone, the
-reader compares with the tables by when the mail itself arrived (`arrivals_since`). What is older
-than half an hour by then is not announced one by one: `alerts/summary.py` makes it one line per
+reader compares with the tables by when the mail itself arrived (`arrivals_since`). What arrived
+more than half an hour before is not announced one by one: `alerts/summary.py` makes it one line per
 account ("12 new messages", kind `mail_summary`), sent once no more is coming, raised when more
-turns up, and dismissed with the last unread mail it stands for. Each of those mails keeps its row
+turns up, and dismissed with the last unread mail it stands for. "Arrived" is always
+`messages.arrived_at`, when the mail server took the mail, never `received_at`, the date its sender
+wrote: a mail held back on its way, or written long before it was sent, is new when it comes. Each of those mails keeps its row
 as a record (`mail_in_summary`) that is shown nowhere and keeps it from being announced again. Old
 mail another client moved is known by its `msg_key` and announces nothing.
 
@@ -1333,7 +1346,7 @@ transaction's start, and answers `410` (read again) for a token older than
 `dav.changes_max_age_days` — which must stay below PostIMAP's purge age — or one minted over other
 DAV accounts, since an account added, removed or handed over leaves no trace in the rows. The
 contacts feed also answers `410` for a token minted over other live address books: PostIMAP
-tombstones a book that leaves the server's listing (a server refusing the password lists none) and
+tombstones a book that leaves the server's listing and
 clears the tombstone when it is listed again, and neither stamps a card of it.
 The event feed names each changed event with the span it occupies (from PostIMAP's parsed
 columns, a series as having none), so a phone re-reads only those days, and lists the calendars
@@ -1379,9 +1392,16 @@ transactions, since a credential rewritten on a running account is not re-read u
 A DAV write PostIMAP could not complete surfaces on the event it concerns: `get_write_errors()`
 reads `dav_notifications` for both a still-unresolved failure and a `412` conflict PostIMAP already
 resolved by re-reading the server's copy over the row (`reverted_at` set) — the one case where a
-user's edit was actually discarded rather than merely still pending, worded accordingly. A full DAV
-notification centre (list/acknowledge endpoints, its own UI surface, mirroring the mail side's
-bell) is not built; only the event-level surfacing above is.
+user's edit was actually discarded rather than merely still pending, worded accordingly. Each of
+them, contacts included, is also one `calendar_refused` alert that names the entry and says where
+what was written is now (`alerts/calendar_server.py`). A refused entry stays where it was entered;
+the person's next change of it acknowledges the notification, which withdraws the alert and the
+mark, and is another try even with the same content.
+
+While the server does not answer at all, PostIMAP tries nothing and gives nothing up. An entry waits
+as long as that takes, an event drawn as pending, and once something has waited
+`alerts.calendar_waiting_after_seconds` (`dav_accounts.waiting_since`) one `calendar_waiting` alert
+says so, until nothing waits any more.
 
 A write the server would refuse for lack of privilege never gets that far: every route that writes
 an event or a contact — create, edit, the target of a move, delete, an RSVP, an invitation import —

@@ -548,6 +548,12 @@ def upgrade() -> None:
         sa.Column("keywords", sa.LargeBinary(), nullable=True),
         sa.Column("keywords_hashes", sa.ARRAY(sa.LargeBinary()), nullable=False),
         sa.Column("received_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
+            "arrived_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
         sa.Column("size_bytes", sa.Integer(), nullable=True),
         sa.Column("is_truncated", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("is_seen", sa.Boolean(), server_default=sa.text("false"), nullable=False),

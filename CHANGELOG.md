@@ -133,6 +133,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - compose.yaml has an optional profile `signin` with Caddy and oauth2-proxy in front of the app
 - Kubernetes: example manifests that back the database up into an object store and restore it
 - The guides say what holds: every agent needs an agent key after the upgrade, the old database stays readable, how custody and phone apps are set up
+- What the calendar server refuses, or does not answer to, is told in the bell by the entry's name, contacts included: `calendar_refused` and `calendar_waiting`. A refused event or contact stays where it was entered, and saving it again tries once more
+- Whether mail is announced by itself, gets its spam check and belongs into a gap goes by when it arrived (`messages.arrived_at`), not by the date its sender wrote: a mail held back on its way was announced as "came in while MailVerdict was catching up", and spam with an old date was never checked
+- The answer to a repeated send says in `repeated` whether the server holds the same mail or an earlier version of it, and in `cancelled_at` that it was taken back. The composer keeps changes made after a lost answer instead of taking them for sent
+- Sends taken back with Undo are deleted after `outbox.keep_taken_back_days`; an outbox row PostIMAP has emptied is neither listed nor opened, and still answers a repeated request
 
 ## [10.9.2] - 2026-12-27
 

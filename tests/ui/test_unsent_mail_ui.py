@@ -308,6 +308,61 @@ def test_a_repeat_answered_with_a_message_given_up_keeps_the_mail(
     wait_for_mailpit_message(mailpit_http_url, subject)
 
 
+@pytest.mark.parametrize("edits", [False, True])
+def test_a_mail_changed_after_a_lost_answer_is_neither_lost_nor_sent_twice(
+    page: Page, app_server: str, account: dict[str, Any], mailpit_http_url: str, edits: bool,
+) -> None:
+    """The server took the first try and its answer never reached the page."""
+    subject = f"Changed {uuid.uuid4().hex[:8]}"
+
+    def sent() -> list[dict[str, Any]]:
+        found = httpx.get(f"{mailpit_http_url}/api/v1/search", params={"query": subject}).json()
+        messages: list[dict[str, Any]] = found["messages"]
+        return messages
+
+    def lose_the_answer(route: Route) -> None:
+        assert route.fetch().status == 201
+        route.abort()
+
+    page.goto(app_server)
+    select_account(page, account)
+    _compose(page, to="bo@example.com", subject=subject, text="First version.")
+    page.route("**/api/outbox", lose_the_answer, times=1)
+    dialog = page.get_by_role("dialog").filter(has=_body(page))
+    send = dialog.get_by_role("button", name="Send", exact=True)
+    send.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("not reachable")
+    if not edits:
+        # The same request once more: done, and one mail.
+        send.click()
+        expect(page.get_by_role("dialog")).to_have_count(0, timeout=15_000)
+        wait_for_mailpit_message(mailpit_http_url, subject)
+        assert len(sent()) == 1
+        return
+
+    _body(page).click()
+    page.keyboard.press("Control+End")
+    page.keyboard.type(" And a second thought.")
+    send.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("without your latest changes")
+    _reads(page, "And a second thought.")
+    wait_for_mailpit_message(mailpit_http_url, subject)
+    [only] = sent()
+    assert "second thought" not in only["Snippet"]
+
+    page.reload()
+    page.get_by_role("listitem").filter(has_text=subject).get_by_role(
+        "button", name="Continue",
+    ).click()
+    _reads(page, "And a second thought.")
+    expect(dialog.get_by_role("note")).to_contain_text("second message")
+    send.click()
+    page.get_by_role("button", name="Send second message").click()
+    expect(page.get_by_role("dialog")).to_have_count(0, timeout=15_000)
+    wait_for(lambda: len(sent()) == 2, description="the second message")
+    assert any("second thought" in m["Snippet"] for m in sent())
+
+
 def wait_for_none(client: httpx.Client, account: dict[str, Any], subject: str) -> bool:
     """Whether nothing went out while the question stands."""
     rows = client.get("/api/outbox", params={"account_id": account["id"]}).json()
