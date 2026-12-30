@@ -1,6 +1,6 @@
 [project]
 name = "mail-verdict-keeper"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 description = "Holds the unlocked keys of a MailVerdict install in memory, and the client that asks it for them"
 requires-python = ">=3.15"
 license = "MIT"

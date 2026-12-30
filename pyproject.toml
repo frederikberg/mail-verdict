@@ -1,6 +1,6 @@
 [project]
 name = "mail-verdict"
-version = "10.9.2"
+version = "11.0.0-rc.1"
 description = "AI-powered email management: spam detection, smart rules, and vector search"
 readme = "README.md"
 requires-python = ">=3.15"

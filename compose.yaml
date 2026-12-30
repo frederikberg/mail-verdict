@@ -30,7 +30,7 @@ x-service: &service
 x-keeper: &keeper
   <<: *service
   # Written out, not `latest`: a release of the app leaves the keeper running.
-  image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+  image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0-rc.1
   # A user id of its own: locked memory, where keys lie, is counted per user id.
   user: "10001:10001"
   environment:
@@ -83,7 +83,7 @@ services:
 
   postimap:
     <<: *service
-    image: ghcr.io/frederikberg/postimap:2.0.0
+    image: ghcr.io/frederikberg/postimap:2.0.0-rc.1
     container_name: mv-postimap
     user: "10002:10002"
     tmpfs: [/tmp]
@@ -121,7 +121,7 @@ services:
   # Run by hand while updating: ends once the first copy holds what the second one does.
   keeper-handover:
     profiles: [update]
-    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0-rc.1
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]
@@ -198,7 +198,7 @@ services:
   # Makes, once, the secrets with which the services prove themselves to the keeper. They open
   # nothing by themselves and need no backup: without these volumes new ones are made.
   keeper-secrets:
-    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0-rc.1
     user: "0:0"
     network_mode: none
     cap_drop: [ALL]

@@ -147,6 +147,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The bell says when its notifications could not be loaded, with a button to try again, instead of "Nothing yet"
 - A setting saved while the person's keys are fetched again keeps its new value on the server
 
+## [11.0.0-rc.1] - 2026-12-30
+
+A preview of version 11 for trying out an installation. It is not meant for a mailbox in use, there is
+no upgrade path from it, and its changes are the ones listed under Unreleased.
+
 ## [10.9.2] - 2026-12-27
 
 ### Security

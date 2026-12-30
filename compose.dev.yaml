@@ -41,7 +41,7 @@ services:
     restart: "no"
 
   postimap:
-    image: ghcr.io/frederikberg/postimap:2.0.0
+    image: ghcr.io/frederikberg/postimap:2.0.0-rc.1
     container_name: mv-postimap-dev
     environment:
       POSTIMAP_DATABASE_HOST: postgres
@@ -65,7 +65,7 @@ services:
 
   # One copy: restarting it locks everybody, which is a way to look at that.
   keeper:
-    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0-rc.1
     container_name: mv-keeper-dev
     environment:
       KEEPER_GATE: secrets
@@ -81,7 +81,7 @@ services:
 
   # One folder with all three secrets, for every service to read: development only.
   keeper-secrets:
-    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0
+    image: ghcr.io/frederikberg/mail-verdict-keeper:1.0.0-rc.1
     user: "0:0"
     command:
       - sh

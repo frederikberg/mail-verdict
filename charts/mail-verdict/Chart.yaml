@@ -2,8 +2,8 @@ apiVersion: v2
 name: mail-verdict
 description: AI-powered email management with spam detection, rule engine, and full-text search
 type: application
-version: 10.9.2
-appVersion: "10.9.2"
+version: 11.0.0-rc.1
+appVersion: "11.0.0-rc.1"
 kubeVersion: ">=1.27.0-0"
 home: https://github.com/frederikberg/mail-verdict
 sources:
