@@ -189,7 +189,7 @@ def test_deleting_one_on_purpose_can_be_undone_and_ends_it(
     page.keyboard.press("Escape")
     page.get_by_role("button", name="Discard", exact=True).click()
     page.get_by_role("button", name="Undo", exact=True).click()
-    row = page.get_by_role("listitem").filter(has_text="gone@example.com")
+    row = page.get_by_test_id("unsent-mails").get_by_role("listitem").filter(has_text="gone@")
     expect(row).to_be_visible()
     row.get_by_role("button", name="Delete").click()
     expect(row).to_have_count(0)

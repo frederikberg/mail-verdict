@@ -1,34 +1,28 @@
 "use client";
 
+/** What the reader does with a conversation rather than with one mail of it. */
+
 import { useEffect, useRef, type RefObject } from "react";
 import { Archive, Trash2 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
+import type { ReaderAction } from "@/components/mail/reader-toolbar";
 import type { MailActionInput } from "@/hooks/use-mail-intents";
-import { useFolders } from "@/hooks/use-folders";
-import { extractSenderName } from "@/lib/format";
 import type { MessageDetail } from "@/types/api";
 
 /**
- * Above a conversation of several mails: which of them is open, since the
- * reader's buttons act on that one, and the two actions for all of it. Those
- * are offered where they do more than the buttons: several of its mails lie in
- * the open one's folder, which is what the server takes along.
+ * Archive and delete for the whole conversation, beside the buttons that act on
+ * the open mail alone. Offered where they do more than those: several of its
+ * mails lie in the open one's folder, which is what the server takes along.
  */
-export function ConversationBar({
-  messages,
-  primary,
-  onAct,
-}: {
+export function conversationActions(
   /** Oldest first. */
-  messages: readonly MessageDetail[];
-  primary: MessageDetail;
-  onAct: (input: MailActionInput) => void;
-}) {
-  const { data: folders } = useFolders(primary.account_id);
-  if (messages.length < 2) return null;
+  messages: readonly MessageDetail[],
+  primary: MessageDetail,
+  isInTrash: boolean,
+  onAct: (input: MailActionInput) => void,
+): ReaderAction[] {
   const beside = messages.filter((m) => m.folder_id === primary.folder_id && !m.is_glacier);
-  const isInTrash = folders?.find((f) => f.id === primary.folder_id)?.special_use === "trash";
+  if (beside.length < 2 || isInTrash || primary.is_glacier) return [];
   const act = (action: "archive" | "trash") =>
     onAct({
       accountId: primary.account_id,
@@ -38,29 +32,16 @@ export function ConversationBar({
       // A reply that comes in later is not swept along.
       shownThrough: beside.map((m) => m.mirrored_at).filter((at) => !!at).sort().at(-1) ?? undefined,
     });
-  return (
-    <div
-      data-slot="conversation-bar"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b bg-muted/40 px-4 py-1 text-xs text-muted-foreground"
-    >
-      <span className="min-w-40 flex-1">
-        Open: <span className="font-medium text-foreground">{extractSenderName(primary.from_addr)}</span> · {messages.length}{" "}
-        mails. The buttons act on the open one.
-      </span>
-      {beside.length > 1 && !isInTrash && !primary.is_glacier && (
-        <span className="flex flex-wrap gap-1">
-          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => act("archive")}>
-            <Archive className="mr-1 h-3.5 w-3.5" />
-            Archive conversation
-          </Button>
-          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => act("trash")}>
-            <Trash2 className="mr-1 h-3.5 w-3.5" />
-            Delete conversation
-          </Button>
-        </span>
-      )}
-    </div>
-  );
+  return [
+    {
+      key: "archive-conversation", label: "Archive conversation",
+      icon: <Archive className="h-4 w-4" />, onClick: () => act("archive"),
+    },
+    {
+      key: "trash-conversation", label: "Delete conversation",
+      icon: <Trash2 className="h-4 w-4" />, onClick: () => act("trash"),
+    },
+  ];
 }
 
 /** So long a mail has to stand on the screen to count as read. */

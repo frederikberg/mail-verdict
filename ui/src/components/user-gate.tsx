@@ -42,6 +42,7 @@ import {
 import { catchingUpText } from "@/lib/unlock/catching-up";
 import { mailKeyUnfinished } from "@/lib/unlock/mail-key-shown";
 import { unlockProblem } from "@/lib/unlock/words";
+import { adoptUnsent } from "@/lib/unsent-mail";
 import { bindUser, forgetPerson, keepForThisVisitOnly } from "@/lib/user-storage";
 import type { AiProvider } from "@/types/ai-providers";
 import type { MeResponse } from "@/types/api";
@@ -175,6 +176,7 @@ export function UserGate({
       if (state.device !== null) {
         keepForThisVisitOnly(state.device.visit);
         bindUser(state.user_id);
+        adoptUnsent(state.parked.map((mailbox) => mailbox.id));
         // The key made here was shown and never put away: another one.
         if (mailKeyUnfinished() && state.ways_in?.mail_key !== "proven") {
           return await showMailKey(me, true);

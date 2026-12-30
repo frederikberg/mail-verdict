@@ -194,6 +194,25 @@ export function restoreUnsent(mail: UnsentMail): void {
   if (held) keepFiles(mail.id, held);
 }
 
+/** Takes along what the same person began before they started their mailbox
+ * over, which gave them another id. Text alone: files are named as missing. */
+export function adoptUnsent(earlierIds: readonly string[]): void {
+  try {
+    const storage = personStorage();
+    const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "");
+    for (const key of keys) {
+      const from = key.startsWith(PREFIX) && earlierIds.find((id) => key.endsWith(scopedKeyFor(id, "")));
+      if (!from) continue;
+      const mail = storage.getItem(key);
+      if (mail !== null) storage.setItem(key.slice(0, -from.length) + requireUserId(), mail);
+      storage.removeItem(key);
+    }
+  } catch {
+    // Storage blocked or full: what was kept stays where it is.
+  }
+  known = null;
+}
+
 // --- Files -------------------------------------------------------------------
 
 function filesKey(id: string): string {

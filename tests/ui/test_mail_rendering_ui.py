@@ -10,6 +10,7 @@ tests/unit/test_appearance.py cover that layer in isolation.
 from __future__ import annotations
 
 import base64
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -480,6 +481,9 @@ def _open_message(page: Page, app_server: str, account: dict[str, Any], mail_id:
     if not page.evaluate("Boolean(window.mailVerdictOpened)"):
         page.goto(app_server)
         select_account(page, account)
+        # The page writes where it is into its address a moment later: the
+        # chosen folder, or the mail this browser had open last.
+        expect(page).to_have_url(re.compile(r"\?"), timeout=15_000)
         page.evaluate("window.mailVerdictOpened = true")
     page.evaluate(f"history.pushState(null, '', '/?message={mail_id}')")
     body = page.locator(f'[data-testid="thread-message"][data-message-id="{mail_id}"]').locator(

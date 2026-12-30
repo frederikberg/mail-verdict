@@ -240,8 +240,10 @@ export function MailEditor({
       onDirtyChange?.(JSON.stringify(current.getJSON()) !== initialJson.current);
     },
     onCreate: ({ editor: current }) => {
-      initialJson.current = JSON.stringify(current.getJSON());
+      // The first transaction adds the empty line that follows a quote, which
+      // is nothing anybody wrote: what counts as a change is counted from after it.
       if (autoFocus) current.commands.focus(endOfWritten(current));
+      initialJson.current = JSON.stringify(current.getJSON());
     },
   });
 
