@@ -358,6 +358,16 @@ def detect_photo(data: str) -> ContactPhoto | None:
     return None
 
 
+def detect_organization(data: str) -> str:
+    """A card's own ORG, its units as words after it, read straight off its
+    text like `detect_photo`; "" for a card without one."""
+    for line in _unfold_lines(data):
+        parsed = _split_content_line(line)
+        if parsed is not None and parsed[0] == "ORG":
+            return re.sub(r"(?<!\\);", " ", parsed[2]).replace("\\", "").strip()
+    return ""
+
+
 def detect_categories(data: str) -> list[str]:
     """A card's own CATEGORIES, read straight off its text with no
     general parse -- the same shape as `detect_photo` above. An address

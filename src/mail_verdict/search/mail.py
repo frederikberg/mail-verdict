@@ -12,7 +12,7 @@ from sqlalchemy import select
 from mail_verdict.database.models import GlacierMessage, Message
 from mail_verdict.database.projection import MessageDisplay, load_display
 from mail_verdict.search.client import MailFilter, ask_about_mail
-from mail_verdict.search.text import fold, snippet_of, words_of
+from mail_verdict.search.text import fold, place_of, snippet_of
 from mail_verdict.search.words import SEARCH_FIELDS, wanted_terms, wanted_words
 
 if TYPE_CHECKING:
@@ -82,9 +82,8 @@ async def search_mail(
         beginnings = {m.id: _beginning(m, fields) for m in shown}
         # What the excerpt is around is mostly in the row; only for the others
         # is the text opened.
-        first = fold((words_of(looked_for[0]) or [looked_for[0]])[0])
         bodies = await _bodies(session, [
-            i for i, text in beginnings.items() if first not in fold(text)
+            i for i, text in beginnings.items() if place_of(looked_for[0], fold(text)) is None
         ]) if "body" in fields else {}
     snippets = await asyncio.to_thread(
         lambda: {

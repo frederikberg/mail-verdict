@@ -119,6 +119,11 @@ EXCLUSIVE_KINDS: frozenset[ActionKind] = frozenset(
     kind for kind, mode in CONFIRM_POLICY.items() if mode == "always"
 )
 
+# Kinds nothing brings back: the button that allows one says so.
+GONE_FOR_GOOD: frozenset[ActionKind] = frozenset({
+    "event.delete", "contact.delete", "order.delete", "view.delete",
+})
+
 # Kinds that wait whatever the switch once the model has read someone else's
 # words since the person's last message (a mail, a web page, an event or
 # contact): a note of the assistant's own opens every later chat, so a wish

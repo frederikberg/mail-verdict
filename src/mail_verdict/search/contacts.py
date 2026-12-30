@@ -1,6 +1,7 @@
 """
 What takes opening every contact's card is kept in the search file: how
-contacts are grouped, who has a photo, and with whom mail was last exchanged.
+contacts are grouped, who has a photo, where they work, and with whom mail was
+last exchanged.
 Each function takes the live address books to look in (`books`); a contact saved
 a moment ago is in the answer. The list itself, its order and its search read
 the rows (calendar/contact_repository.py): a phone keeps its first page for
@@ -18,6 +19,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
 from mail_verdict.correspondents.index import own_addresses
+from mail_verdict.processes.search import SearchUnavailable
 from mail_verdict.search.client import ask_about_people
 
 if TYPE_CHECKING:
@@ -91,6 +93,20 @@ async def recent_contacts(
         (uuid.UUID(i), datetime.fromtimestamp(at, UTC))
         for i, at in (found.answer["contacts"] if found.answer else [])
     ]
+
+
+async def contacts_of(
+    db: DatabaseConnection, scope: Scope, books: Iterable[uuid.UUID], query: str,
+) -> set[uuid.UUID]:
+    """The contacts of an organization with `query` in its name; none while no
+    search process answers, since their names are found without one."""
+    try:
+        found = await ask_about_people(
+            db, scope, "contacts_of", own_changes=False, books=_texts(books), query=query,
+        )
+    except SearchUnavailable:
+        return set()
+    return {uuid.UUID(i) for i in found.answer["contacts"]} if found.answer else set()
 
 
 def _texts(ids: Iterable[uuid.UUID]) -> list[str]:

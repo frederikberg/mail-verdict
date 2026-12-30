@@ -168,6 +168,33 @@ def test_more_messages_in_one_second_than_it_has_numbers_are_all_found_in_order(
     assert pages[-2:] == ["before", "undated"]
 
 
+@pytest.mark.parametrize(("typed", "written"), [
+    ("arbeitsunfaehigkeit", "Arbeitsunfähigkeit"), ("groesse", "SCHUHGRÖSSE"),
+    ("muell", "Müllabfuhr"), ("menue", "Menü"), ("strasse", "Hauptstraße 5"), ("Straße", "strasse"),
+    ("gruesse", "Grüße"), ("Grüße", "Gruesse"), ("Jörg", "Joerg Müller"),
+    ("mueller@post", "müller@post.example"), ("unfähigkiet", "Unfaehigkeit"),
+])
+def test_umlauts_and_their_two_letters_find_each_other(typed: str, written: str) -> None:
+    file = _File()
+    file.add("in subject", written)
+    file.add("in text", "Hallo", f"Es geht um {written}.")
+    file.add("neither", "Unfug", "Fax aus Menden, strack gemahlen")
+    found = file.found(typed)
+    assert found[0] == "in subject" and "neither" not in found
+    # A slip is looked for in subjects and senders alone.
+    assert typed == "unfähigkiet" or found[-1] == "in text"
+
+
+def test_letters_that_only_look_like_an_umlaut_find_no_more_than_they_say() -> None:
+    file = _File()
+    file.add("new", "neuer Termin")
+    file.add("nine", "neun Termine")
+    file.add("fax", "Hallo", "Fabrik")
+    assert file.found("neue") == ["new"]
+    assert file.found("fae") == []
+    assert file.found("Termine -neuen", terms=True) == ["nine"]
+
+
 def test_people_are_suggested_by_a_piece_of_a_name_or_address_with_or_without_accents() -> None:
     file = _File()
     for address, name in (("jörg@büro.example", None), ("x1@post.example", "Zoë Großmann")):
@@ -181,6 +208,8 @@ def test_people_are_suggested_by_a_piece_of_a_name_or_address_with_or_without_ac
         ]
 
     assert suggested("örg@bü") == suggested("org@bu") == ["jörg@büro.example"]
+    assert suggested("joerg") == ["jörg@büro.example"]
+    assert suggested("grossmann") == ["x1@post.example"]
     assert suggested("mann") == suggested("zoe") == ["x1@post.example"]
 
 
@@ -192,4 +221,5 @@ def test_a_message_id_is_no_cursor() -> None:
 
 def test_an_excerpt_marks_the_word_as_it_was_written() -> None:
     assert snippet_of("Die Prüfung ist da", ["prufung"]) == "Die **Prüfung** ist da"
+    assert snippet_of("Die Prüfung ist da", ["pruefung"]) == "Die **Prüfung** ist da"
     assert snippet_of("nothing like it", ["xyz"]) == "nothing like it"

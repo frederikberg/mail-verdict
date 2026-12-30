@@ -104,6 +104,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The web app after a second look at every screen: the notice about unsent mail can be put away for good, Back closes an open mail, editors ask before typed text is dropped, a page that could not load says so and recovers by itself, and forms at the side use a phone's whole width. Search answers sooner after a start, and a second mail account can be added right after the first
 - A mail put back from the archive is not given up because everything was down or the account was locked for a while: that takes a comparison of its folder half an hour after it was sent. One that turns up after it was given up leaves the archive all the same, instead of standing in the archive and in the folder for good
 - The web app, as used by hand: a key acts on the mail last opened and every move says where it went with Undo; the reader's buttons fold into a menu instead of leaving the screen, and a long subject leaves the mail room; a phone's menu closes on a choice; the calendar follows the date past midnight, Today shows now, short events over midnight are no longer whole days; Sent and Drafts name the recipient, rows mark files and answers, a refused password is said in the account form, and an invitation is answered from its mail
+- After all locks were changed, search goes on by itself: the new search file is made at once instead of with the next mail that changes
+- Search in mail, contacts and events finds ä, ö, ü and ß typed as ae, oe, ue and ss, and the other way round. A contact is also found by their organization
+- `GET /api/outbox/{id}` and its files hand out a message that could not be sent, or may have been, so that it can be opened again
+- The assistant's button for a change nothing brings back says so ("Delete for good", "Accept, delete for good")
+- "Mail since 03:02 is still arriving" says what is missing, and goes once every mailbox was compared with its mail server
 
 ## [10.9.2] - 2026-12-27
 

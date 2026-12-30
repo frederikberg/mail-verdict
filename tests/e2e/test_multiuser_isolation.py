@@ -37,6 +37,8 @@ from mail_verdict.database.models import (
     ImageExceptionType,
     Message,
     Order,
+    Outbox,
+    OutboxAttachment,
     PendingSend,
     PendingSendAttachment,
     PipelineRevision,
@@ -256,6 +258,13 @@ async def _seed_owned_rows(postgres_url: str, b: Person, rows: dict[str, Any]) -
                             "subject": f"Staged {tag}", "body_text": "staged",
                         },
                     ),
+                    Outbox(
+                        id=ids["outbox_id"], account_id=account, kind="send", status="dead",
+                        draft={
+                            "from": rows["email"], "to": ["x@example.com"],
+                            "subject": f"Given up {tag}", "body_text": "given up",
+                        },
+                    ),
                     AssistantChat(
                         **chat, starter_kind="blank",
                         headline={"title": f"B chat {tag}", "preview": f"B chat {tag}"},
@@ -280,6 +289,12 @@ async def _seed_owned_rows(postgres_url: str, b: Person, rows: dict[str, Any]) -
                         data=b"bytes",
                     ),
                 ])
+                session.add(OutboxAttachment(
+                    id=ids["outbox_attachment_id"], outbox_id=ids["outbox_id"],
+                    meta={"filename": f"given-up-{tag}.txt", "content_type": "text/plain",
+                          "content_id": None},
+                    data=b"bytes",
+                ))
                 # Written by PostIMAP when the mail server refuses something.
                 notification = await session.scalar(
                     insert(SyncNotification).values(
@@ -406,6 +421,7 @@ def world(
         "verdict_id": str(uuid.uuid4()), "run_id": str(uuid.uuid4()),
         "exception_id": str(uuid.uuid4()), "pending_send_id": str(uuid.uuid4()),
         "pending_attachment_id": str(uuid.uuid4()),
+        "outbox_id": str(uuid.uuid4()), "outbox_attachment_id": str(uuid.uuid4()),
         "assistant_chat_id": str(uuid.uuid4()), "assistant_item_id": str(uuid.uuid4()),
         "assistant_attachment_id": str(uuid.uuid4()),
     }
@@ -419,8 +435,8 @@ def world(
         **{key: rows[key] for key in (
             "view_id", "alert_id", "order_id", "subscription_id", "identity_id",
             "pipeline_revision", "verdict_id", "run_id", "exception_id", "pending_send_id",
-            "pending_attachment_id", "notification_id", "assistant_chat_id",
-            "assistant_item_id", "assistant_attachment_id",
+            "pending_attachment_id", "outbox_id", "outbox_attachment_id", "notification_id",
+            "assistant_chat_id", "assistant_item_id", "assistant_attachment_id",
         )},
     }
     return World(
@@ -434,6 +450,7 @@ def world(
             f"Merchant {tag}", f"B book {tag}", f"B group {tag}", b_contact_name,
             f"Reasoning {tag}", f"Run stage {tag}", f"Notification {tag}", f"Staged {tag}",
             f"images-{tag}@example.com", f"staged-{tag}.txt",
+            f"Given up {tag}", f"given-up-{tag}.txt",
             f"B chat {tag}",
             # A bare counter and a revision number would match anything.
             *(

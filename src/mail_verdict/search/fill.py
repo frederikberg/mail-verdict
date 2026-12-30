@@ -69,6 +69,7 @@ class ContactEntry:
     # `kind`, `url` and `version` of its photo, if it has one.
     photo: dict[str, str | None] | None
     updated_at: datetime
+    organization: str
 
 
 def remove_mail(connection: apsw.Connection, ids: Collection[uuid.UUID]) -> None:
@@ -198,13 +199,13 @@ def put_contacts(connection: apsw.Connection, entries: Iterable[ContactEntry]) -
         remove_contacts(connection, [entry.id])
         emails = [email.strip() for email in entry.emails if email and email.strip()]
         connection.execute(
-            f"INSERT INTO contact VALUES ({marks(range(11))})",
+            f"INSERT INTO contact VALUES ({marks(range(12))})",
             (
                 entry.id.bytes, entry.account_id.bytes, entry.book_id.bytes, entry.name,
                 fold(entry.name), json.dumps(emails), entry.is_group, entry.members,
                 json.dumps(list(entry.categories)),
                 None if entry.photo is None else json.dumps(entry.photo),
-                entry.updated_at.timestamp(),
+                entry.updated_at.timestamp(), fold(entry.organization),
             ),
         )
         connection.executemany(

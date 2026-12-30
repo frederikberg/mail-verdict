@@ -186,3 +186,20 @@ async def test_without_search_processes_what_only_they_know_is_unavailable(
         await route(scope=book.scope, **arguments)
 
     assert (refused.value.status_code, refused.value.detail) == (503, "search_unavailable")
+
+
+async def test_a_contact_is_found_by_its_organization_and_in_any_spelling(
+    migrated_db: DatabaseConnection,
+) -> None:
+    book = await _Book(migrated_db).make()
+    works = await book.add("Lena Fischer", extra="ORG:Müller\\; Söhne GmbH;Büro Süd\r\n")
+    named = await book.add("Jonas Müller", "jm@example.com")
+    await book.add("Ann", "ann@example.com", extra="ORG:Example\r\n")
+
+    async def found(typed: str) -> set[uuid.UUID]:
+        page = await contacts_api.list_contacts(q=typed, scope=book.scope)
+        return {contact.id for contact in page.contacts}
+
+    assert await found("mueller") == await found("MÜLLER") == {works, named}
+    assert await found("soehne gmbh") == await found("büro") == {works}
+    assert await found("zenith") == set()

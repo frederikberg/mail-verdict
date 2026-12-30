@@ -269,8 +269,7 @@ async def list_contacts(
 
     entries = await repo.entries(scope, addressbook_ids=addressbook_ids, uid_in=uid_in)
     if q:
-        needle = q.casefold()
-        entries = [entry for entry in entries if entry.matches(needle)]
+        entries = await repo.matching(entries, q, scope)
     total = len(entries) if cursor is None and category is None else None
     if after is not None:
         entries = entries[bisect.bisect_right(entries, after, key=lambda e: e.order):]

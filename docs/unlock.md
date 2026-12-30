@@ -44,7 +44,7 @@ Every route under `/api` and `/mcp` needs both, except the ones marked *sign-in 
 |---|---|---|
 | 401 (any detail) | not signed in, or this sign-in was ended | as before: sign in again |
 | 403 `{"detail": "device_required"}` | the sign-in is fine, the request carried no device session that counts | read `GET /api/unlock/state` and follow *What a client does* |
-| 423 `{"detail": "locked"}` | the person is locked | unlock (`POST /api/unlock`), then repeat the request once; show cached content and "Catching up since …" meanwhile, never an empty list |
+| 423 `{"detail": "locked"}` | the person is locked | unlock (`POST /api/unlock`), then repeat the request once; show cached content and "Mail since 03:02 is still arriving" meanwhile, never an empty list |
 | 429 `{"detail": "slow_down"}` | too many wrong Mail Keys for this person lately | wait `Retry-After` seconds |
 
 A device session counts once the server has checked it against the person's key, which it can
@@ -202,7 +202,7 @@ These work with a sign-in and no device session.
 | `unfinished` | `set_up`, and no device ever came back after the set-up. A device without a way in may offer to set the person up anew (`POST /api/unlock/setup`): the Mail Key shown in the first set-up then opens nothing |
 | `locked` | the server holds no keys of the person |
 | `wanted` | the key service lost the keys and a device should unlock now; also true whenever `locked` is |
-| `locked_since` | the last moment the server worked on this person's mail, for "Catching up since …". It survives a restart and is then exact to the minute. `null` while unlocked, and for a person who was never unlocked |
+| `locked_since` | the last moment the server worked on this person's mail, for "Mail since 03:02 is still arriving". It survives a restart and is then exact to the minute. `null` while unlocked, and for a person who was never unlocked |
 | `device` | the way in of the device session this request carried, if one counted: `{"opener_id", "kind", "label", "visit", "expires_at", "proof_due"}`. `null` without one, and while locked |
 | `ways_in` | with a device session only: `{"devices": 2, "mail_key": "none" \| "unproven" \| "proven", "agent_keys": 1, "proven": 3, "custody": false}`. `proven` counts the person's own ways in that have shown they open. Fewer than two: show the one card that says so |
 | `ai_providers` | the AI providers in use, for the set-up screen of somebody `new` or in `custody`: `[{"address", "name", "purposes", "agreed": null}]` ([api.md](api.md#ai-providers)); `null` for everybody else. Show them there with one switch that is on, and send the answer with `PUT /api/me/ai-providers` once the person goes on. A client that does not is no harm: the person is asked later |

@@ -38,7 +38,7 @@ from rapidfuzz import process
 from rapidfuzz.distance import OSA
 
 from mail_verdict.search.file import SHORTEST_END, SHORTEST_INSIDE, marks, query
-from mail_verdict.search.text import words_of
+from mail_verdict.search.text import spellings, words_of
 
 Docs = NDArray[np.int64]
 _NONE: Docs = np.empty(0, np.int64)
@@ -294,7 +294,7 @@ def _inside(
                     _any(connection, [_beginning(word), *longer.get(word, ())], columns)
                     for word in alternative.words
                 )),
-                _any(connection, list(map(_quoted, alternative.without)), _ALL),
+                _any(connection, list(map(_whole, alternative.without)), _ALL),
             ) for alternative in wanted
         ])
 
@@ -305,6 +305,14 @@ def _inside(
 
 
 def _longer(connection: apsw.Connection, spelling: str, typed: str) -> list[str]:
+    """`_longer_as` for each way to write `typed`."""
+    return [
+        beginning for way, is_whole in spellings(typed) if not is_whole
+        for beginning in _longer_as(connection, spelling, way)
+    ]
+
+
+def _longer_as(connection: apsw.Connection, spelling: str, typed: str) -> list[str]:
     """
     What to ask the index for to find `typed` further into the words of
     `spelling`: their beginnings up to the end of it, so that Stromrechnung and
@@ -365,7 +373,9 @@ def _alike(
             split = words_of(word)
             telling = [part for part in split if len(part) >= SHORTEST_END] or split
             for part in [word] if "@" in word else telling:
-                meant = [part] if "@" in part else vocabulary.like(connection, part)
+                meant = [part] if "@" in part else [
+                    word for way, _ in spellings(part) for word in vocabulary.like(connection, way)
+                ]
                 if not meant:
                     return None
                 parts.append("(" + " OR ".join(map(_quoted, meant)) + ")")
@@ -385,7 +395,7 @@ def _matching(
     for alternative in wanted:
         if (positive := expression(alternative)) is None:
             continue
-        excluded = " OR ".join(map(_quoted, alternative.without))
+        excluded = " OR ".join(map(_whole, alternative.without))
         alternatives.append(f"(({positive}) NOT ({excluded}))" if excluded else f"({positive})")
     if not alternatives:
         return _NONE
@@ -394,12 +404,26 @@ def _matching(
 
 def _all(words: Iterable[str], columns: Iterable[str], *, whole: bool = False) -> str:
     """Every word is in one of these columns, whole or as a beginning."""
-    each = " AND ".join(_quoted(word) if whole else _beginning(word) for word in words)
+    each = " AND ".join((_whole if whole else _beginning)(word) for word in words)
     return f"{{{' '.join(columns)}}} : ({each})"
 
 
 def _beginning(word: str) -> str:
-    return _quoted(word) + ("" if _LETTER.fullmatch(word) else "*")
+    """The word or one that begins like it, in any spelling."""
+    if _LETTER.fullmatch(word):
+        return _quoted(word)
+    return _either(
+        _quoted(way) + ("" if is_whole else "*") for way, is_whole in spellings(word)
+    )
+
+
+def _whole(word: str) -> str:
+    """The word in any spelling."""
+    return _either(_quoted(way) for way, _ in spellings(word))
+
+
+def _either(ways: Iterable[str]) -> str:
+    return "({})".format(" OR ".join(ways))
 
 
 def _quoted(word: str) -> str:

@@ -163,6 +163,17 @@ ROUTE_CASES: list[RouteCase] = [
         "POST /api/outbox/pending/{pending_send_id}/cancel", "resource_id",
         params=lambda world: {"pending_send_id": world.b["pending_send_id"]},
     ),
+    RouteCase(
+        "GET /api/outbox/{outbox_id}", "resource_id",
+        params=lambda world: {"outbox_id": world.b["outbox_id"]},
+    ),
+    RouteCase(
+        "GET /api/outbox/{outbox_id}/attachments/{attachment_id}", "resource_id",
+        params=lambda world: {
+            "outbox_id": world.b["outbox_id"],
+            "attachment_id": world.b["outbox_attachment_id"],
+        },
+    ),
     # api/runs.py
     RouteCase("GET /api/mails/{mail_id}/runs", "resource_id", params=_mail),
     RouteCase("GET /api/runs", "own"),

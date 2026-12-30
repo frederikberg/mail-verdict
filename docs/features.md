@@ -123,6 +123,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   you pick. Results rank by whether the word itself matched rather than merely started a longer
   one, then by where the match lands, newest first within that. A typo-tolerant fallback catches a
   query the primary match misses entirely.
+- ä, ö, ü and ß and their two letters find each other in mail, contacts and events:
+  "Arbeitsunfaehigkeit" and "Arbeitsunfähigkeit", "Müller" and "Mueller", "Strasse" and "Straße".
 - **Semantic search** runs over an embedding of every message, for finding mail by meaning rather
   than exact words: the likely hits first, then a "Less likely" group, each newest first, with
   nothing to tune. Text matches show at once and the list by meaning replaces them when it
@@ -566,7 +568,7 @@ page of its own under *Settings → Security*.
   ways in.
 - **After that, nothing.** When everything on the server restarted at once, the browser unlocks it
   by itself: a request that finds the server locked waits and is sent again, so an open mail stays
-  open and a mail being sent is sent. The header says "Catching up since 03:02" while mail of the
+  open and a mail being sent is sent. The header says "Mail since 03:02 is still arriving" while mail of the
   gap comes in. A browser with notifications unlocks even with no window open.
 - **A new browser** is let in by typing the two digits it shows on a device that is set up, which
   asks by itself wherever you are in the app, or with the Mail Key.
