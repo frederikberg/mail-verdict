@@ -123,7 +123,7 @@ export function LetInScene({
         <p>
           {step.expired
             ? "The request ended after ten minutes. Ask again when your other device is at hand."
-            : "The other device said no, or the digits did not match. You can ask again; the digits change."}
+            : "The other device said no, the digits did not match, or the server restarted. You can ask again; the digits change."}
         </p>
         {problem && <Problem>{problem}</Problem>}
         <div className="flex gap-2">

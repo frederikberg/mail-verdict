@@ -14,6 +14,8 @@ import { ApprovalSheet } from "@/components/unlock/approval-sheet";
 import { AiProviderQuestion } from "@/components/common/ai-provider-question";
 import { WaysInCard } from "@/components/unlock/ways-in-card";
 import { UndoSendBanner } from "@/components/mail/undo-send-banner";
+import { UnsentMails } from "@/components/mail/unsent-mails";
+import { ComposeDialog } from "@/components/mail/compose-dialog";
 import { ToastContainer } from "@/components/common/toast-container";
 import { ProtocolHandler } from "@/components/layout/protocol-handler";
 import { GlobalShortcuts } from "@/components/layout/global-shortcuts";
@@ -98,12 +100,20 @@ export default function RootLayout({
                   <WaysInCard />
                   <OutboxDeadBanner />
                   <UndoSendBanner />
+                  <ClientOnly>
+                    <UnsentMails />
+                  </ClientOnly>
                   <ErrorBoundary section="content">
                     <div className="min-h-0 flex-1 overflow-y-auto">
                       {children}
                     </div>
                   </ErrorBoundary>
                 </main>
+                <ClientOnly>
+                  <ErrorBoundary section="compose">
+                    <ComposeDialog />
+                  </ErrorBoundary>
+                </ClientOnly>
                 <ClientOnly>
                   <ErrorBoundary section="assistant">
                     <AssistantDock />

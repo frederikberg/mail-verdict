@@ -840,6 +840,16 @@ that a repeated request is collapsed onto, and a draft already on its way out ca
 second time. The composer's own guards are what keep the button from being pressed twice; the
 server's are what hold when those fail.
 
+What a person writes is kept in the browser from the first second (`ui/src/lib/unsent-mail.ts`):
+one entry per composer, under an id of its own, where everything else of the person is kept
+(`personStorage()`), with its files in the browser's own database, which a visit does not use. An
+entry goes only when the server has answered a send or a draft, or the person deletes it, so a send
+whose answer was lost is sent again under its idempotency key and stays one message. A composer holds
+a Web Lock on its entry, which keeps two tabs from writing over each other. A message PostIMAP gave
+up is handed out by `GET /api/outbox/{id}` and becomes such an entry when it is opened; the
+notification about it is acknowledged once it was sent or saved. Forms that are saved in one go keep
+theirs through `useKeptForm` (`ui/src/components/common/kept-form.tsx`), never a password.
+
 A message can also simply stop on its way out -- an outbox row PostIMAP never picks up fails
 nothing, so it produces no notification either. A periodic pass raises an alert, once, for anything
 waiting there longer than `outbox.stalled_alert_after_seconds`. An AI provider whose breaker stays

@@ -2,6 +2,7 @@
 
 import { atom } from "jotai";
 import { lazyAtom, userAtomWithStorage, userLocalStorage } from "@/lib/user-storage";
+import type { TakenUp } from "@/hooks/use-unsent-mail";
 import type { MailRowAction } from "@/types/api";
 
 const LAST_ACCOUNT_ID_KEY = "mailverdict:last-account-id";
@@ -146,7 +147,7 @@ export const mailArrivedAtom = atom<{
  * spam) taken on a message in that same thread, from somewhere else (a
  * row's own hover control, a keyboard shortcut), may still clear the
  * selection: doing so unmounts the reading pane, and with it the reply
- * box, discarding whatever was typed with no prompt at all.
+ * box somebody is typing in.
  *
  * Keyed by thread id rather than by the single message either side would
  * otherwise have to agree on: a reply targets the reading pane's open
@@ -154,35 +155,10 @@ export const mailArrivedAtom = atom<{
  * another message of the same thread discard it. */
 export const activeReplyDirtyForThreadIdAtom = atom<string | null>(null);
 
-/** A pending selection that a dirty composer is currently holding up -- set
- * by requestSelectMailAtom below instead of writing selectedMailIdAtom
- * directly, and resolved by whichever composer is dirty (save, discard, or
- * cancel) writing selectedMailIdAtom itself once it is done, or clearing
- * this back to `undefined`.
- *
- * `undefined`, not `null`, is "nothing pending" -- a blocked navigation can
- * itself target `null` (closing the reading pane entirely, e.g. leaving
- * for another section of the app), and that has to stay distinguishable
- * from there being no pending selection at all. */
-export const blockedMailSelectionAtom = atom<string | null | undefined>(undefined);
-
-/** The only way to open a message, close the reading pane, or otherwise
- * change which message is selected. Write-only: it consults whatever
- * composer is dirty before letting the selection move, so the guard lives
- * once here rather than being re-derived at every call site -- a dirty
- * reply already discarded itself silently through more than one such site
- * before this existed, and the next site added would not have known to
- * ask either.
- *
- * A single-row action that removes the open message from its own folder
- * (trash, archive, spam, move) is a different question -- whether that
- * message's own thread has a reply in progress, which useMailAction
- * already answers itself -- and does not go through this atom. */
-export const requestSelectMailAtom = atom(null, (get, set, next: string | null) => {
-  if (get(activeReplyDirtyForThreadIdAtom) !== null) {
-    set(blockedMailSelectionAtom, next);
-    return;
-  }
+/** Opens a message, or closes the reading pane with `null`. A reply being
+ * written there is put aside, never lost: it stays among the unsent mails
+ * (lib/unsent-mail.ts) and is offered by name. */
+export const requestSelectMailAtom = atom(null, (_get, set, next: string | null) => {
   set(selectedMailIdAtom, next);
 });
 
@@ -192,30 +168,22 @@ export const threadedViewAtom = userAtomWithStorage<boolean>(
   true,
 );
 
-/** A compose dialog can be asked to open from anywhere (a contact's email,
- * an event's "email the attendees", a `mailto:` link the browser routes
- * here, an undone send's own reopen) without owning its own trigger.
- * Everything after bodyHtml only matters for the last of those --
- * reopening what was staged for a reply, forward or draft-resend the same
- * way it was about to be sent, attachments and pasted images included,
- * rather than as a disconnected fresh message. unrestoredAttachments names
- * any attachment that could not be brought back, so the reopened composer
- * says so instead of looking complete. */
-export const composeIntentAtom = atom<{
-  accountId?: string;
-  identityId?: string;
-  to?: string[];
-  cc?: string[];
-  bcc?: string[];
-  subject?: string;
-  bodyHtml?: string;
-  inReplyTo?: string;
-  references?: string[];
-  replacesMessageId?: string;
-  attachments?: File[];
-  inlineImages?: Array<{ contentId: string; file: File }>;
-  unrestoredAttachments?: string[];
-} | null>(null);
+/** Asks the compose window to open, from anywhere: empty or prefilled (a
+ * contact's address, an event's guests, a `mailto:` link), or with an unsent
+ * mail taken up again. Each request is a mail of its own; one that comes while
+ * another is open puts that one aside. */
+export type ComposeIntent =
+  | {
+      to?: string[];
+      cc?: string[];
+      bcc?: string[];
+      subject?: string;
+      bodyHtml?: string;
+      unsent?: undefined;
+    }
+  | { unsent: TakenUp };
+
+export const composeIntentAtom = atom<ComposeIntent | null>(null);
 
 /** Asks the currently open message's own ReplyBox to start a reply,
  * reply-all or forward -- the keyboard shortcuts' only way to reach a component

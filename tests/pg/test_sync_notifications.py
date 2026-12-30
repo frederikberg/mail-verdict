@@ -21,8 +21,9 @@ from mail_verdict.api.notifications import (
     get_unacknowledged_count,
     list_notifications,
 )
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account, SyncNotification
+from mail_verdict.database.models import Account, GlacierMessage, Outbox, SyncNotification
 from mail_verdict.database.repository import SyncNotificationRepository
 from mail_verdict.postimap.actions import acknowledge_all_notifications, acknowledge_notification
 from tests.helpers.mail_rows import insert_row
@@ -96,6 +97,38 @@ async def test_acknowledge_all_clears_every_unacknowledged_row(
 
     repo = SyncNotificationRepository(migrated_db)
     assert await repo.unacknowledged_count(account_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_mail_that_did_not_come_back_from_the_archive_is_named(
+    migrated_db: DatabaseConnection, owner_keys: None,
+) -> None:
+    outbox_id = uuid.uuid4()
+    async with migrated_db.session() as session:
+        account_id = await _seed_account(session)
+        await insert_row(
+            session, Outbox, id=outbox_id, account_id=account_id, kind="append", status="dead",
+            raw_source=b"Subject: Lease", error="NO [OVERQUOTA]", error_class="server_refused",
+        )
+        await insert_row(
+            session, GlacierMessage, id=uuid.uuid4(), user_id=OWNER_USER_ID,
+            account_id=account_id, folder_id=uuid.uuid4(), thread_id=uuid.uuid4(),
+            msg_key="lease", subject="Lease", state="glaciered", restore_outbox_id=outbox_id,
+        )
+        await insert_row(
+            session, SyncNotification, account_id=account_id, action="append",
+            outbox_id=outbox_id, error="NO [OVERQUOTA]", error_class="server_refused", detail={},
+        )
+    with (
+        patch("mail_verdict.api.notifications.get_db_connection", return_value=migrated_db),
+        patch(
+            "mail_verdict.api.notifications.get_sync_notification_repo",
+            return_value=SyncNotificationRepository(migrated_db),
+        ),
+    ):
+        [told] = await list_notifications(account_id, unacknowledged_only=True, limit=10)
+    assert told.detail is not None and told.detail["subject"] == "Lease"
+    assert told.headline is not None and "copy there is safe" in told.headline
 
 
 @pytest.mark.asyncio

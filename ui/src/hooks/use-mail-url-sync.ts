@@ -43,7 +43,6 @@ import { useEffect, useRef } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useSearchParams } from "next/navigation";
 import {
-  activeReplyDirtyForThreadIdAtom,
   requestSelectMailAtom,
   selectedAccountIdAtom,
   selectedFolderIdAtom,
@@ -65,10 +64,8 @@ export function useMailUrlSync(): void {
   const [unifiedFolder, setUnifiedFolder] = useAtom(selectedUnifiedFolderAtom);
   const messageId = useAtomValue(selectedMailIdAtom);
   const requestSelectMail = useSetAtom(requestSelectMailAtom);
-  const replyDirtyFor = useAtomValue(activeReplyDirtyForThreadIdAtom);
   // Opening a message via the URL lands it exactly where every other
-  // "open this message" entry point does -- see use-open-message.ts, which
-  // also respects an in-progress dirty reply.
+  // "open this message" entry point does -- see use-open-message.ts.
   const { resolveById: resolveMessageById, apply: applyMessagePlace } = useOpenMessage();
   const isUnified = accountId === "unified";
 
@@ -139,12 +136,6 @@ export function useMailUrlSync(): void {
     // closed -- on a phone that is how the list comes back. Not on arriving
     // from another page, where the message left open is still wanted.
     if (!paramMessage && messageId !== null && !arrivedHere) {
-      if (replyDirtyFor !== null) {
-        // The unsent reply asks first; until it is answered the message is open.
-        window.history.pushState(null, "", buildMailUrl({
-          accountId, isUnified, unifiedFolder, folderId, messageId,
-        }));
-      }
       requestSelectMail(null);
     }
 

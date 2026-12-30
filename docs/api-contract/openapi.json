@@ -11676,6 +11676,17 @@
             ],
             "title": "Body Html"
           },
+          "body_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Text"
+          },
           "cc": {
             "anyOf": [
               {
@@ -15784,6 +15795,161 @@
           }
         },
         "title": "UnlockRequest",
+        "type": "object"
+      },
+      "UnsentMessageResponse": {
+        "description": "A message that was given up, with everything needed to open it in a\ncomposer again. Its files are listed as a staged send's are and fetched at\nGET /outbox/{outbox_id}/attachments/{attachment_id}.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/PendingSendAttachmentSummary"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "bcc": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bcc"
+          },
+          "body_html": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Html"
+          },
+          "body_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Text"
+          },
+          "cc": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cc"
+          },
+          "from_addr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Addr"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "in_reply_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Reply To"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "may_have_been_sent": {
+            "description": "The connection was lost at the moment the mail server took the message. A client asks before it sends such a message again: the recipients may have it.",
+            "title": "May Have Been Sent",
+            "type": "boolean"
+          },
+          "references": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "References"
+          },
+          "replaces_message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Message Id"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "to": {
+            "items": {
+              "type": "string"
+            },
+            "title": "To",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "kind",
+          "may_have_been_sent"
+        ],
+        "title": "UnsentMessageResponse",
         "type": "object"
       },
       "UsageExportStatus": {
@@ -24319,6 +24485,102 @@
           }
         },
         "summary": "Cancel Outbox Pending",
+        "tags": [
+          "outbox"
+        ]
+      }
+    },
+    "/outbox/{outbox_id}": {
+      "get": {
+        "description": "One message that could not be sent or saved, or whose sending is\nunclear (`may_have_been_sent`), as it was written.",
+        "operationId": "get_unsent_message_outbox__outbox_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "outbox_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Outbox Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsentMessageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Unsent Message",
+        "tags": [
+          "outbox"
+        ]
+      }
+    },
+    "/outbox/{outbox_id}/attachments/{attachment_id}": {
+      "get": {
+        "description": "The content of one file of such a message.",
+        "operationId": "get_unsent_attachment_outbox__outbox_id__attachments__attachment_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "outbox_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Outbox Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Attachment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Unsent Attachment",
         "tags": [
           "outbox"
         ]

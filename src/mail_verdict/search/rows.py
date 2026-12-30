@@ -333,6 +333,7 @@ def _card(data: str, envelope: dict[str, Any] | None) -> dict[str, Any]:
         return {
             "name": known.get("summary") or "", "emails": known.get("emails") or [],
             "is_group": False, "members": 0, "categories": [], "photo": None,
+            "organization": "",
         }
 
 
@@ -351,6 +352,7 @@ def _parts_of(data: str, envelope: dict[str, Any] | None) -> dict[str, Any]:
         "emails": envelope.get("emails") or [], "is_group": is_group,
         "members": len(vcard.detect_group_members(data)) if is_group else 0,
         "categories": vcard.detect_categories(data),
+        "organization": vcard.detect_organization(data),
         "photo": None if photo is None else {
             "kind": photo.kind, "version": photo.version,
             "url": None if photo.kind == "embedded" else photo.url,

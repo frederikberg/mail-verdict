@@ -44,6 +44,9 @@ import {
   useAllAccountsNotifications,
 } from "@/hooks/use-notifications";
 import { useAccounts } from "@/hooks/use-accounts";
+import { mailServerProblem } from "@/lib/failure-words";
+import { useReopenFromOutbox } from "@/hooks/use-unsent-mail";
+import { isUnsentMail } from "@/components/mail/outbox-dead-banner";
 import { useOpenMessage } from "@/hooks/use-open-message";
 import { MAIL_ALERT_KINDS, isMailAlertKind } from "@/lib/bell-badge";
 import { formatRelativeDate } from "@/lib/format";
@@ -121,11 +124,14 @@ function AlertRow({
 function SystemRow({
   notification,
   accountName,
+  onOpenMail,
   onAcknowledge,
   isAcknowledging,
 }: {
   notification: NotificationResponse;
   accountName: string | null;
+  /** Opens a message that was not sent, or may have been, in a composer. */
+  onOpenMail: () => void;
   onAcknowledge: () => void;
   isAcknowledging: boolean;
 }) {
@@ -154,7 +160,9 @@ function SystemRow({
         </span>
       )}
       {notification.error && (
-        <span className="text-xs text-destructive">{notification.error}</span>
+        <span className="text-xs text-destructive">
+          {mailServerProblem(notification.error_class, notification.error)}
+        </span>
       )}
       {stillApplied && notification.headline === null && (
         <span className="text-xs text-muted-foreground">
@@ -167,18 +175,30 @@ function SystemRow({
         </span>
       )}
       {notification.acknowledged_at === null && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-6 w-fit px-2 text-xs"
-          disabled={isAcknowledging}
-          onClick={onAcknowledge}
-        >
-          {isAcknowledging ? (
-            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-          ) : null}
-          Dismiss
-        </Button>
+        <div className="flex gap-1">
+          {isUnsentMail(notification) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 w-fit px-2 text-xs"
+              onClick={onOpenMail}
+            >
+              Open the mail
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 w-fit px-2 text-xs"
+            disabled={isAcknowledging}
+            onClick={onAcknowledge}
+          >
+            {isAcknowledging ? (
+              <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+            ) : null}
+            Dismiss
+          </Button>
+        </div>
       )}
     </div>
   );
@@ -199,6 +219,7 @@ export function NotificationBell() {
   const [tab, setTab] = useState<"mail" | "system">("mail");
   const [open, setOpen] = useState(false);
   const { openMessageById } = useOpenMessage();
+  const reopen = useReopenFromOutbox();
 
   const { data: badge } = useBellBadge();
   const { data: alertCount } = useUnseenAlertCount();
@@ -337,6 +358,10 @@ export function NotificationBell() {
                   isAcknowledging={
                     acknowledge.isPending && acknowledge.variables?.notificationId === n.id
                   }
+                  onOpenMail={() => {
+                    setOpen(false);
+                    void reopen(n.outbox_id!);
+                  }}
                   onAcknowledge={() =>
                     acknowledge.mutate({ accountId: n.account_id, notificationId: n.id })
                   }

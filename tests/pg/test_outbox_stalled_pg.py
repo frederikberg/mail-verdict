@@ -94,6 +94,28 @@ async def _alerts_for(db: DatabaseConnection, account_id: uuid.UUID) -> list[Ale
 
 class TestStalledOutbox:
     @pytest.mark.asyncio
+    async def test_an_alert_that_names_no_message_holds_up_no_other(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        """What is settled is looked up for all alerts at once: one whose key
+        cannot be read must not keep a stuck mail from being announced."""
+        account_id = await _seed_inactive_account(migrated_db)
+        async with migrated_db.session() as session:
+            await insert_row(
+                session, Alert, id=uuid.uuid4(), user_id=OWNER_USER_ID, kind="outbox_stalled",
+                title="?", dedupe_key=f"outbox-stalled:not-an-id-{account_id}",
+                deliver_at=datetime.now(timezone.utc),
+            )
+        await _seed_outbox_row(
+            migrated_db, account_id, kind="send", status="pending",
+            age=timedelta(hours=1), subject="Stuck behind it",
+        )
+
+        await _pass(migrated_db)
+
+        assert len(await _alerts_for(migrated_db, account_id)) == 1
+
+    @pytest.mark.asyncio
     async def test_a_send_pending_past_the_threshold_raises_one_alert(
         self, migrated_db: DatabaseConnection,
     ) -> None:

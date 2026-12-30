@@ -82,7 +82,12 @@ from mail_verdict.assistant.model import (
     ModelReply,
     ModelUnavailable,
 )
-from mail_verdict.assistant.policy import EXCLUSIVE_KINDS, card_kind, must_confirm
+from mail_verdict.assistant.policy import (
+    EXCLUSIVE_KINDS,
+    GONE_FOR_GOOD,
+    card_kind,
+    must_confirm,
+)
 from mail_verdict.assistant.store import (
     ChatGone,
     ChatWrite,
@@ -1297,8 +1302,10 @@ class RunWorker:
                        "actions": [a.model_dump() for a in actions],
                        "expires_at": expires.isoformat()}
         elif kind == "rule_proposal":
+            deletes = any(w["code"] == "permanent_delete" for w in warnings)
             actions = [
-                ItemAction(id="accept", label="Accept", style="primary"),
+                ItemAction(id="accept", label="Accept, delete for good", style="destructive")
+                if deletes else ItemAction(id="accept", label="Accept", style="primary"),
                 ItemAction(id="decline", label="Decline"),
             ]
             payload = {**group[0][2].card, "state": "open", "warnings": warnings,
@@ -1306,10 +1313,13 @@ class RunWorker:
                        "expires_at": expires.isoformat()}
         else:
             selectable = len(group) > 1
-            actions = [ItemAction(
-                id="approve", label=f"Do all {len(rows)}" if selectable else "Do it",
-                style="primary",
-            )]
+            actions = [
+                ItemAction(id="approve", label="Delete for good", style="destructive")
+                if group[0][2].kind in GONE_FOR_GOOD else ItemAction(
+                    id="approve", label=f"Do all {len(rows)}" if selectable else "Do it",
+                    style="primary",
+                )
+            ]
             if selectable:
                 actions.append(ItemAction(id="approve_selected", label="Do the ticked ones"))
             actions.append(ItemAction(id="decline", label="Don't"))

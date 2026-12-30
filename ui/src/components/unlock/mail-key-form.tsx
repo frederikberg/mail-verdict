@@ -60,16 +60,20 @@ export function MailKeyForm({
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-2">
-      <Input
-        type="text"
-        name="username"
-        autoComplete="username"
-        aria-label="Account"
-        value={account}
-        readOnly
-        tabIndex={-1}
-        className="border-transparent px-0 text-muted-foreground dark:bg-transparent"
-      />
+      {/* The name a password manager keeps the key under. */}
+      <div className="flex items-center gap-1 text-muted-foreground">
+        For:
+        <Input
+          type="text"
+          name="username"
+          autoComplete="username"
+          aria-label="Account"
+          value={account}
+          readOnly
+          tabIndex={-1}
+          className="border-transparent px-0 dark:bg-transparent"
+        />
+      </div>
       <div className="relative">
         <Input
           type={visible ? "text" : "password"}

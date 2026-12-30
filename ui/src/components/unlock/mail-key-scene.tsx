@@ -10,6 +10,7 @@
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { format } from "date-fns";
 import { Check, CircleCheck, Copy, FileDown, KeyRound } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -29,11 +30,13 @@ interface PasswordCredentials {
 }
 
 function downloadPdf(key: string, account: string): void {
-  const pdf = mailKeyPdf(key, account, window.location.host);
+  // Two of them may lie side by side; only the last one opens anything.
+  const madeAt = format(new Date(), "d MMM yyyy, HH:mm");
+  const pdf = mailKeyPdf(key, account, window.location.host, madeAt);
   const url = URL.createObjectURL(new Blob([pdf as BlobPart], { type: "application/pdf" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = "MailVerdict Mail Key.pdf";
+  link.download = `MailVerdict Mail Key, ${format(new Date(), "yyyy-MM-dd HH.mm")}.pdf`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
@@ -90,6 +93,13 @@ export function MailKeyScene({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** From here on this is the person's key: a page that ends before Continue
+   * comes back to the mailbox and not with another key. */
+  const isKept = () => {
+    finishMailKey();
+    setKept(true);
+  };
+
   /** A submitted form with a new password is what every password manager
    * watches for; Chromium's can be asked outright as well. */
   const saveInManager = (e: FormEvent) => {
@@ -101,7 +111,7 @@ export function MailKeyScene({
         .catch(() => undefined);
     }
     setOffered(true);
-    setKept(true);
+    isKept();
   };
 
   return (
@@ -112,7 +122,8 @@ export function MailKeyScene({
       </p>
       {replaces && key !== null && (
         <p className="text-muted-foreground">
-          This is your Mail Key now. The one before opens nothing any more.
+          This is your Mail Key now. The one before opens nothing any more: delete it
+          where you kept it.
         </p>
       )}
       {failed && (
@@ -167,7 +178,7 @@ export function MailKeyScene({
                 size="lg"
                 onClick={() => {
                   downloadPdf(key, account);
-                  setKept(true);
+                  isKept();
                 }}
               >
                 <FileDown /> Save as PDF, to print or keep
@@ -203,7 +214,7 @@ export function MailKeyScene({
                   onSubmit={async (typed) => {
                     await api.unlock.proveMailKey(typed);
                     setProven(true);
-                    setKept(true);
+                    isKept();
                   }}
                 />
               </div>
@@ -244,7 +255,8 @@ export function MailKeyScene({
             </Button>
             {!kept && (
               <p className="text-xs text-muted-foreground">
-                Save it in your password manager or as a PDF to go on. A copy alone is easily lost.
+                Save it in your password manager or as a PDF to go on
+                {copied ? ", or fill it in above once. " : ". "}A copy alone is easily lost.
               </p>
             )}
           </div>

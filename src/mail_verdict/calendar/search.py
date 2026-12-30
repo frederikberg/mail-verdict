@@ -8,7 +8,7 @@ of every event:
 - `search_text()` reads a body's searchable text straight off its lines --
   folded lines joined, values unescaped, the title, place, notes, guests
   and organizer of every VEVENT and nothing else (no alarm, no time zone,
-  no parameter but a person's name) -- lowercased, with the addresses
+  no parameter but a person's name) -- folded, with the addresses
   taking part. It is cached per object and write (`cached_texts` /
   `remember`), so after the first search of an account only events
   written since are read again. `text_matches()` is the stage-one test.
@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import re
 import threading
+import unicodedata
 import uuid
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ from typing import Literal
 from mail_verdict.calendar import ical
 from mail_verdict.calendar.expansion_cache import LruCache
 from mail_verdict.seal.keys import when_locked
+from mail_verdict.search.text import fold, place_of
 
 MatchField = Literal["title", "place", "notes", "guest", "organizer"]
 
@@ -93,7 +95,7 @@ class Hit:
 @dataclass(frozen=True)
 class SearchText:
     """What stage one compares: every searchable value of an event, one per
-    line, lowercased; and the addresses of its guests and organizer."""
+    line, folded; and the addresses of its guests and organizer."""
 
     text: str
     addresses: frozenset[str]
@@ -101,12 +103,17 @@ class SearchText:
 
 def _normal(text: str) -> str:
     """Text as it is compared: runs of whitespace as one space."""
-    return " ".join(text.split())
+    return " ".join(unicodedata.normalize("NFC", text).split())
 
 
 def needle_of(query: str) -> str:
-    """A query as both stages compare it."""
-    return _normal(query).lower()
+    """A query as both stages look for it, in any spelling."""
+    return _normal(query)
+
+
+def _place(needle: str, text: str) -> tuple[int, int] | None:
+    """Where `needle` stands in a `_normal` text."""
+    return place_of(needle, fold(text))
 
 
 def _unescape(value: str) -> str:
@@ -168,10 +175,10 @@ def search_text(data: str) -> SearchText:
                 components.pop()
         elif components and components[-1] == "VEVENT":
             if name in _TEXT_PROPERTIES:
-                values.append(needle_of(_unescape(value)))
+                values.append(fold(_normal(_unescape(value))))
             elif name in _PEOPLE_PROPERTIES:
                 address = _address(value)
-                values.append(needle_of(_person(address, _cn(params))))
+                values.append(fold(_normal(_person(address, _cn(params)))))
                 addresses.add(address.lower())
     return SearchText(text="\n".join(v for v in values if v), addresses=frozenset(addresses))
 
@@ -179,7 +186,7 @@ def search_text(data: str) -> SearchText:
 def text_matches(text: SearchText, needle: str | None, addresses: Collection[str]) -> bool:
     """Stage one: `needle` (needle_of) in one of the values, and one of
     `addresses` (lowercased) taking part -- each only when given."""
-    if needle and needle not in text.text:
+    if needle and place_of(needle, text.text) is None:
         return False
     return not addresses or not text.addresses.isdisjoint(addresses)
 
@@ -237,20 +244,17 @@ def _person(email: str, cn: str | None) -> str:
     return f"{cn} <{email}>" if cn else email
 
 
-def _snippet(text: str, needle: str) -> str:
-    """The words around the first match of `needle` (already lowercased)
-    in `text`, cut at word boundaries with an ellipsis where text goes on."""
-    lowered = text.lower()
-    at = lowered.find(needle) if len(lowered) == len(text) else -1
-    if at < 0:
-        at = 0
+def _snippet(text: str, place: tuple[int, int]) -> str:
+    """The words around `place` in `text`, cut at word boundaries with an
+    ellipsis where text goes on."""
+    at, match_end = place
     start = max(0, at - _SNIPPET_RADIUS)
-    end = min(len(text), at + len(needle) + _SNIPPET_RADIUS)
+    end = min(len(text), match_end + _SNIPPET_RADIUS)
     if start > 0:
         space = text.find(" ", start, at)
         start = space + 1 if space != -1 else start
     if end < len(text):
-        space = text.rfind(" ", at + len(needle), end)
+        space = text.rfind(" ", match_end, end)
         end = space if space != -1 else end
     return ("…" if start > 0 else "") + text[start:end] + ("…" if end < len(text) else "")
 
@@ -262,16 +266,15 @@ def _text_match(event: ical.ParsedEvent, needle: str) -> Match | None:
         ("title", event.summary), ("place", event.location), ("notes", event.description),
     ]
     for name, value in fields:
-        if value and needle in _normal(value).lower():
-            text = _normal(value)
-            return Match(name, _snippet(text, needle) if name == "notes" else text)
+        if value and (place := _place(needle, text := _normal(value))) is not None:
+            return Match(name, _snippet(text, place) if name == "notes" else text)
     for attendee in event.attendees:
         person = _person(attendee.email, attendee.cn)
-        if needle in _normal(person).lower():
+        if _place(needle, _normal(person)) is not None:
             return Match("guest", person)
     if event.organizer is not None:
         person = _person(event.organizer.email, event.organizer.cn)
-        if needle in _normal(person).lower():
+        if _place(needle, _normal(person)) is not None:
             return Match("organizer", person)
     return None
 

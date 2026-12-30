@@ -33,6 +33,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.api import assistant as assistant_api
+from mail_verdict.api.assistant_schemas import ItemWarning
 from mail_verdict.api.event_ring import EventRing
 from mail_verdict.api.events import init_event_ring
 from mail_verdict.assistant import own_key
@@ -150,6 +151,7 @@ class Tools:
     began: asyncio.Event = field(default_factory=asyncio.Event)
     # What a change also does, as a real tool's write would (an account added).
     after_run: Callable[[], Awaitable[Any]] | None = None
+    warnings: list[ItemWarning] = field(default_factory=list)
     # The accounts each reading call could reach.
     reached: list[frozenset[uuid.UUID]] = field(default_factory=list)
 
@@ -162,7 +164,7 @@ class Tools:
             if kind == "mail.send":
                 guard["draft_id"] = DRAFT_ID
             return Plan(
-                kind=kind, guard=guard, card=_card(card_kind(kind)),
+                kind=kind, guard=guard, card=_card(card_kind(kind)), warnings=self.warnings,
                 changes=[PlannedChange(sentence=f"Move {args.count} mails to Archive",
                                        total_count=args.count)],
             )
@@ -389,6 +391,30 @@ async def test_a_change_that_can_be_taken_back_runs_at_once_while_the_switch_is_
     assert [r["sentence"] for r in (await harness.items(chat_id, "receipt"))[0]["rows"]] == [
         "Moved mail 0 to Archive",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "warned", "is_final"), [
+    ("contact.delete", False, True), ("rules.change", True, True), ("rules.change", False, False),
+    ("event.scheduling", False, False),
+])
+async def test_a_card_whose_yes_nothing_brings_back_says_so_on_its_button(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, kind: ActionKind, warned: bool,
+    is_final: bool,
+) -> None:
+    if warned:
+        monkeypatch.setattr(harness.tools, "warnings", [ItemWarning(
+            code="permanent_delete", level="danger", text="Deletes matching mail for good.",
+        )])
+    harness.model.script += [_call(kind=kind)]
+    chat_id = await harness.chat()
+    await harness.say(chat_id)
+    await harness.runner.drain()
+    yes = (await harness.items(chat_id, card_kind(kind)))[0]["actions"][0]
+    assert yes["id"] == _APPROVE[card_kind(kind)]
+    assert ("delete for good" in yes["label"].lower(), yes["style"] == "destructive") == (
+        is_final, is_final,
+    )
 
 
 @pytest.mark.asyncio

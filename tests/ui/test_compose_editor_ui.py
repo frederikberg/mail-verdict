@@ -456,43 +456,6 @@ class TestReplyQuoting:
         assert sent["thread_id"] == original_message["thread_id"]
 
 
-class TestComposeRecoveryBuffer:
-    def test_typing_into_a_reply_then_reloading_offers_it_back(
-        self,
-        page: Page,
-        app_server: str,
-        editor_account: dict[str, Any],
-        original_message: dict[str, Any],
-    ) -> None:
-        """There is no server-side draft autosave -- see compose-form.tsx
-        for why -- so a crash, reload or closed tab relies entirely on a
-        local recovery buffer instead. Typing, then reloading, must offer
-        the text back rather than silently losing it."""
-        _open_thread(page, app_server, editor_account, original_message)
-        page.get_by_role("button", name="Reply", exact=True).click()
-
-        body = page.get_by_test_id("mail-editor-body")
-        body.click()
-        body.type("Recovered after a reload.")
-        expect(body).to_contain_text("Recovered after a reload.")
-
-        # The recovery buffer samples on an interval rather than on every
-        # keystroke -- give it time to actually persist before reloading.
-        page.wait_for_timeout(1500)
-
-        _open_thread(page, app_server, editor_account, original_message)
-        page.get_by_role("button", name="Reply", exact=True).click()
-
-        expect(
-            page.get_by_text("Recovered unsaved text from an earlier session.")
-        ).to_be_visible(timeout=10_000)
-        page.get_by_role("button", name="Restore", exact=True).click()
-
-        expect(page.get_by_test_id("mail-editor-body")).to_contain_text(
-            "Recovered after a reload.",
-        )
-
-
 class TestReplyQuoteDoesNotLeakImages:
     """A message from a sender who is not allowlisted shows no images when
     read -- replying to it must not be a stronger signal than opening it,
@@ -828,9 +791,9 @@ class TestUndoReopensTheComposer:
 
         page.get_by_role("button", name="Undo", exact=True).click()
 
-        reopened = page.get_by_role("dialog", name="New Message")
+        reopened = page.get_by_role("dialog")
         expect(reopened).to_be_visible(timeout=10_000)
-        expect(reopened.get_by_text(recipient, exact=False)).to_be_visible(timeout=10_000)
+        expect(reopened.locator(f'[data-recipient-chip="{recipient}"]')).to_be_visible()
         expect(reopened.get_by_role("textbox", name="Subject", exact=True)).to_have_value(
             subject,
         )
@@ -920,7 +883,7 @@ class TestUndoRestoresAttachments:
         expect(dialog).not_to_be_visible(timeout=10_000)
         page.get_by_role("button", name="Undo", exact=True).click()
 
-        reopened = page.get_by_role("dialog", name="New Message")
+        reopened = page.get_by_role("dialog")
         expect(reopened).to_be_visible(timeout=10_000)
         expect(reopened.get_by_role("textbox", name="Subject", exact=True)).to_have_value(subject)
         expect(reopened.get_by_title("notes.txt", exact=True)).to_be_visible(timeout=10_000)
@@ -986,7 +949,7 @@ class TestUndoRestoresAttachments:
         page.get_by_role("button", name="Send", exact=True).click()
         page.get_by_role("button", name="Undo", exact=True).click()
 
-        reopened = page.get_by_role("dialog", name="New Message")
+        reopened = page.get_by_role("dialog")
         expect(reopened).to_be_visible(timeout=10_000)
         expect(reopened.get_by_role("textbox", name="Subject", exact=True)).to_have_value(
             f"Re: {original_subject}",
@@ -1024,7 +987,7 @@ class TestUndoRestoresAttachments:
         expect(dialog).not_to_be_visible(timeout=10_000)
         page.get_by_role("button", name="Undo", exact=True).click()
 
-        reopened = page.get_by_role("dialog", name="New Message")
+        reopened = page.get_by_role("dialog")
         expect(reopened).to_be_visible(timeout=10_000)
         expect(reopened.get_by_role("alert")).to_contain_text("notes.txt", timeout=10_000)
         page.unroute_all()
@@ -1102,13 +1065,8 @@ class TestSendingStateIsImmediate:
         assert len(sends) == 1, f"expected exactly one send, got {sends}"
 
 
-class TestNavigatingAwayFromADirtyDraftPrompts:
-    """A reopened draft is the one other composer in this app -- the same
-    dirty-navigation guard ReplyBox registers for an in-progress reply
-    was missing here, so switching folders while editing a reopened
-    draft used to discard it with no prompt at all."""
-
-    def test_switching_folders_with_a_dirty_reopened_draft_prompts(
+class TestLeavingAReopenedDraft:
+    def test_switching_folders_keeps_the_changes_and_offers_them(
         self,
         page: Page,
         app_server: str,
@@ -1128,23 +1086,13 @@ class TestNavigatingAwayFromADirtyDraftPrompts:
         body.type(" More, not yet saved.")
         expect(body).to_contain_text("More, not yet saved.")
 
-        # Switching folders is the same "leaves the current view" action
-        # a row click or a keyboard shortcut is -- all of it used to
-        # silently unmount this editor with the new text still in it.
         _open_folder(page, inbox_folder)
-        confirm = page.get_by_role("dialog", name="Save this message?")
-        expect(confirm).to_be_visible(timeout=10_000)
-
-        confirm.get_by_role("button", name="Cancel", exact=True).click()
-        expect(confirm).not_to_be_visible()
-        expect(page.get_by_text("Editing draft")).to_be_visible()
-        expect(body).to_contain_text("More, not yet saved.")
-
-        _open_folder(page, inbox_folder)
-        expect(confirm).to_be_visible(timeout=10_000)
-        confirm.get_by_role("button", name="Discard", exact=True).click()
-        expect(confirm).not_to_be_visible()
         expect(page.get_by_text("Editing draft")).to_have_count(0)
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        page.get_by_role("listitem").filter(has_text="Not sent: Draft").get_by_role(
+            "button", name="Continue",
+        ).click()
+        expect(body).to_contain_text("More, not yet saved.")
 
 
 @pytest.fixture(scope="module")
@@ -1591,7 +1539,7 @@ class TestTrashingAnOlderThreadMessageKeepsAnInProgressReply:
 
 
 class TestBulkActionKeepsAnInProgressReply:
-    def test_a_bulk_action_covering_the_open_message_returns_to_it_afterward(
+    def test_a_bulk_action_covering_the_open_message_leaves_its_reply_on_offer(
         self,
         page: Page,
         app_server: str,
@@ -1600,14 +1548,9 @@ class TestBulkActionKeepsAnInProgressReply:
         editor_account: dict[str, Any],
         inbox_folder: dict[str, Any],
     ) -> None:
-        """Checking a second row replaces the reading pane with the bulk
-        panel regardless -- that part is not in question. What the bulk
-        path got wrong is what happens once the panel goes away again: the
-        single-message action path already keeps the selection on a
-        message whose reply is dirty rather than clearing it, and the bulk
-        path carried a comment claiming the same reasoning while never
-        actually checking anything -- so the reading pane came back empty
-        instead of reopening the very message the reply belongs to."""
+        """Checking a second row replaces the reading pane with the bulk panel,
+        and the action takes the message away: what was typed is offered above
+        the list, by name."""
         host, _imap_port, lmtp_port = dovecot_endpoint
         stem = uuid.uuid4()
         target_subject = f"UI bulk-keeps-reply target {stem}"
@@ -1661,227 +1604,7 @@ class TestBulkActionKeepsAnInProgressReply:
         for row in rows:
             expect(row).not_to_be_visible(timeout=10_000)
 
-        # The bulk panel replacing the reading pane while both rows were
-        # checked is expected; the selection clearing once the action
-        # settles brings the reading pane back, and it must point at the
-        # same message rather than showing nothing.
-        expect(page.get_by_role("heading", name=target_subject, exact=True)).to_be_visible(
-            timeout=15_000,
-        )
-
-
-class TestNavigatingAwayFromADirtyReplyPrompts:
-    """Clicking a different message while a reply holds unsaved text used
-    to close the reply and take the text with it silently, in the split
-    view -- the same three-way choice the Close button already offers,
-    now covering any selection change rather than only an explicit close."""
-
-    @staticmethod
-    def _deliver_and_open_first(
-        page: Page, app_server: str, api_client: httpx.Client,
-        dovecot_endpoint: tuple[str, int, int], editor_account: dict[str, Any],
-        inbox_folder: dict[str, Any], stem: object,
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        host, _imap_port, lmtp_port = dovecot_endpoint
-        first_subject = f"UI nav-prompt first {stem}"
-        second_subject = f"UI nav-prompt second {stem}"
-        for subject in (first_subject, second_subject):
-            message = build_eml(
-                sender="sender@example.com", recipient=editor_account["email"], subject=subject,
-                message_id=f"<{uuid.uuid4()}@example.com>",
-                body="Body for the navigation-prompt test.",
-            )
-            deliver_message(
-                message, host, lmtp_port,
-                sender="sender@example.com", recipient=editor_account["email"],
-            )
-
-        def _find_all() -> list[dict[str, Any]] | None:
-            found = [
-                m for m in _list_folder(api_client, editor_account["id"], inbox_folder["id"])
-                if m["subject"] in (first_subject, second_subject)
-            ]
-            return found if len(found) == 2 else None
-
-        found = wait_for(_find_all, description="both nav-prompt messages synced into INBOX")
-        first = next(m for m in found if m["subject"] == first_subject)
-        second = next(m for m in found if m["subject"] == second_subject)
-
-        page.goto(app_server)
-        select_account(page, editor_account)
-        mail_row(page, first["id"]).click()
-        expect(page.get_by_role("heading", name=first_subject, exact=True)).to_be_visible(
-            timeout=15_000,
-        )
-        page.get_by_role("button", name="Reply", exact=True).click()
-
-        body = page.get_by_test_id("mail-editor-body")
-        body.click()
-        body.type("A reply not ready to lose.")
-        expect(body).to_contain_text("A reply not ready to lose.")
-
-        return first, second
-
-    def test_cancelling_the_prompt_keeps_the_reply_open(
-        self,
-        page: Page,
-        app_server: str,
-        api_client: httpx.Client,
-        dovecot_endpoint: tuple[str, int, int],
-        editor_account: dict[str, Any],
-        inbox_folder: dict[str, Any],
-    ) -> None:
-        first, second = self._deliver_and_open_first(
-            page, app_server, api_client, dovecot_endpoint, editor_account, inbox_folder,
-            uuid.uuid4(),
-        )
-
-        mail_row(page, second["id"]).click()
-        confirm = page.get_by_role("dialog", name="Save this message?")
-        expect(confirm).to_be_visible(timeout=10_000)
-
-        confirm.get_by_role("button", name="Cancel", exact=True).click()
-        expect(confirm).not_to_be_visible()
-        # Still on the first message with the reply intact -- the click on
-        # the second row did not silently navigate away underneath the
-        # dialog.
-        expect(page.get_by_role("heading", name=first["subject"], exact=True)).to_be_visible()
-        expect(page.get_by_test_id("mail-editor-body")).to_contain_text(
-            "A reply not ready to lose.",
-        )
-
-    def test_discarding_the_prompt_opens_the_other_message(
-        self,
-        page: Page,
-        app_server: str,
-        api_client: httpx.Client,
-        dovecot_endpoint: tuple[str, int, int],
-        editor_account: dict[str, Any],
-        inbox_folder: dict[str, Any],
-    ) -> None:
-        _first, second = self._deliver_and_open_first(
-            page, app_server, api_client, dovecot_endpoint, editor_account, inbox_folder,
-            uuid.uuid4(),
-        )
-
-        mail_row(page, second["id"]).click()
-        confirm = page.get_by_role("dialog", name="Save this message?")
-        expect(confirm).to_be_visible(timeout=10_000)
-
-        confirm.get_by_role("button", name="Discard", exact=True).click()
-        expect(confirm).not_to_be_visible()
-        expect(page.get_by_role("heading", name=second["subject"], exact=True)).to_be_visible(
-            timeout=10_000,
-        )
-        # Collapsed reply/reply-all/forward row -- the discarded reply is
-        # gone, not stranded behind the newly opened message.
-        expect(page.get_by_role("button", name="Reply", exact=True)).to_be_visible()
-
-    def test_saving_a_draft_from_the_prompt_opens_the_other_message(
-        self,
-        page: Page,
-        app_server: str,
-        api_client: httpx.Client,
-        dovecot_endpoint: tuple[str, int, int],
-        editor_account: dict[str, Any],
-        inbox_folder: dict[str, Any],
-    ) -> None:
-        _first, second = self._deliver_and_open_first(
-            page, app_server, api_client, dovecot_endpoint, editor_account, inbox_folder,
-            uuid.uuid4(),
-        )
-
-        mail_row(page, second["id"]).click()
-        confirm = page.get_by_role("dialog", name="Save this message?")
-        expect(confirm).to_be_visible(timeout=10_000)
-
-        confirm.get_by_role("button", name="Save draft", exact=True).click()
-        expect(confirm).not_to_be_visible()
-        expect(page.get_by_text("Draft saved")).to_be_visible(timeout=10_000)
-        expect(page.get_by_role("heading", name=second["subject"], exact=True)).to_be_visible(
-            timeout=10_000,
-        )
-
-
-class TestLeavingADirtyReplyUnresolvedDoesNotHauntTheNextOne:
-    """Navigating fully away from Mail (Calendar, Contacts, ...) while a
-    reply holds unsaved text unmounts it with no prompt -- that gap is
-    accepted. What isn't: the account switcher, reachable from every page,
-    also asks to hold up a mail selection whenever a reply is dirty, and it
-    still thought this one was, long after it was gone. Left unresolved,
-    the next reply anywhere in the app used to open the save-or-discard
-    prompt the instant it became dirty, with nothing on screen to explain
-    why, and Discard on that prompt closed the reading pane and took the
-    new reply's own text with it."""
-
-    def test_a_stale_pending_selection_does_not_surface_on_the_next_reply(
-        self,
-        page: Page,
-        app_server: str,
-        api_client: httpx.Client,
-        dovecot_endpoint: tuple[str, int, int],
-        editor_account: dict[str, Any],
-        inbox_folder: dict[str, Any],
-    ) -> None:
-        host, _imap_port, lmtp_port = dovecot_endpoint
-        subject = f"UI stale-block {uuid.uuid4()}"
-        message = build_eml(
-            sender="sender@example.com", recipient=editor_account["email"], subject=subject,
-            message_id=f"<{uuid.uuid4()}@example.com>",
-            body="Body for the stale-block test.",
-        )
-        deliver_message(
-            message, host, lmtp_port,
-            sender="sender@example.com", recipient=editor_account["email"],
-        )
-
-        def _find() -> dict[str, Any] | None:
-            found = [
-                m for m in _list_folder(api_client, editor_account["id"], inbox_folder["id"])
-                if m["subject"] == subject
-            ]
-            return found[0] if found else None
-
-        target = wait_for(_find, description="the stale-block message synced into INBOX")
-
-        page.goto(app_server)
-        select_account(page, editor_account)
-        mail_row(page, target["id"]).click()
-        expect(page.get_by_role("heading", name=subject, exact=True)).to_be_visible(
-            timeout=15_000,
-        )
-        page.get_by_role("button", name="Reply", exact=True).click()
-        body = page.get_by_test_id("mail-editor-body")
-        body.click()
-        body.type("A first reply, abandoned by leaving the page.")
-        expect(body).to_contain_text("A first reply, abandoned by leaving the page.")
-
-        # Leave Mail entirely -- unmounts the reply with no prompt, by
-        # design. The dirty marker it leaves behind is not cleared by this
-        # navigation.
-        page.get_by_role("link", name="Calendar", exact=True).click()
-        page.wait_for_timeout(800)
-
-        # The account switcher is reachable from every page and asks to
-        # hold up a mail selection -- exactly the call site that used to
-        # get stuck blocked on the now-gone reply's stale dirty marker.
-        select_account(page, editor_account)
-
-        page.get_by_role("link", name="Mail", exact=True).click()
-        expect(page.get_by_role("heading", name=subject, exact=True)).to_be_visible(
-            timeout=15_000,
-        )
-
-        # A fresh reply on this fresh view of the message must not surface
-        # an unprompted "Save this message?" the moment it becomes dirty.
-        page.get_by_role("button", name="Reply", exact=True).click()
-        body = page.get_by_test_id("mail-editor-body")
-        body.click()
-        body.type("A second reply that must not be interrupted.")
-        expect(body).to_contain_text("A second reply that must not be interrupted.")
-
-        with pytest.raises(AssertionError):
-            expect(page.get_by_role("dialog", name="Save this message?")).to_be_visible(
-                timeout=3_000,
-            )
-        expect(body).to_contain_text("A second reply that must not be interrupted.")
+        page.get_by_role("listitem").filter(has_text=f"Re: {target_subject}").get_by_role(
+            "button", name="Continue",
+        ).click()
+        expect(page.get_by_test_id("mail-editor-body")).to_contain_text("A reply worth keeping.")

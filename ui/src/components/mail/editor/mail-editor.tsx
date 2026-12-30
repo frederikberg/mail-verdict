@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type Editor, EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import { Selection } from "@tiptap/pm/state";
 import { Markdown } from "@tiptap/markdown";
 import { TableKit } from "@tiptap/extension-table";
 
@@ -73,6 +74,18 @@ interface MailEditorProps {
   fillHeight?: boolean;
 }
 
+/** Where writing goes on: the end of what the person wrote, in front of a
+ * quoted original. The end of the document would be the quote itself, which
+ * focus there selects -- and the first key typed then replaces it. */
+function endOfWritten(editor: Editor): number {
+  const { doc } = editor.state;
+  let end = 0;
+  for (let i = 0; i < doc.childCount && doc.child(i).type.name !== "quotedMessage"; i++) {
+    end += doc.child(i).nodeSize;
+  }
+  return Selection.near(doc.resolve(end), -1).to;
+}
+
 /**
  * A markdown-aware, mail-safe rich text editor sharing one surface across
  * the compose dialog, the reply box and the draft editor.
@@ -120,11 +133,6 @@ export function MailEditor({
 
   const editor = useEditor({
     immediatelyRender: false,
-    // The start, not the end: a reply opens as an empty paragraph above the
-    // quoted original, and the end of that document is the quote node
-    // itself, which focus there selects -- and the first key typed then
-    // replaces the whole quote.
-    autofocus: autoFocus ? "start" : false,
     extensions: [
       StarterKit.configure({
         link: false,
@@ -233,6 +241,7 @@ export function MailEditor({
     },
     onCreate: ({ editor: current }) => {
       initialJson.current = JSON.stringify(current.getJSON());
+      if (autoFocus) current.commands.focus(endOfWritten(current));
     },
   });
 

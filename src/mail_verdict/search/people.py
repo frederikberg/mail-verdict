@@ -11,7 +11,7 @@ from typing import Any
 import apsw
 
 from mail_verdict.search.file import marks, query
-from mail_verdict.search.text import fold
+from mail_verdict.search.text import fold, place_of, spellings
 
 # A contact in one of these address books that is not a group.
 _LISTED = "book IN ({books}) AND NOT is_group"
@@ -44,6 +44,18 @@ def photos(connection: apsw.Connection, books: Sequence[uuid.UUID]) -> list[dict
             f"AND {_LISTED.format(books=marks(books))} ORDER BY sort, id",
             [book.bytes for book in books],
         )
+    ]
+
+
+def contacts_of(
+    connection: apsw.Connection, books: Sequence[uuid.UUID], text: str,
+) -> list[str]:
+    """The contacts whose organization contains `text`, in any spelling."""
+    return [
+        _id(row[0]) for row in connection.execute(
+            "SELECT id, organization FROM contact WHERE organization <> '' "
+            f"AND {_LISTED.format(books=marks(books))}", [book.bytes for book in books],
+        ) if place_of(text, row[1]) is not None
     ]
 
 
@@ -81,14 +93,13 @@ def correspondents(
         Address, name, how often written to, how often received from, and when
         last, best first
     """
-    typed = fold(text)
     named: dict[str, list[str]] = {}
     numbers: dict[str, list[int]] = {}
     for n, address, name in connection.execute(
         f"SELECT n, address, name FROM correspondent WHERE account IN ({marks(accounts)}) "
         "ORDER BY coalesce(named_at, 0)", [a.bytes for a in accounts],
     ):
-        if typed in fold(address) or (name and typed in fold(name)):
+        if place_of(text, fold(address)) or (name and place_of(text, fold(name))):
             numbers.setdefault(address, []).append(n)
             named.setdefault(address, []).extend([name] if name else [])
     left_out = set(exclude)
@@ -103,8 +114,10 @@ def correspondents(
         ).fetchone()
         if sent or received:
             names = named[address]
-            begins = fold(address).startswith(typed) or any(
-                f" {fold(name)}".find(f" {typed}") != -1 for name in names
+            begins = any(
+                fold(address).startswith(typed)
+                or any(f" {typed}" in f" {fold(name)}" for name in names)
+                for typed, _ in spellings(text)
             )
             found.append((begins, sent > 0, last or 0, [
                 address, names[-1] if names else None, sent, received, last,

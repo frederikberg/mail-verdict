@@ -13,7 +13,9 @@ then serve.
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -34,6 +36,9 @@ from tests.ui.helpers import seed
 
 _NOW = datetime(2026, 12, 11, 14, 0, tzinfo=UTC)
 
+_PIXEL = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
 _INVOICE_LINK = "https://shop.example.org/orders/4411?tab=invoice"
 _REFUND_LINK = "https://shop.example.org/orders/4411?tab=refund"
 _PROMPT = "Your provider needs an app password."
@@ -288,6 +293,35 @@ class TestAssistantPageUi:
             popover.element_handle(),
         )
         assert inside, "Save button is clipped at the right edge of the popover"
+
+
+class TestFirstMessageUi:
+    def test_the_first_message_can_carry_a_file(
+        self, page: Page, app_server: str, available: None,
+    ) -> None:
+        sent: list[dict[str, Any]] = []
+
+        def take(route: Route) -> None:
+            sent.append(route.request.post_data_json)
+            route.fulfill(status=503, json={"detail": "assistant_unavailable"})
+
+        page.route(lambda url: url.endswith("/messages") and "/chats/" in url, take)
+        page.goto(f"{app_server}/assistant")
+        page.get_by_role("button", name="New chat").first.click()
+        page.locator('input[type="file"]').set_input_files(
+            {"name": "plan.png", "mimeType": "image/png", "buffer": _PIXEL},
+        )
+        field = page.get_by_role("textbox", name="Message")
+        field.fill("What is on this picture?")
+        field.press("Enter")
+        # The model is out of reach here: both are still in the field.
+        refusal = page.get_by_role("alert").filter(has_text=re.compile("."))
+        expect(refusal).to_be_visible(timeout=15_000)
+        expect(field).to_have_value("What is on this picture?")
+        expect(page.get_by_role("button", name="Leave out plan.png")).to_be_visible()
+        assert [(len(m["attachment_ids"]), m["text"]) for m in sent] == [
+            (1, "What is on this picture?"),
+        ]
 
 
 class TestAssistantNotesUi:

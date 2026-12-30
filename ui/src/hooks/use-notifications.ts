@@ -117,6 +117,22 @@ export function useAcknowledgeNotification() {
   });
 }
 
+/** Puts away what the bell says about one message of the outbox: it was dealt
+ * with, by sending or saving it again. */
+export function useAcknowledgeOutbox(): (outboxId: string) => void {
+  const qc = useQueryClient();
+  const { mutate } = useAcknowledgeNotification();
+  return (outboxId) => {
+    const lists = qc.getQueriesData<NotificationResponse[]>({ queryKey: ["notifications", "list"] });
+    const about = new Map(
+      lists.flatMap(([, list]) => list ?? [])
+        .filter((n) => n.outbox_id === outboxId && n.acknowledged_at === null)
+        .map((n) => [n.id, n.account_id]),
+    );
+    for (const [notificationId, accountId] of about) mutate({ accountId, notificationId });
+  };
+}
+
 export function useAcknowledgeAllNotifications() {
   const qc = useQueryClient();
   return useMutation({

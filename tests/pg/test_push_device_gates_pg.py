@@ -205,6 +205,36 @@ class TestWhoIsSentTo:
         assert untouched in await reached("outbox_stalled")
 
     @pytest.mark.asyncio
+    async def test_a_summary_reaches_devices_that_chose_one_of_its_folders(
+        self, migrated_db: DatabaseConnection,
+    ) -> None:
+        user_id = await insert_user(migrated_db)
+        repo = PushSubscriptionRepository(migrated_db)
+        chosen, other = uuid.uuid4(), uuid.uuid4()
+
+        async def device(folders: list[uuid.UUID] | None) -> uuid.UUID:
+            sub = await repo.upsert(
+                user_id, endpoint=f"https://push.example/{uuid.uuid4()}", p256dh="p", auth="a",
+                label=None,
+            )
+            await repo.update_prefs(sub.id, alert_folder_ids=folders)
+            return sub.id
+
+        every, one = await device(None), await device([chosen, other])
+        await device([])
+        await device([uuid.uuid4()])
+
+        async def reached(*folder_ids: uuid.UUID) -> set[uuid.UUID]:
+            found = await repo.list_for_alert(
+                str(user_id), kind="mail_summary", folder_id=None, folder_ids=folder_ids,
+            )
+            return {s.id for s in found}
+
+        assert await reached(chosen) == await reached(uuid.uuid4(), other) == {every, one}
+        assert await reached(uuid.uuid4()) == {every}
+        assert await reached() == {every}
+
+    @pytest.mark.asyncio
     async def test_an_invitation_follows_the_folders_a_device_alerts_for(
         self, migrated_db: DatabaseConnection,
     ) -> None:

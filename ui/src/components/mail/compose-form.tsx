@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Loader2, Paperclip, Send, Save, X, ChevronDown } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Loader2, Minus, Paperclip, Send, Save, X, ChevronDown } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,7 +14,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { RecipientField, type RecipientKind } from "@/components/contacts/recipient-field";
+import {
+  RecipientField,
+  recipientNames,
+  type RecipientKind,
+} from "@/components/contacts/recipient-field";
 import { MailEditorLazy } from "@/components/mail/editor/mail-editor-lazy";
 import { buildQuotedMessageHtml } from "@/components/mail/editor/quoted-message-node";
 import { rewriteInlineImageSrcs } from "@/components/mail/editor/inline-image";
@@ -24,18 +28,32 @@ import {
   useComposeResize,
 } from "@/components/mail/editor/resizable-panel";
 import { DiscardChangesDialog } from "@/components/mail/discard-changes-dialog";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useCreateOutbox } from "@/hooks/use-outbox";
 import { useIdentities } from "@/hooks/use-identities";
+import { useAcknowledgeOutbox } from "@/hooks/use-notifications";
 import { useToast } from "@/hooks/use-toast";
-import {
-  clearComposeRecovery,
-  composeRecoveryKey,
-  readComposeRecovery,
-  writeComposeRecovery,
-} from "@/lib/compose-recovery";
+import type { TakenUp } from "@/hooks/use-unsent-mail";
+import { ApiError } from "@/lib/api";
+import { requestProblem } from "@/lib/failure-words";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
+import {
+  holdUnsent,
+  isWorthKeeping,
+  keepFiles,
+  keepUnsent,
+  removeUnsent,
+  restoreUnsent,
+  unsentTitle,
+  type TypedRecipients,
+  type UnsentMail,
+  type UnsentOrigin,
+} from "@/lib/unsent-mail";
 import { cn } from "@/lib/utils";
-import type { Identity, OutboxCreateRequest } from "@/types/api";
+import type { Identity, OutboxCreateRequest, OutboxCreateResult } from "@/types/api";
+
+/** A list of addresses is as wide as they are, not as the field above it. */
+export const ADDRESS_LIST = "w-auto min-w-(--anchor-width) max-w-[calc(100vw-2rem)]";
 
 /** "Frederik Berg <frederik.berg@posteo.net>", or the bare address when
  * there's no display name. Several identities sharing one display name
@@ -54,20 +72,33 @@ export interface ComposeQuote {
   attribution: string;
 }
 
-/** The subset of ComposeForm's submit machinery a host surface (the
- * dialog, the reply box, the draft editor) needs to drive its own close
- * button -- saving as a draft before actually closing. */
+/** What a host surface (the dialog, the reply box, the draft editor) does with
+ * the mail when it closes: it leaves a composer by one of these three. */
 export interface ComposeFormControls {
   saveDraft: () => void;
-  /** Drops this composer's local recovery buffer -- every host's own
-   * discard path calls this alongside whatever it already does, since a
-   * deliberate discard means there is nothing left to offer back. A
-   * successful send or save clears it on its own. */
-  clearRecovery: () => void;
+  /** Keeps what was written among the unsent mails; the host closes after it. */
+  putAside: () => void;
+  /** Deletes it on purpose, with Undo; the host closes after it. */
+  discard: () => void;
+}
+
+/** A field with its name in front, so that a filled one says what it is. */
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[3rem_1fr] items-center gap-2">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      {children}
+    </div>
+  );
 }
 
 interface ComposeFormProps {
   accountId: string;
+  /** What this mail is begun from, and which one: it is offered again there. */
+  origin: UnsentOrigin;
+  about?: string;
+  /** An unsent mail taken up again. It wins over every default. */
+  unsent?: TakenUp;
   defaultTo?: string[];
   defaultCc?: string[];
   defaultBcc?: string[];
@@ -102,15 +133,9 @@ interface ComposeFormProps {
   replacesMessageId?: string;
   /** Pre-attached files, e.g. a forward carrying the original's attachments. */
   initialAttachments?: File[];
-  /** Takes up what this composer held when it was last left, without asking. */
-  continues?: boolean;
   /** Pasted images `defaultBodyHtml` references by content id -- see
    * MailEditor's own prop of the same name. */
   initialInlineImages?: ReadonlyArray<{ contentId: string; file: File }>;
-  /** Attachments this composer should have carried and could not be given
-   * back -- named in an alert so the composer never looks complete while
-   * it is not. */
-  unrestoredAttachments?: string[];
   /** Inline reply box styling instead of a standalone dialog form. */
   compact?: boolean;
   onDone: () => void;
@@ -129,28 +154,44 @@ interface ComposeFormProps {
 /** Shared body for the new-mail dialog, the inline reply box, and the draft editor. */
 export function ComposeForm({
   accountId,
-  defaultTo = [],
-  defaultCc = [],
-  defaultBcc = [],
-  defaultSubject = "",
+  origin,
+  about,
+  unsent,
   defaultIdentityId,
   hideIdentityPicker = false,
-  defaultBodyHtml,
-  quote,
-  quotedText = "",
-  inReplyTo,
-  references,
-  replacesMessageId,
-  initialAttachments = [],
-  continues = false,
-  initialInlineImages,
-  unrestoredAttachments = [],
   compact = false,
   onDone,
   onDirtyChange,
   onControlsReady,
   onMaximizedChange,
+  ...defaults
 }: ComposeFormProps) {
+  // Where this composer starts: the mail taken up again, or what its host
+  // prefilled. Fixed for its lifetime -- a host that wants another mail
+  // mounts another composer.
+  const [begun] = useState(() => {
+    const kept = unsent?.mail;
+    return {
+      id: kept?.id ?? newIdempotencyKey(),
+      origin: kept?.origin ?? origin,
+      about: kept?.about ?? about,
+      to: kept?.to ?? defaults.defaultTo ?? [],
+      cc: kept?.cc ?? defaults.defaultCc ?? [],
+      bcc: kept?.bcc ?? defaults.defaultBcc ?? [],
+      typed: kept?.typed ?? {},
+      subject: kept?.subject ?? defaults.defaultSubject ?? "",
+      html: kept?.bodyHtml ?? defaults.defaultBodyHtml ??
+        (defaults.quote ? `<p></p>${buildQuotedMessageHtml(defaults.quote)}` : ""),
+      preview: kept?.preview ?? "",
+      quotedText: kept ? kept.quotedText : (defaults.quotedText ?? ""),
+      inReplyTo: kept ? kept.inReplyTo : defaults.inReplyTo,
+      references: kept ? kept.references : defaults.references,
+      replacesMessageId: kept ? kept.replacesMessageId : defaults.replacesMessageId,
+      attachments: unsent?.files.attachments ?? defaults.initialAttachments ?? [],
+      inlineImages: unsent?.files.inlineImages ?? defaults.initialInlineImages,
+      sendKey: kept?.sendKey ?? newIdempotencyKey(),
+    };
+  });
   const resize = useComposeResize();
   useEffect(() => {
     onMaximizedChange?.(resize.isMaximized);
@@ -160,10 +201,14 @@ export function ComposeForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resize.isMaximized]);
 
-  const [to, setTo] = useState<string[]>(defaultTo);
-  const [cc, setCc] = useState<string[]>(defaultCc);
-  const [bcc, setBcc] = useState<string[]>(defaultBcc);
-  const [showCcBcc, setShowCcBcc] = useState(defaultCc.length > 0 || defaultBcc.length > 0);
+  const [to, setTo] = useState<string[]>(begun.to);
+  const [cc, setCc] = useState<string[]>(begun.cc);
+  const [bcc, setBcc] = useState<string[]>(begun.bcc);
+  const [showCcBcc, setShowCcBcc] = useState(
+    () => begun.cc.length + begun.bcc.length > 0 || !!begun.typed.cc || !!begun.typed.bcc,
+  );
+  // Text in a recipient field that is no recipient yet.
+  const [typed, setTyped] = useState<TypedRecipients>(begun.typed);
 
   /** One address out of one recipient list and into another -- a chip
    * dragged between fields or moved from its menu. */
@@ -173,18 +218,10 @@ export function ComposeForm({
     setters[to]((list) => (list.includes(email) ? list : [...list, email]));
     if (to !== "to") setShowCcBcc(true);
   };
-  const [subject, setSubject] = useState(defaultSubject);
-  const [attachments, setAttachments] = useState<File[]>(initialAttachments);
+  const [subject, setSubject] = useState(begun.subject);
+  const [attachments, setAttachments] = useState<File[]>(begun.attachments);
   const [identityId, setIdentityId] = useState("");
   const [bodyDirty, setBodyDirty] = useState(false);
-  // Set the moment a recovered snapshot is applied -- restoring only the
-  // header fields could otherwise leave to/cc/bcc/subject identical to
-  // this composer's own defaults (nothing but the body changed), which
-  // isDirty's field comparison below would then read as clean even
-  // though there is a recovered body that still has nowhere durable to
-  // go until the reader acts on it again.
-  const [justRestored, setJustRestored] = useState(false);
-  const [recoveredBodyHtml, setRecoveredBodyHtml] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // A ref, not the mutation's own isPending: that is react-query's state as
   // of the last render, so two submits reaching this handler in the same
@@ -211,13 +248,15 @@ export function ComposeForm({
   // One per kind for this composer's lifetime: the server answers a repeat
   // of either with the row the first one created (outbox/submissions.py).
   // Per kind, since a draft save and a send are never the same request.
-  const [idempotencyKeys] = useState(() => ({
-    send: newIdempotencyKey(),
-    draft: newIdempotencyKey(),
-  }));
+  const [idempotencyKeys] = useState(() => ({ send: begun.sendKey, draft: newIdempotencyKey() }));
+  // Asked once before a mail that may have arrived already goes out again.
+  const [asksAgain, setAsksAgain] = useState(false);
+  // The browser had no room for the text.
+  const [isNotKept, setIsNotKept] = useState(false);
 
   const { data: identities } = useIdentities(accountId);
   const createOutbox = useCreateOutbox();
+  const acknowledgeOutbox = useAcknowledgeOutbox();
   const { push: pushToast } = useToast();
 
   // Never `undefined`, per the trap that costs the most hours in this
@@ -225,83 +264,129 @@ export function ComposeForm({
   // first render that it is uncontrolled, and never picks up a real
   // value set later once the identities query resolves.
   const effectiveIdentityId =
-    identityId || defaultIdentityId || identities?.find((i) => i.is_default)?.id || "";
+    identityId || defaultIdentityId || unsent?.mail.identityId || identities?.find((i) => i.is_default)?.id || "";
 
   const editorHandle = useRef<MailEditorHandle | null>(null);
 
-  // A recovered body wins over the server-provided one -- it can only
-  // exist if this exact composer was left dirty since, which is more
-  // recent than whatever the server currently holds.
-  const initialHtml =
-    recoveredBodyHtml ?? defaultBodyHtml ?? (quote ? `<p></p>${buildQuotedMessageHtml(quote)}` : "");
-
-  const initialSnapshot = useRef({
-    to: defaultTo,
-    cc: defaultCc,
-    bcc: defaultBcc,
-    subject: defaultSubject,
-    attachmentNames: initialAttachments.map((f) => f.name),
-  });
-
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const names = (list: readonly File[]) => list.map((f) => f.name);
+  /** Whether anything was changed since this composer opened. */
   const isDirty =
     !completed &&
     (bodyDirty ||
-      justRestored ||
-      JSON.stringify(to) !== JSON.stringify(initialSnapshot.current.to) ||
-      JSON.stringify(cc) !== JSON.stringify(initialSnapshot.current.cc) ||
-      JSON.stringify(bcc) !== JSON.stringify(initialSnapshot.current.bcc) ||
-      subject !== initialSnapshot.current.subject ||
-      JSON.stringify(attachments.map((f) => f.name)) !==
-        JSON.stringify(initialSnapshot.current.attachmentNames));
+      !same(to, begun.to) || !same(cc, begun.cc) || !same(bcc, begun.bcc) ||
+      (["to", "cc", "bcc"] as const).some((kind) => (typed[kind] ?? "").trim() !== (begun.typed[kind] ?? "").trim()) ||
+      subject !== begun.subject || !same(names(attachments), names(begun.attachments)));
 
-  // Which local recovery slot this composer's own crash/reload/close-tab
-  // buffer lives in -- see compose-recovery.ts. Not `to`/`cc`/`bcc`
-  // themselves: those are exactly what a restore below would overwrite,
-  // and recomputing this from them would make the key move under its own
-  // feet the moment a recovery is applied.
-  const recoveryKey = composeRecoveryKey(replacesMessageId, inReplyTo);
+  // Files this mail had when it was left and that did not come back with it;
+  // one attached again under its name is there.
+  const stillLost = (unsent?.lost ?? []).filter((name) => !names(attachments).includes(name));
 
-  useEffect(() => {
-    const recovered = readComposeRecovery(recoveryKey);
-    if (!recovered) return;
-    const restore = () => {
-      setTo(recovered.to);
-      setCc(recovered.cc);
-      setBcc(recovered.bcc);
-      if (recovered.cc.length > 0 || recovered.bcc.length > 0) setShowCcBcc(true);
-      setSubject(recovered.subject);
-      setRecoveredBodyHtml(recovered.bodyHtml);
-      setJustRestored(true);
+  /** The mail as it stands, for the unsent ones. */
+  const asUnsent = (): { mail: UnsentMail; files: { attachments: File[]; inlineImages: { contentId: string; file: File }[] } } => {
+    const editor = editorHandle.current;
+    const inlineImages = (editor ? editor.getInlineImages() : (begun.inlineImages ?? [])).map(
+      ({ contentId, file }) => ({ contentId, file }),
+    );
+    return {
+      mail: {
+        id: begun.id, origin: begun.origin, about: begun.about, accountId,
+        identityId: effectiveIdentityId || undefined,
+        to, cc, bcc, typed, names: recipientNames(to), subject,
+        bodyHtml: editor ? rewriteInlineImageSrcs(editor.getHTML()) : begun.html,
+        quotedText: begun.quotedText,
+        preview: editor
+          ? editor.getMarkdown().replace(/&nbsp;|\s+/g, " ").trim().slice(0, 120)
+          : begun.preview,
+        inReplyTo: begun.inReplyTo, references: begun.references,
+        replacesMessageId: begun.replacesMessageId,
+        fileNames: [...names(attachments), ...inlineImages.map((i) => i.file.name), ...stillLost],
+        sendKey: begun.sendKey, outboxId: unsent?.mail.outboxId,
+        mayHaveArrived: unsent?.mail.mayHaveArrived, savedAt: Date.now(),
+      },
+      files: { attachments, inlineImages },
     };
-    if (continues) {
-      restore();
+  };
+
+  // Set once the mail is no longer this composer's to write down.
+  const leftRef = useRef(false);
+  const releaseRef = useRef<() => void>(() => {});
+  /** Which content and files were last written down, null before the first time. */
+  const keptRef = useRef<{ mail: string; files: string } | null>(null);
+
+  /** Writes the mail down if it changed since the last time. */
+  const keep = (always = false) => {
+    if (leftRef.current || completed) return;
+    if (!isDirty && !always) {
+      if (keptRef.current === null) return;
+      if (!unsent) {
+        // Everything typed was taken back: there is no mail.
+        keptRef.current = null;
+        removeUnsent(begun.id);
+        return;
+      }
+    }
+    const { mail, files } = asUnsent();
+    if (!isWorthKeeping(mail)) {
+      if (keptRef.current !== null || unsent) removeUnsent(begun.id);
+      keptRef.current = null;
       return;
     }
-    pushToast("Recovered unsaved text from an earlier session.", "info", 0, {
-      label: "Restore",
-      onClick: restore,
-    });
-    // Deliberately mount-only -- recoveryKey does not change across this
-    // component's lifetime (it is derived from props that identify which
-    // composer this is, not from anything this effect itself writes).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const content = JSON.stringify({ ...mail, savedAt: 0 });
+    const held = JSON.stringify(
+      [...files.attachments, ...files.inlineImages.map((i) => i.file)].map((f) => [f.name, f.size, f.lastModified]),
+    );
+    const before = keptRef.current;
+    if (before?.files !== held && (before !== null || unsent || held !== "[]")) keepFiles(begun.id, files);
+    if (before?.mail !== content) setIsNotKept(!keepUnsent(mail));
+    keptRef.current = { mail: content, files: held };
+  };
 
-  // Sampled on an interval rather than debounced off a keystroke: the
-  // editor's own dirty flag flips true once and stays there, so nothing
-  // re-fires an effect keyed on it for every later keystroke the way a
-  // real debounce would need. Polling the live editor handle while dirty
-  // is simpler and just as effective for what this is protecting against.
-  useEffect(() => {
-    if (!isDirty) return;
-    const interval = setInterval(() => {
-      writeComposeRecovery(recoveryKey, {
-        to, cc, bcc, subject,
-        bodyHtml: editorHandle.current?.getHTML() ?? "",
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [isDirty, recoveryKey, to, cc, bcc, subject]);
+  /** Leaves the mail among the unsent ones, or with the server while its
+   * answer is awaited. */
+  const putAside = () => {
+    if (leftRef.current) return;
+    if (!submittingRef.current) keep();
+    leftRef.current = true;
+    if (!submittingRef.current) releaseRef.current();
+  };
+
+  const discard = () => {
+    const { mail, files } = asUnsent();
+    leftRef.current = true;
+    removeUnsent(begun.id);
+    releaseRef.current();
+    if (!isWorthKeeping(mail) || (!isDirty && !unsent)) return;
+    pushToast(`Deleted: ${unsentTitle(mail)}`, "info", 10_000, {
+      label: "Undo",
+      onClick: () => {
+        restoreUnsent(mail);
+        keepFiles(mail.id, files);
+      },
+    });
+  };
+
+  const latest = useRef({ keep, putAside, discard });
+  latest.current = { keep, putAside, discard };
+
+  // Once a second rather than on every key: the editor says only that it was
+  // changed, not when. What is typed in the last moment is written down when
+  // the page is hidden or closed and when this composer goes. In a layout
+  // effect, since the editor inside is still there when those are undone.
+  useLayoutEffect(() => {
+    releaseRef.current = holdUnsent(begun.id);
+    leftRef.current = false;
+    const now = () => latest.current.keep();
+    const timer = setInterval(now, 1000);
+    window.addEventListener("pagehide", now);
+    document.addEventListener("visibilitychange", now);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", now);
+      document.removeEventListener("visibilitychange", now);
+      latest.current.putAside();
+    };
+  }, [begun.id]);
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -336,12 +421,12 @@ export function ComposeForm({
         cc,
         bcc,
         subject,
-        body_text: `${markdown}${quotedText}`,
+        body_text: `${markdown}${begun.quotedText}`,
         body_html: html,
-        in_reply_to: inReplyTo,
-        references,
+        in_reply_to: begun.inReplyTo,
+        references: begun.references,
         identity_id: effectiveIdentityId || undefined,
-        replaces_message_id: replacesMessageId,
+        replaces_message_id: begun.replacesMessageId,
         inline_attachment_content_ids: [
           ...attachments.map(() => null),
           ...inlineImages.map((image) => image.contentId),
@@ -352,44 +437,68 @@ export function ComposeForm({
     };
   };
 
-  const submit = (kind: "send" | "draft") => {
+  const submit = (kind: "send" | "draft", isSure = false) => {
     // Checked and set before anything else so a second call reaching this
     // function while the first is still in flight -- whichever kind either
     // one is -- returns immediately rather than mutating a second time.
     if (submittingRef.current) return;
     const { data, files } = buildRequest(kind);
+    const unread = Object.values(typed).find((text) => text?.trim());
+    if (kind === "send" && unread) {
+      pushToast(`“${unread.trim()}” is no email address yet. Complete it or remove it.`, "warning");
+      return;
+    }
     if (kind === "send" && data.to.length === 0) {
       pushToast("Add at least one recipient", "warning");
       return;
     }
+    if (kind === "send" && unsent?.mail.mayHaveArrived && !isSure) {
+      setAsksAgain(true);
+      return;
+    }
+    // Written down before it leaves: until the server has answered, this is
+    // the copy that survives whatever happens to the page.
+    keep(true);
     submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitError(null);
     if (kind === "send") setPhase("sending");
-    createOutbox.mutate(
-      { data, attachments: files },
-      {
-        onSuccess: (result) => {
-          setCompleted(true);
-          // A staged send (undo window above zero) is reported through
-          // the undo banner instead of a toast -- the two would say the
-          // same thing twice, and the banner is also where cancelling it
-          // lives.
-          if (!("send_after" in result)) {
-            pushToast(
-              kind === "send" ? "Message queued for sending" : "Draft saved",
-              "success",
-            );
-          }
-          clearComposeRecovery(recoveryKey);
-          onDone();
-        },
-        onError: (err) => {
-          submittingRef.current = false;
-          setIsSubmitting(false);
-          setPhase("editing");
-          setSubmitError(`${kind === "send" ? "Not sent" : "Not saved"}: ${err.message}`);
-        },
+    const send = (request: OutboxCreateRequest): Promise<OutboxCreateResult> =>
+      createOutbox.mutateAsync({ data: request, attachments: files }).catch((err: unknown) => {
+        // The draft this one replaces was replaced or deleted elsewhere
+        // meanwhile: it goes out as a mail of its own.
+        const isGone = err instanceof ApiError && err.status === 404 && request.replaces_message_id;
+        if (!isGone) throw err;
+        return send({ ...request, replaces_message_id: undefined });
+      });
+    // The promise, not the mutation's callbacks: those are dropped when the
+    // composer is gone by the time the answer comes.
+    send(data).then(
+      (result) => {
+        setCompleted(true);
+        removeUnsent(begun.id);
+        releaseRef.current();
+        if (unsent?.mail.outboxId) acknowledgeOutbox(unsent.mail.outboxId);
+        // A staged send (undo window above zero) is reported through
+        // the undo banner instead of a toast -- the two would say the
+        // same thing twice, and the banner is also where cancelling it
+        // lives.
+        if (!("send_after" in result)) {
+          pushToast(kind === "send" ? "Message queued for sending" : "Draft saved", "success");
+        }
+        if (!leftRef.current) onDone();
+      },
+      (err: Error) => {
+        const problem = `${kind === "send" ? "Not sent" : "Not saved"}: ${requestProblem(err)}. Your text is kept.`;
+        submittingRef.current = false;
+        if (leftRef.current) {
+          releaseRef.current();
+          pushToast(problem, "error", 0);
+          return;
+        }
+        setIsSubmitting(false);
+        setPhase("editing");
+        setSubmitError(problem);
       },
     );
   };
@@ -400,16 +509,34 @@ export function ComposeForm({
   useEffect(() => {
     onControlsReady?.({
       saveDraft: () => submitRef.current("draft"),
-      clearRecovery: () => clearComposeRecovery(recoveryKey),
+      putAside: () => latest.current.putAside(),
+      discard: () => latest.current.discard(),
     });
-    // onControlsReady is called once -- submitRef.current is always the
-    // latest submit, so the host surface's close button never sends a
-    // stale snapshot of the form even though this effect itself never
-    // re-runs. recoveryKey does not change across this component's
-    // lifetime either, for the same reason the offer effect above does
-    // not depend on it changing.
+    // Called once: what it hands out always reaches the latest render's
+    // functions, so a host never acts on an older state of the form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** Sends from the keyboard. Leaving the field first turns an address that
+   * was just typed into a recipient. */
+  const sendByKey = () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    setTimeout(() => submitRef.current("send"));
+  };
+
+  const recipients = (kind: RecipientKind, value: string[], onChange: (emails: string[]) => void) => (
+    <Row label={{ to: "To", cc: "Cc", bcc: "Bcc" }[kind]}>
+      <RecipientField
+        kind={kind}
+        value={value}
+        onChange={onChange}
+        onMove={moveRecipient}
+        placeholder={kind === "to" ? "Name or address" : undefined}
+        initialText={begun.typed[kind]}
+        onTextChange={(text) => setTyped((now) => ({ ...now, [kind]: text }))}
+      />
+    </Row>
+  );
 
   const form = (
     <div
@@ -420,24 +547,18 @@ export function ComposeForm({
         phase === "sending" && "invisible",
       )}
     >
-      {unrestoredAttachments.length > 0 && (
+      {stillLost.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
-          Not restored: {unrestoredAttachments.join(", ")}. Attach{" "}
-          {unrestoredAttachments.length === 1 ? "it" : "them"} again before sending.
+          Not restored: {stillLost.join(", ")}. Attach {stillLost.length === 1 ? "it" : "them"} again
+          before sending.
         </p>
       )}
-      {!compact && (
-        <RecipientField kind="to" value={to} onChange={setTo} onMove={moveRecipient} placeholder="To" />
+      {unsent?.mail.mayHaveArrived && (
+        <p role="note" className="text-sm text-muted-foreground">
+          This message may have been sent already. Check with the recipient before sending it again.
+        </p>
       )}
-      {compact && (
-        <div className="grid grid-cols-[auto_1fr] items-center gap-2">
-          <span className="text-xs text-muted-foreground">To</span>
-          <RecipientField
-            kind="to" value={to} onChange={setTo} onMove={moveRecipient} placeholder="Recipients"
-          />
-        </div>
-      )}
-
+      {recipients("to", to, setTo)}
       {!showCcBcc && (
         <button
           type="button"
@@ -448,34 +569,19 @@ export function ComposeForm({
           <ChevronDown className="h-3 w-3" />
         </button>
       )}
-      {showCcBcc && (
-        <>
-          <RecipientField kind="cc" value={cc} onChange={setCc} onMove={moveRecipient} placeholder="Cc" />
-          <RecipientField kind="bcc" value={bcc} onChange={setBcc} onMove={moveRecipient} placeholder="Bcc" />
-        </>
-      )}
-
-      {!compact && (
+      {showCcBcc && recipients("cc", cc, setCc)}
+      {showCcBcc && recipients("bcc", bcc, setBcc)}
+      <Row label="Subject">
         <Input
           value={subject}
           onChange={(e) => setSubject(e.target.value)}
           placeholder="Subject"
+          aria-label="Subject"
         />
-      )}
-      {compact && (
-        <div className="grid grid-cols-[auto_1fr] items-center gap-2">
-          <span className="text-xs text-muted-foreground">Subject</span>
-          <Input
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            placeholder="Subject"
-          />
-        </div>
-      )}
+      </Row>
 
       {!hideIdentityPicker && identities && identities.length > 1 && (
-        <div className="grid grid-cols-[auto_1fr] items-center gap-2">
-          <span className="text-xs text-muted-foreground">From</span>
+        <Row label="From">
           <Select value={effectiveIdentityId} onValueChange={(v) => setIdentityId(v ?? "")}>
             <SelectTrigger className="h-8">
               <SelectValue placeholder="From address">
@@ -485,7 +591,7 @@ export function ComposeForm({
                 }}
               </SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className={ADDRESS_LIST}>
               {identities.map((identity) => (
                 <SelectItem key={identity.id} value={identity.id}>
                   {formatIdentityLabel(identity)}
@@ -493,15 +599,16 @@ export function ComposeForm({
               ))}
             </SelectContent>
           </Select>
-        </div>
+        </Row>
       )}
 
       <ComposeResizeControlsBar controls={resize} />
       <MailEditorLazy
-        key={initialHtml}
-        initialHtml={initialHtml}
-        initialInlineImages={initialInlineImages}
-        autoFocus={compact}
+        initialHtml={begun.html}
+        initialInlineImages={begun.inlineImages}
+        // An empty new mail starts at its first empty field, which the host
+        // focuses; every other one where the writing goes on.
+        autoFocus={compact || !!unsent || begun.origin === "draft"}
         compact={compact}
         heightPx={resize.isMaximized ? undefined : resize.heightPx}
         fillHeight={resize.isMaximized}
@@ -530,6 +637,11 @@ export function ComposeForm({
         </div>
       )}
 
+      {isNotKept && (
+        <p role="alert" className="text-sm text-destructive">
+          This browser has no room left to keep your text. Save it as a draft before you close it.
+        </p>
+      )}
       {submitError && (
         <p role="alert" className="text-sm text-destructive">
           {submitError}
@@ -575,6 +687,7 @@ export function ComposeForm({
             type="button"
             size="sm"
             disabled={isSubmitting}
+            title="Send (Ctrl+Enter)"
             onClick={() => submit("send")}
           >
             {isSubmitting ? (
@@ -592,9 +705,28 @@ export function ComposeForm({
   return (
     <div
       data-slot="compose-form"
-      className={cn("relative flex flex-col", resize.isMaximized && "h-full min-h-0 flex-1")}
+      className={cn("relative flex min-w-0 flex-col", resize.isMaximized && "h-full min-h-0 flex-1")}
+      // Before the editor, which would make a line break of it.
+      onKeyDownCapture={(e) => {
+        if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        sendByKey();
+      }}
     >
       {form}
+      <ConfirmDialog
+        open={asksAgain}
+        onOpenChange={setAsksAgain}
+        title="Send it again?"
+        description="It is not certain that this message did not arrive. If it did, the recipient gets it twice."
+        confirmLabel="Send again"
+        confirmVariant="default"
+        onConfirm={() => {
+          setAsksAgain(false);
+          submit("send", true);
+        }}
+      />
       {phase === "sending" && (
         <div
           data-testid="compose-sending"
@@ -609,54 +741,59 @@ export function ComposeForm({
   );
 }
 
-interface ComposeCloseButtonProps {
+interface ComposeCloseButtonsProps {
   isDirty: boolean;
-  onDiscard: () => void;
-  saveDraft: (() => void) | null;
-  isSaving?: boolean;
-  className?: string;
+  controls: { readonly current: ComposeFormControls | null };
+  /** Closes the surface, after the mail was put aside or deleted. */
+  onClose: () => void;
 }
 
 /**
- * A close control that asks first when there is unsaved work -- shared by
- * the reply box (which had no close control at all) and the draft
- * editor's existing Back arrow, so both surfaces gain the same prompt
- * with one implementation. The compose dialog's own close button already
- * routes through Base UI's onOpenChange instead (see compose-dialog.tsx),
- * since that also has to cover Escape and an outside click.
+ * How a composer inside the reading pane is left: put aside without a question,
+ * or closed, which asks when something was written. The compose dialog has the
+ * same two; its close button is the dialog's own, since Escape and a click
+ * beside it are the same request there.
  */
-export function ComposeCloseButton({
-  isDirty,
-  onDiscard,
-  saveDraft,
-  isSaving = false,
-  className,
-}: ComposeCloseButtonProps) {
+export function ComposeCloseButtons({ isDirty, controls, onClose }: ComposeCloseButtonsProps) {
   const [confirming, setConfirming] = useState(false);
+  const putAside = () => {
+    controls.current?.putAside();
+    onClose();
+  };
   return (
     <>
+      <PutAsideButton onClick={putAside} />
       <Button
         variant="ghost"
         size="icon-sm"
-        className={className}
         title="Close"
-        onClick={() => (isDirty ? setConfirming(true) : onDiscard())}
+        aria-label="Close"
+        onClick={() => (isDirty ? setConfirming(true) : putAside())}
       >
         <X className="h-3.5 w-3.5" />
       </Button>
       <DiscardChangesDialog
         open={confirming}
         onOpenChange={setConfirming}
-        onDiscard={() => {
-          setConfirming(false);
-          onDiscard();
-        }}
-        onSaveDraft={() => {
-          setConfirming(false);
-          saveDraft?.();
-        }}
-        isSaving={isSaving}
+        controls={controls}
+        onClose={onClose}
       />
     </>
+  );
+}
+
+/** Closes a composer to look something up; the mail waits in the list. */
+export function PutAsideButton({ onClick, className }: { onClick: () => void; className?: string }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className={className}
+      title="Keep for later: the mail waits above your list"
+      aria-label="Keep for later"
+      onClick={onClick}
+    >
+      <Minus className="h-3.5 w-3.5" />
+    </Button>
   );
 }

@@ -7,7 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "@/lib/api";
 import { closeWakeNotice } from "@/lib/live-notifications";
 import { lookAfterAccess } from "@/lib/unlock/access";
-import { catchingUp, subscribeCatchingUp, type CatchingUp } from "@/lib/unlock/catching-up";
+import { allCompared, catchingUp, noteCaughtUp, subscribeCatchingUp, type CatchingUp } from "@/lib/unlock/catching-up";
 import type { UnlockState } from "@/types/unlock";
 
 export const unlockKeys = {
@@ -20,10 +20,35 @@ export const unlockKeys = {
   operatorView: ["unlock", "operator-view"] as const,
 };
 
-const NOT_CATCHING_UP: CatchingUp = { shown: false, since: null };
+const NOT_CATCHING_UP: CatchingUp = { shown: false, since: null, isOpen: false };
 
 export function useCatchingUp(): CatchingUp {
   return useSyncExternalStore(subscribeCatchingUp, catchingUp, () => NOT_CATCHING_UP);
+}
+
+/** Asks the mailboxes whether the mail of the gap is in, for as long as the
+ * line about it shows. */
+export function useNoteCaughtUp({ shown, since, isOpen }: CatchingUp): void {
+  useEffect(() => {
+    if (!shown || !isOpen || since === null) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const ask = async () => {
+      const compared = await api.accounts
+        .list()
+        .then((all) => Promise.all(all.filter((a) => a.is_active).map((a) => api.accounts.syncStatus(a.id))))
+        .then((mailboxes) => allCompared(since, mailboxes))
+        .catch(() => false);
+      if (stopped) return;
+      if (compared) noteCaughtUp();
+      else timer = setTimeout(() => void ask(), 2000);
+    };
+    void ask();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [shown, since, isOpen]);
 }
 
 /** Where this browser stands. Read again whenever the page comes back into

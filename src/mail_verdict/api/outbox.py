@@ -48,6 +48,9 @@ GET /api/outbox/pending — list not-yet-sent, not-yet-cancelled staged sends,
 POST /api/outbox/pending/{id}/cancel — cancel one before its window passes
 GET /api/outbox/pending/{id}/attachments/{attachment_id} — one staged
   attachment's content, for Undo to re-attach to the composer it reopens
+GET /api/outbox/{id} — one message that was given up, with its text, to open
+  it in a composer again; 409 for one that was sent or may still go out
+GET /api/outbox/{id}/attachments/{attachment_id} — one of its files
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Sequence
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -74,12 +78,14 @@ from mail_verdict.api.schemas import (
     OutboxResponse,
     PendingSendAttachmentSummary,
     PendingSendResponse,
+    UnsentMessageResponse,
 )
 from mail_verdict.auth.scope import Scope
 from mail_verdict.config import get_config
 from mail_verdict.core.content_disposition import content_disposition
 from mail_verdict.core.image_sanitizer import restore_remote_images
 from mail_verdict.core.outbound_sanitizer import sanitize_outbound_html
+from mail_verdict.core.sanitizer import rewrite_remote_images
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     Message,
@@ -476,7 +482,8 @@ async def _pending_send_responses(
             cc=list(pending.cc_addrs) if pending.cc_addrs else None,
             bcc=list(pending.bcc_addrs) if pending.bcc_addrs else None,
             subject=pending.subject,
-            body_html=pending.body_html,
+            body_text=pending.body_text,
+            body_html=_for_composing(pending.body_html),
             in_reply_to=pending.in_reply_to,
             references=list(pending.msg_references) if pending.msg_references else None,
             replaces_message_id=pending.replaces_message_id,
@@ -484,6 +491,13 @@ async def _pending_send_responses(
         )
         for pending in rows
     ]
+
+
+def _for_composing(html: str | None) -> str | None:
+    """A stored message's HTML for a composer, which draws it: a quoted mail's
+    remote images wait behind the placeholder the quote endpoint uses, and
+    sending puts their addresses back."""
+    return rewrite_remote_images(html) if html else None
 
 
 async def replay_submission(
@@ -617,13 +631,7 @@ async def get_pending_attachment(
         ).one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="No such staged attachment")
-    return Response(
-        content=row.data,
-        media_type=row.meta["content_type"] or "application/octet-stream",
-        headers={
-            "Content-Disposition": content_disposition(row.meta["filename"] or "attachment"),
-        },
-    )
+    return _file_response(row.meta, row.data)
 
 
 @router.post("/pending/{pending_send_id}/cancel", status_code=204)
@@ -671,6 +679,97 @@ async def cancel_outbox_pending(
         # The mail is held back for good at this point. An error here would
         # tell the person that it is not.
         logger.exception("Could not note a cancelled send in its chat")
+
+
+async def _given_up(session: AsyncSession, scope: Scope, outbox_id: uuid.UUID) -> Outbox:
+    """The caller's message PostIMAP stopped trying to send or save.
+
+    Raises:
+        HTTPException: 404 for none of the caller's; 409 for one that was sent
+            or is still tried, which a copy would make two of
+    """
+    account_id = await session.scalar(
+        select(Outbox.account_id)
+        .where(Outbox.id == outbox_id, Outbox.kind.in_(("send", "draft")))
+    )
+    if account_id is None:
+        raise HTTPException(status_code=404, detail="No such message")
+    scope.require_account(account_id)
+    outbox = (
+        await session.scalars(
+            select(Outbox).options(defer(Outbox.raw_source)).where(Outbox.id == outbox_id)
+        )
+    ).one()
+    if outbox.status != "dead":
+        raise HTTPException(
+            status_code=409,
+            detail="This message was sent." if outbox.status == "sent"
+            else "This message is still on its way out.",
+        )
+    return outbox
+
+
+@router.get("/{outbox_id}", response_model=UnsentMessageResponse)
+async def get_unsent_message(
+    outbox_id: uuid.UUID, scope: Scope = Depends(current_scope),
+) -> UnsentMessageResponse:
+    """One message that could not be sent or saved, or whose sending is
+    unclear (`may_have_been_sent`), as it was written."""
+    db = get_db_connection()
+    async with db.session() as session:
+        outbox = await _given_up(session, scope, outbox_id)
+        files = await session.execute(
+            select(
+                OutboxAttachment.id, OutboxAttachment.meta,
+                content_size(OutboxAttachment.data).label("size_bytes"),
+            ).where(OutboxAttachment.outbox_id == outbox_id)
+        )
+        return UnsentMessageResponse(
+            id=outbox.id, account_id=outbox.account_id, kind=outbox.kind,
+            may_have_been_sent=outbox.error_class == "unconfirmed",
+            from_addr=outbox.from_addr, to=list(outbox.to_addrs or []),
+            cc=list(outbox.cc_addrs) if outbox.cc_addrs else None,
+            bcc=list(outbox.bcc_addrs) if outbox.bcc_addrs else None,
+            subject=outbox.subject, body_text=outbox.body_text,
+            body_html=_for_composing(outbox.body_html),
+            in_reply_to=outbox.in_reply_to,
+            references=list(outbox.msg_references) if outbox.msg_references else None,
+            replaces_message_id=outbox.replaces_message_id,
+            attachments=[
+                PendingSendAttachmentSummary(
+                    id=row.id, filename=row.meta["filename"],
+                    content_type=row.meta["content_type"], size_bytes=row.size_bytes,
+                    content_id=row.meta.get("content_id"),
+                ) for row in files
+            ],
+        )
+
+
+@router.get("/{outbox_id}/attachments/{attachment_id}")
+async def get_unsent_attachment(
+    outbox_id: uuid.UUID, attachment_id: uuid.UUID, scope: Scope = Depends(current_scope),
+) -> Response:
+    """The content of one file of such a message."""
+    db = get_db_connection()
+    async with db.session() as session:
+        await _given_up(session, scope, outbox_id)
+        row = (
+            await session.execute(
+                select(OutboxAttachment.meta, OutboxAttachment.data).where(
+                    OutboxAttachment.id == attachment_id, OutboxAttachment.outbox_id == outbox_id,
+                )
+            )
+        ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such attachment")
+    return _file_response(row.meta, row.data)
+
+
+def _file_response(meta: dict[str, Any], data: bytes) -> Response:
+    return Response(
+        content=data, media_type=meta["content_type"] or "application/octet-stream",
+        headers={"Content-Disposition": content_disposition(meta["filename"] or "attachment")},
+    )
 
 
 async def _files_of(

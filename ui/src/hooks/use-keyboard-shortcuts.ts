@@ -54,6 +54,9 @@ function isForComposer(target: EventTarget | null): boolean {
   if (target instanceof Element && target.closest('[data-slot="compose-form"]') !== null) {
     return true;
   }
+  // A dialog lies over the list, the compose window for one: wherever focus
+  // still is while it opens, on the button that opened it, the letters are its.
+  if (document.querySelector('[data-slot="dialog-content"]') !== null) return true;
   return (
     target === document.body &&
     document.querySelector('[data-slot="compose-form"], [data-slot="compose-preparing"]') !== null

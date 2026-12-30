@@ -111,12 +111,14 @@ async def ask_about_mail(
 
 
 async def ask_about_people(
-    db: DatabaseConnection, scope: Scope, operation: str, **arguments: Any,
+    db: DatabaseConnection, scope: Scope, operation: str, *, own_changes: bool = True,
+    **arguments: Any,
 ) -> Found:
-    """Ask about contacts and people written with. A contact just saved is in
-    the answer: it waits a moment for that. Raises as `ask_about_mail`."""
+    """Ask about contacts and people written with. With `own_changes` a contact
+    just saved is in the answer: it waits a moment for that. Raises as
+    `ask_about_mail`."""
     return await _ask(
-        db, scope, operation, scope.dav_account_ids, own_changes=True, **arguments,
+        db, scope, operation, scope.dav_account_ids, own_changes=own_changes, **arguments,
     )
 
 

@@ -14,7 +14,11 @@ export function useKeepTyped(
   onOpenChange: (open: boolean) => void,
   /** "Discard this rule?" */
   question: string,
+  /** The person said yes. */
+  onDiscard?: () => void,
 ): {
+  /** Whether a field was typed in since the editor opened. */
+  isTyped: () => boolean;
   /** For the editor's content: a field in it was typed in. */
   onInput: () => void;
   /** Takes the place of `onOpenChange` wherever a person closes the editor. */
@@ -28,6 +32,7 @@ export function useKeepTyped(
     typed.current = false;
   }, [open]);
   return {
+    isTyped: () => typed.current,
     onInput: () => {
       typed.current = true;
     },
@@ -47,6 +52,7 @@ export function useKeepTyped(
         confirmLabel="Discard"
         onConfirm={() => {
           setAsking(false);
+          onDiscard?.();
           onOpenChange(false);
         }}
       />

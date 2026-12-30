@@ -104,6 +104,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The web app after a second look at every screen: the notice about unsent mail can be put away for good, Back closes an open mail, editors ask before typed text is dropped, a page that could not load says so and recovers by itself, and forms at the side use a phone's whole width. Search answers sooner after a start, and a second mail account can be added right after the first
 - A mail put back from the archive is not given up because everything was down or the account was locked for a while: that takes a comparison of its folder half an hour after it was sent. One that turns up after it was given up leaves the archive all the same, instead of standing in the archive and in the folder for good
 - The web app, as used by hand: a key acts on the mail last opened and every move says where it went with Undo; the reader's buttons fold into a menu instead of leaving the screen, and a long subject leaves the mail room; a phone's menu closes on a choice; the calendar follows the date past midnight, Today shows now, short events over midnight are no longer whole days; Sent and Drafts name the recipient, rows mark files and answers, a refused password is said in the account form, and an invitation is answered from its mail
+- After all locks were changed, search goes on by itself: the new search file is made at once instead of with the next mail that changes
+- Search in mail, contacts and events finds ä, ö, ü and ß typed as ae, oe, ue and ss, and the other way round. A contact is also found by their organization
+- `GET /api/outbox/{id}` and its files hand out a message that could not be sent, or may have been, so that it can be opened again
+- The assistant's button for a change nothing brings back says so ("Delete for good", "Accept, delete for good")
+- "Mail since 03:02 is still arriving" says what is missing, and goes once every mailbox was compared with its mail server
+- What is written in the web app is never lost: a mail that was begun is kept under a name of its own, files included, until it is sent, saved or deleted, and is offered above the list. Undo after Send, closing, Back, a reload and the next mail no longer cost it. Events, contacts, rules and settings keep what was typed as well
+- Compose, a contact's address and Undo open the compose window on a phone. It starts in To, Enter takes the first suggestion, Ctrl+Enter sends
+- A mail that could not be sent, or may have been, opens again from its notice and from the bell; the second kind asks before it goes out again
+- A conversation unfolds its unread mails, which count as read once they were on the screen, and can be archived or deleted as a whole
+- A Mail Key saved as a PDF or in a password manager stays the key when the page ends before Continue, and the PDF says when it was made
+- A mail that could not be put back from the archive is named in the bell, with the word that its copy is safe
+- The first message of a chat with the assistant can carry files
+- The line about mail that arrived during a pause ("16 new messages") reaches the devices that chose folders for their notifications. It was never sent to anybody
+- One alert that names no message cannot keep a mail that is stuck from being announced any more
+- Why a mail did not go out is said in words on the web
 
 ## [10.9.2] - 2026-12-27
 

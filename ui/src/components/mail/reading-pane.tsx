@@ -36,6 +36,7 @@ import { ReplyBox } from "@/components/mail/reply-box";
 import { DraftEditor } from "@/components/mail/draft-editor";
 import { ThreadMessage } from "@/components/mail/thread-message";
 import { BulkPanel } from "@/components/mail/bulk-panel";
+import { ConversationBar, useSeenOnScreen } from "@/components/mail/conversation-bar";
 import { MoveToFolderPopover } from "@/components/mail/move-to-folder-popover";
 import { useAssistantLaunch } from "@/hooks/use-assistant-launch";
 import { api } from "@/lib/api";
@@ -46,6 +47,7 @@ import { useOpenMessage } from "@/hooks/use-open-message";
 import { useAccount, useAccounts } from "@/hooks/use-accounts";
 import { useFolders } from "@/hooks/use-folders";
 import { useSelection } from "@/hooks/use-selection";
+import { useUnifiedFolders } from "@/hooks/use-unified-view";
 import { useAlerts, useDismissAlert } from "@/hooks/use-alerts";
 import { ReaderToolbar, type ReaderAction } from "@/components/mail/reader-toolbar";
 import type { IntentAction } from "@/lib/mail-intents";
@@ -57,9 +59,12 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
 import {
   explicitlyUnreadMailIdAtom,
+  isUnifiedViewAtom,
   requestMoveDialogAtom,
   requestSelectMailAtom,
   selectedMailIdAtom,
+  selectedUnifiedFolderAtom,
+  threadedViewAtom,
 } from "@/lib/atoms";
 
 /** `?message=` alone is a complete link: the mail view looks the message's
@@ -145,13 +150,53 @@ export function ReadingPane() {
   // rather than emptying a Trash the message already left.
   const isGlacier = primary?.is_glacier ?? false;
 
-  // A conversation reads newest first. Only the opened message starts
-  // expanded -- the newest one unless an older one was opened -- so every
-  // message above it is a collapsed row of fixed height, and the one
-  // scroll to it below lands where it stays.
+  // A conversation reads newest first. The opened message starts expanded and
+  // so does every unread one the list's row stands for: the others in the
+  // folders it shows, when it groups by conversation. In a list of single
+  // mails they have rows of their own and stay folded, with their dot.
   const newestFirst = [...messages].reverse();
-  const expandedIds =
-    expansion.mailId === mailId ? expansion.ids : new Set(primary ? [primary.id] : []);
+  const isThreaded = useAtomValue(threadedViewAtom);
+  const isUnified = useAtomValue(isUnifiedViewAtom);
+  const unifiedFolder = useAtomValue(selectedUnifiedFolderAtom);
+  const { data: unifiedViews } = useUnifiedFolders();
+  const expandedIds = useMemo(() => {
+    if (expansion.mailId === mailId) return expansion.ids;
+    const listed = new Set(
+      (isUnified ? unifiedViews?.find((v) => v.unified_name === unifiedFolder)?.folders : undefined)
+        ?.map((f) => f.folder_id),
+    );
+    return new Set(
+      (thread?.messages ?? [])
+        .filter(
+          (m) =>
+            m.id === primary?.id ||
+            (isThreaded && !m.is_seen && !m.is_draft &&
+              (m.folder_id === primary?.folder_id || listed.has(m.folder_id))),
+        )
+        .map((m) => m.id),
+    );
+  }, [
+    expansion, mailId, thread?.messages, primary?.id, primary?.folder_id, isThreaded, isUnified,
+    unifiedFolder, unifiedViews,
+  ]);
+  // Decided once per opened message: one that is read meanwhile stays unfolded.
+  useEffect(() => {
+    if (primary && expansion.mailId !== mailId) setExpansion({ mailId, ids: expandedIds });
+  }, [primary, expansion.mailId, mailId, expandedIds]);
+
+  // The others count as read only once they were on the screen.
+  useSeenOnScreen(
+    threadScrollRef,
+    mailId,
+    messages.filter((m) => !m.is_seen && m.id !== primary?.id && expandedIds.has(m.id)).map((m) => m.id),
+    (id) => {
+      const mail = messages.find((m) => m.id === id);
+      if (!mail) return;
+      mailAction.perform(
+        { accountId: mail.account_id, mailIds: [id], action: "mark_read" }, { undoable: false },
+      );
+    },
+  );
 
   useLayoutEffect(() => {
     const container = threadScrollRef.current;
@@ -544,6 +589,8 @@ export function ReadingPane() {
           setPendingGlacierRestore(null);
         }}
       />
+
+      <ConversationBar messages={messages} primary={primary} onAct={(input) => mailAction.perform(input)} />
 
       {/* The find bar takes its own row above the thread rather than
           floating over it, so the open message's header and its controls

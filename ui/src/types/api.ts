@@ -768,6 +768,26 @@ export interface PendingSendResponse {
   cc: string[] | null;
   bcc: string[] | null;
   subject: string | null;
+  body_text: string | null;
+  body_html: string | null;
+  in_reply_to: string | null;
+  references: string[] | null;
+  replaces_message_id: string | null;
+  attachments: PendingSendAttachmentSummary[];
+}
+
+/** A message the server gave up, as it was written. */
+export interface UnsentMessageResponse {
+  id: string;
+  account_id: string;
+  kind: string;
+  may_have_been_sent: boolean;
+  from_addr: string | null;
+  to: string[];
+  cc: string[] | null;
+  bcc: string[] | null;
+  subject: string | null;
+  body_text: string | null;
   body_html: string | null;
   in_reply_to: string | null;
   references: string[] | null;

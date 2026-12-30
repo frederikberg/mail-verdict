@@ -83,7 +83,8 @@ const MB = 1024 * 1024;
 let counter = 0;
 export function newId(): string {
   counter += 1;
-  return `f${counter}`;
+  // The page's start in it: a rule kept across a reload brings its ids along.
+  return `f${Math.round(performance.timeOrigin)}-${counter}`;
 }
 
 function isObject(value: unknown): value is Json {

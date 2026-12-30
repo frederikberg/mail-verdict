@@ -23,11 +23,13 @@ import {
   Snowflake,
   Wrench,
   Zap,
+  PenSquare,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { FolderTotal } from "@/components/sidebar/folder-total";
 import { useSettings } from "@/hooks/use-settings";
 import { Truncate } from "@/components/ui/truncate";
@@ -59,7 +61,6 @@ import { CalendarSidebar } from "@/components/calendar/calendar-sidebar";
 import { AssistantNavItem, AssistantSidebarChats } from "@/components/assistant/sidebar-parts";
 import { CalendarNavItem } from "@/components/calendar/calendar-nav-item";
 import { ClientOnly } from "@/components/client-only";
-import { ComposeDialog } from "@/components/mail/compose-dialog";
 import { NotificationBell } from "@/components/layout/notification-bell";
 import { useAccounts } from "@/hooks/use-accounts";
 import { useFolders } from "@/hooks/use-folders";
@@ -69,6 +70,7 @@ import { useMarkAccountView } from "@/hooks/use-open-message";
 import { useIsAdmin } from "@/hooks/use-me";
 import {
   isUnifiedViewAtom,
+  composeIntentAtom,
   requestSelectMailAtom,
   selectedAccountIdAtom,
   selectedFolderIdAtom,
@@ -159,7 +161,6 @@ function getContributingAccounts(
 // changes; these take nothing from it that changes then, so they sit those
 // renders out.
 const SidebarNotificationBell = memo(NotificationBell);
-const SidebarComposeDialog = memo(ComposeDialog);
 const SidebarFolderManageDialog = memo(FolderManageDialog);
 
 interface FolderRowProps {
@@ -307,6 +308,8 @@ export function AppSidebar() {
     selectedFolderIdAtom,
   );
   const requestSelectMail = useSetAtom(requestSelectMailAtom);
+  const setComposeIntent = useSetAtom(composeIntentAtom);
+  const { setOpenMobile } = useSidebar();
   const [selectedUnifiedFolder, setSelectedUnifiedFolder] = useAtom(
     selectedUnifiedFolderAtom,
   );
@@ -544,7 +547,16 @@ export function AppSidebar() {
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
-                <SidebarComposeDialog />
+                <Button
+                  className="w-full justify-start gap-2"
+                  onClick={() => {
+                    setOpenMobile(false);
+                    setComposeIntent({});
+                  }}
+                >
+                  <PenSquare className="h-4 w-4" />
+                  Compose
+                </Button>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>

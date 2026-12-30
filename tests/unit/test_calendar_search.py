@@ -64,6 +64,18 @@ class TestSearchableText:
             hit = _hit(data, query)
             assert hit is not None and hit.match.field == "notes", query
 
+    def test_umlauts_and_their_two_letters_find_each_other(self) -> None:
+        data = _body(_event(
+            "DTSTART:20270312T090000Z", "DTEND:20270312T100000Z", "SUMMARY:Übergabe",
+            "LOCATION:Mueller GmbH", self._NOTES,
+        ))
+        for query, field in (
+            ("uebergabe", "title"), ("müller", "place"), ("theaterstrasse 12", "notes"),
+        ):
+            assert _found(data, query), query
+            hit = _hit(data, query)
+            assert hit is not None and hit.match.field == field, query
+
     def test_what_a_result_never_shows_is_not_searched(self) -> None:
         """A zone named after a city, an alarm's text, a person's answer or a
         private property are in every event of some calendars."""
