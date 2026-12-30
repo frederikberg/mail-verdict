@@ -125,13 +125,14 @@ async def dav_body(session: AsyncSession, object_id: uuid.UUID) -> str:
 async def sent_drafts(
     session: AsyncSession, *, account_id: uuid.UUID | None = None, sender: str | None = None,
 ) -> list[dict[str, Any]]:
-    """What a mail account, or an address, was told to send, oldest first."""
+    """What a mail account, or an address, was told to send, oldest first,
+    without the sends PostIMAP has emptied."""
     query = select(Outbox.draft).order_by(Outbox.created_at)
     if account_id is not None:
         query = query.where(Outbox.account_id == account_id)
     with unsealed(TEST_KEYS.ring_of_everything()):
         drafts = list(await session.scalars(query))
-    return [draft for draft in drafts if sender is None or draft["from"] == sender]
+    return [draft for draft in drafts if draft and (sender is None or draft["from"] == sender)]
 
 
 async def sent_files(

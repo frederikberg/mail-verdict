@@ -138,7 +138,8 @@ async def _seed_account(migrated_db: DatabaseConnection) -> uuid.UUID:
 async def _sends_with_subject(migrated_db: DatabaseConnection, subject: str) -> int:
     async with migrated_db.session() as session:
         drafts = await session.scalars(select(Outbox.draft).where(Outbox.kind == "send"))
-        return sum(draft["subject"] == subject for draft in drafts)
+        # A send that ended a while ago is empty.
+        return sum(draft["subject"] == subject for draft in drafts if draft)
 
 
 class TestSendMailIdempotencyKey:
