@@ -52,6 +52,10 @@ import {
 } from "@/lib/atoms";
 import { buildMailUrl, unifiedFolderOf } from "@/lib/mail-url";
 import { useOpenMessage } from "@/hooks/use-open-message";
+import { userLocalStorage } from "@/lib/user-storage";
+
+/** The message last open, per person. */
+const OPEN_MAIL_KEY = "mailverdict:open-mail";
 
 export function useMailUrlSync(): void {
   const searchParams = useSearchParams();
@@ -99,7 +103,12 @@ export function useMailUrlSync(): void {
 
     const paramAccount = searchParams.get("account");
     const paramFolder = searchParams.get("folder");
-    const paramMessage = searchParams.get("message");
+    let paramMessage = searchParams.get("message");
+    // Opening the app afresh on a computer comes back to the mail left open.
+    // A phone starts on the list: its reading pane covers it.
+    const restored = !paramMessage && arrivedHere && raw === "" && messageId === null
+      && window.matchMedia("(min-width: 768px)").matches;
+    if (restored) paramMessage = userLocalStorage().getItem(OPEN_MAIL_KEY);
 
     // `?message=` alone is a complete link -- the message's own location
     // is looked up, so the account/folder params (if any) are redundant
@@ -113,6 +122,7 @@ export function useMailUrlSync(): void {
           if (cancelled) return;
           applyMessagePlace(place);
         } catch {
+          if (restored) userLocalStorage().removeItem(OPEN_MAIL_KEY);
           // A moved-or-resynced message id: leave the current selection
           // alone rather than clearing it out from under the reader over
           // a dead link nobody asked to follow.
@@ -154,6 +164,17 @@ export function useMailUrlSync(): void {
     // since this must run only when the URL itself moved.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  // The mail on screen, for the next time the app is opened.
+  const rememberedRef = useRef(false);
+  useEffect(() => {
+    if (messageId !== null) {
+      userLocalStorage().setItem(OPEN_MAIL_KEY, messageId);
+      rememberedRef.current = true;
+    } else if (rememberedRef.current) {
+      userLocalStorage().removeItem(OPEN_MAIL_KEY);
+    }
+  }, [messageId]);
 
   // Write: the URL always follows the current selection. previousMessageIdRef
   // starts at whatever the selection already was (not undefined), so the
