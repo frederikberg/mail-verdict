@@ -52,6 +52,7 @@ import { isMailListQuery } from "@/lib/query-persister";
 import { readTimeOf } from "@/lib/read-clock";
 import { type MailNavDirection, mailNavDirectionAtom } from "@/store/mail-nav-atom";
 import { folderKeys } from "@/hooks/use-folders";
+import { settingsKeys } from "@/hooks/use-settings";
 import type { FolderResponse, MessageSummary, ThreadResponse } from "@/types/api";
 
 /** Actions whose undo is offered in a toast the moment they are taken --
@@ -78,6 +79,19 @@ function subjectLine(row: MessageSummary | undefined): string | undefined {
 function folderNameOf(qc: QueryClient, accountId: string, folderId: string): string | undefined {
   const folder = qc.getQueryData<FolderResponse[]>(folderKeys.list(accountId))?.find((f) => f.id === folderId);
   return folder ? folderDisplayName(folder) : undefined;
+}
+
+/** Whether the server marks mail read as this action files it: the person's
+ * setting, for what goes to Archive or Junk. */
+function filesAsRead(
+  qc: QueryClient, accountId: string, action: IntentAction, targetFolderId: string | undefined,
+): boolean {
+  const role = action === "move"
+    ? qc.getQueryData<FolderResponse[]>(folderKeys.list(accountId))?.find((f) => f.id === targetFolderId)?.special_use
+    : action === "archive" ? "archive" : action === "spam" ? "junk" : undefined;
+  if (role !== "archive" && role !== "junk") return false;
+  const settings = qc.getQueryData<Record<string, unknown>>(settingsKeys.category("mail"));
+  return settings?.mark_read_on_file_to_archive_or_junk !== false;
 }
 
 /** How many messages the conversation of `mailId` holds, as last seen. */
@@ -295,6 +309,7 @@ export function useMailAction() {
           action: input.action,
           targetFolderId: input.targetFolderId,
           confirmed: input.confirmed,
+          landsRead: filesAsRead(qc, input.accountId, input.action, input.targetFolderId),
           messages: input.mailIds.map((id) =>
             snapshotMessage(
               cached, current, id, snapshots++ < ROW_SNAPSHOT_LIMIT, input.seenFolderIds?.[id],

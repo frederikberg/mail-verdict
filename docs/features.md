@@ -92,7 +92,11 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 
 - Read/unread, flag, archive, trash, permanent delete (with confirmation, since it is
   irreversible), keywords, drag-and-drop moves (a long press selects instead of dragging on a
-  touch device) and a type-to-filter "Move to..." picker in the reading pane.
+  touch device) and a type-to-filter "Move to..." picker in the reading pane. The reader keeps
+  the frequent actions as icons and the rest in a menu, folding by the width of the pane. A move
+  says where the mail went, with Undo.
+- Sent and Drafts name the recipient on each row, and a row shows whether a mail carries a file
+  and whether it was answered.
 - Bulk actions over a selection or a whole folder, threaded or not.
 - **Keyboard:** `j`/`k` and the arrow keys move the reading pane between messages, `c` composes,
   `Shift+R` replies, `a` replies all, `f` forwards, `v` moves the open message, `e` archives,
