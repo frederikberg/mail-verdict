@@ -140,8 +140,10 @@ def _parse_service_version(service_version: str) -> tuple[int, ...]:
     """
     Parse a dotted X.Y.Z service version into a comparable tuple.
 
+    A preview (X.Y.Z-rc.N) carries everything the release it precedes does, so it counts as X.Y.Z.
+
     Args:
-        service_version: e.g. "1.0.1"
+        service_version: e.g. "1.0.1" or "2.0.0-rc.1"
 
     Returns:
         A tuple of ints, or an empty tuple if unparseable (treated as older
@@ -149,7 +151,7 @@ def _parse_service_version(service_version: str) -> tuple[int, ...]:
         reports the capability as unavailable rather than raising)
     """
     parts: list[int] = []
-    for piece in service_version.split("."):
+    for piece in service_version.partition("-")[0].split("."):
         if not piece.isdigit():
             return ()
         parts.append(int(piece))
