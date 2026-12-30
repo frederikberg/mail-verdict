@@ -13,6 +13,7 @@ SearchUnavailable when no search process answers.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -25,6 +26,9 @@ from mail_verdict.search.client import ask_about_people
 if TYPE_CHECKING:
     from mail_verdict.auth.scope import Scope
     from mail_verdict.database.connection import DatabaseConnection
+
+_NAMES_SECONDS = 1.0
+
 
 class GroupCard(NamedTuple):
     """A card that lists contacts."""
@@ -107,6 +111,23 @@ async def contacts_of(
     except SearchUnavailable:
         return set()
     return {uuid.UUID(i) for i in found.answer["contacts"]} if found.answer else set()
+
+
+async def contact_names(
+    db: DatabaseConnection, scope: Scope, books: Iterable[uuid.UUID], addresses: Iterable[str],
+) -> dict[str, str]:
+    """What the contacts call these addresses, by address in lower case. A
+    mail list asks this, so it never waits long and never fails: without a
+    search process to answer at once, nobody is named."""
+    try:
+        async with asyncio.timeout(_NAMES_SECONDS):
+            found = await ask_about_people(
+                db, scope, "contact_names", own_changes=False, books=_texts(books),
+                addresses=sorted(set(addresses)),
+            )
+    except SearchUnavailable, TimeoutError:
+        return {}
+    return dict(found.answer["names"]) if found.answer else {}
 
 
 def _texts(ids: Iterable[uuid.UUID]) -> list[str]:

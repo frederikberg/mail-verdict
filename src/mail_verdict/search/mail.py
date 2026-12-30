@@ -9,9 +9,11 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from sqlalchemy import select
 
+from mail_verdict.core.snippet import build_snippet
 from mail_verdict.database.models import GlacierMessage, Message
 from mail_verdict.database.projection import MessageDisplay, load_display
 from mail_verdict.search.client import MailFilter, ask_about_mail
+from mail_verdict.search.rows import file_names
 from mail_verdict.search.text import fold, place_of, snippet_of
 from mail_verdict.search.words import SEARCH_FIELDS, wanted_terms, wanted_words
 
@@ -79,17 +81,21 @@ async def search_mail(
     looked_for = [word for alternative in wanted for word in alternative.words]
     async with db.session() as session:
         shown = await load_shown(session, scope, list(tiers), narrowed)
-        beginnings = {m.id: _beginning(m, fields) for m in shown}
-        # What the excerpt is around is mostly in the row; only for the others
-        # is the text opened.
-        bodies = await _bodies(session, [
-            i for i, text in beginnings.items() if place_of(looked_for[0], fold(text)) is None
-        ]) if "body" in fields else {}
+        begins = {m.id: _without_subject(m.snippet or "", m.subject or "") for m in shown}
+        # The text is opened only where what was looked for is nowhere to be
+        # seen yet: not in its beginning, and not on the row.
+        unseen = [
+            m.id for m in shown if not any(
+                place_of(looked_for[0], fold(text))
+                for text in (begins[m.id], _on_the_row(m, fields))
+            )
+        ] if "body" in fields else []
+        bodies = await _bodies(session, unseen) if unseen else {}
+        files = await file_names(session, unseen) if unseen else {}
     snippets = await asyncio.to_thread(
         lambda: {
-            m.id: snippet_of(
-                f"{beginnings[m.id]} {bodies.get(m.id) or (m.snippet if 'body' in fields else '')}",
-                looked_for,
+            m.id: snippet_of(begins[m.id], looked_for) if m.id not in unseen else _excerpt(
+                bodies.get(m.id), files.get(m.id, []), m.subject or "", looked_for,
             ) for m in shown
         },
     )
@@ -115,13 +121,32 @@ async def load_shown(
     ]
 
 
-def _beginning(message: MessageDisplay, fields: Collection[str]) -> str:
-    """The parts searched, in the order an excerpt prefers them, but the text."""
+def _on_the_row(message: MessageDisplay, fields: Collection[str]) -> str:
+    """The parts searched that a result shows without any excerpt."""
     parts = {
         "subject": message.subject or "", "from": message.from_addr or "",
-        "to": " ".join(message.to_addrs),
+        "to": " ".join([*message.to_addrs, *message.recipient_names.values()]),
     }
     return " ".join(part for name, part in parts.items() if name in fields)
+
+
+def _without_subject(written: str, subject: str) -> str:
+    """A text without the subject it opens with as a heading."""
+    if subject and fold(written).startswith(fold(subject)):
+        return written[len(subject):].lstrip(" -:|.")
+    return written
+
+
+def _excerpt(body: str | None, files: list[str], subject: str, looked_for: list[str]) -> str | None:
+    """An excerpt of what somebody wrote, without the header lines of quoted
+    mail: around the word looked for, else the name of the attached file that
+    holds it, else the beginning."""
+    written = _without_subject(build_snippet(body, len(body or "")) or "", subject)
+    named = " ".join(files)
+    for text in (written, named):
+        if any(place_of(word, fold(text)) for word in looked_for):
+            return snippet_of(text, looked_for)
+    return snippet_of(written, looked_for)
 
 
 async def _bodies(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, str | None]:

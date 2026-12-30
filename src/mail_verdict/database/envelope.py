@@ -26,6 +26,8 @@ class Envelope(NamedTuple):
     bcc_addrs: list[str]
     reply_to: str | None
     snippet: str | None
+    # The names the recipients were written with, by address.
+    names: dict[str, str]
 
     @classmethod
     def of(cls, stored: dict[str, Any]) -> Envelope:
@@ -33,7 +35,7 @@ class Envelope(NamedTuple):
         return cls(
             stored.get("subject"), stored.get("from"), stored.get("to") or [],
             stored.get("cc") or [], stored.get("bcc") or [], stored.get("reply_to"),
-            stored.get("snippet"),
+            stored.get("snippet"), stored.get("names") or {},
         )
 
 
@@ -71,6 +73,11 @@ class HasEnvelope:
     def reply_to(self) -> str | None:
         """Where answers go."""
         return Envelope.of(self.envelope).reply_to
+
+    @property
+    def recipient_names(self) -> dict[str, str]:
+        """The names the mail gave its recipients, by address."""
+        return Envelope.of(self.envelope).names
 
     @property
     def snippet(self) -> str | None:

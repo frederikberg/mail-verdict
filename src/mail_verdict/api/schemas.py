@@ -82,6 +82,12 @@ class MessageSummary(BaseModel):
     subject: str | None = None
     from_addr: str | None = None
     to_addrs: Any | None = None
+    to_names: list[str | None] = Field(
+        default_factory=list,
+        description="The name of each entry of to_addrs, in the same order and always as "
+        "many: the name the mail was written with, or in a Sent or Drafts folder what the "
+        "person's contacts call the address. null where neither has one.",
+    )
     received_at: datetime | None = None
     is_seen: bool = False
     is_flagged: bool = False
@@ -96,7 +102,15 @@ class MessageSummary(BaseModel):
     )
     thread_count: int | None = Field(
         default=None,
-        description="Number of messages in the thread, only present when threaded=true",
+        description="Number of messages of the thread that are in this list's folder and "
+        "filter, only present when threaded=true: what an action on the row's conversation "
+        "covers. The number a row shows is conversation_count.",
+    )
+    conversation_count: int | None = Field(
+        default=None,
+        description="Number of messages in the whole conversation, in every folder of the "
+        "account: as many as GET /messages/{id}/thread returns. Only present when "
+        "threaded=true",
     )
     unread_in_thread: int | None = Field(
         default=None,

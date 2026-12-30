@@ -191,6 +191,12 @@ def _contacts_of(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[s
     )}
 
 
+def _contact_names(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[str, Any]:
+    return {"names": people.names_of(
+        held.connection, _books(scope, arguments), arguments["addresses"],
+    )}
+
+
 def _recent_contacts(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"contacts": people.recent_contacts(
         held.connection, _books(scope, arguments), list(scope.account_ids), arguments["own"],
@@ -214,6 +220,7 @@ def _written_to(held: _Open, scope: Scope, arguments: dict[str, Any]) -> dict[st
 _OPERATIONS: dict[str, Answer] = {
     "words": _words, "model": _model, "meaning": _meaning,
     "contact_groups": _contact_groups, "contact_photos": _contact_photos,
-    "contacts_of": _contacts_of, "recent_contacts": _recent_contacts,
+    "contacts_of": _contacts_of, "contact_names": _contact_names,
+    "recent_contacts": _recent_contacts,
     "correspondents": _correspondents, "written_to": _written_to,
 }

@@ -50,7 +50,7 @@ from tests.helpers.sealed_pg import TEST_KEYS
 _MSG_KEY = "message.msg_key"
 _ENVELOPE = {
     "subject": "subject", "from_addr": "from", "to_addrs": "to", "cc_addrs": "cc",
-    "bcc_addrs": "bcc", "reply_to": "reply_to", "snippet": "snippet",
+    "bcc_addrs": "bcc", "reply_to": "reply_to", "snippet": "snippet", "names": "names",
 }
 _DRAFT = {
     "from_addr": "from", "to_addrs": "to", "cc_addrs": "cc", "bcc_addrs": "bcc",

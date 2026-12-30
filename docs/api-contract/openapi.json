@@ -9567,6 +9567,18 @@
             "title": "Account Id",
             "type": "string"
           },
+          "conversation_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Number of messages in the whole conversation, in every folder of the account: as many as GET /messages/{id}/thread returns. Only present when threaded=true",
+            "title": "Conversation Count"
+          },
           "folder_id": {
             "format": "uuid",
             "title": "Folder Id",
@@ -9678,7 +9690,7 @@
                 "type": "null"
               }
             ],
-            "description": "Number of messages in the thread, only present when threaded=true",
+            "description": "Number of messages of the thread that are in this list's folder and filter, only present when threaded=true: what an action on the row's conversation covers. The number a row shows is conversation_count.",
             "title": "Thread Count"
           },
           "thread_id": {
@@ -9694,6 +9706,21 @@
               }
             ],
             "title": "To Addrs"
+          },
+          "to_names": {
+            "description": "The name of each entry of to_addrs, in the same order and always as many: the name the mail was written with, or in a Sent or Drafts folder what the person's contacts call the address. null where neither has one.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "To Names",
+            "type": "array"
           },
           "unread_in_thread": {
             "anyOf": [
@@ -13520,6 +13547,18 @@
             "title": "Account Id",
             "type": "string"
           },
+          "conversation_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Number of messages in the whole conversation, in every folder of the account: as many as GET /messages/{id}/thread returns. Only present when threaded=true",
+            "title": "Conversation Count"
+          },
           "folder_id": {
             "format": "uuid",
             "title": "Folder Id",
@@ -13636,7 +13675,7 @@
                 "type": "null"
               }
             ],
-            "description": "Number of messages in the thread, only present when threaded=true",
+            "description": "Number of messages of the thread that are in this list's folder and filter, only present when threaded=true: what an action on the row's conversation covers. The number a row shows is conversation_count.",
             "title": "Thread Count"
           },
           "thread_id": {
@@ -13652,6 +13691,21 @@
               }
             ],
             "title": "To Addrs"
+          },
+          "to_names": {
+            "description": "The name of each entry of to_addrs, in the same order and always as many: the name the mail was written with, or in a Sent or Drafts folder what the person's contacts call the address. null where neither has one.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "To Names",
+            "type": "array"
           },
           "unread_in_thread": {
             "anyOf": [
@@ -13974,6 +14028,18 @@
             "title": "Account Id",
             "type": "string"
           },
+          "conversation_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Number of messages in the whole conversation, in every folder of the account: as many as GET /messages/{id}/thread returns. Only present when threaded=true",
+            "title": "Conversation Count"
+          },
           "folder_id": {
             "format": "uuid",
             "title": "Folder Id",
@@ -14090,7 +14156,7 @@
                 "type": "null"
               }
             ],
-            "description": "Number of messages in the thread, only present when threaded=true",
+            "description": "Number of messages of the thread that are in this list's folder and filter, only present when threaded=true: what an action on the row's conversation covers. The number a row shows is conversation_count.",
             "title": "Thread Count"
           },
           "thread_id": {
@@ -14114,6 +14180,21 @@
               }
             ],
             "title": "To Addrs"
+          },
+          "to_names": {
+            "description": "The name of each entry of to_addrs, in the same order and always as many: the name the mail was written with, or in a Sent or Drafts folder what the person's contacts call the address. null where neither has one.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "To Names",
+            "type": "array"
           },
           "unread_in_thread": {
             "anyOf": [
