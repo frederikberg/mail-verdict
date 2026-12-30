@@ -132,6 +132,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An event and the mail to its guests are stored together or not at all, an answer and its reply too
 - A move into the archive that stopped half way and is asked for again leaves the mail in the archive, shown; a mail filed elsewhere in the meantime stays there; asking again for a move that is done is answered as done
 - Conversations in a large archive are all looked at in turn, not the first 200 for ever
+- Contact groups stay groups through the upgrade from version 10, Apple's among them, and its check compares them. A mail in the archive that no list of version 10 showed is shown
 
 ## [10.9.2] - 2026-12-27
 

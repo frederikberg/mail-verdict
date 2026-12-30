@@ -36,7 +36,7 @@ SHOWN = 10
 _RESHAPED = frozenset({
     "content_type", "color", "recurrence_id", "starter_kind", "supported_components",
     "envelope", "connection", "draft", "meta", "headline", "content", "snapshot", "name",
-    "keywords", "references", "embedding",
+    "keywords", "references", "embedding", "is_group", "visible_at",
 })
 
 
@@ -111,6 +111,17 @@ _ENVELOPE = {
     "keywords": "CASE WHEN cardinality(t.keywords) = 0 THEN NULL ELSE to_jsonb(t.keywords) END",
     "references": 'to_jsonb(t."references")',
 }
+# Since when an archived mail is shown (plan.py's _archived).
+_SHOWN = (
+    "CASE WHEN t.state = 'glaciered' THEN coalesce(t.visible_at, t.glaciered_at, t.updated_at) "
+    "ELSE t.visible_at END"
+)
+# Whether a card says it is a group: read here from its text by the database,
+# as nothing in version 10 kept it.
+_GROUP = (
+    r"t.kind = 'addressbook' AND regexp_replace(t.data, E'\r?\n[ \t]', '', 'g') "
+    r"~* E'(^|\n)(x-addressbookserver-)?kind(;[^:\n]*)?:[ \t]*group[ \t]*(\r|\n|$)'"
+)
 
 
 def _envelope(row: Any) -> Fields:
@@ -213,8 +224,10 @@ KINDS: tuple[Kind, ...] = (
          bucket=("t.account_id", "account_id")),
     Kind("outbox_attachments", m.OutboxAttachment, old=_META, new=_meta),
     Kind("glacier_messages", m.GlacierMessage, alive=_OF_AN_ACCOUNT,
-         skip=_MAIL_SKIP | {"last_error"},
-         old=_ENVELOPE, new=_envelope, bucket=("t.folder_id", "folder_id")),
+         skip=_MAIL_SKIP | {"last_error", "visible_at"},
+         old={**_ENVELOPE, "shown": _SHOWN},
+         new=lambda row: {**_envelope(row), "shown": row.visible_at},
+         bucket=("t.folder_id", "folder_id")),
     Kind("glacier_attachments", m.GlacierAttachment, skip=_TYPED,
          alive="EXISTS (SELECT 1 FROM glacier_messages g WHERE g.id = t.glacier_message_id "
                f"AND {_OWNED.format('g')})",
@@ -235,9 +248,10 @@ KINDS: tuple[Kind, ...] = (
          skip=frozenset({"updated_at"}),
          old={"uid": "t.uid", "summary": "t.summary", "tz": "t.dtstart_tz",
               "organizer": "t.organizer", "attendees": "t.attendees",
-              "emails": "to_jsonb(t.emails)"},
-         new=lambda row: {name: (row.envelope or {}).get(name) for name in (
-             "uid", "summary", "tz", "organizer", "attendees", "emails")}),
+              "emails": "to_jsonb(t.emails)", "group": _GROUP},
+         new=lambda row: {"group": row.is_group, **{
+             name: (row.envelope or {}).get(name) for name in (
+                 "uid", "summary", "tz", "organizer", "attendees", "emails")}}),
     Kind("user_identities", m.UserIdentity, key=("subject",)),
     Kind("sign_ins", m.SignIn),
     Kind("user_settings", m.UserSetting, key=("user_id", "category")),

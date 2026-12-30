@@ -28,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from mail_verdict.calendar.vcard import is_group
 from mail_verdict.core.encryption import EncryptionError, decrypt, encrypt
 from mail_verdict.database import models as m
 from mail_verdict.embeddings.vectors import pack
@@ -328,6 +329,10 @@ def _mail(ctx: Context, row: Row, values: Values) -> Values:
 
 
 def _archived(ctx: Context, row: Row, values: Values) -> Values:
+    """A mail the archive alone holds is shown there, also one version 10 left
+    in no list."""
+    if row["state"] == "glaciered":
+        values["visible_at"] = row["visible_at"] or row["glaciered_at"] or row["updated_at"]
     return _mail(ctx, row, values)
 
 
@@ -403,16 +408,6 @@ def _collection(ctx: Context, row: Row, values: Values) -> Values:
     return values
 
 
-def _is_group(card: str) -> bool:
-    """Whether a contact is a group (the sync service's codec.ts → `isGroupCard`)."""
-    unfolded = card.replace("\r\n ", "").replace("\n ", "").lower()
-    return any(
-        line.split(":", 1)[-1].strip() == "group"
-        for line in unfolded.splitlines()
-        if line.split(":", 1)[0].split(";", 1)[0] in ("kind", "x-addressbookserver-kind")
-    )
-
-
 def _dav_object(ctx: Context, row: Row, values: Values) -> Values:
     values = _drop(
         values, "uid", "summary", "dtstart_tz", "organizer", "attendees", "emails",
@@ -426,7 +421,7 @@ def _dav_object(ctx: Context, row: Row, values: Values) -> Values:
         "organizer": row["organizer"], "attendees": row["attendees"],
         "emails": None if row["emails"] is None else list(row["emails"]),
     }
-    values["is_group"] = row["kind"] == "vcard" and _is_group(row["data"])
+    values["is_group"] = row["kind"] == "addressbook" and is_group(row["data"])
     return values
 
 

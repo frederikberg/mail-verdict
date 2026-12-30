@@ -254,19 +254,18 @@ def _without_photo(data: str) -> str:
 
 
 def is_group(data: str) -> bool:
-    """Whether a vCard's own KIND property names it a group rather than
-    a person -- Nextcloud writes one such record per address-book group,
-    indistinguishable from an ordinary contact by any property PostIMAP
-    parses (its `summary`/`emails` columns come from FN/EMAIL exactly the
-    same way for both). No support for what a group's members are; only
-    for not presenting one as a person with no address."""
+    """Whether a vCard names itself a group rather than a person: KIND, or
+    the property of its own that Apple's version 3 cards say it in. The
+    same question PostIMAP answers in `dav_objects.is_group`, for a card it
+    has not parsed. No support for what a group's members are; only for not
+    presenting one as a person with no address."""
     for line in _unfold_lines(data):
         parsed = _split_content_line(line)
         if parsed is None:
             continue
         name, _params, value = parsed
-        if name == "KIND":
-            return value.strip().lower() == "group"
+        if name in ("KIND", "X-ADDRESSBOOKSERVER-KIND") and value.strip().lower() == "group":
+            return True
     return False
 
 

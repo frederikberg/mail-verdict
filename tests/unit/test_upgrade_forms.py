@@ -11,7 +11,7 @@ import uuid
 import pytest
 
 from mail_verdict.seal.codec import msg_key_content
-from upgrade.from_v10.plan import MessageKeys, _is_group, media_type, snippet_of
+from upgrade.from_v10.plan import MessageKeys, media_type, snippet_of
 
 
 @pytest.mark.parametrize(("text", "first"), [
@@ -48,13 +48,6 @@ def test_the_first_words_end_after_200_characters_not_inside_one() -> None:
 ])
 def test_a_kind_of_file(stated: str | None, stored: str) -> None:
     assert media_type(stated) == stored
-
-
-def test_a_group_of_contacts_is_told_from_a_contact() -> None:
-    card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Team\r\n{}\r\nEND:VCARD\r\n"
-    assert _is_group(card.format("X-ADDRESSBOOKSERVER-KIND:group"))
-    assert _is_group(card.format("KIND:Group"))
-    assert not _is_group(card.format("NOTE:kind:group"))
 
 
 def test_a_row_about_a_mail_that_is_gone_keeps_the_key_that_mail_had() -> None:
