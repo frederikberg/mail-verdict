@@ -195,6 +195,14 @@ export function MailList() {
   // loading skeleton) per keystroke.
   const [filterText, setFilterText] = useState("");
   const [debouncedFilterText, setDebouncedFilterText] = useState("");
+  // What was typed to narrow one folder says nothing about the next.
+  const [filteredPlace, setFilteredPlace] = useState("");
+  const place = `${accountId}:${folderId}:${selectedUnifiedFolder}`;
+  if (place !== filteredPlace) {
+    setFilteredPlace(place);
+    if (filterText) setFilterText("");
+    if (debouncedFilterText) setDebouncedFilterText("");
+  }
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedFilterText(filterText), 150);
     return () => clearTimeout(timer);

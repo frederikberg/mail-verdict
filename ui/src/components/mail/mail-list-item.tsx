@@ -29,8 +29,10 @@ import type { MailRowAction, MessageSummary } from "@/types/api";
 // assistive technology), which Chromium's own heuristic there often does
 // not grant -- data-kbd-focus is DragMail's own hand-rolled equivalent,
 // which does.
+// Hidden controls take no width either, so a sender name uses the line until
+// the row is hovered or reached by keyboard.
 const revealOnHoverClass =
-  "opacity-0 pointer-events-none group-hover/row:opacity-100 group-hover/row:pointer-events-auto group-data-[kbd-focus]/row:opacity-100 group-data-[kbd-focus]/row:pointer-events-auto";
+  "w-0 overflow-hidden px-0 group-hover/row:w-auto group-hover/row:px-1 group-data-[kbd-focus]/row:w-auto group-data-[kbd-focus]/row:px-1 opacity-0 pointer-events-none group-hover/row:opacity-100 group-hover/row:pointer-events-auto group-data-[kbd-focus]/row:opacity-100 group-data-[kbd-focus]/row:pointer-events-auto";
 
 /** The first recipient, for a row's avatar. */
 function recipientName(to: string[] | null): string {
@@ -144,7 +146,7 @@ export function MailListItem({
         // one real tab stop (dnd-kit's keyboard-drag support already
         // needs it) and declares the named group every hover/focus
         // reveal below keys off instead.
-        "relative flex cursor-pointer items-start gap-3 border-b px-4 py-3 transition-colors",
+        "relative flex cursor-pointer select-none items-start gap-3 border-b px-4 py-3 transition-colors",
         isSelected
           ? "bg-accent border-l-2 border-l-primary"
           : isChecked

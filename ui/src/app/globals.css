@@ -99,6 +99,7 @@ html {
   --mv-theme: light;
 }
 html.dark {
+  color-scheme: dark;
   --mv-theme: dark;
 }
 html.dark.mail-original {

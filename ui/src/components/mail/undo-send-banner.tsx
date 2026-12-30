@@ -139,8 +139,10 @@ export function UndoSendBanner() {
 
   if (!pending || pending.length === 0) return null;
 
+  // Laid over the page's header, so that the list below does not jump.
   return (
-    <>
+    <div className="relative z-30 h-0">
+      <div className="absolute inset-x-0 bottom-0 shadow-sm">
       {pending.map((row) => (
         <PendingSendRow
           key={row.id}
@@ -151,6 +153,7 @@ export function UndoSendBanner() {
           }
         />
       ))}
-    </>
+      </div>
+    </div>
   );
 }

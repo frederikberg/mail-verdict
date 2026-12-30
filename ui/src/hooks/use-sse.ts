@@ -139,6 +139,7 @@ export function useSSE(accountId?: string) {
   const takesInvitationsRef = useRef(false);
   takesInvitationsRef.current = pushDevice?.invitations_enabled === true;
   const lastEventIdRef = useRef<string | null>(null);
+  const saidOutboxRef = useRef(new Set<string>());
   const reconnectDelayRef = useRef(RECONNECT_DELAY_MS);
   const sourceRef = useRef<EventSource | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -563,10 +564,13 @@ export function useSSE(accountId?: string) {
             // confirming the draft copy landed in the Drafts folder, not a
             // send, so it gets none of these toasts. compose-form already
             // told the user "Draft saved" when the row was created.
-            const toast = outboxToastFor(
+            // One row can report the same state twice; it is said once.
+            const said = `${data.id}:${data.status}`;
+            const toast = saidOutboxRef.current.has(said) ? null : outboxToastFor(
               data.status as OutboxStatus, data.kind as OutboxKind | undefined,
             );
             if (toast) {
+              saidOutboxRef.current.add(said);
               pushToast(toast.message, toast.variant, data.status === "dead" ? 0 : 5000);
             }
           }

@@ -19,7 +19,7 @@
  * one by itself, so an accepted invitation without one never reminds.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, HelpCircle, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -41,7 +41,7 @@ import { useCalendars } from "@/hooks/use-calendars";
 import { useIdentities } from "@/hooks/use-identities";
 import type { EventInstance, EventReminder, Partstat } from "@/types/api";
 
-type Answer = "accepted" | "tentative" | "declined";
+export type Answer = "accepted" | "tentative" | "declined";
 
 const OPTIONS: { value: Answer; label: string; icon: typeof Check }[] = [
   { value: "accepted", label: "Accept", icon: Check },
@@ -96,9 +96,12 @@ interface RsvpControlProps {
    * itself on an outside press must not, since the dialog is a layer of
    * its own on top of it. */
   onLayerChange?: (open: boolean) => void;
+  /** An answer already chosen before the event existed: asked for as soon as
+   * it can be given, once. */
+  chosen?: Answer;
 }
 
-export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
+export function RsvpControl({ event, onLayerChange, chosen }: RsvpControlProps) {
   const respond = useRespond();
   const { data: calendars } = useCalendars();
   const { data: identities } = useIdentities();
@@ -163,6 +166,15 @@ export function RsvpControl({ event, onLayerChange }: RsvpControlProps) {
     setWholeSeries(true);
     onLayerChange?.(true);
   };
+
+  const askedRef = useRef(false);
+  const answerable = !!identity && !readOnly && !held;
+  useEffect(() => {
+    if (!chosen || askedRef.current || !answerable) return;
+    askedRef.current = true;
+    ask(chosen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chosen, answerable]);
 
   const close = () => {
     setPending(null);

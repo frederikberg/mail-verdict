@@ -88,6 +88,8 @@ export function RulesPage() {
 }
 
 function RulesBody({ pipeline }: { pipeline: PipelineDocument }) {
+  const { data: mailAccounts } = useAccounts();
+  const spamOffEverywhere = !!mailAccounts && !mailAccounts.some((a) => a.spam_enabled);
   const { data: accounts } = useAccounts();
   const { data: health } = usePipelineHealth();
   const folderName = useFolderNames();
@@ -325,6 +327,8 @@ function RulesBody({ pipeline }: { pipeline: PipelineDocument }) {
                           scope: scopeLabel(stage),
                           warnings: warningsByStage.get(stage.stage_id) ?? [],
                           actions: actionsFor(stage, members),
+                          // The model's check runs only on accounts that switched spam detection on.
+                          offNote: stage.type === "classify" && spamOffEverywhere ? "off for all accounts" : undefined,
                         };
                         return isFixedStage(stage) || needle ? (
                           <FixedRuleRow key={stage.stage_id} {...props} />

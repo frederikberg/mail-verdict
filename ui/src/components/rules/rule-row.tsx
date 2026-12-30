@@ -80,6 +80,7 @@ export function RuleRowView({
   warnings,
   actions,
   handle,
+  offNote,
 }: {
   stage: StageOut;
   summary: RuleSummary;
@@ -88,8 +89,10 @@ export function RuleRowView({
   actions: RuleRowActions;
   /** The drag handle, when this row can be reordered by dragging. */
   handle?: ReactNode;
+  /** Why the rule's own switch has nothing to switch, when it has not. */
+  offNote?: string;
 }) {
-  const muted = !stage.enabled;
+  const muted = !stage.enabled || !!offNote;
   return (
     <div
       data-testid="rule-row"
@@ -107,6 +110,7 @@ export function RuleRowView({
         </p>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
           <span className="hidden text-xs text-muted-foreground sm:inline">{scope}</span>
+          {offNote && <Badge variant="secondary">{offNote}</Badge>}
           {summary.stop && (
             <Tooltip>
               <TooltipTrigger render={<Badge variant="secondary" className="cursor-help" />}>
@@ -131,7 +135,9 @@ export function RuleRowView({
           >
             <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
             <span className="min-w-0 break-words">
-              {w.account}: “{w.reference}” not found{w.detail ? ` — ${w.detail}` : ""}
+              {w.detail?.includes("does not resolve")
+                ? `${w.account} has no folder ${w.reference}; skipped there`
+                : `${w.account}: “${w.reference}” not found${w.detail ? ` — ${w.detail}` : ""}`}
             </span>
           </div>
         ))}
@@ -141,7 +147,8 @@ export function RuleRowView({
         <span className="min-w-0 break-words text-xs text-muted-foreground sm:hidden">{scope}</span>
         <div className="flex shrink-0 items-center gap-1">
           <Switch
-            checked={stage.enabled}
+            checked={stage.enabled && !offNote}
+            disabled={!!offNote}
             aria-label={`${stage.enabled ? "Turn off" : "Turn on"} ${stage.name}`}
             onCheckedChange={(checked: boolean) => actions.onToggle(checked)}
           />
