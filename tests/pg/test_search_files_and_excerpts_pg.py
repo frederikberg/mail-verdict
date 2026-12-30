@@ -104,3 +104,14 @@ async def test_an_excerpt_is_what_was_written(
 
     assert hit.snippet and shown in hit.snippet
     assert "@" not in hit.snippet and "Quittung 7" not in hit.snippet
+
+
+async def test_a_mail_is_found_by_the_name_a_recipient_was_written_with(
+    migrated_db: DatabaseConnection, search_files: SearchFiles,
+) -> None:
+    person = await _Person(migrated_db).make()
+    message = await person.mail(
+        "Hallo", to_addrs=["am@example.org"], names={"am@example.org": "Anna Müller"},
+    )
+
+    assert await person.found("mueller") == {message}
