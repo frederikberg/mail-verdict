@@ -25,6 +25,8 @@ _SEARCH_FIRST_SECONDS = 60.0
 _LOOK_AGAIN_SECONDS = 0.2
 # A process that ran this long ended for a new reason, not the last one.
 _SETTLED_SECONDS = 60.0
+# What the system takes of a socket's path, in bytes: `sun_path` less its end.
+_LONGEST_SOCKET_PATH = 107
 
 
 class Children:
@@ -35,9 +37,24 @@ class Children:
         self._tasks: list[asyncio.Task[None]] = []
 
     async def start(self) -> None:
-        """Start them. A search asked before they listen finds no process."""
+        """
+        Start them. A search asked before they listen finds no process.
+
+        Raises:
+            RuntimeError: The folder for temporary files is so deep that no
+                search process could open its socket there
+        """
         self._sockets = Path(tempfile.mkdtemp(prefix="mail-verdict-"))
         paths = [str(self._sockets / f"search-{i}") for i in range(SEARCH_PROCESSES)]
+        if (length := len(os.fsencode(paths[-1]))) > _LONGEST_SOCKET_PATH:
+            shutil.rmtree(self._sockets, ignore_errors=True)
+            message = (
+                f"Search cannot start: its socket {paths[-1]} would be {length} bytes long, and "
+                f"the system takes {_LONGEST_SOCKET_PATH}. Point TMPDIR at a shorter folder."
+            )
+            # Said here: what is logged of an exception is its class alone.
+            logger.error(message)
+            raise RuntimeError(message)
         set_search_client(SearchClient(paths))
         commands = [["search", str(i), path] for i, path in enumerate(paths)] + [["writer"]]
         self._tasks = [

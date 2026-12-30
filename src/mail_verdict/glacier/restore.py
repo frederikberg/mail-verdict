@@ -33,7 +33,12 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select, text, update
 
-from mail_verdict.database.models import GlacierMessage
+from mail_verdict.alerts.dispatch import deliver_alert
+from mail_verdict.alerts.resolve import announce_alerts_dismissed
+from mail_verdict.auth.ownership import owner_of_account
+from mail_verdict.database.envelope import Envelope
+from mail_verdict.database.models import Alert, GlacierMessage
+from mail_verdict.database.repository import AlertRepository
 from mail_verdict.postimap.actions import insert_outbox_append
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
 from mail_verdict.seal.keys import sealing_for
@@ -41,8 +46,13 @@ from mail_verdict.seal.keys import sealing_for
 if TYPE_CHECKING:
     from mail_verdict.api.event_ring import EventRing
     from mail_verdict.database.connection import DatabaseConnection
+    from mail_verdict.push.vapid import VapidKeyRepository
 
 logger = logging.getLogger(__name__)
+
+# PostIMAP tells of an append it gave up itself; this is for one it counts as
+# done although nothing came of it, which only this server can see.
+_LOST_KIND = "restore_lost"
 
 # What an archive row keeps nothing of once its message is elsewhere or
 # deleted for good: it stays only to say what became of the message.
@@ -282,7 +292,36 @@ async def confirm_restores(
     return confirmed
 
 
-async def reopen_arrived_restores(db: DatabaseConnection, account_id: uuid.UUID) -> int:
+def _lost_key(outbox_id: uuid.UUID | None, glacier_id: uuid.UUID) -> str:
+    return f"restore-lost:{outbox_id or glacier_id}"
+
+
+async def _tell_of_lost(
+    db: DatabaseConnection, account_id: uuid.UUID, glacier_id: uuid.UUID, dedupe_key: str,
+    *, event_ring: EventRing | None, vapid_repo: VapidKeyRepository | None,
+) -> None:
+    """One notice in the owner's bell that names the mail, and on their devices."""
+    async with db.session() as session:
+        owner = await owner_of_account(session, account_id)
+        envelope = await session.scalar(
+            select(GlacierMessage.envelope).where(GlacierMessage.id == glacier_id)
+        )
+    if owner is None:
+        return
+    subject = Envelope.of(envelope or {}).subject or "(no subject)"
+    alert = await AlertRepository(db).create_user_alert(
+        user_id=owner, account_id=account_id, kind=_LOST_KIND, dedupe_key=dedupe_key,
+        title="Not put back from the archive",
+        body=f"“{subject}” did not arrive on the mail server. The copy in the archive is safe.",
+        url=f"/?message={glacier_id}",
+    )
+    if alert is not None:
+        await deliver_alert(db, event_ring, vapid_repo, alert)
+
+
+async def reopen_arrived_restores(
+    db: DatabaseConnection, account_id: uuid.UUID, *, event_ring: EventRing | None = None,
+) -> int:
     """
     A restore that was given up although its message did reach the folder goes
     back to "restoring", for confirm_restores to finish. Left alone, the mail
@@ -294,9 +333,12 @@ async def reopen_arrived_restores(db: DatabaseConnection, account_id: uuid.UUID)
     resolve_duplicate, which removes the live one, holds the archive row and
     refuses one that is restoring.
 
+    A notice that the message never arrived is taken back with it.
+
     Args:
         db: Database connection
         account_id: Account to check
+        event_ring: Optional SSE ring
 
     Returns:
         How many were reopened
@@ -318,13 +360,24 @@ async def reopen_arrived_restores(db: DatabaseConnection, account_id: uuid.UUID)
                           AND m.expunged_at IS NULL AND m.imap_uid IS NOT NULL
                           AND m.raw_source_digest = g.raw_source_digest
                       )
-                    RETURNING g.id
+                    RETURNING g.id, g.restore_outbox_id
                     """
                 ),
                 {"account_id": account_id},
             )
-        ).scalars().all()
-    for glacier_id in reopened:
+        ).all()
+        taken_back = list(await session.scalars(
+            update(Alert)
+            .where(
+                Alert.kind == _LOST_KIND, Alert.dismissed_at.is_(None),
+                Alert.dedupe_key.in_([_lost_key(o, g) for g, o in reopened]),
+            )
+            .values(dismissed_at=func.now())
+            .returning(Alert.id)
+        )) if reopened else []
+    if taken_back:
+        await announce_alerts_dismissed(db, event_ring, taken_back)
+    for glacier_id, _outbox_id in reopened:
         logger.info(
             "Glacier restore arrived after it was given up",
             extra={"account_id": str(account_id), "glacier_id": str(glacier_id)},
@@ -334,6 +387,7 @@ async def reopen_arrived_restores(db: DatabaseConnection, account_id: uuid.UUID)
 
 async def fail_stale_restores(
     db: DatabaseConnection, account_id: uuid.UUID, *, timeout_seconds: int,
+    event_ring: EventRing | None = None, vapid_repo: VapidKeyRepository | None = None,
 ) -> int:
     """
     Section 7 step 5: a restore whose outbox row dead-lettered, or one that
@@ -349,6 +403,9 @@ async def fail_stale_restores(
     the message was sent and ended after. A message that turns up later all
     the same is taken back by reopen_arrived_restores.
 
+    The owner is told of each one that was not given up by PostIMAP, whose own
+    notice names the others.
+
     🚨 `restored_at IS NULL` is checked in addition to `state =
     'restoring'`, not merely instead of it -- confirm_restores setting
     the terminal 'restored' state (see the migration adding it) is what
@@ -361,17 +418,20 @@ async def fail_stale_restores(
         account_id: Account to check
         timeout_seconds: How long a restore may run before it counts as
             failed
+        event_ring: Optional SSE ring
+        vapid_repo: For the push to the owner's browsers
 
     Returns:
         How many were reverted
     """
     failed = 0
+    unannounced: list[tuple[uuid.UUID, str]] = []
     async with db.session() as session:
         rows = (
             await session.execute(
                 text(
                     """
-                    SELECT g.id, o.status
+                    SELECT g.id, g.restore_outbox_id, o.status
                     FROM glacier_messages g
                     LEFT JOIN outbox o ON o.id = g.restore_outbox_id
                     LEFT JOIN folders f
@@ -404,8 +464,15 @@ async def fail_stale_restores(
                 .values(state="glaciered", last_error=reason)
             )
             failed += 1
+            if row["status"] != "dead":
+                unannounced.append((row["id"], _lost_key(row["restore_outbox_id"], row["id"])))
             logger.warning(
                 "Glacier restore failed, copy intact",
                 extra={"account_id": str(account_id), "glacier_id": str(row["id"])},
             )
+    # After the state is committed: the notice says what is true by then.
+    for glacier_id, dedupe_key in unannounced:
+        await _tell_of_lost(
+            db, account_id, glacier_id, dedupe_key, event_ring=event_ring, vapid_repo=vapid_repo,
+        )
     return failed

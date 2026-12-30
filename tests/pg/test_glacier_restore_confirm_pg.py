@@ -22,6 +22,7 @@ from sqlalchemy import text
 from mail_verdict.api.mails import locate_message
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, AccountPrefs, Folder, GlacierMessage, Message
+from mail_verdict.database.repository import AlertRepository
 from mail_verdict.glacier import operations
 from mail_verdict.glacier.operations import (
     confirm_or_withdraw_removing,
@@ -36,6 +37,7 @@ from mail_verdict.glacier.restore import (
 )
 from mail_verdict.postimap.actions import expunge_if_matches
 from mail_verdict.postimap.contract import read_postimap_info, supports_message_append
+from tests.helpers.auth import owner_owns_everything
 from tests.helpers.mail_rows import insert_row, read_row, server_removed
 
 pytestmark = pytest.mark.usefixtures("owner_keys")
@@ -506,3 +508,48 @@ async def test_the_restore_timeout_never_flips_a_completed_restore_to_failed(
         ).mappings().one()
         assert row["state"] == "restored"
         assert row["last_error"] is None
+
+
+async def _bell(
+    db: DatabaseConnection, account_id: uuid.UUID,
+) -> list[tuple[str, str | None, str | None, str | None]]:
+    """What the owner's bell lists of an account and has not read: kind,
+    title, body, link."""
+    scope = await owner_owns_everything()
+    return [
+        (a.kind, a.title, a.body, a.url)
+        for a in await AlertRepository(db).list_recent(scope, unseen_only=True)
+        if a.account_id == account_id
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_bell_tells_of_a_mail_that_was_sent_back_and_never_arrived(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """PostIMAP counts the mail as handed over, so only this server can know
+    that it is not there; once it turns up after all, the notice goes."""
+    await _skip_unless_append_capable(migrated_db)
+    account_id, archive_id, target_id = await _seed_account(migrated_db)
+    glacier_id, outbox_id = await _glacier_and_start_restore(
+        migrated_db, account_id=account_id, archive_id=archive_id, target_id=target_id,
+    )
+    await _sent_two_hours_ago(
+        migrated_db, glacier_id=glacier_id, outbox_id=outbox_id, folder_id=target_id,
+        compared_minutes_ago=1,
+    )
+    await owner_owns_everything()
+
+    assert await fail_stale_restores(migrated_db, account_id, timeout_seconds=1800) == 1
+
+    assert await _bell(migrated_db, account_id) == [(
+        "restore_lost", "Not put back from the archive",
+        "“Test” did not arrive on the mail server. The copy in the archive is safe.",
+        f"/?message={glacier_id}",
+    )]
+
+    await _arrived(
+        migrated_db, glacier_id=glacier_id, account_id=account_id, folder_id=target_id,
+    )
+    assert await reopen_arrived_restores(migrated_db, account_id) == 1
+    assert await _bell(migrated_db, account_id) == []
