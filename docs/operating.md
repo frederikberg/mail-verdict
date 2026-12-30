@@ -316,6 +316,9 @@ it could still matter.
   [`examples/cnpg-restore.yaml`](../charts/mail-verdict/examples/cnpg-restore.yaml), which says how.
   A dump goes into a new, empty database made from `examples/cnpg-cluster.yaml`, as the superuser:
   `kubectl exec -i -c postgres mail-postgres-1 -- pg_restore -U postgres -d postimap --exit-on-error < mail-verdict.dump`.
+  Volume snapshots of one copy, its data and, where it has one, its WAL volume, come back the same
+  way as `cnpg-restore.yaml`: a new Cluster of the old name with `bootstrap.recovery.volumeSnapshots`
+  naming them. Take them before you delete the old Cluster, which deletes its volumes.
 - **Start again** with the numbers from before: keeper, PostIMAP, app.
 
 Then, either way:
