@@ -26,6 +26,7 @@ import { useCallback } from "react";
 import { useSetAtom, useStore } from "jotai";
 import {
   calendarDateAtom,
+  calendarReturnAtom,
   calendarViewAtom,
   eventPopoverAnchorAtom,
   selectedEventAtom,
@@ -100,12 +101,18 @@ export function useOpenCalendarEvent() {
   const navigate = useCalendarNavigate();
   const setSelectedEvent = useSetAtom(selectedEventAtom);
   const setAnchor = useSetAtom(eventPopoverAnchorAtom);
+  const store = useStore();
   return useCallback(
-    (target: { objectId: string; recurrenceId: string | null; date: Date }) => {
+    (
+      target: { objectId: string; recurrenceId: string | null; date: Date },
+      { returnAfter = false }: { returnAfter?: boolean } = {},
+    ) => {
+      const from = store.get(calendarReturnAtom)?.from ?? store.get(calendarDateAtom);
+      store.set(calendarReturnAtom, returnAfter ? { from, to: target.date } : null);
       navigate({ date: target.date });
       setAnchor(null);
       setSelectedEvent({ objectId: target.objectId, recurrenceId: target.recurrenceId });
     },
-    [navigate, setSelectedEvent, setAnchor],
+    [store, navigate, setSelectedEvent, setAnchor],
   );
 }

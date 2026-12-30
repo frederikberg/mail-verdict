@@ -139,7 +139,7 @@ export function InvitationsPanel({ compact }: { compact: boolean }) {
     const target = invitationTarget(item);
     if (!target) return;
     setOpen(false);
-    if (target.kind === "event") openEvent(target);
+    if (target.kind === "event") openEvent(target, { returnAfter: true });
     else void openMessageById(target.messageId);
   };
 

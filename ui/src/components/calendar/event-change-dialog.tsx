@@ -31,6 +31,8 @@ interface EventChangeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   action: EventChangeAction;
+  /** The event's title, so that a delete says what it destroys. */
+  eventName?: string;
   /** Set when the change may apply to one occurrence or the whole series:
    * the occurrence's day, as "Only this event, <day>" names it. */
   occurrenceDay?: string;
@@ -76,6 +78,7 @@ export function EventChangeDialog({
   open,
   onOpenChange,
   action,
+  eventName,
   occurrenceDay,
   wholeSeriesNote,
   mail,
@@ -99,10 +102,11 @@ export function EventChangeDialog({
   const verb = VERB[action];
   const destructive = action === "delete";
 
+  const named = eventName ? ` “${eventName}”` : "";
   const title = invitationOnly
     ? "Send invitations?"
     : action === "delete"
-      ? series ? "Delete recurring event" : "Delete this event?"
+      ? series ? `Delete recurring event${named}` : `Delete ${eventName ? `“${eventName}”` : "this event"}?`
       : series || wholeSeriesNote
         ? "Change recurring event"
         : action === "move" ? "Move this event?" : "Save this change?";

@@ -1479,7 +1479,7 @@ class TestTrashingTheOpenMessageKeepsAnInProgressReply:
         row = mail_row(page, target["id"])
         row.hover()
         row.get_by_title("Move to trash").click()
-        expect(page.get_by_text("Moved to trash")).to_be_visible(timeout=10_000)
+        expect(page.get_by_text("Moved to Trash")).to_be_visible(timeout=10_000)
 
         # The reply box must not have been unmounted along with the reading
         # pane's old content -- the typed text is still exactly what it
@@ -1580,7 +1580,7 @@ class TestTrashingAnOlderThreadMessageKeepsAnInProgressReply:
         row = mail_row(page, older_target["id"])
         row.hover()
         row.get_by_title("Move to trash").click()
-        expect(page.get_by_text("Moved to trash")).to_be_visible(timeout=10_000)
+        expect(page.get_by_text("Moved to Trash")).to_be_visible(timeout=10_000)
 
         expect(page.get_by_test_id("mail-editor-body")).to_contain_text(
             "A reply against the newest message.",

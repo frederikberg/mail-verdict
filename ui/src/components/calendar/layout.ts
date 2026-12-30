@@ -53,6 +53,13 @@ export function allDayInstant(iso: string): Date {
   return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
 }
 
+/** Whether an event is drawn as a bar over its days rather than as a block at
+ * its hours: an all-day one, and a timed one lasting a day or more. A shorter
+ * one that crosses midnight stays a timed event. */
+export function drawnAsBar(event: Pick<EventInstance, "all_day" | "dtstart" | "dtend">): boolean {
+  return event.all_day || Date.parse(event.dtend) - Date.parse(event.dtstart) >= 24 * 60 * 60_000;
+}
+
 // --- Month view: spanning-bar lane assignment ---
 
 export interface SpanningItem {

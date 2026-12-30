@@ -3,19 +3,20 @@
 /** One day column of the time grid: positioned blocks and the pointer
  * surface that drives move/resize/create. */
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAtomValue } from "jotai";
 import { EventChip } from "@/components/calendar/event-chip";
 import { packColumns, type SelectEventHandler, type TimedItem } from "@/components/calendar/layout";
 import { useCalendars } from "@/hooks/use-calendars";
 import type { GridGhost } from "@/hooks/use-grid-drag";
-import { selectedEventAtom } from "@/lib/atoms";
+import { selectedEventAtom, todayAtom } from "@/lib/atoms";
 import { format, isToday } from "@/lib/dates";
 import { cn } from "@/lib/utils";
 import type { EventInstance } from "@/types/api";
 
 interface TimedInstance extends TimedItem {
   event: EventInstance;
+  part: boolean;
 }
 
 interface TimeGridColumnProps {
@@ -51,14 +52,20 @@ export function TimeGridColumn({
 }: TimeGridColumnProps) {
   const { data: calendars } = useCalendars();
   const selected = useAtomValue(selectedEventAtom);
+  useAtomValue(todayAtom);
   const calendarById = useMemo(() => new Map((calendars ?? []).map((c) => [c.id, c])), [calendars]);
 
   const timed: TimedInstance[] = events.map((e) => {
     const start = new Date(e.dtstart);
     const end = new Date(e.dtend);
-    const startMin = isSameCalendarDay(start, date) ? minutesOf(start) : 0;
-    const endMin = isSameCalendarDay(end, date) ? minutesOf(end) : 24 * 60;
-    return { key: `${e.object_id}:${e.recurrence_id ?? "master"}`, startMin, endMin, event: e };
+    const startsHere = isSameCalendarDay(start, date);
+    const endsHere = isSameCalendarDay(end, date);
+    const startMin = startsHere ? minutesOf(start) : 0;
+    const endMin = endsHere ? minutesOf(end) : 24 * 60;
+    // One day of an event over midnight holds only part of it, so dragging
+    // that part would rewrite the whole from a half.
+    const part = !startsHere || (!endsHere && end.getTime() > new Date(date).setHours(24, 0, 0, 0));
+    return { key: `${e.object_id}:${e.recurrence_id ?? "master"}`, startMin, endMin, event: e, part };
   });
 
   const packed = packColumns(timed);
@@ -96,6 +103,7 @@ export function TimeGridColumn({
             variant="grid"
             selected={selected?.objectId === item.event.object_id}
             timeLabel={format(new Date(item.event.dtstart), "HH:mm")}
+            blockHeight={Math.max(18, (item.endMin - item.startMin) * pxPerMin)}
             style={{
               top: item.startMin * pxPerMin,
               height: Math.max(18, (item.endMin - item.startMin) * pxPerMin),
@@ -111,12 +119,11 @@ export function TimeGridColumn({
               // above, which would start a create-by-drag underneath the
               // chip being pressed.
               ev.stopPropagation();
-              const target = ev.target as HTMLElement;
+              if (item.part) return;
               const rect = ev.currentTarget.getBoundingClientRect();
               const offsetY = ev.clientY - rect.top;
               const kind =
                 offsetY < 6 ? "resize-start" : offsetY > rect.height - 6 ? "resize-end" : "move";
-              void target;
               onPointerDownMove(ev, item.event, item.startMin, item.endMin, kind);
             }}
           />
@@ -160,7 +167,11 @@ function formatMinutes(min: number): string {
 }
 
 function NowLine({ hourHeight }: { hourHeight: number }) {
-  const now = new Date();
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
   const top = (now.getHours() * 60 + now.getMinutes()) * (hourHeight / 60);
   return (
     <div className="pointer-events-none absolute inset-x-0 z-10 flex items-center" style={{ top }}>

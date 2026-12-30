@@ -49,6 +49,7 @@ import {
   parseCalendarDate,
   parseCalendarEvent,
 } from "@/lib/calendar-url";
+import { isSameDay } from "@/lib/dates";
 
 const VALID_VIEWS: CalendarViewMode[] = ["day", "week", "month", "agenda"];
 
@@ -66,14 +67,15 @@ export function useCalendarUrlSync(): void {
 
   const apply = useCallback((params: URLSearchParams) => {
     const paramView = params.get("view");
-    const paramDate = parseCalendarDate(params.get("date"));
+    // An address naming a view and no day means today.
+    const paramDate = parseCalendarDate(params.get("date")) ?? (paramView ? new Date() : null);
     if (
       paramView && VALID_VIEWS.includes(paramView as CalendarViewMode)
       && paramView !== store.get(calendarViewAtom)
     ) {
       setView(paramView as CalendarViewMode);
     }
-    if (paramDate && paramDate.getTime() !== store.get(calendarDateAtom).getTime()) {
+    if (paramDate && !isSameDay(paramDate, store.get(calendarDateAtom))) {
       setDate(paramDate);
     }
     const event = parseCalendarEvent(params);

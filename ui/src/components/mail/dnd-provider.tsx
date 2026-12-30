@@ -10,6 +10,7 @@ import {
   useSensors,
   type Active,
   type Announcements,
+  type Modifier,
   type Over,
   type DragCancelEvent,
   type DragEndEvent,
@@ -29,6 +30,17 @@ import { selectedAccountIdAtom, isUnifiedViewAtom } from "@/lib/atoms";
 interface MailDndProviderProps {
   children: React.ReactNode;
 }
+
+/** Carries the dragged mails' label below and to the right of the pointer, so
+ * that it never covers the folder name about to be hit. */
+const besidePointer: Modifier = ({ activatorEvent, draggingNodeRect, transform }) => {
+  if (!(activatorEvent instanceof MouseEvent) || !draggingNodeRect) return transform;
+  return {
+    ...transform,
+    x: transform.x + activatorEvent.clientX - draggingNodeRect.left + 14,
+    y: transform.y + activatorEvent.clientY - draggingNodeRect.top + 14,
+  };
+};
 
 /**
  * Top-level DndContext wrapper for mail drag-and-drop.
@@ -222,9 +234,9 @@ export function MailDndProvider({ children }: MailDndProviderProps) {
       onDragCancel={handleDragCancel}
     >
       {children}
-      <DragOverlay>
+      <DragOverlay modifiers={[besidePointer]}>
         {dragData && (
-          <div className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 shadow-lg">
+          <div className="flex w-fit items-center gap-2 rounded-md border bg-background px-3 py-2 shadow-lg">
             <GripVertical className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm">
               {dragData.count === 1

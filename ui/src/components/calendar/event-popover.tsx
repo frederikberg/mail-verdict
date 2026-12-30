@@ -392,6 +392,7 @@ export function EventPopover() {
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         action="delete"
+        eventName={event?.summary || undefined}
         occurrenceDay={
           event && isRecurring
             ? format(event.all_day ? allDayInstant(event.dtstart) : new Date(event.dtstart), "EEE d MMM")

@@ -36,7 +36,10 @@ export function ToastContainer() {
             VARIANT_STYLES[toast.variant],
           )}
         >
-          <span className="max-w-80">{toast.message}</span>
+          <span className="min-w-0 max-w-80">
+            {toast.message}
+            {toast.detail && <span className="block truncate text-xs opacity-80">{toast.detail}</span>}
+          </span>
           {[toast.action, toast.secondaryAction].map(
             (action) =>
               action && (

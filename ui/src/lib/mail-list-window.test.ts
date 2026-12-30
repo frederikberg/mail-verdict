@@ -128,3 +128,9 @@ test("pages are cut at the list's own page size, and never zero pages", () => {
   const readOf = (i: number) => (i < 70 ? "fresh" : "earlier");
   assert.deepEqual(chunkIntoPages(rows, readOf).map((p) => p.length), [50, 20, 50]);
 });
+
+test("a row kept after being read is drawn as read", () => {
+  const unread = { ...row(2), is_seen: false, unread_in_thread: 1 };
+  const merged = mergeRefreshedWindow([row(1), unread], [row(1)], false, false, new Set([unread.id]));
+  assert.deepEqual(merged.rows[1], { ...unread, is_seen: true, unread_in_thread: 0 });
+});

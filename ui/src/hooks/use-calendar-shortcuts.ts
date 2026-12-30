@@ -11,8 +11,9 @@
 "use client";
 
 import { useEffect } from "react";
-import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { calendarDateAtom, calendarViewAtom, eventDeleteRequestAtom, selectedEventAtom } from "@/lib/atoms";
+import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
+import { useToast } from "@/hooks/use-toast";
+import { calendarDateAtom, calendarUndoAtom, calendarViewAtom, eventDeleteRequestAtom, scrollToNowAtom, selectedEventAtom } from "@/lib/atoms";
 import { addDays, addMonths, addWeeks } from "@/lib/dates";
 import { isEditableElement } from "@/lib/utils";
 import { useShortcutBindings } from "@/lib/shortcut-bindings";
@@ -30,7 +31,10 @@ export function useCalendarShortcuts({ onCreate }: UseCalendarShortcutsOptions =
   const navigate = useCalendarNavigate();
   const [selected, setSelected] = useAtom(selectedEventAtom);
   const setDeleteRequest = useSetAtom(eventDeleteRequestAtom);
+  const scrollToNow = useSetAtom(scrollToNowAtom);
   const bindings = useShortcutBindings();
+  const store = useStore();
+  const { push: pushToast, dismiss } = useToast();
 
   useEffect(() => {
     // push: false -- j/k held down or repeated must not fill the
@@ -44,6 +48,17 @@ export function useCalendarShortcuts({ onCreate }: UseCalendarShortcutsOptions =
     function handleKeyDown(e: KeyboardEvent) {
       if (isEditableElement(e.target)) return;
       if (e.target instanceof Element && e.target.closest('[role="dialog"], [role="alertdialog"]')) return;
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+        const undo = store.get(calendarUndoAtom);
+        if (!undo || e.repeat) return;
+        e.preventDefault();
+        store.set(calendarUndoAtom, null);
+        dismiss(undo.toastId);
+        undo.run();
+        pushToast("Undone: Event moved", "info", 3000);
+        return;
+      }
 
       const bare = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
       switch (bare ? e.key : null) {
@@ -65,6 +80,7 @@ export function useCalendarShortcuts({ onCreate }: UseCalendarShortcutsOptions =
       switch (matchAction(e, bindings, "calendar")) {
         case "calendar_today":
           navigate({ date: new Date() });
+          scrollToNow((n) => n + 1);
           break;
         case "calendar_day":
           navigate({ view: "day" });
@@ -95,5 +111,5 @@ export function useCalendarShortcuts({ onCreate }: UseCalendarShortcutsOptions =
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [view, date, selected, navigate, setSelected, setDeleteRequest, onCreate, bindings]);
+  }, [view, date, selected, navigate, setSelected, setDeleteRequest, scrollToNow, onCreate, bindings, store, pushToast, dismiss]);
 }

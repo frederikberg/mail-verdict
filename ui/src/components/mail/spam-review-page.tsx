@@ -12,7 +12,6 @@ import { LoadFailed } from "@/components/common/load-failed";
 import { SpamReviewRow } from "@/components/mail/spam-review-row";
 import { useOpenMessage } from "@/hooks/use-open-message";
 import { useSpamReviewDecision, useSpamReviewList } from "@/hooks/use-spam-review";
-import { useToast } from "@/hooks/use-toast";
 import type { SpamReviewItem } from "@/types/api";
 
 /** How near the bottom, in px, triggers the next page -- same threshold
@@ -32,7 +31,6 @@ export function SpamReviewPage() {
   const { items, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = review;
   const { decide } = useSpamReviewDecision();
   const { openMessageById } = useOpenMessage();
-  const { push: pushToast } = useToast();
   const vlistRef = useRef<VListHandle>(null);
   const [pendingBulk, setPendingBulk] = useState<BulkKind | null>(null);
 
@@ -59,12 +57,8 @@ export function SpamReviewPage() {
     (kind: BulkKind) => {
       const batch: SpamReviewItem[] = items;
       decide(batch, kind === "spam");
-      pushToast(
-        `${batch.length} message${batch.length === 1 ? "" : "s"} marked as ${kind === "spam" ? "spam" : "not spam"}`,
-        "success",
-      );
     },
-    [items, decide, pushToast],
+    [items, decide],
   );
 
   const openOne = useCallback(

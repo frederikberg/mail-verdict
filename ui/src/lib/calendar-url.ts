@@ -12,7 +12,10 @@ import type { CalendarViewMode } from "@/lib/atoms";
 import { isoDate } from "@/lib/dates";
 
 export function calendarUrl(view: CalendarViewMode, date: Date): string {
-  const params = new URLSearchParams({ view, date: isoDate(date) });
+  // Today stands in no address: a reload tomorrow shows tomorrow, not the day
+  // the address was written on.
+  const params = new URLSearchParams({ view });
+  if (isoDate(date) !== isoDate(new Date())) params.set("date", isoDate(date));
   return `/calendar?${params.toString()}`;
 }
 

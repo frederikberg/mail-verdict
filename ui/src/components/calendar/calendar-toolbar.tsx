@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useAtom, useAtomValue } from "jotai";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { AlertTriangle, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -15,6 +15,7 @@ import {
   calendarTruncatedAtom,
   calendarViewAtom,
   effectiveCalendarView,
+  scrollToNowAtom,
   type CalendarViewMode,
 } from "@/lib/atoms";
 import { addDays, addMonths, addWeeks, format, monthChunkKey, startOfWeek, weekNumber } from "@/lib/dates";
@@ -46,6 +47,7 @@ export function CalendarToolbar() {
   const [date] = useAtom(calendarDateAtom);
   const navigate = useCalendarNavigate();
   const [createOpen, setCreateOpen] = useState(false);
+  const scrollToNow = useSetAtom(scrollToNowAtom);
   const isMobile = useIsMobile();
   // calendarDateAtom tracks the month view's own scroll position (see
   // month-scroller.tsx), so it is already a good proxy for "the month
@@ -77,7 +79,10 @@ export function CalendarToolbar() {
 
   return (
     <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5">
-      <Button variant="outline" size="sm" onClick={() => navigate({ date: new Date() })}>
+      <Button variant="outline" size="sm" onClick={() => {
+        navigate({ date: new Date() });
+        scrollToNow((n) => n + 1);
+      }}>
         Today
       </Button>
       <div className="flex items-center gap-0.5">
