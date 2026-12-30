@@ -1327,14 +1327,17 @@ class AlertRepository:
     async def create_user_alert(
         self, *, user_id: uuid.UUID, kind: str, dedupe_key: str, title: str, body: str,
         url: str | None = None, object_id: uuid.UUID | None = None,
+        account_id: uuid.UUID | None = None,
     ) -> Alert | None:
         """
-        Insert a delivered alert addressed to one user and about no account
-        -- an access key of theirs that was refused (alerts/access_key_refused.py),
-        a chat of theirs waiting for an answer (alerts/assistant_waiting.py).
+        Insert a delivered alert addressed to one user -- an access key of
+        theirs that was refused (alerts/access_key_refused.py), a chat of
+        theirs waiting for an answer (alerts/assistant_waiting.py), a mail
+        that did not get back from their archive (glacier/restore.py).
 
         dedupe_key names what it is about, so it fires once for it. `url` is
-        where tapping it opens; `object_id` the thing it is about.
+        where tapping it opens; `object_id` the thing it is about;
+        `account_id` the mail account it concerns, if one.
 
         Returns:
             The inserted Alert, or None if this was already alerted on
@@ -1346,6 +1349,7 @@ class AlertRepository:
                 .values(
                     kind=kind, deliver_at=now, delivered_at=now, title=title, body=body,
                     dedupe_key=dedupe_key, user_id=user_id, url=url, object_id=object_id,
+                    account_id=account_id,
                 )
                 .on_conflict_do_nothing(index_elements=["dedupe_key"])
                 .returning(Alert)

@@ -1205,6 +1205,11 @@ general form of the same idea, for a caller holding the durable `(account_id, ms
 rather than a specific row id: it answers with whichever table currently holds the message, live
 or glacier, or neither.
 
+A restore that does not complete leaves the archived copy as it was. One PostIMAP gave up it
+reports itself (`sync_notifications`); one it counts as sent although nothing appeared in the
+folder only this server can see, and `fail_stale_restores` raises a `restore_lost` alert for it,
+taken back should the message turn up after all.
+
 A restored message's INTERNALDATE is `received_at`, not the original server's own recorded
 INTERNALDATE value — a limit of the consumer contract, not something fixable locally. PostIMAP's
 mirror keeps no separate INTERNALDATE column at all: `received_at` is derived once, at parse time,

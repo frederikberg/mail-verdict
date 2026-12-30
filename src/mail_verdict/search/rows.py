@@ -185,10 +185,11 @@ async def file_names(
         (Attachment.message_id, Attachment.filename),
         (GlacierAttachment.glacier_message_id, GlacierAttachment.filename),
     ):
-        for row in await session.execute(
-            select(message_id, name).where(message_id.in_(ids), name.is_not(None))
+        for found, filename in await session.execute(
+            select(message_id, name).where(message_id.in_(ids))
         ):
-            names.setdefault(row[0], []).append(row[1])
+            if filename:
+                names.setdefault(found, []).append(filename)
     return names
 
 
