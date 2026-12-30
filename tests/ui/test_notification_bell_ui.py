@@ -9,6 +9,7 @@ arrival path itself.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -90,7 +91,9 @@ _STUB_SERVICE_WORKER_SCRIPT = """
 
 
 def _mail_alert(title: str, **more: Any) -> Alert:
-    """An alert as an arrival leaves it, delivered and not dismissed."""
+    """An alert as an arrival leaves it, delivered and not dismissed. One that
+    is to stay names its mail (_unread_mail): the server takes back every alert
+    whose mail is gone."""
     now, alert_id = datetime.now(timezone.utc), uuid.uuid4()
     return Alert(**{
         "id": alert_id, "user_id": OWNER_USER_ID, "kind": "mail", "deliver_at": now,
@@ -99,18 +102,32 @@ def _mail_alert(title: str, **more: Any) -> Alert:
     })
 
 
+def _unread_mail(client: httpx.Client, account: dict[str, Any]) -> dict[str, uuid.UUID]:
+    """What an alert about the account's one unread mail names."""
+    inbox = wait_for_folder(client, account["id"], "INBOX")
+    listed = wait_for(
+        lambda: client.get(
+            f"/api/accounts/{account['id']}/messages", params={"folder_id": inbox["id"]},
+        ).json()["messages"],
+        description="the message is mirrored",
+    )
+    return {
+        "account_id": uuid.UUID(account["id"]), "message_id": uuid.UUID(listed[0]["id"]),
+        "folder_id": uuid.UUID(inbox["id"]),
+    }
+
+
 def _seed_alerts_and_a_notification(
-    stack: Stack, account: dict[str, Any],
+    stack: Stack, client: httpx.Client, account: dict[str, Any],
 ) -> tuple[list[str], str]:
     """Two undismissed mail alerts and one unacknowledged write failure -- the
     fixture for the merged badge and its two tabs. Returns the alerts' titles
     and the notification's own error text."""
     titles = [f"combined-badge-{uuid.uuid4().hex[:8]}" for _ in range(2)]
     error = f"combined-badge-failure-{uuid.uuid4().hex[:8]}"
-    # The alerts name no account: one that does and has no message is withdrawn
-    # the next time anything happens in that account.
+    mail = _unread_mail(client, account)
     seed(
-        stack, *(_mail_alert(title) for title in titles),
+        stack, *(_mail_alert(title, **mail) for title in titles),
         SyncNotification(
             account_id=uuid.UUID(account["id"]), action="send", error=error,
             error_class="server_refused",
@@ -149,19 +166,11 @@ def message(
 ) -> tuple[str, str, str]:
     """The message's id, its folder's, and the title of an undismissed alert
     about it."""
-    inbox = wait_for_folder(api_client, account["id"], "INBOX")
-    listed = wait_for(
-        lambda: api_client.get(
-            f"/api/accounts/{account['id']}/messages", params={"folder_id": inbox["id"]},
-        ).json()["messages"],
-        description="the message is mirrored",
-    )
+    mail = _unread_mail(api_client, account)
+    message_id, inbox_id = str(mail["message_id"]), str(mail["folder_id"])
     title = f"dismiss-on-open-{uuid.uuid4().hex[:8]}"
-    seed(stack, _mail_alert(
-        title, url=f"/?message={listed[0]['id']}", account_id=uuid.UUID(account["id"]),
-        message_id=uuid.UUID(listed[0]["id"]), folder_id=uuid.UUID(inbox["id"]),
-    ))
-    return listed[0]["id"], inbox["id"], title
+    seed(stack, _mail_alert(title, url=f"/?message={message_id}", **mail))
+    return message_id, inbox_id, title
 
 
 def _put_mail_settings(base_url: str, data: dict[str, object]) -> None:
@@ -187,9 +196,10 @@ def _open_bell(page: Page) -> Locator:
 class TestNotificationBell:
     def test_a_delivered_alert_shows_in_the_badge_and_dismissing_clears_it(
         self, page: Page, app_server: str, stack: Stack, account: dict[str, Any],
+        api_client: httpx.Client,
     ) -> None:
         alert_title = f"notification-bell-test-{uuid.uuid4().hex[:8]}"
-        seed(stack, _mail_alert(alert_title))
+        seed(stack, _mail_alert(alert_title, **_unread_mail(api_client, account)))
 
         page.goto(app_server)
         # A `title` attribute selector, not a role/accessible-name query:
@@ -212,10 +222,41 @@ class TestNotificationBell:
 
         page.keyboard.press("Escape")
 
+    def test_a_list_that_could_not_be_loaded_is_not_called_empty(
+        self, page: Page, app_server: str, stack: Stack, account: dict[str, Any],
+        api_client: httpx.Client,
+    ) -> None:
+        title = f"unreachable-{uuid.uuid4().hex[:8]}"
+        seed(stack, _mail_alert(title, **_unread_mail(api_client, account)))
+        lists = re.compile(r"/api/alerts(\?|$)")
+        page.route(lists, lambda route: route.fulfill(status=503, json={"detail": "away"}))
+
+        page.goto(app_server)
+        _open_bell(page)
+        popover = _popover(page)
+        expect(popover.get_by_text("The notifications could not be loaded.")).to_be_visible(
+            timeout=15_000,
+        )
+        expect(popover.get_by_text("Nothing yet")).to_have_count(0)
+
+        with page.expect_request(lists, timeout=15_000):
+            popover.get_by_role("button", name="Try again").click()
+
+        # Not by the button: the page asks again by itself as well.
+        page.unroute(lists)
+        page.reload()
+        _open_bell(page)
+        expect(popover.locator('[data-testid="alert-row"]').filter(has_text=title)).to_be_visible(
+            timeout=15_000,
+        )
+
     def test_the_badge_sums_both_kinds_and_each_tab_lists_its_own(
         self, page: Page, app_server: str, stack: Stack, account: dict[str, Any],
+        api_client: httpx.Client,
     ) -> None:
-        alert_titles, error_text = _seed_alerts_and_a_notification(stack, account)
+        alert_titles, error_text = _seed_alerts_and_a_notification(
+            stack, api_client, account,
+        )
 
         # Neither of the bell's lists is account-scoped, so no account is
         # selected first: driving the switcher right after load races the
@@ -294,7 +335,7 @@ class TestBadgeSetting:
         try:
             _clear_the_bell(api_client)
             # Two new-mail alerts, one write failure and one stuck send.
-            _seed_alerts_and_a_notification(stack, account)
+            _seed_alerts_and_a_notification(stack, api_client, account)
             stalled_title = f"stalled-send-{uuid.uuid4().hex[:8]}"
             seed(stack, _mail_alert(
                 stalled_title, kind="outbox_stalled", body="still waiting", url=None,

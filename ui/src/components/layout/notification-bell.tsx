@@ -27,6 +27,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bell, CheckCheck, Loader2 } from "lucide-react";
 
+import { LoadFailed } from "@/components/common/load-failed";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -224,13 +225,14 @@ export function NotificationBell() {
 
   const { data: badge } = useBellBadge();
   const { data: alertCount } = useUnseenAlertCount();
-  const { data: alerts, isLoading: alertsLoading } = useAlerts(200, { unseenOnly: true });
+  const alertsQuery = useAlerts(200, { unseenOnly: true });
+  const { data: alerts, isLoading: alertsLoading } = alertsQuery;
+  const alertsFailed = alertsQuery.isError && alerts === undefined;
   const dismissAlert = useDismissAlert();
   const dismissAllAlerts = useDismissAllAlerts();
 
-  const {
-    notifications: unacknowledged, isLoading: notificationsLoading,
-  } = useAllAccountsNotifications();
+  const systemQuery = useAllAccountsNotifications();
+  const { notifications: unacknowledged, isLoading: notificationsLoading } = systemQuery;
   const acknowledge = useAcknowledgeNotification();
   const acknowledgeAllEverywhere = useAcknowledgeAllNotificationsEverywhere();
 
@@ -323,7 +325,12 @@ export function NotificationBell() {
           <TabsContent value="mail" className="m-0">
             <div className="max-h-80 overflow-y-auto">
               {alertsLoading && <EmptyState text="Loading..." />}
-              {!alertsLoading && mailAlerts.length === 0 && <EmptyState text="Nothing yet" />}
+              {alertsFailed && (
+                <LoadFailed what="The notifications could not be loaded." query={alertsQuery} />
+              )}
+              {!alertsLoading && !alertsFailed && mailAlerts.length === 0 && (
+                <EmptyState text="Nothing yet" />
+              )}
               {mailAlerts.map((alert) => (
                 <AlertRow
                   key={alert.id}
@@ -339,8 +346,22 @@ export function NotificationBell() {
           <TabsContent value="system" className="m-0">
             <div className="max-h-80 overflow-y-auto">
               {(notificationsLoading || alertsLoading) && <EmptyState text="Loading..." />}
-              {!notificationsLoading && !alertsLoading && unacknowledged.length === 0 &&
-                systemAlerts.length === 0 && <EmptyState text="Nothing to report" />}
+              {(alertsFailed || systemQuery.isFailed) && (
+                <LoadFailed
+                  what="Some notifications could not be loaded."
+                  query={{
+                    isFetching: alertsQuery.isFetching || systemQuery.isFetching,
+                    refetch: () => {
+                      if (alertsFailed) void alertsQuery.refetch();
+                      systemQuery.refetch();
+                    },
+                  }}
+                />
+              )}
+              {!notificationsLoading && !alertsLoading && !alertsFailed && !systemQuery.isFailed &&
+                unacknowledged.length === 0 && systemAlerts.length === 0 && (
+                <EmptyState text="Nothing to report" />
+              )}
               {systemAlerts.map((alert) => (
                 <AlertRow
                   key={alert.id}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -247,3 +248,40 @@ class TestSettingsServiceUpdate:
             }, _ADMIN)
 
         service._repo.upsert_category.assert_not_awaited()
+
+
+class TestOwnValues:
+    """Tests for one person's own values."""
+
+    @pytest.mark.asyncio
+    async def test_a_value_saved_while_the_old_ones_are_read_again_stays(self) -> None:
+        """A person's values are read again whenever their keys are fetched."""
+        service = _make_service()
+        stored = {"mail": {"bell_badge_counts_new_mail": True}}
+        read, go_on = asyncio.Event(), asyncio.Event()
+
+        async def slow_read(user_id: uuid.UUID) -> dict[str, dict[str, Any]]:
+            seen = dict(stored)
+            read.set()
+            await go_on.wait()
+            return seen
+
+        async def write(
+            user_id: uuid.UUID, category: str, data: dict[str, Any],
+        ) -> dict[str, Any]:
+            stored[category] = {**stored[category], **data}
+            return stored[category]
+
+        service._repo.get_user_settings = slow_read
+        service._repo.upsert_user_category = write
+        reading = asyncio.create_task(service.load_user(_ADMIN))
+        await read.wait()
+        writing = asyncio.create_task(service.update_for_user(
+            "mail", _ADMIN, {"bell_badge_counts_new_mail": False}, is_admin=False,
+        ))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        go_on.set()
+        await asyncio.gather(reading, writing)
+
+        assert service.get_for_user("mail", _ADMIN)["bell_badge_counts_new_mail"] is False
