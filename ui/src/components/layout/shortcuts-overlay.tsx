@@ -7,7 +7,7 @@
  * shortcuts page shows here at once.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Keyboard } from "lucide-react";
 import {
@@ -38,6 +38,7 @@ export function ShortcutKeys({ children }: { children: React.ReactNode }) {
 export function ShortcutsOverlay() {
   const [open, setOpen] = useState(false);
   const bindings = useShortcutBindings();
+  const sheetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -52,7 +53,8 @@ export function ShortcutsOverlay() {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+      {/* Focus on the sheet itself: on its last link it would open at the end. */}
+      <DialogContent ref={sheetRef} initialFocus={sheetRef} tabIndex={-1} className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
         </DialogHeader>

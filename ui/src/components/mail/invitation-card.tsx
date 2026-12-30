@@ -22,7 +22,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { RsvpControl } from "@/components/calendar/rsvp-control";
+import { RsvpControl, type Answer } from "@/components/calendar/rsvp-control";
+import { useIdentities } from "@/hooks/use-identities";
 import { resolveCalendarColor } from "@/components/calendar/colors";
 import { useCalendars } from "@/hooks/use-calendars";
 import { useEventDetail } from "@/hooks/use-events";
@@ -31,6 +32,12 @@ import { calendarDateAtom, selectedEventAtom } from "@/lib/atoms";
 import { format } from "@/lib/dates";
 import { findMeetingLink } from "@/lib/links";
 import { cn } from "@/lib/utils";
+
+const ANSWERS: { value: Answer; label: string }[] = [
+  { value: "accepted", label: "Accept" },
+  { value: "tentative", label: "Tentative" },
+  { value: "declined", label: "Decline" },
+];
 
 interface InvitationCardProps {
   messageId: string;
@@ -45,6 +52,8 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
   const setSelectedEvent = useSetAtom(selectedEventAtom);
   const [chosenCalendarId, setChosenCalendarId] = useState<string | undefined>();
   const [alwaysUse, setAlwaysUse] = useState(false);
+  const [answer, setAnswer] = useState<Answer | undefined>();
+  const { data: identities } = useIdentities();
 
   const { data: fullEvent } = useEventDetail(
     invitation?.status === "imported" || invitation?.status === "updated"
@@ -57,6 +66,19 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
 
   const calendar = calendars?.find((c) => c.id === invitation.calendar_id);
   const writableCalendars = (calendars ?? []).filter((c) => !c.read_only);
+  // The calendar linked to the invited address, or the only one there is,
+  // stands chosen.
+  const linkedCalendar = writableCalendars.find((c) => {
+    const address = identities?.find((i) => i.id === c.identity_id)?.address;
+    return !!address && address.toLowerCase() === invitation.own_address?.toLowerCase();
+  });
+  const calendarId =
+    chosenCalendarId ?? linkedCalendar?.id ?? (writableCalendars.length === 1 ? writableCalendars[0].id : undefined);
+  const add = (then?: Answer) => {
+    if (!calendarId) return;
+    setAnswer(then);
+    importInvitation.mutate({ messageId, data: { calendar_id: calendarId, link: alwaysUse } });
+  };
   const isForwarded = invitation.own_address === null && invitation.method === "REQUEST";
   const meeting = findMeetingLink(invitation.location, fullEvent?.description);
 
@@ -134,7 +156,7 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
 
       {(invitation.status === "imported" || invitation.status === "updated") &&
         fullEvent &&
-        fullEvent.partstat !== null && <RsvpControl event={fullEvent} />}
+        fullEvent.partstat !== null && <RsvpControl event={fullEvent} chosen={answer} />}
 
       {(invitation.status === "imported" || invitation.status === "updated") && (
         <Button variant="link" size="sm" className="h-auto w-fit p-0 text-xs" onClick={openInCalendar}>
@@ -145,8 +167,23 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
       {invitation.status === "unlinked" && !isForwarded && (
         <div className="flex flex-col gap-2">
           <span className="text-xs text-muted-foreground">Not in a calendar yet</span>
+          {/* Answering adds it first; the reply is then shown before it goes. */}
+          <div className="flex gap-1">
+            {ANSWERS.map(({ value, label }) => (
+              <Button
+                key={value}
+                size="sm"
+                variant="outline"
+                className="h-9 flex-1 sm:h-7"
+                disabled={!calendarId || importInvitation.isPending}
+                onClick={() => add(value)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
           <div className="flex items-center gap-2">
-            <Select value={chosenCalendarId} onValueChange={(v) => v && setChosenCalendarId(v)}>
+            <Select value={calendarId ?? ""} onValueChange={(v) => v && setChosenCalendarId(v)}>
               <SelectTrigger size="sm" className="w-48">
                 {/* The underlying control only resolves a label itself when
                     given an item list, which nothing here passes -- without
@@ -168,14 +205,9 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
             </Select>
             <Button
               size="sm"
-              disabled={!chosenCalendarId || importInvitation.isPending}
-              onClick={() =>
-                chosenCalendarId &&
-                importInvitation.mutate({
-                  messageId,
-                  data: { calendar_id: chosenCalendarId, link: alwaysUse },
-                })
-              }
+              variant="outline"
+              disabled={!calendarId || importInvitation.isPending}
+              onClick={() => add()}
             >
               {importInvitation.isPending && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
               Add
@@ -199,7 +231,7 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
             You were not invited directly, so a reply cannot be sent.
           </span>
           <div className="flex items-center gap-2">
-            <Select value={chosenCalendarId} onValueChange={(v) => v && setChosenCalendarId(v)}>
+            <Select value={calendarId ?? ""} onValueChange={(v) => v && setChosenCalendarId(v)}>
               <SelectTrigger size="sm" className="w-48">
                 {/* The underlying control only resolves a label itself when
                     given an item list, which nothing here passes -- without
@@ -221,10 +253,10 @@ export function InvitationCard({ messageId }: InvitationCardProps) {
             </Select>
             <Button
               size="sm"
-              disabled={!chosenCalendarId || importInvitation.isPending}
+              disabled={!calendarId || importInvitation.isPending}
               onClick={() =>
-                chosenCalendarId &&
-                importInvitation.mutate({ messageId, data: { calendar_id: chosenCalendarId } })
+                calendarId &&
+                importInvitation.mutate({ messageId, data: { calendar_id: calendarId } })
               }
             >
               {importInvitation.isPending && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}

@@ -495,7 +495,7 @@ export function TimeGrid({ dayCount, onSelectEvent }: TimeGridProps) {
       <div
         ref={scrollRef}
         data-testid="time-grid-scroll"
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="min-h-0 flex-1 select-none overflow-y-auto"
         style={{ overflowAnchor: "none" }}
         onScroll={handleGridScroll}
         onPointerMove={handlePointerMove}

@@ -188,7 +188,7 @@ function SystemRow({
 function TabCount({ count }: { count: number }) {
   if (count === 0) return null;
   return (
-    <span className="ml-1 rounded-full bg-destructive/15 px-1.5 text-[10px] font-medium text-destructive">
+    <span aria-hidden className="ml-1 rounded-full bg-destructive/15 px-1.5 text-[10px] font-medium text-destructive">
       {count}
     </span>
   );

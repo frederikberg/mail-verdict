@@ -48,6 +48,14 @@ import type { AttachmentSummary, MessageDetail } from "@/types/api";
 
 const CALENDAR_CONTENT_TYPES = ["text/calendar", "application/ics"];
 
+/** The files worth listing: the invitation card stands for a calendar part
+ * with no name of its own. */
+function listedAttachments(mail: MessageDetail): AttachmentSummary[] {
+  return mail.attachments.filter(
+    (att) => att.filename || !(att.content_type && CALENDAR_CONTENT_TYPES.includes(att.content_type)),
+  );
+}
+
 function hasCalendarAttachment(mail: MessageDetail): boolean {
   return mail.attachments.some(
     (att) => att.content_type && CALENDAR_CONTENT_TYPES.includes(att.content_type),
@@ -185,6 +193,8 @@ export function ThreadMessage({
       : senderContact?.photo?.kind === "url" && imagesAllowed
         ? senderContact.photo.url
         : null;
+
+  const listed = listedAttachments(mail);
 
   const copy = (text: string) => {
     const written = navigator.clipboard?.writeText(text) ?? Promise.reject();
@@ -365,15 +375,15 @@ export function ThreadMessage({
         </div>
       )}
 
-      {mail.attachments.length > 0 && (
+      {listed.length > 0 && (
         <div className="px-4 pb-3">
           <div className="mb-2 flex items-center gap-2 text-sm font-medium">
             <Paperclip className="h-4 w-4" />
-            {mail.attachments.length} attachment
-            {mail.attachments.length > 1 ? "s" : ""}
+            {listed.length} attachment
+            {listed.length > 1 ? "s" : ""}
           </div>
           <div className="flex flex-wrap gap-2">
-            {mail.attachments.map((att) => (
+            {listed.map((att) => (
               <div
                 key={att.id}
                 className="flex items-center rounded-md border text-sm"
