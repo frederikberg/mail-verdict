@@ -34,7 +34,7 @@ def _verifier(issuer: TestIssuer) -> TokenVerifier:
         "owner_subjects": ["owner"], "auto_provision": True, "leeway_seconds": 0,
         "max_token_lifetime_seconds": 86400, "jwks_cache_seconds": 3600,
         "request_timeout_seconds": 5, "token_cache_seconds": 60, "principal_cache_seconds": 30,
-        "native_sign_in_handle": "zitadel_jti", "native_client_id": NATIVE_CLIENT_ID,
+        "native_sign_in_handle": "session", "native_client_id": NATIVE_CLIENT_ID,
         "app_client_ids": [], "refused_client_ids": [],
         "native_scopes": "openid offline_access", "native_redirect_uri": _REDIRECT,
     }))
@@ -105,7 +105,7 @@ async def test_a_phone_signs_in_refreshes_and_is_signed_out_as_one_sign_in() -> 
                 assert claims["sub"] == "second"
                 sign_ins.append(identify(
                     claims, user_id, app_client_ids=frozenset([NATIVE_CLIENT_ID]),
-                    native_handle="zitadel_jti",
+                    native_handle="session",
                 ))
             assert {s.kind for s in sign_ins} == {"phone"}
             assert sign_ins[0].handle == sign_ins[1].handle

@@ -268,7 +268,7 @@ class AuthConfig(BaseModel):
     request_timeout_seconds: float
     token_cache_seconds: float
     principal_cache_seconds: float
-    native_sign_in_handle: Literal["zitadel_jti", "subject"]
+    native_sign_in_handle: Literal["session", "subject"]
     native_client_id: str
     app_client_ids: list[str]
     refused_client_ids: list[str]
