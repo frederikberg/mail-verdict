@@ -41,12 +41,18 @@ helm install mail-verdict oci://ghcr.io/frederikberg/charts/mail-verdict --versi
   -n mail -f values-production.yaml --wait
 ```
 
+For the phone apps, also set `config.auth.native_client_id`: [Phone apps](../../docs/operating.md#phone-apps).
+
 **4. The way in.** [`traefik-access.yaml`](examples/traefik-access.yaml) has the two Traefik objects
 the values refer to; the sign-in proxy itself is installed with its own chart, and the certificate for
 your host name goes into the Secret `mail-verdict-tls`. What any proxy in
 front has to get right: [The sign-in in front](../../docs/operating.md#the-sign-in-in-front).
 
 The order of 2 and 3 does not matter: each waits for the other.
+
+**5. Backups.** [`cnpg-backup.yaml`](examples/cnpg-backup.yaml) sends the database to an object
+store, [`cnpg-restore.yaml`](examples/cnpg-restore.yaml) brings it back. What else to keep:
+[Backing up](../../docs/operating.md#backing-up).
 
 ## The keeper
 

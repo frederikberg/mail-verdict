@@ -129,6 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A mail sent back from the archive that never arrived is named in the bell, with the word that its copy is safe
 - Pressing Send again after an answer was lost keeps the mail when the server has given the first try up meanwhile, says why, and asks first where that one may have arrived. A given-up mail opens only with all the files the server still has.
 - Admin > Users says for each person how many ways in they have, what to do where there is one, and for whom the server still holds a key. The alert about an account nobody owns names what removes it
+- Phones sign in with Keycloak and authentik too: `auth.native_sign_in_handle` is `session` (Zitadel's token id, else the `sid` claim) or `subject`; with `subject`, a sign-in newer than the removal gets a removed phone back in. compose.yaml passes the phone client's id
+- compose.yaml has an optional profile `signin` with Caddy and oauth2-proxy in front of the app
+- Kubernetes: example manifests that back the database up into an object store and restore it
+- The guides say what holds: every agent needs an agent key after the upgrade, the old database stays readable, how custody and phone apps are set up
 
 ## [10.9.2] - 2026-12-27
 

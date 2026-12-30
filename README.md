@@ -92,7 +92,8 @@ split and everything built on it.
 - An API key for at least one model provider: OpenAI, Anthropic, or any OpenAI-compatible server.
   Without one, mail works and the AI features skip their work until a key is set.
 - An OpenID Connect identity provider whose tokens MailVerdict accepts, and an authenticating
-  proxy in front of the web UI that signs a browser in ([Access](#access)).
+  proxy in front of the web UI that signs a browser in ([Access](#access)); with compose, the proxy
+  can run beside the app.
 
 ## Run your own
 
@@ -105,7 +106,8 @@ docker compose up -d
 ```
 
 The app then listens on `https://localhost:8080`, for the proxy that signs a browser in and hands its
-token on. On Kubernetes, two Helm charts do the same, this one with the keeper and
+token on; with `COMPOSE_PROFILES=signin` compose runs that proxy and the sign-in too
+([The sign-in in front](docs/operating.md#the-sign-in-in-front)). On Kubernetes, two Helm charts do the same, this one with the keeper and
 [PostIMAP's](https://github.com/frederikberg/postimap/tree/main/charts/postimap): the
 [chart README](charts/mail-verdict/README.md) has the steps, with files for CloudNativePG and
 Traefik.
@@ -165,10 +167,10 @@ fallback.
 
 Anything that changes at runtime is a **setting**, stored in the database and edited in the web
 UI or through the API. Each setting is the instance's or a user's own: the machinery (the AI
-providers and models, provider API keys stored encrypted, queues, secrets, webhooks) belongs to
-admins and sits under *Admin*, which only administrators see; each user has their own mail,
-calendar, undo-send and orders preferences under *Settings*, and an admin's own preferences are
-theirs alone.
+providers and models, provider API keys stored encrypted, queues) belongs to admins and sits under
+*Admin*, which only administrators see; each user has their own mail, calendar, undo-send and orders
+preferences under *Settings*, their rules' webhooks and passwords are theirs, and an admin's own
+preferences are theirs alone.
 
 - **One provider and model per AI task:** spam verdicts (`ai`), embeddings (`semantic`), the
   order-matching, order-text and image-reading calls (`orders`' `decide_*`, `write_*` and `read_*`
@@ -212,8 +214,9 @@ Every request to the API and the MCP server needs two things: an OpenID Connect 
 is calling, and a device that person set up (or, for an agent, its key), without which a sign-in
 opens nothing ([docs/unlock.md](docs/unlock.md)). MailVerdict validates the token against your
 identity provider's published keys: an ID token for a browser, forwarded by an authenticating proxy in front of the web UI (oauth2-proxy, for example, which also handles the
-sign-in), or an access token a native app or an agent sends itself. MailVerdict keeps no sessions
-and no passwords of its own. Set the `auth:` section of
+sign-in), or an access token a native app or an agent sends itself. MailVerdict has no sign-in page
+and no passwords; beside the token, a request shows that it comes from a device or an agent the
+person set up ([unlock.md](docs/unlock.md#what-every-request-carries)). Set the `auth:` section of
 [`config/config.yaml`](config/config.yaml): the issuer, its key set, the audiences to accept, and
 the owner's subjects. It refuses to start without them. A token issued for longer than
 `auth.max_token_lifetime_seconds` (a day by default) is refused however valid its signature, so
@@ -228,9 +231,9 @@ agent or script with its own token), with the name a phone gives itself and when
 seen. Anyone can sign out one of their own phones or browsers in *Settings*; an admin can revoke any
 sign-in, and sign a person out everywhere at once. A revoked phone stays signed out until it signs
 in again, a revoked machine client's subject stays refused, and a person's browsers come back once
-they sign in again at the identity provider. Telling one phone from another relies on how Zitadel
-shapes its access tokens (`auth.native_sign_in_handle`); with another identity provider, phones are
-listed one per person.
+they sign in again at the identity provider. One phone is told from another by the sign-in session
+its token names, as Zitadel, Keycloak and authentik do; for other providers see
+[Phone apps](docs/operating.md#phone-apps).
 
 A machine client does not have to be as powerful as the person it signs in as. An admin attaches
 its subject to a user as an *access key* limited to scopes: `calendar:read`, `calendar:write`,
@@ -242,8 +245,7 @@ alerts the key's user. Everything it may reach is listed in
 closed to them. Attaching, narrowing, widening and removing a key takes effect within `auth.principal_cache_seconds`.
 
 Several people can share one instance. Each person sees only the mail, calendars and contacts of
-the accounts they added. The owner is the first admin and owns whatever existed before there were
-users; `auth.owner_subjects` signs them in on a new instance, and after that their subjects are
+the accounts they added. The owner is the first admin; `auth.owner_subjects` signs them in on a new instance, and after that their subjects are
 ordinary entries an admin adds and removes like anyone's. Admins manage users and their subjects
 through `/api/admin`; no admin screen shows another person's mail. A new
 person becomes a user the first time they sign in, unless `auth.auto_provision` is off, in which
