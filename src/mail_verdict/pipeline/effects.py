@@ -19,10 +19,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from mail_verdict.database.models import MailTag, TagSource, Verdict, VerdictSource
+from mail_verdict.database.models import (
+    MailTag,
+    PipelineRun,
+    TagSource,
+    Verdict,
+    VerdictSource,
+)
 from mail_verdict.database.owner import owner_of
 from mail_verdict.pipeline.contracts import (
     Effect,
@@ -48,11 +54,16 @@ from mail_verdict.postimap.actions import (
 from mail_verdict.queue.notify import WorkQueueNotifier
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from mail_verdict.api.event_ring import EventRing
     from mail_verdict.database.connection import DatabaseConnection
     from mail_verdict.pipeline.context import FolderResolver
 
 logger = logging.getLogger(__name__)
+
+# What takes a message out of its folder or changes its marks.
+_FILING = (Move, Trash, Expunge, SetFlags)
 
 
 @dataclass(frozen=True)
@@ -74,6 +85,8 @@ async def apply_effects(
     folders: FolderResolver,
     event_ring: EventRing | None,
     stage_id: str,
+    filed: bool = False,
+    run_id: uuid.UUID | None = None,
 ) -> tuple[MessageView, list[AppliedEffect]]:
     """
     Apply every effect in order, projecting each applied change onto
@@ -88,6 +101,10 @@ async def apply_effects(
         folders: Resolves Move's folder reference for this account
         event_ring: Where a Notify effect is emitted, or None to skip it
         stage_id: The stage that produced these effects, for Notify/logs
+        filed: Somebody filed the message since it arrived: it is not moved,
+            deleted or marked any more
+        run_id: The run to tell of a folder the message is moved to, so that
+            it does not take its own move for somebody's when it runs again
 
     Returns:
         (the projected view, one AppliedEffect per input effect)
@@ -99,6 +116,9 @@ async def apply_effects(
     current = view
 
     for effect in effects:
+        if filed and isinstance(effect, _FILING):
+            applied.append(AppliedEffect(effect, False, "not applied: filed elsewhere meanwhile"))
+            continue
         if isinstance(effect, Move):
             target_id = await folders.resolve(
                 folder_name=effect.folder_name,
@@ -121,8 +141,10 @@ async def apply_effects(
                     FolderView(id=target_id, imap_name="(dry-run)", special_use=effect.special_use)
                 )
                 continue
-            rowcount = await _run(db, move_message_guarded,
-                current.message_id, target_id, expected_folder_id=current.folder.id)
+            rowcount = await _run(
+                db, _move, current.message_id, target_id,
+                expected_folder_id=current.folder.id, run_id=run_id,
+            )
             if rowcount:
                 current = current.with_folder(
                     await _resolve_folder_view(db, target_id, effect.special_use)
@@ -146,8 +168,10 @@ async def apply_effects(
                     FolderView(id=trash_id, imap_name="(dry-run)", special_use="trash")
                 )
                 continue
-            rowcount = await _run(db, move_message_guarded,
-                current.message_id, trash_id, expected_folder_id=current.folder.id)
+            rowcount = await _run(
+                db, _move, current.message_id, trash_id,
+                expected_folder_id=current.folder.id, run_id=run_id,
+            )
             if rowcount:
                 current = current.with_folder(
                     FolderView(id=trash_id, imap_name=current.folder.imap_name, special_use="trash")
@@ -160,10 +184,12 @@ async def apply_effects(
             if not apply:
                 applied.append(AppliedEffect(effect, True, "would expunge"))
                 continue
-            rowcount = await _run(db, expunge_guarded, current.message_id)
-            applied.append(
-                AppliedEffect(effect, bool(rowcount), "expunged" if rowcount else "already gone")
+            rowcount = await _run(
+                db, expunge_guarded, current.message_id, expected_folder_id=current.folder.id,
             )
+            applied.append(AppliedEffect(
+                effect, bool(rowcount), "expunged" if rowcount else "not applied: message gone",
+            ))
 
         elif isinstance(effect, SetFlags):
             flags = {
@@ -179,7 +205,10 @@ async def apply_effects(
                 applied.append(AppliedEffect(effect, True, f"would set {flags}"))
                 current = _project_flags(current, flags)
                 continue
-            rowcount = await _run(db, set_flags_guarded, current.message_id, **flags)
+            rowcount = await _run(
+                db, set_flags_guarded, current.message_id,
+                expected_folder_id=current.folder.id, **flags,
+            )
             if rowcount:
                 current = _project_flags(current, flags)
                 applied.append(AppliedEffect(effect, True, f"set {flags}"))
@@ -302,6 +331,23 @@ def _project_flags(view: MessageView, flags: dict[str, bool]) -> MessageView:
     # -- the write itself still applies via set_flags_guarded regardless.
     changes = {k: v for k, v in flags.items() if k in ("is_seen", "is_flagged")}
     return view.with_flags(**changes) if changes else view
+
+
+async def _move(
+    session: AsyncSession, message_id: uuid.UUID, target_folder_id: uuid.UUID, *,
+    expected_folder_id: uuid.UUID, run_id: uuid.UUID | None,
+) -> int:
+    """Move the message and have its run know, in one transaction."""
+    rowcount = await move_message_guarded(
+        session, message_id, target_folder_id, expected_folder_id=expected_folder_id,
+    )
+    if rowcount and run_id is not None:
+        await session.execute(
+            update(PipelineRun).where(PipelineRun.id == run_id)
+            .values(folder_id=target_folder_id)
+            .execution_options(synchronize_session=False)
+        )
+    return rowcount
 
 
 async def _run(

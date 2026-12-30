@@ -669,7 +669,7 @@ async def _refused_import(message: Message, scope: Scope) -> uuid.UUID | None:
     intake = await CalendarIntakeRepository(db).get_by_account_msg_key(
         message.account_id, message.msg_key,
     )
-    if intake is None or intake.object_id is None:
+    if intake is None or intake.object_id is None or intake.status != "imported":
         return None
     event = await objects.get_live(intake.object_id, "calendar", scope)
     if event is None or event.href is not None:
@@ -749,11 +749,7 @@ async def import_invitation(
                 else fixed
             )
             status = "updated"
-        async with db.session() as session:
-            await replace_object_data(session, existing.id, new_data)
-        dav_account_id, target_collection_id, object_id = (
-            existing.account_id, existing.collection_id, existing.id,
-        )
+        dav_account_id, target_collection_id = existing.account_id, existing.collection_id
     elif invitation.method == "CANCEL":
         raise HTTPException(status_code=404, detail="Nothing to cancel: event not found")
     else:
@@ -765,37 +761,41 @@ async def import_invitation(
         if collection is None or collection.deleted_at is not None or collection.kind != "calendar":
             raise HTTPException(status_code=404, detail="Calendar not found")
         require_writable(collection)
-        fixed = ical.set_schedule_agent_client_on_organizer(ical.strip_method(data))
-        async with db.session() as session:
-            if refused is not None:
-                await delete_object(session, refused)
-            obj = await create_object(
-                session, dav_account_id=collection.account_id,
-                collection_id=request.calendar_id, data=fixed,
-            )
-        dav_account_id, target_collection_id, object_id = (
-            collection.account_id, request.calendar_id, obj.id,
-        )
+        new_data = ical.set_schedule_agent_client_on_organizer(ical.strip_method(data))
+        dav_account_id, target_collection_id = collection.account_id, request.calendar_id
         status = "imported"
 
     intake_repo = CalendarIntakeRepository(db)
     msg_key = message.msg_key
     intake_row = await intake_repo.get_by_account_msg_key(message.account_id, msg_key)
-    if intake_row is None:
-        await intake_repo.create_if_absent(
-            account_id=message.account_id, msg_key=msg_key, ical_uid=invitation.master.uid,
-            method=invitation.method, sequence=invitation.master.sequence,
-            recurrence_id=invitation.master.recurrence_id,
-            dav_account_id=dav_account_id, collection_id=target_collection_id,
-            object_id=object_id, status=status, reason=None,
-            ends_at=invitation_ends_at(invitation),
-        )
-    else:
-        await intake_repo.update_status(
-            intake_row.id, status=status, reason=None,
-            dav_account_id=dav_account_id, collection_id=target_collection_id,
-            object_id=object_id, ends_at=invitation_ends_at(invitation),
-        )
+    # The event and what became of the mail, together or not at all.
+    async with db.session() as session:
+        if existing is not None:
+            object_id = existing.id
+            await replace_object_data(session, object_id, new_data)
+        else:
+            if refused is not None:
+                await delete_object(session, refused)
+            object_id = (await create_object(
+                session, dav_account_id=dav_account_id, collection_id=target_collection_id,
+                data=new_data,
+            )).id
+        if intake_row is None:
+            await intake_repo.create_if_absent(
+                session,
+                account_id=message.account_id, msg_key=msg_key, ical_uid=invitation.master.uid,
+                method=invitation.method, sequence=invitation.master.sequence,
+                recurrence_id=invitation.master.recurrence_id,
+                dav_account_id=dav_account_id, collection_id=target_collection_id,
+                object_id=object_id, status=status, reason=None,
+                ends_at=invitation_ends_at(invitation),
+            )
+        else:
+            await intake_repo.update_status(
+                intake_row.id, status=status, reason=None, session=session,
+                dav_account_id=dav_account_id, collection_id=target_collection_id,
+                object_id=object_id, ends_at=invitation_ends_at(invitation),
+            )
 
     if request.link:
         handler = _handler()

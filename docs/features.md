@@ -162,6 +162,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   account and folder including Junk, for ruling them Not spam or Spam singly or all at once.
 - Historical mail is never classified, and nothing is classified twice. Mail in Sent, Drafts,
   Trash, Junk, Archive and any folder switched off is never classified.
+- A check that comes late, after the provider was away or once a person has agreed to it, never moves,
+  deletes or marks a message that has been filed in another folder since: it only says what it found.
 
 ## Orders and tickets
 

@@ -1425,14 +1425,13 @@ async def create_event(
         )
         if source_key is not None:
             await intake_repo.link_source(session, obj.id, *source_key)
-
-    mailed = _nobody_mailed()
-    if request.attendees and organizer_identity is not None and request.notify:
-        mailed.invited = [a.email for a in request.attendees]
-        await _send_itip(
-            organizer_identity, data, method="REQUEST",
-            to_addrs=mailed.invited, subject=f"Invitation: {request.summary}",
-        )
+        mailed = _nobody_mailed()
+        if request.attendees and organizer_identity is not None and request.notify:
+            mailed.invited = [a.email for a in request.attendees]
+            await _send_itip(
+                session, organizer_identity, data, method="REQUEST",
+                to_addrs=mailed.invited, subject=f"Invitation: {request.summary}",
+            )
 
     master, _ = ical.parse_master_and_exceptions(data)
     created = await _to_instance(
@@ -1453,23 +1452,25 @@ def _uid_lock(calendar_id: uuid.UUID, uid: str) -> int:
 
 
 async def _send_itip(
-    identity: Identity, event_data: str, *, method: str, to_addrs: list[str], subject: str,
+    session: AsyncSession, identity: Identity, event_data: str, *, method: str,
+    to_addrs: list[str], subject: str,
 ) -> None:
     """Send an .ics attachment over the identity's own outbox -- never a
     direct SMTP call, matching how this application sends everything
     else. Inserted directly, so it goes at once: the undo window POST
     /outbox offers a person is not applied to a scheduling message, and
-    the same is true of the RSVP reply in respond_to_event below."""
+    the same is true of the RSVP reply in respond_to_event below.
+
+    `session` is the one that writes the event, so that the event and the
+    mail about it are stored together or not at all."""
     mailed_ics = ical.with_method(event_data, method)
     content_type = f"text/calendar; method={method}; charset=utf-8"
-    db = get_db_connection()
-    async with db.session() as session:
-        await insert_outbox(
-            session, account_id=identity.account_id, kind="send", from_addr=identity.email,
-            to_addrs=to_addrs, subject=subject,
-            body_text=f"{subject}\n\nThis message contains a calendar invitation.",
-            attachments=[("invite.ics", content_type, mailed_ics.encode())],
-        )
+    await insert_outbox(
+        session, account_id=identity.account_id, kind="send", from_addr=identity.email,
+        to_addrs=to_addrs, subject=subject,
+        body_text=f"{subject}\n\nThis message contains a calendar invitation.",
+        attachments=[("invite.ics", content_type, mailed_ics.encode())],
+    )
 
 
 @router.patch("/{object_id}", response_model=EventInstanceOut)
@@ -1619,14 +1620,7 @@ async def update_event(
     if changed and bump_sequence:
         updated_data = ical.advance_sequence(updated_data, request.recurrence_id)
 
-    async with db.session() as session:
-        await replace_object_data(session, object_id, updated_data)
-        if request.calendar_id is not None and request.calendar_id != obj.collection_id:
-            await move_object(session, object_id, request.calendar_id)
-
-    refreshed = await object_repo.get_by_id(object_id)
-    assert refreshed is not None
-    master, exceptions = ical.parse_master_and_exceptions(refreshed.data)
+    master, exceptions = ical.parse_master_and_exceptions(updated_data)
     parsed = master
     if request.recurrence_id is not None:
         parsed = next(
@@ -1638,27 +1632,34 @@ async def update_event(
     # says the old time, with nothing telling them it moved. Gated
     # exactly as delete_event gates its CANCEL, below.
     mailed = _nobody_mailed()
-    if organizer_identity is not None and changed and request.notify:
-        added, kept, removed = _split_guests(
-            [a.email for a in current_master.attendees], [a.email for a in master.attendees],
-        )
-        if added:
-            await _send_itip(
-                organizer_identity, refreshed.data, method="REQUEST",
-                to_addrs=added, subject=f"Invitation: {master.summary}",
+    async with db.session() as session:
+        await replace_object_data(session, object_id, updated_data)
+        if request.calendar_id is not None and request.calendar_id != obj.collection_id:
+            await move_object(session, object_id, request.calendar_id)
+        if organizer_identity is not None and changed and request.notify:
+            added, kept, removed = _split_guests(
+                [a.email for a in current_master.attendees], [a.email for a in master.attendees],
             )
-        if kept:
-            await _send_itip(
-                organizer_identity, refreshed.data, method="REQUEST",
-                to_addrs=kept, subject=f"Updated: {master.summary}",
-            )
-        if removed:
-            await _send_itip(
-                organizer_identity,
-                ical.mark_cancelled(obj.data, bump_sequence=bump_sequence),
-                method="CANCEL", to_addrs=removed, subject=f"Cancelled: {current_master.summary}",
-            )
-        mailed = EventMailOut(invited=added, updated=kept, cancelled=removed)
+            if added:
+                await _send_itip(
+                    session, organizer_identity, updated_data, method="REQUEST",
+                    to_addrs=added, subject=f"Invitation: {master.summary}",
+                )
+            if kept:
+                await _send_itip(
+                    session, organizer_identity, updated_data, method="REQUEST",
+                    to_addrs=kept, subject=f"Updated: {master.summary}",
+                )
+            if removed:
+                await _send_itip(
+                    session, organizer_identity,
+                    ical.mark_cancelled(obj.data, bump_sequence=bump_sequence),
+                    method="CANCEL", to_addrs=removed,
+                    subject=f"Cancelled: {current_master.summary}",
+                )
+            mailed = EventMailOut(invited=added, updated=kept, cancelled=removed)
+    refreshed = await object_repo.get_by_id(object_id)
+    assert refreshed is not None
 
     now_in, now_in_prefs = await _calendar_of(refreshed.collection_id)
     edited = await _to_instance(
@@ -1731,23 +1732,22 @@ async def delete_event(
         )
         async with db.session() as session:
             await replace_object_data(session, object_id, updated_data)
-        if organizer_identity is not None and master.attendees and notify:
-            mailed.cancelled = [a.email for a in master.attendees]
-            await _send_itip(
-                organizer_identity, updated_data, method="CANCEL",
-                to_addrs=mailed.cancelled, subject=f"Cancelled: {master.summary}",
-            )
+            if organizer_identity is not None and master.attendees and notify:
+                mailed.cancelled = [a.email for a in master.attendees]
+                await _send_itip(
+                    session, organizer_identity, updated_data, method="CANCEL",
+                    to_addrs=mailed.cancelled, subject=f"Cancelled: {master.summary}",
+                )
         return EventDeleteResponse(mailed=mailed)
 
-    if organizer_identity is not None and master.attendees and notify:
-        mailed.cancelled = [a.email for a in master.attendees]
-        cancelled_data = ical.mark_cancelled(obj.data)
-        await _send_itip(
-            organizer_identity, cancelled_data, method="CANCEL",
-            to_addrs=mailed.cancelled, subject=f"Cancelled: {master.summary}",
-        )
-
     async with db.session() as session:
+        if organizer_identity is not None and master.attendees and notify:
+            mailed.cancelled = [a.email for a in master.attendees]
+            cancelled_data = ical.mark_cancelled(obj.data)
+            await _send_itip(
+                session, organizer_identity, cancelled_data, method="CANCEL",
+                to_addrs=mailed.cancelled, subject=f"Cancelled: {master.summary}",
+            )
         await delete_object(session, object_id)
     from mail_verdict.assistant.store import mark_chips_missing
 
@@ -1811,21 +1811,21 @@ async def revert_occurrence(
             raise HTTPException(
                 status_code=409, detail="This occurrence is no longer part of its series",
             )
+        guests = ical.guest_addresses(reverted)
         async with db.session() as session:
             await replace_object_data(session, object_id, reverted)
+            if (
+                organizer_identity is not None and guests and notify
+                and ical.changed_for_guests(obj.data, reverted, recurrence_id)
+            ):
+                await _send_itip(
+                    session, organizer_identity, reverted, method="REQUEST",
+                    to_addrs=guests, subject=f"Updated: {master.summary}",
+                )
+                mailed.updated = guests
         refreshed = await object_repo.get_by_id(object_id)
         assert refreshed is not None
         current = refreshed
-        guests = ical.guest_addresses(reverted)
-        if (
-            organizer_identity is not None and guests and notify
-            and ical.changed_for_guests(obj.data, reverted, recurrence_id)
-        ):
-            await _send_itip(
-                organizer_identity, reverted, method="REQUEST",
-                to_addrs=guests, subject=f"Updated: {master.summary}",
-            )
-            mailed.updated = guests
 
     parsed = ical.find_occurrence(current.data, recurrence_id)
     assert parsed is not None
@@ -1865,10 +1865,10 @@ async def respond_to_event(
     occurrence, or the series); they are stored on their copy only and
     never reach the reply, which carries nothing but the answer. The note travels
     both as the REPLY's COMMENT and in the mail's text, which is what a
-    person reading the reply sees. A failing send does not roll the
-    PARTSTAT back -- calling respond again inserts a fresh outbox row,
-    matching how a failed send already behaves everywhere else in this
-    application.
+    person reading the reply sees. The answer and the mail that carries it
+    are stored together. A failing send does not roll the PARTSTAT back --
+    calling respond again inserts a fresh outbox row, matching how a failed
+    send already behaves everywhere else in this application.
 
     An occurrence (or the whole event) whose change or cancellation by mail
     is held for the person to confirm is refused with 409 until the mail is
@@ -1939,18 +1939,16 @@ async def respond_to_event(
             )
         )
 
-    async with db.session() as session:
-        await replace_object_data(session, object_id, updated_data)
-
     reply_ics = ical.build_reply_ics(
         updated_data, attendee_email=identity.email, partstat=request.partstat,
         comment=request.comment, recurrence_id=request.recurrence_id,
     )
     organizer_email = target.organizer.email if target.organizer else None
-    if organizer_email and request.send_reply:
-        reply_type = "text/calendar; method=REPLY; charset=utf-8"
-        attachment = ("invite.ics", reply_type, reply_ics.encode())
-        async with db.session() as session:
+    async with db.session() as session:
+        await replace_object_data(session, object_id, updated_data)
+        if organizer_email and request.send_reply:
+            reply_type = "text/calendar; method=REPLY; charset=utf-8"
+            attachment = ("invite.ics", reply_type, reply_ics.encode())
             outbox = await insert_outbox(
                 session, account_id=identity.account_id, kind="send", from_addr=identity.email,
                 to_addrs=[organizer_email],
@@ -1958,10 +1956,11 @@ async def respond_to_event(
                 body_text=_reply_text(identity.email, request.partstat, request.comment),
                 attachments=[attachment],
             )
-        await CalendarReplyRepository(db).create(
-            object_id=object_id, recurrence_id=request.recurrence_id,
-            identity_id=identity.id, partstat=request.partstat, outbox_id=outbox.id,
-        )
+            await CalendarReplyRepository(db).create(
+                object_id=object_id, recurrence_id=request.recurrence_id,
+                identity_id=identity.id, partstat=request.partstat, outbox_id=outbox.id,
+                session=session,
+            )
 
     refreshed = await object_repo.get_by_id(object_id)
     assert refreshed is not None

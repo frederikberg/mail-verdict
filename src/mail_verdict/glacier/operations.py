@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import GlacierAttachment, GlacierMessage, Message
@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 CopyStatus = Literal[
     "copied", "refilled", "duplicate_removable", "duplicate_conflict", "ineligible",
 ]
-ExpungeResult = Literal["expunged", "rolled_back", "not_ready"]
+ExpungeResult = Literal["expunged", "rolled_back", "not_ready", "withdrawn"]
 
 # Every guard a message must clear before it may enter the glacier at
 # all -- checked in the same statement that copies, and re-checked by
@@ -203,6 +203,10 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
     commits leaves the row `copied` for the next call to verify;
     nothing on the mail server has been touched yet.
 
+    A copy an earlier move left unfinished is made again from this message
+    when the content is the same: what stood in it may be hours old, and it
+    is shown nowhere, so it cannot count as the archived mail.
+
     Args:
         db: Database connection
         message_id: The live message to copy
@@ -295,6 +299,8 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
                         visible_at = NULL, restored_at = NULL, restore_outbox_id = NULL,
                         restore_started_at = NULL, last_error = NULL
                     WHERE glacier_messages.restored_at IS NOT NULL
+                       OR (glacier_messages.state IN ('copied', 'verified')
+                           AND glacier_messages.raw_source_digest = EXCLUDED.raw_source_digest)
                     RETURNING id, (xmax = 0) AS was_insert
                     """
                 ),
@@ -313,10 +319,9 @@ async def copy_message(db: DatabaseConnection, message_id: uuid.UUID) -> CopyOut
 
         glacier_row_id = inserted["id"]
         if not inserted["was_insert"]:
-            # Tombstone refill: drop whatever a prior restore left (there
-            # should be nothing -- restore clears attachment rows) before
-            # copying the current set, so re-glaciering the same message
-            # can never double up.
+            # Drop the attachments of the copy that stood here (none on the
+            # tombstone of a restored message) before copying the current
+            # set, so that they never double up.
             await session.execute(
                 text("DELETE FROM glacier_attachments WHERE glacier_message_id = :gid"),
                 {"gid": glacier_row_id},
@@ -345,7 +350,7 @@ async def resolve_duplicate(
 ) -> bool:
     """
     Section 3.7's "content hash equal" branch: a live message that is
-    byte-identical to an already-verified glacier copy. Expunging it is
+    byte-identical to one that is in the glacier already. Expunging it is
     provably lossless, so this does it directly -- guarded against the
     *existing* glacier row's own recorded identity, never the live
     message's, so the same expunge_if_matches guard that protects the
@@ -355,11 +360,15 @@ async def resolve_duplicate(
     is stored is opened again here: a recorded digest agrees with itself
     whatever happened to the bytes beside it since, so trusting it alone
     would let a damaged copy authorise removing the message's only other
-    one. Restricting to 'verified'/'removing'/'glaciered' also refuses a row
-    still 'restoring' -- a restore that has landed but not yet been
-    confirmed, which must never be treated as a confirmed duplicate and
-    expunged again. The row stays locked until the removal is asked for, so
-    that no restore is reopened on it meanwhile (reopen_arrived_restores).
+    one. Restricting to 'removing'/'glaciered' refuses a copy that is not
+    finished, which copy_message makes again instead, and a row still
+    'restoring' -- a restore that has landed but not yet been confirmed,
+    which must never be treated as a confirmed duplicate and expunged
+    again. The row stays locked until the removal is asked for, so that no
+    restore is reopened on it meanwhile (reopen_arrived_restores).
+
+    From here on the row stands for the message, so it is shown, whatever
+    was the case before.
 
     Args:
         db: Database connection
@@ -376,7 +385,7 @@ async def resolve_duplicate(
                 text(
                     "SELECT account_id, message_id_hash, raw_source_digest, size_bytes, "
                     "received_at FROM glacier_messages "
-                    "WHERE id = :gid AND state IN ('verified', 'removing', 'glaciered') "
+                    "WHERE id = :gid AND state IN ('removing', 'glaciered') "
                     "FOR UPDATE"
                 ),
                 {"gid": existing_glacier_id},
@@ -390,6 +399,12 @@ async def resolve_duplicate(
             raw_source_digest=existing["raw_source_digest"], size_bytes=existing["size_bytes"],
             received_at=existing["received_at"],
         )
+        if rowcount == 1:
+            await session.execute(
+                update(GlacierMessage)
+                .where(GlacierMessage.id == existing_glacier_id)
+                .values(visible_at=func.coalesce(GlacierMessage.visible_at, func.now()))
+            )
         return rowcount == 1
 
 
@@ -515,6 +530,47 @@ async def verify_message(db: DatabaseConnection, glacier_id: uuid.UUID) -> bool:
         return (result.rowcount or 0) == 1  # type: ignore[attr-defined]
 
 
+async def _filed_elsewhere(session: AsyncSession, glacier_id: uuid.UUID) -> bool:
+    """Whether the original of a copy that was never shown is now in another
+    folder than the one it was copied from. Its row stays locked, so that it
+    is not moved between this and its removal."""
+    return bool(await session.scalar(
+        text(
+            """
+            SELECT m.folder_id <> g.origin_folder_id
+            FROM glacier_messages g
+            JOIN messages m ON m.id = g.origin_message_id AND m.expunged_at IS NULL
+            WHERE g.id = :gid AND g.state = 'verified' AND g.visible_at IS NULL
+            FOR UPDATE
+            """
+        ),
+        {"gid": glacier_id},
+    ))
+
+
+async def _drop_copy(session: AsyncSession, glacier_id: uuid.UUID) -> None:
+    """Remove a glacier row whose original is live and is what counts."""
+    await session.execute(
+        delete(GlacierAttachment).where(GlacierAttachment.glacier_message_id == glacier_id)
+    )
+    await session.execute(delete(GlacierMessage).where(GlacierMessage.id == glacier_id))
+
+
+async def _take_along(
+    session: AsyncSession, glacier_id: uuid.UUID, origin_id: uuid.UUID,
+) -> None:
+    """Point what is kept about a message at its glacier row."""
+    for statement in (
+        "UPDATE mail_tags SET mail_id = :gid WHERE mail_id = :origin_id",
+        "UPDATE verdicts SET mail_id = :gid WHERE mail_id = :origin_id",
+    ):
+        await session.execute(text(statement), {"gid": glacier_id, "origin_id": origin_id})
+    await session.execute(
+        text("UPDATE message_embeddings SET message_id = NULL WHERE message_id = :origin_id"),
+        {"origin_id": origin_id},
+    )
+
+
 async def expunge_message(
     db: DatabaseConnection, glacier_id: uuid.UUID, *, event_ring: EventRing | None = None,
 ) -> ExpungeResult:
@@ -530,6 +586,9 @@ async def expunge_message(
     changed. One that does not open goes back to "copied", and the mail
     stays where it is.
 
+    In that time the person can also have filed the mail somewhere else.
+    That is the later word: the copy, which was never shown, is dropped.
+
     Args:
         db: Database connection
         glacier_id: The glacier row to expunge, must be "verified"
@@ -540,7 +599,8 @@ async def expunge_message(
     Returns:
         "expunged" on success, "rolled_back" if the identity guard
         refused (the row stays "verified" for reresolve_origins to
-        handle), "not_ready" if the row was not claimable at all
+        handle), "withdrawn" if the mail was filed elsewhere meanwhile,
+        "not_ready" if the row was not claimable at all
     """
     async with db.session() as session:
         opens = await _copy_opens(session, glacier_id)
@@ -552,6 +612,9 @@ async def expunge_message(
             )
             return "not_ready"
     async with db.session() as session:
+        if await _filed_elsewhere(session, glacier_id):
+            await _drop_copy(session, glacier_id)
+            return "withdrawn"
         claimed = (
             await session.execute(
                 text(
@@ -585,18 +648,7 @@ async def expunge_message(
             await session.rollback()
             return "rolled_back"
 
-        await session.execute(
-            text("UPDATE mail_tags SET mail_id = :gid WHERE mail_id = :origin_id"),
-            {"gid": glacier_id, "origin_id": claimed["origin_message_id"]},
-        )
-        await session.execute(
-            text("UPDATE verdicts SET mail_id = :gid WHERE mail_id = :origin_id"),
-            {"gid": glacier_id, "origin_id": claimed["origin_message_id"]},
-        )
-        await session.execute(
-            text("UPDATE message_embeddings SET message_id = NULL WHERE message_id = :origin_id"),
-            {"origin_id": claimed["origin_message_id"]},
-        )
+        await _take_along(session, glacier_id, claimed["origin_message_id"])
 
     if event_ring is not None:
         old_folder_id = claimed["origin_folder_id"]
@@ -753,13 +805,7 @@ async def confirm_or_withdraw_removing(
                     "msg_key": row["msg_key"],
                 },
             )
-            await session.execute(
-                text("DELETE FROM glacier_attachments WHERE glacier_message_id = :gid"),
-                {"gid": row["id"]},
-            )
-            await session.execute(
-                text("DELETE FROM glacier_messages WHERE id = :gid"), {"gid": row["id"]},
-            )
+            await _drop_copy(session, row["id"])
             withdrawn += 1
             logger.warning(
                 "Glacier expunge failed on the server, copy withdrawn",
@@ -770,38 +816,51 @@ async def confirm_or_withdraw_removing(
 
 async def reresolve_origins(
     db: DatabaseConnection, account_id: uuid.UUID, *, batch_size: int = 200,
+    event_ring: EventRing | None = None,
 ) -> int:
     """
-    Section 3.8: a "verified" row whose origin_message_id no longer
-    resolves to a live row -- a UIDVALIDITY resync deletes and recreates
-    a folder's rows with new ids. Re-derived among the currently live rows
-    by the digest of the whole message, which only the same bytes have.
+    Section 3.8: a "copied" or "verified" row whose origin_message_id no
+    longer resolves to a live row -- a UIDVALIDITY resync deletes and
+    recreates a folder's rows with new ids, or another client removed the
+    message. Re-derived among the currently live rows by the digest of the
+    whole message, which only the same bytes have; the one in the folder it
+    was copied from comes first.
 
     Found: origin_message_id is rewritten, so the next expunge_message
     call targets the right row. Not found: nothing on the server holds
     this message under any id the mirror knows, so there is nothing left
-    to remove -- finalized straight to "glaciered", re-pointing
-    tags/verdicts from whatever the last known origin was.
+    to remove and the copy is all there is -- finalized straight to
+    "glaciered" and shown, re-pointing tags/verdicts from the last known
+    origin, whose id still finds the row.
+
+    A "copied" row cannot be compared with its original any more. It was
+    written in one piece, so opening it (_copy_opens) says as much; one that
+    does not open is left as it is.
 
     Args:
         db: Database connection
         account_id: Account to sweep
         batch_size: How many rows to consider in one tick
+        event_ring: Optional SSE ring to announce mail that is shown now
 
     Returns:
         How many rows were re-resolved or finalized
     """
     handled = 0
+    shown = False
     async with db.session() as session:
         candidates = (
             await session.execute(
                 text(
                     """
-                    SELECT g.id, g.origin_message_id AS old_origin_id, g.raw_source_digest
+                    SELECT g.id, g.origin_message_id AS old_origin_id, g.raw_source_digest,
+                           g.origin_folder_id, g.state
                     FROM glacier_messages g
                     LEFT JOIN messages m
                            ON m.id = g.origin_message_id AND m.expunged_at IS NULL
-                    WHERE g.account_id = :account_id AND g.state = 'verified' AND m.id IS NULL
+                    WHERE g.account_id = :account_id AND g.state IN ('copied', 'verified')
+                      AND m.id IS NULL
+                    ORDER BY g.state DESC
                     LIMIT :batch
                     """
                 ),
@@ -809,6 +868,8 @@ async def reresolve_origins(
             )
         ).mappings().all()
         for row in candidates:
+            if row["state"] == "copied" and not await _copy_opens(session, row["id"]):
+                continue
             match = (
                 await session.execute(
                     text(
@@ -816,16 +877,21 @@ async def reresolve_origins(
                         SELECT id FROM messages
                         WHERE account_id = :account_id AND expunged_at IS NULL
                           AND raw_source_digest = :digest
+                        ORDER BY folder_id = :folder_id DESC NULLS LAST
                         LIMIT 1
                         """
                     ),
-                    {"account_id": account_id, "digest": row["raw_source_digest"]},
+                    {
+                        "account_id": account_id, "digest": row["raw_source_digest"],
+                        "folder_id": row["origin_folder_id"],
+                    },
                 )
             ).mappings().one_or_none()
             if match is not None:
                 await session.execute(
                     text(
-                        "UPDATE glacier_messages SET origin_message_id = :mid WHERE id = :gid"
+                        "UPDATE glacier_messages SET origin_message_id = :mid, "
+                        "state = 'verified' WHERE id = :gid"
                     ),
                     {"mid": match["id"], "gid": row["id"]},
                 )
@@ -833,25 +899,27 @@ async def reresolve_origins(
                 await session.execute(
                     text(
                         "UPDATE glacier_messages SET state = 'glaciered', glaciered_at = now(), "
-                        "origin_message_id = NULL WHERE id = :gid"
+                        "visible_at = coalesce(visible_at, now()) WHERE id = :gid"
                     ),
                     {"gid": row["id"]},
                 )
                 if row["old_origin_id"] is not None:
-                    await session.execute(
-                        text("UPDATE mail_tags SET mail_id = :gid WHERE mail_id = :origin_id"),
-                        {"gid": row["id"], "origin_id": row["old_origin_id"]},
-                    )
-                    await session.execute(
-                        text("UPDATE verdicts SET mail_id = :gid WHERE mail_id = :origin_id"),
-                        {"gid": row["id"], "origin_id": row["old_origin_id"]},
-                    )
+                    await _take_along(session, row["id"], row["old_origin_id"])
+                shown = True
             handled += 1
+    if shown and event_ring is not None:
+        await event_ring.add(account_id, "folder.changed", {"account_id": str(account_id)})
     return handled
 
 
+# account id -> the glacier row the next look at its conversations goes on
+# after, per process. Lost on restart, which only means starting over.
+ThreadCursors = dict[uuid.UUID, uuid.UUID]
+
+
 async def repair_thread_ids(
-    db: DatabaseConnection, account_id: uuid.UUID, *, batch_size: int = 200,
+    db: DatabaseConnection, account_id: uuid.UUID, cursors: ThreadCursors, *,
+    batch_size: int = 200,
 ) -> int:
     """
     Section 3.9: a visible glacier row whose thread_id matches no live
@@ -862,11 +930,13 @@ async def repair_thread_ids(
 
     A conversation wholly inside the glacier keeps whatever thread_id it
     had; nothing can re-derive one for it, and nothing needs to, since a
-    read never groups it against anything live either.
+    read never groups it against anything live either. Such rows stay in
+    the selection for good, so each tick goes on where the last one ended.
 
     Args:
         db: Database connection
         account_id: Account to sweep
+        cursors: Where each account's last look ended; updated here
         batch_size: How many rows to consider in one tick
 
     Returns:
@@ -881,17 +951,26 @@ async def repair_thread_ids(
                     SELECT g.id, g.thread_id, g."references" AS refs, g.in_reply_to
                     FROM glacier_messages g
                     WHERE g.account_id = :account_id AND g.visible_at IS NOT NULL
+                      AND (CAST(:after AS uuid) IS NULL OR g.id > CAST(:after AS uuid))
                       AND NOT EXISTS (
                         SELECT 1 FROM messages m
                         WHERE m.account_id = g.account_id AND m.thread_id = g.thread_id
                           AND m.expunged_at IS NULL
                       )
+                    ORDER BY g.id
                     LIMIT :batch
                     """
                 ), Message.msg_references.label("refs"), Message.in_reply_to),
-                {"account_id": account_id, "batch": batch_size},
+                {
+                    "account_id": account_id, "batch": batch_size,
+                    "after": cursors.get(account_id),
+                },
             )
         ).mappings().all()
+        if len(orphans) < batch_size:
+            cursors.pop(account_id, None)
+        else:
+            cursors[account_id] = orphans[-1]["id"]
         for row in orphans:
             candidates = list(reversed(row["refs"] or []))
             if row["in_reply_to"]:
@@ -966,6 +1045,8 @@ async def glacier_message_now(
     result = await expunge_message(db, glacier_id, event_ring=event_ring)
     if result == "expunged":
         return ManualOutcome(True, None, glacier_id=glacier_id)
+    if result == "withdrawn":
+        return ManualOutcome(False, "the message was moved elsewhere meanwhile")
     if result == "rolled_back":
         await reresolve_origins(db, outcome.account_id)
         return ManualOutcome(

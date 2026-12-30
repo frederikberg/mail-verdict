@@ -345,7 +345,8 @@ async def answer(db: DatabaseConnection, user_id: uuid.UUID, answers: Mapping[st
 
     Mail whose spam check was left out for want of an agreement is checked now:
     its run goes back to waiting, from where it follows the message's embedding
-    as it would have on arrival (pipeline/enqueue.py).
+    as it would have on arrival (pipeline/enqueue.py). A mail the person has
+    filed since is judged and stays where it is (pipeline/runner.py).
     """
     async with db.session() as session:
         for address, agreed in answers.items():

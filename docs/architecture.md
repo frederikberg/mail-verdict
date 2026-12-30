@@ -383,6 +383,11 @@ the job's `last_error`. A provider that is not reached or answers 5xx uses up a 
 minutes, so a run that failed for that reason alone gets new ones every hour for three days. The
 same reconciliation pass releases waiting runs whose message has no embedding to wait for.
 
+A run can therefore be late, and so can one made up for after its person agreed to a provider. It
+carries the folder its message arrived in, or the one a rule of the same run moved it to
+(`pipeline_runs.folder_id`). A message found anywhere else was filed by somebody: the verdict is
+recorded, orders, tags and webhooks go on, and nothing moves, deletes or marks the message.
+
 Never on an update, either way. A stage reacting to a folder-move update could loop on its own
 writes: PostIMAP's `origin` field distinguishes its own sync writes from this application's, but
 not the pipeline's own write from a user's a moment later, so a move-triggered stage acting on a
@@ -1171,6 +1176,13 @@ against what was recorded at copy time in the same statement that expunges it �
 that makes it structurally impossible to remove anything but the exact message that was copied and
 verified. A verify failure never expunges; a crash between any two steps leaves the row exactly
 where the previous step left it, picked up by the next tick rather than needing a human.
+
+A copy that is not finished is shown nowhere and never counts as the archived mail. The same move
+asked for again makes it anew from the message as it is by then. A message filed in another folder
+before its copy was finished stays there, and the copy is dropped. When the original is gone from
+the server, the copy is all there is and is shown, also for a message that was deleted while its
+move into the archive was still under way. Moving a message into the glacier it is already in is
+answered as done.
 
 The row that decides whether an expunge is destructive right now — a pending move elsewhere on the
 account, an unacknowledged sync failure, the account itself not currently connected — is shared

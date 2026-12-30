@@ -20,12 +20,20 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from mail_verdict.api.calendar_events import router as events_router
 from mail_verdict.api.calendars import router as calendars_router
 from mail_verdict.calendar import ical
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Account, CalendarPrefs, DavAccount, DavCollection, Identity
+from mail_verdict.database.models import (
+    Account,
+    CalendarPrefs,
+    DavAccount,
+    DavCollection,
+    DavObject,
+    Identity,
+)
 from mail_verdict.settings.service import init_settings_service, reset_settings_service
 from tests.helpers.auth import act_as_owner_of_everything
 from tests.helpers.dav_rows import dav_body, sent_drafts, sent_files, written_here
@@ -107,6 +115,15 @@ async def _mails(db: DatabaseConnection, account_id: uuid.UUID) -> list[tuple[st
 async def _stored(db: DatabaseConnection, object_id: str) -> str:
     async with db.session() as session:
         return await dav_body(session, uuid.UUID(object_id))
+
+
+async def _bodies(db: DatabaseConnection, calendar_id: uuid.UUID) -> dict[uuid.UUID, str]:
+    """The live events of a calendar, each with its body."""
+    async with db.session() as session:
+        ids = list(await session.scalars(select(DavObject.id).where(
+            DavObject.collection_id == calendar_id, DavObject.deleted_at.is_(None),
+        )))
+        return {object_id: await dav_body(session, object_id) for object_id in ids}
 
 
 def _create(client: TestClient, world: dict[str, Any], **fields: Any) -> dict[str, Any]:
@@ -289,6 +306,73 @@ class TestNotify:
         assert deleted.status_code == 200, deleted.text
         assert deleted.json() == {"mailed": {"invited": [], "updated": [], "cancelled": []}}
         assert _mails_of(client, migrated_db, world) == []
+
+
+class TestTogetherOrNotAtAll:
+    """Interrupted between the event and the mail about it, neither is
+    stored, so the same request made again does both."""
+
+    _SERIES = "FREQ=DAILY;COUNT=5"
+
+    def _request(
+        self, client: TestClient, world: dict[str, Any], write: str, event: dict[str, Any],
+    ) -> Any:
+        path = f"/calendar/events/{event['object_id']}"
+        if write == "create":
+            return client.post("/calendar/events", json={
+                "calendar_id": str(world["calendar_id"]), "summary": "New", "uid": world["uid"],
+                "dtstart": "2026-09-10T10:00:00+00:00", "dtend": "2026-09-10T11:00:00+00:00",
+                "attendees": _guests("anna@example.com"),
+            })
+        if write == "edit":
+            return client.patch(path, json={"scope": "all", "location": "Room 2"})
+        if write == "delete":
+            return client.request("DELETE", path, json={"scope": "all"})
+        if write == "delete one":
+            return client.request(
+                "DELETE", path, json={"scope": "this", "recurrence_id": world["second"]},
+            )
+        return client.post(f"{path}/occurrences/{world['second']}/revert", json={})
+
+    @pytest.mark.parametrize("write", ["create", "edit", "delete", "delete one", "revert"])
+    def test_an_interrupted_write_leaves_neither_and_the_repeat_does_both(
+        self, client: TestClient, migrated_db: DatabaseConnection, write: str,
+    ) -> None:
+        world = client.portal.call(_seed, migrated_db)
+        event = _create(
+            client, world, rrule=self._SERIES, attendees=_guests("anna@example.com"), notify=False,
+        )
+        found = client.get("/calendar/events", params={
+            "start": "2026-09-11", "end": "2026-09-12", "calendars": str(world["calendar_id"]),
+        }).json()
+        world["uid"] = f"new-{uuid.uuid4()}"
+        world["second"] = found["events"][0]["recurrence_id"]
+        if write == "revert":
+            moved = client.patch(f"/calendar/events/{event['object_id']}", json={
+                "scope": "this", "recurrence_id": world["second"], "location": "Room 3",
+                "notify": False,
+            })
+            assert moved.status_code == 200, moved.text
+        before = client.portal.call(_bodies, migrated_db, world["calendar_id"])
+
+        # A delete stores the mail first, everything else the event.
+        second_half = "delete_object" if write == "delete" else "insert_outbox"
+        with (
+            patch(
+                f"mail_verdict.api.calendar_events.{second_half}",
+                side_effect=RuntimeError("stopped"),
+            ),
+            pytest.raises(RuntimeError, match="stopped"),
+        ):
+            self._request(client, world, write, event)
+        assert client.portal.call(_bodies, migrated_db, world["calendar_id"]) == before
+        assert _mails_of(client, migrated_db, world) == []
+
+        again = self._request(client, world, write, event)
+        assert again.status_code in (200, 201), again.text
+        assert client.portal.call(_bodies, migrated_db, world["calendar_id"]) != before
+        [(_, _, told)] = _mails_of(client, migrated_db, world)
+        assert told == ["anna@example.com"]
 
 
 class TestGuestCopy:
@@ -582,3 +666,23 @@ class TestAnswerWithReminders:
         })
         assert answered.status_code == 200, answered.text
         assert [r["offset_minutes"] for r in answered.json()["reminders"]] == [-60]
+
+    def test_an_interrupted_answer_is_neither_kept_nor_sent(
+        self, client: TestClient, migrated_db: DatabaseConnection,
+    ) -> None:
+        """The own calendar would show it as accepted, and the organizer
+        would never hear of it."""
+        world = client.portal.call(self._seed_invitation, migrated_db)
+        before = client.portal.call(_stored, migrated_db, world["object_id"])
+        with (
+            patch(
+                "mail_verdict.api.calendar_events.CalendarReplyRepository.create",
+                side_effect=RuntimeError("stopped"),
+            ),
+            pytest.raises(RuntimeError, match="stopped"),
+        ):
+            client.post(f"/calendar/events/{world['object_id']}/respond", json={
+                "identity_id": str(world["identity_id"]), "partstat": "accepted",
+            })
+        assert client.portal.call(_stored, migrated_db, world["object_id"]) == before
+        assert _mails_of(client, migrated_db, world) == []
