@@ -35,7 +35,7 @@ import { useAcknowledgeOutbox } from "@/hooks/use-notifications";
 import { useToast } from "@/hooks/use-toast";
 import type { TakenUp } from "@/hooks/use-unsent-mail";
 import { ApiError } from "@/lib/api";
-import { requestProblem } from "@/lib/failure-words";
+import { mailServerProblem, requestProblem } from "@/lib/failure-words";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
 import {
   holdUnsent,
@@ -248,7 +248,11 @@ export function ComposeForm({
   // One per kind for this composer's lifetime: the server answers a repeat
   // of either with the row the first one created (outbox/submissions.py).
   // Per kind, since a draft save and a send are never the same request.
-  const [idempotencyKeys] = useState(() => ({ send: begun.sendKey, draft: newIdempotencyKey() }));
+  const idempotencyKeys = useRef({ send: begun.sendKey, draft: newIdempotencyKey() });
+  // The message on the server that this mail is another attempt at.
+  const [attempted, setAttempted] = useState(() => ({
+    outboxId: unsent?.mail.outboxId, mayHaveArrived: unsent?.mail.mayHaveArrived,
+  }));
   // Asked once before a mail that may have arrived already goes out again.
   const [asksAgain, setAsksAgain] = useState(false);
   // The browser had no room for the text.
@@ -301,8 +305,7 @@ export function ComposeForm({
         inReplyTo: begun.inReplyTo, references: begun.references,
         replacesMessageId: begun.replacesMessageId,
         fileNames: [...names(attachments), ...inlineImages.map((i) => i.file.name), ...stillLost],
-        sendKey: begun.sendKey, outboxId: unsent?.mail.outboxId,
-        mayHaveArrived: unsent?.mail.mayHaveArrived, savedAt: Date.now(),
+        sendKey: idempotencyKeys.current.send, ...attempted, savedAt: Date.now(),
       },
       files: { attachments, inlineImages },
     };
@@ -431,7 +434,7 @@ export function ComposeForm({
           ...attachments.map(() => null),
           ...inlineImages.map((image) => image.contentId),
         ],
-        idempotency_key: idempotencyKeys[kind],
+        idempotency_key: idempotencyKeys.current[kind],
       },
       files: [...attachments, ...inlineImages.map((image) => image.file)],
     };
@@ -452,13 +455,14 @@ export function ComposeForm({
       pushToast("Add at least one recipient", "warning");
       return;
     }
-    if (kind === "send" && unsent?.mail.mayHaveArrived && !isSure) {
+    if (kind === "send" && attempted.mayHaveArrived && !isSure) {
       setAsksAgain(true);
       return;
     }
     // Written down before it leaves: until the server has answered, this is
     // the copy that survives whatever happens to the page.
     keep(true);
+    const written = asUnsent().mail;
     submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitError(null);
@@ -471,14 +475,43 @@ export function ComposeForm({
         if (!isGone) throw err;
         return send({ ...request, replaces_message_id: undefined });
       });
+    const problemWith = (reason: string) =>
+      `${kind === "send" ? "Not sent" : "Not saved"}: ${reason.replace(/\.$/, "")}. Your text is kept.`;
+    const fail = (problem: string) => {
+      submittingRef.current = false;
+      if (leftRef.current) {
+        releaseRef.current();
+        pushToast(problem, "error", 0);
+        return;
+      }
+      setIsSubmitting(false);
+      setPhase("editing");
+      setSubmitError(problem);
+    };
     // The promise, not the mutation's callbacks: those are dropped when the
     // composer is gone by the time the answer comes.
     send(data).then(
       (result) => {
+        if ("status" in result && result.status === "dead") {
+          // An earlier attempt whose answer never came here, and which the
+          // server has given up since: nothing went out this time either.
+          const earlier = {
+            outboxId: result.id, mayHaveArrived: result.error_class === "unconfirmed",
+          };
+          idempotencyKeys.current[kind] = newIdempotencyKey();
+          setAttempted(earlier);
+          keepUnsent({ ...written, ...earlier, sendKey: idempotencyKeys.current.send });
+          fail(
+            earlier.mayHaveArrived
+              ? "This message may have been sent already. Your text is kept."
+              : problemWith(mailServerProblem(result.error_class, result.error) ?? "the mail server gave no reason"),
+          );
+          return;
+        }
         setCompleted(true);
         removeUnsent(begun.id);
         releaseRef.current();
-        if (unsent?.mail.outboxId) acknowledgeOutbox(unsent.mail.outboxId);
+        if (attempted.outboxId) acknowledgeOutbox(attempted.outboxId);
         // A staged send (undo window above zero) is reported through
         // the undo banner instead of a toast -- the two would say the
         // same thing twice, and the banner is also where cancelling it
@@ -488,18 +521,7 @@ export function ComposeForm({
         }
         if (!leftRef.current) onDone();
       },
-      (err: Error) => {
-        const problem = `${kind === "send" ? "Not sent" : "Not saved"}: ${requestProblem(err)}. Your text is kept.`;
-        submittingRef.current = false;
-        if (leftRef.current) {
-          releaseRef.current();
-          pushToast(problem, "error", 0);
-          return;
-        }
-        setIsSubmitting(false);
-        setPhase("editing");
-        setSubmitError(problem);
-      },
+      (err: Error) => fail(problemWith(requestProblem(err))),
     );
   };
 
@@ -553,7 +575,7 @@ export function ComposeForm({
           before sending.
         </p>
       )}
-      {unsent?.mail.mayHaveArrived && (
+      {attempted.mayHaveArrived && (
         <p role="note" className="text-sm text-muted-foreground">
           This message may have been sent already. Check with the recipient before sending it again.
         </p>

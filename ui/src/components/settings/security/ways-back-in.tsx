@@ -16,7 +16,7 @@ import { api } from "@/lib/api";
 
 const MAIL_KEY_STATE = {
   none: "None yet",
-  unproven: "Not checked yet",
+  unproven: "Saved, not tried yet",
   proven: "Saved and checked",
 } as const;
 
@@ -45,7 +45,7 @@ export function WaysBackIn() {
               ? "Not protected yet. Whoever runs this server can still open your mailbox, until you have two ways in of your own: this browser, and your Mail Key or a second device."
               : isSafe
                 ? `You have ${waysIn.proven} ways in. Losing one of them loses nothing.`
-                : "If this browser is lost or its data is cleared, there is no sure way back into this mailbox. Check your Mail Key, or set up a second device."}
+                : "If this browser is lost or its data is cleared, there is no sure way back into this mailbox. Try your Mail Key, or set up a second device."}
           </span>
         </p>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3">
@@ -55,7 +55,7 @@ export function WaysBackIn() {
           <div className="flex flex-wrap gap-2">
             {waysIn.mail_key === "unproven" && (
               <Button size="sm" onClick={() => setChecking(true)}>
-                Check your Mail Key
+                Try your Mail Key
               </Button>
             )}
             <Button size="sm" variant="outline" onClick={() => setReplacing(true)}>
@@ -67,7 +67,7 @@ export function WaysBackIn() {
       <Dialog open={checking} onOpenChange={setChecking}>
         <DialogContent size="md">
           <DialogHeader>
-            <DialogTitle>Check your Mail Key</DialogTitle>
+            <DialogTitle>Try your Mail Key</DialogTitle>
           </DialogHeader>
           <p className="text-muted-foreground">
             Fill in the Mail Key you saved. From then on it is a way back in you can count on.

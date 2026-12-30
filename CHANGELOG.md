@@ -127,6 +127,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A search excerpt shows what was written, or the file's name, not header addresses or the subject again
 - A server whose temporary folder is too deep for the search processes' sockets says so and does not start
 - A mail sent back from the archive that never arrived is named in the bell, with the word that its copy is safe
+- Pressing Send again after an answer was lost keeps the mail when the server has given the first try up meanwhile, says why, and asks first where that one may have arrived. A given-up mail opens only with all the files the server still has.
 
 ## [10.9.2] - 2026-12-27
 

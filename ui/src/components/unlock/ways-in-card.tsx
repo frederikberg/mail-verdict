@@ -40,8 +40,8 @@ export function WaysInCard() {
       <KeyRound className="h-4 w-4 shrink-0 text-muted-foreground" />
       <p className="min-w-0 flex-1 basis-60">
         {waysIn.custody
-          ? "Your mailbox is not protected yet: whoever runs this server can still open it. Check your Mail Key once to change that."
-          : "This browser is your only sure way into your mailbox. Check your Mail Key once, or set up a second device."}
+          ? "Your mailbox is not protected yet: whoever runs this server can still open it. Try your Mail Key once to change that."
+          : "This browser is your only sure way into your mailbox. Try your Mail Key once, or set up a second device."}
       </p>
       <div className="flex gap-2">
         <Button size="sm" nativeButton={false} render={<Link href="/settings/security" />}>

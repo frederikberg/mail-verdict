@@ -137,7 +137,8 @@ function SystemRow({
 }) {
   const detail = notification.detail ?? {};
   const subject = typeof detail.subject === "string" ? detail.subject : null;
-  const stillApplied = notification.reverted_at === null;
+  // A mail that was not sent or saved is no change that the lists still show.
+  const stillApplied = notification.reverted_at === null && !["send", "draft"].includes(notification.action);
 
   return (
     <div
@@ -166,7 +167,7 @@ function SystemRow({
       )}
       {stillApplied && notification.headline === null && (
         <span className="text-xs text-muted-foreground">
-          Our value is still shown as applied -- the server never got it.
+          The app still shows this change, but the mail server does not have it.
         </span>
       )}
       {accountName && (
