@@ -310,8 +310,10 @@ KINDS: tuple[Kind, ...] = (
          old={"subject": "t.subject", "from": "t.from_addr"},
          new=lambda row: {name: (row.snapshot or {}).get(name) for name in ("subject", "from")}),
     Kind("order_jobs", m.OrderJob, skip=frozenset({"msg_key"}),
-         alive="t.account_id IS NULL OR EXISTS "
-               "(SELECT 1 FROM account_owners o WHERE o.account_id = t.account_id)"),
+         # Whose a job is, its mail account, its order or its file says. With all three
+         # gone it is nobody's.
+         alive=f"{_OF_AN_ACCOUNT} OR EXISTS (SELECT 1 FROM orders r WHERE r.id = t.order_id) "
+               "OR EXISTS (SELECT 1 FROM order_files f WHERE f.id = t.file_id)"),
     Kind("assistant_chats", m.AssistantChat, skip=frozenset({"starter_kind"}),
          old={"title": "t.title", "preview": "t.preview", "opened_from": _STARTER},
          new=lambda row: {

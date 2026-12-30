@@ -438,6 +438,8 @@ def test_check_finds_both_sides_equal(world: World) -> None:
     assert re.search(r"^glacier_messages +7 +0 +0 +0$", said, re.M), said
     assert re.search(r"^messages +\d\d +0 +0 +0$", said, re.M), said
     assert re.search(r"^dav_objects +7 +0 +0 +0$", said, re.M), said
+    # Work for a file that is gone belongs to nobody: named, and no difference.
+    assert re.search(r"^order_jobs +\d+ +0 +0 +0\n +1 more in the old database", said, re.M), said
     # Contact groups stay groups, whichever way their card says it.
     assert world.one("SELECT count(*) FROM dav_objects WHERE is_group") == 2
     # Mail that is in the archive is shown there, also where version 10 did not.

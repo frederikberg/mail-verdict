@@ -534,6 +534,10 @@ def seed_what_needs_a_provider(
                                               second["thread_id"], second["received_at"])),
         ("INSERT INTO order_facts (id, order_id, kind, label, value, value_norm) VALUES "
          "($1,$2,'order_number','Order','AB-123','AB123')", (uuid.uuid4(), order)),
+        # A file added by hand whose order was deleted again, the file with it: the work done
+        # for it stays, and names nothing that says whose it was.
+        ("INSERT INTO order_jobs (id, kind, file_id, origin, status, outcome) VALUES "
+         "($1,'file',$2,'upload','done','created')", (uuid.uuid4(), uuid.uuid4())),
         ("INSERT INTO assistant_chats (id, user_id, title, preview, starter_kind, starter) "
          "VALUES ($1,$2,'About a mail','Sure','menu','{}')", (chat, owner)),
         ("INSERT INTO assistant_items (id, chat_id, seq, version, kind, payload, internal, "
