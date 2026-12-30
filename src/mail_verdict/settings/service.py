@@ -6,8 +6,10 @@ Provides typed access to application settings via get_settings_service().
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
+from collections import defaultdict
 from typing import Any
 
 from mail_verdict.database.connection import DatabaseConnection
@@ -56,6 +58,10 @@ class SettingsService:
         self._repo = SettingsRepository(db)
         self._cache: dict[str, dict[str, Any]] = {}
         self._user_cache: dict[uuid.UUID, dict[str, dict[str, Any]]] = {}
+        # A person's keys can be fetched again at any moment, and their values
+        # with them: read beside a write, the old value would replace the new
+        # one here and stay until the next fetch.
+        self._own: defaultdict[uuid.UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def load(self) -> None:
         """Load the instance's settings, merged with defaults, and the own
@@ -74,7 +80,8 @@ class SettingsService:
     async def load_user(self, user_id: uuid.UUID) -> None:
         """Load one person's own values, with their keys open. Done when their
         keys arrive, before anything of theirs runs (seal/keeper.py)."""
-        self._user_cache[user_id] = await self._repo.get_user_settings(user_id)
+        async with self._own[user_id]:
+            self._user_cache[user_id] = await self._repo.get_user_settings(user_id)
 
     def forget_user(self, user_id: uuid.UUID) -> None:
         """Drop the own values of somebody who was locked. They read as the
@@ -242,8 +249,9 @@ class SettingsService:
         if instance:
             await self.update(category, instance)
         if own:
-            stored = await self._repo.upsert_user_category(user_id, category, own)
-            self._user_cache.setdefault(user_id, {})[category] = stored
+            async with self._own[user_id]:
+                stored = await self._repo.upsert_user_category(user_id, category, own)
+                self._user_cache.setdefault(user_id, {})[category] = stored
         return self.get_for_user(category, user_id)
 
     async def bulk_import(

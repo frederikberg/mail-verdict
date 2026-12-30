@@ -63,7 +63,8 @@ const _MAX_UNACKNOWLEDGED_LIST = 500;
  * own length: correct even past _MAX_UNACKNOWLEDGED_LIST, where the list
  * can no longer show every row but is still guaranteed non-empty. */
 export function useAllAccountsNotifications() {
-  const { data: accounts, isLoading: accountsLoading } = useAccounts();
+  const accountsQuery = useAccounts();
+  const { data: accounts, isLoading: accountsLoading } = accountsQuery;
   const allAccounts = accounts ?? [];
 
   const listResults = useQueries({
@@ -91,7 +92,16 @@ export function useAllAccountsNotifications() {
   const unacknowledgedCount = countResults.reduce(
     (sum, r) => sum + (r.data?.unacknowledged ?? 0), 0,
   );
-  return { notifications, isLoading, unacknowledgedCount };
+  // Those with nothing to show for: an empty list must not stand for them.
+  const failed = [accountsQuery, ...listResults].filter((r) => r.isError && r.data === undefined);
+  return {
+    notifications,
+    isLoading,
+    unacknowledgedCount,
+    isFailed: failed.length > 0,
+    isFetching: failed.some((r) => r.isFetching),
+    refetch: () => failed.forEach((r) => void r.refetch()),
+  };
 }
 
 /** An acknowledgement moves the bell's badge as well as the lists
