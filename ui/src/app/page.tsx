@@ -123,7 +123,7 @@ function MailView() {
   // Desktop: two-pane layout with fixed mail list width
   return (
     <div className="flex h-full">
-      <div className="flex h-full w-[40%] min-w-[300px] max-w-[400px] flex-shrink-0 flex-col overflow-hidden border-r">
+      <div className="flex h-full w-[40%] min-w-[340px] max-w-[400px] flex-shrink-0 flex-col overflow-hidden border-r">
         <MailList />
       </div>
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">

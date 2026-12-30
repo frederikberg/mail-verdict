@@ -264,6 +264,8 @@ export function MailList() {
   useEffect(() => {
     clearSelection();
     clearKeptWhileUnread();
+    // The keyboard's row belonged to the list left behind.
+    setFocus({ id: null, index: -1 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId, folderId, isUnifiedView, selectedUnifiedFolder, threaded, unreadOnly]);
 
@@ -778,7 +780,7 @@ export function MailList() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-3 border-b px-3 py-1.5">
+      <div className="@container flex items-center gap-3 border-b px-3 py-1.5">
         <div className="flex shrink-0 items-center gap-3">
           {/* One always-visible control for the whole folder: unchecked
               mints a predicate over every message in it -- every unread
@@ -819,7 +821,8 @@ export function MailList() {
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <Switch checked={threaded} onCheckedChange={setThreaded} />
             <Layers className="h-3 w-3" />
-            Group by conversation
+            {/* A narrow list keeps the switch and its sign, and the filter its room. */}
+            <span className="sr-only @[22rem]:not-sr-only">Group by conversation</span>
           </label>
         </div>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
