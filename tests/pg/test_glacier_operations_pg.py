@@ -490,7 +490,8 @@ async def test_an_unverified_existing_row_is_never_used_to_authorise_a_duplicate
     stored bytes have never once been checked against the live
     original they were copied from. Treating it as a confirmed duplicate and
     expunging a second live copy on that basis would remove content on
-    the strength of a digest nothing has actually verified."""
+    the strength of a digest nothing has actually verified. The copy is made
+    again from the second one instead, and starts as unverified as any."""
     shared_received_at = datetime.now(timezone.utc) - timedelta(days=400)
     account_id, folder_id, message_id = await _seed_ready_message(
         migrated_db, message_id_hdr="<unverified@example.com>", received_at=shared_received_at,
@@ -505,11 +506,15 @@ async def test_an_unverified_existing_row_is_never_used_to_authorise_a_duplicate
             message_id_hdr="<unverified@example.com>", received_at=shared_received_at,
         )
 
-    second = await copy_message(migrated_db, duplicate_id)
-    assert second.status == "duplicate_removable"
-
-    removed = await resolve_duplicate(migrated_db, duplicate_id, second.glacier_id)
+    assert first.glacier_id is not None
+    removed = await resolve_duplicate(migrated_db, duplicate_id, first.glacier_id)
     assert removed is False, "an unverified existing row must never authorise a removal"
+
+    second = await copy_message(migrated_db, duplicate_id)
+    assert (second.status, second.glacier_id) == ("refilled", first.glacier_id)
+    async with migrated_db.session() as session:
+        row = await read_row(session, GlacierMessage, first.glacier_id, "state", "visible_at")
+    assert (row.state, row.visible_at) == ("copied", None)
 
     async with migrated_db.session() as session:
         live = (

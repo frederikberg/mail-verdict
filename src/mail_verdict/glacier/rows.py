@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Collection
 from typing import Any
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import Select, any_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.database.models import AccountPrefs, GlacierMessage, Message
@@ -147,6 +147,38 @@ async def resolve_glacier_id(session: AsyncSession, message_id: uuid.UUID) -> uu
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+async def archived_copies(
+    session: AsyncSession, message_ids: Collection[uuid.UUID], *,
+    account_id: uuid.UUID | None = None,
+) -> dict[uuid.UUID, uuid.UUID]:
+    """The visible glacier row that holds the content of each of these
+    messages, for those removed from the server because it does: the
+    message's own copy, or that of another mail with the same content (its
+    duplicate), which resolve_glacier_id does not know this id for. With an
+    account, only messages of that one are looked at.
+
+    Returns:
+        message id -> glacier row id
+    """
+    stmt = (
+        select(Message.id, GlacierMessage.id)
+        .join(
+            GlacierMessage,
+            (GlacierMessage.account_id == Message.account_id)
+            & (GlacierMessage.msg_key == Message.msg_key)
+            & (GlacierMessage.raw_source_digest == Message.raw_source_digest),
+        )
+        .where(
+            Message.id == any_(list(message_ids)),  # type: ignore[arg-type]
+            Message.expunged_at.is_not(None), GlacierMessage.visible_at.is_not(None),
+        )
+    )
+    if account_id is not None:
+        stmt = stmt.where(Message.account_id == account_id)
+    result = await session.execute(stmt)
+    return {message_id: glacier_id for message_id, glacier_id in result.all()}
 
 
 async def was_permanently_expunged(session: AsyncSession, message_id: uuid.UUID) -> bool:

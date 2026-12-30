@@ -130,6 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Pressing Send again after an answer was lost keeps the mail when the server has given the first try up meanwhile, says why, and asks first where that one may have arrived. A given-up mail opens only with all the files the server still has.
 - A change, a cancellation or a guest's answer finds its event also in the moment before the calendar server has it: mails that waited together end as they would one by one
 - An event and the mail to its guests are stored together or not at all, an answer and its reply too
+- A move into the archive that stopped half way and is asked for again leaves the mail in the archive, shown; a mail filed elsewhere in the meantime stays there; asking again for a move that is done is answered as done
+- Conversations in a large archive are all looked at in turn, not the first 200 for ever
 
 ## [10.9.2] - 2026-12-27
 

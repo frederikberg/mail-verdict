@@ -116,6 +116,7 @@ from mail_verdict.database.repository import (
 from mail_verdict.glacier.operations import glacier_message_now
 from mail_verdict.glacier.restore import EMPTIED, start_restore
 from mail_verdict.glacier.rows import (
+    archived_copies,
     glacier_folder_ids,
     resolve_glacier_id,
     was_permanently_expunged,
@@ -1745,12 +1746,21 @@ async def _apply_glacier_message_action(
     action = request.action
     async with db.session() as session:
         resolved_id = await resolve_glacier_id(session, glacier_id)
+        if resolved_id is None and action == "move":
+            # Removed from the server as the duplicate of an archived mail.
+            copies = await archived_copies(session, [glacier_id])
+            copy = copies.get(glacier_id)
+            if copy is not None and request.target_folder_id == await session.scalar(
+                select(GlacierMessage.folder_id).where(GlacierMessage.id == copy)
+            ):
+                resolved_id = copy
         row = None
         if resolved_id is not None:
             row = (
                 await session.execute(
                     select(
                         GlacierMessage.id, GlacierMessage.account_id, GlacierMessage.folder_id,
+                        GlacierMessage.state,
                     ).where(GlacierMessage.id == resolved_id)
                 )
             ).one_or_none()
@@ -1782,6 +1792,15 @@ async def _apply_glacier_message_action(
     # origin id -- every branch below sets this explicitly so that re-read
     # is never reached.
     glacier_folder_id = row.folder_id
+
+    if (
+        action == "move" and request.target_folder_id == glacier_folder_id
+        and row.state != "restoring"
+    ):
+        # Already where the action files it: done (see _apply_message_action).
+        return MessageActionResponse(
+            success=True, action=action, message_id=glacier_id, folder_id=glacier_folder_id,
+        )
 
     if request.expected_folder_id is not None and row.folder_id != request.expected_folder_id:
         return _not_applied(action, glacier_id)
@@ -2274,6 +2293,10 @@ async def _apply_bulk_action(
                 glacier_ids.extend(
                     await _resolve_glacier_explicit_ids(session, account_id, request.ids)
                 )
+                if request.action == "move" and request.target_folder_id == glacier_folder_id:
+                    glacier_ids.extend(await archived_copies(
+                        session, request.ids, account_id=account_id,
+                    ))
     glacier_ids = list(dict.fromkeys(glacier_ids))
     glacier_id_set = set(glacier_ids)
 
