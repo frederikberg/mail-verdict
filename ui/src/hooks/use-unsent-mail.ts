@@ -190,7 +190,17 @@ export function useReopenFromOutbox(): (outboxId: string) => Promise<void> {
         const mail: UnsentMail = {
           ...fromServer(row, identities), outboxId, mayHaveArrived: row.may_have_been_sent,
         };
-        keepFiles(mail.id, await fetchFiles(row, (id) => api.outbox.unsentAttachment(outboxId, id)));
+        // Only a file the server no longer has may be missing: this copy is the
+        // one that counts from now on.
+        let unreachable: unknown;
+        const files = await fetchFiles(row, (id) =>
+          api.outbox.unsentAttachment(outboxId, id).catch((err: unknown) => {
+            if (!(err instanceof ApiError && err.status === 404)) unreachable = err;
+            throw err;
+          }),
+        );
+        if (unreachable) throw unreachable;
+        keepFiles(mail.id, files);
         keepUnsent(mail);
         await continueUnsent(mail);
       } catch (err) {

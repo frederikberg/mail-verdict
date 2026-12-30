@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, Page, Route, expect
 
 from mail_verdict.database.models import Outbox, SyncNotification
 from tests.setup.stack import Stack
@@ -249,6 +249,63 @@ def test_a_mail_the_server_gave_up_opens_and_goes_out_again(
     page.reload()
     expect(page.get_by_role("button", name="Compose", exact=True)).to_be_visible()
     expect(notice).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("error_class", "asks"), [("sign_in_refused", False), ("unconfirmed", True)],
+)
+def test_a_repeat_answered_with_a_message_given_up_keeps_the_mail(
+    page: Page, app_server: str, account: dict[str, Any], mailpit_http_url: str,
+    error_class: str, asks: bool,
+) -> None:
+    """The first try reached the server, its answer did not reach the page, and
+    the server has given the message up since: Send repeats the same request."""
+    subject = f"Repeated {uuid.uuid4().hex[:8]}"
+    keys: list[str] = []
+
+    def answer(route: Route) -> None:
+        body = route.request.post_data_buffer or b""
+        found = re.search(rb'"idempotency_key":\s*"([^"]+)"', body)
+        assert route.request.method == "POST" and found
+        keys.append(found.group(1).decode())
+        if len(keys) == 1:
+            route.abort()
+        elif keys[-1] == keys[0]:
+            now = datetime.now(UTC).isoformat()
+            route.fulfill(json={
+                "id": str(uuid.uuid4()), "account_id": account["id"], "kind": "send",
+                "status": "dead", "to": ["bo@example.com"], "cc": None, "bcc": None,
+                "subject": subject, "error": "535 no", "error_class": error_class,
+                "headline": None, "attachments": [], "created_at": now, "updated_at": now,
+            })
+        else:
+            route.continue_()
+
+    page.goto(app_server)
+    select_account(page, account)
+    _compose(page, to="bo@example.com", subject=subject, text="Word for word.")
+    page.route("**/api/outbox", answer)
+    dialog = page.get_by_role("dialog").filter(has=_body(page))
+    send = dialog.get_by_role("button", name="Send", exact=True)
+    send.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("not reachable")
+    send.click()
+    expect(dialog.get_by_role("alert")).to_contain_text(
+        "may have been sent already" if asks else "the mail server refused the password",
+    )
+    _reads(page, "Word for word.")
+    page.reload()
+    page.get_by_role("listitem").filter(has_text="bo@example.com").filter(
+        has_text=subject,
+    ).get_by_role("button", name="Continue").click()
+    _reads(page, "Word for word.")
+    send.click()
+    if asks:
+        assert len(keys) == 2
+        page.get_by_role("button", name="Send again").click()
+    expect(page.get_by_role("dialog")).to_have_count(0, timeout=15_000)
+    assert len(set(keys)) == 2
+    wait_for_mailpit_message(mailpit_http_url, subject)
 
 
 def wait_for_none(client: httpx.Client, account: dict[str, Any], subject: str) -> bool:

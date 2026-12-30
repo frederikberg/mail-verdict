@@ -25,7 +25,7 @@ from mail_verdict.database.models import (
 from mail_verdict.processes.search import SearchClient, set_search_client
 from tests.helpers.auth import as_principal, owner_owns_everything
 from tests.helpers.mail_rows import insert_row
-from tests.helpers.search_files import searched
+from tests.helpers.search_files import SearchFiles, searched
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("owner_keys")]
 
@@ -82,9 +82,14 @@ async def _row(
 
 @pytest.mark.parametrize("role", ["sent", "drafts"])
 async def test_a_sent_row_names_people_from_the_mail_then_from_the_contacts(
-    migrated_db: DatabaseConnection, role: str,
+    migrated_db: DatabaseConnection, search_files: SearchFiles, role: str,
 ) -> None:
     account_id, folder_id = await _seed(migrated_db, role)
+    # Filling the file is another process's work beside a running server, and a
+    # list gives the names a second only: it is filled before the list asks.
+    scope = await owner_owns_everything()
+    await search_files.writer.settle(scope.account_ids | scope.dav_account_ids)
+    search_files.follows = False
 
     row = await _row(migrated_db, account_id, folder_id)
 
