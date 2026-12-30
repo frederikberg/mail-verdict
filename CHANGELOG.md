@@ -134,6 +134,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Conversations in a large archive are all looked at in turn, not the first 200 for ever
 - Contact groups stay groups through the upgrade from version 10, Apple's among them, and its check compares them. A mail in the archive that no list of version 10 showed is shown
 - A spam check or rule that comes late leaves a mail where it has been filed since it arrived: the verdict is recorded, nothing is moved, deleted or marked
+- Admin > Users says for each person how many ways in they have, what to do where there is one, and for whom the server still holds a key. The alert about an account nobody owns names what removes it
+- Phones sign in with Keycloak and authentik too: `auth.native_sign_in_handle` is `session` (Zitadel's token id, else the `sid` claim) or `subject`; with `subject`, a sign-in newer than the removal gets a removed phone back in. compose.yaml passes the phone client's id
+- compose.yaml has an optional profile `signin` with Caddy and oauth2-proxy in front of the app
+- Kubernetes: example manifests that back the database up into an object store and restore it
+- The guides say what holds: every agent needs an agent key after the upgrade, the old database stays readable, how custody and phone apps are set up
 
 ## [10.9.2] - 2026-12-27
 

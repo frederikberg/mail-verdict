@@ -196,13 +196,20 @@ spec:
 |---|---|
 | Save the Mail Key from the keys file in your password manager, then delete the file | it is the one way back in when no device is at hand |
 | Install the new app and set up each phone and browser with the Mail Key | a device of version 10 holds nothing that opens the new mailbox |
-| Open *Security* afterwards and make a new Mail Key, and give the agent a new key | both passed through a file during the upgrade |
+| Open *Security* afterwards and make a new Mail Key, and a new agent key for the one the upgrade made | both passed through a file during the upgrade |
 
 **Everybody else:**
 
 | Do | Because |
 |---|---|
 | Install the new app and sign in; save the Mail Key it shows; set up a second device | until they have two ways in of their own, the server keeps one, and whoever runs it could read their mail |
+
+**Every agent and script, of everybody:**
+
+| Do | Because |
+|---|---|
+| Its person makes it an agent key under *Settings > Security > Access keys* and adds it to the agent's requests as the header `X-Agent-Key`, next to its sign-in token | version 11 answers a request without one `device_required`, also a calendar or contacts client with its limited access key. Only the one access key named with `--agent-subject` has its agent key already |
+
 
 **Nobody has to do again:** mail accounts and their passwords, calendar and contacts accounts,
 identities and signatures, folder settings and the order of folders, unified views, tags, rules in
@@ -236,7 +243,9 @@ by itself.
 
 ## Something is missing later
 
-Keep the old database for a few weeks; it costs nothing while it lies there.
+Keep the old database for a few weeks; it costs nothing while it lies there. **It is not
+encrypted**: everything up to the upgrade stays readable to whoever runs the server, in it and in
+its backups, until you delete them. What version 11 says about its own backups holds for them only.
 
 - `check` can be run again at any time, with both databases at hand. After people have worked in
   version 11 it names what changed since, so read its list rather than its last line.

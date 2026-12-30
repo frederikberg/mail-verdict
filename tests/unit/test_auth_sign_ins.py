@@ -1,9 +1,8 @@
 """Which sign-in a token belongs to, and when a revoked one stays refused.
 
-The phone case is the one that must fail closed: a native app token whose
-jti is not in Zitadel's `<session>-at_<token>` shape is refused, because a
-phone the server cannot tell apart from the person's other phones is a phone
-nobody can revoke.
+The phone case is the one that must fail closed: a native app token that names
+no sign-in session is refused, because a phone the server cannot tell apart
+from the person's other phones is a phone nobody can revoke.
 """
 
 from __future__ import annotations
@@ -52,7 +51,7 @@ def _alice(subject: str = "alice") -> Principal:
 def _identify(claims: dict[str, Any]) -> tuple[str, str]:
     presented = identify(
         claims, ALICE, app_client_ids=frozenset({"native-app", "companion-app"}),
-        native_handle="zitadel_jti",
+        native_handle="session",
     )
     return presented.kind, presented.handle
 
@@ -86,6 +85,12 @@ def test_a_native_token_without_a_session_handle_is_refused(jti: Any) -> None:
         _identify(claims)
 
 
+def test_a_provider_without_zitadels_token_id_is_told_apart_by_its_session_claim() -> None:
+    claims = {**_phone(), "jti": "0b0c6f2e-1f4a-4c1e-9d55-2f6a1c0b8e11", "sid": "kc-session"}
+
+    assert _identify(claims) == ("phone", "kc-session")
+
+
 def test_the_subject_strategy_lists_one_phone_per_person() -> None:
     presented = identify(
         {"sub": "alice", "azp": "native-app", "iat": _now()}, ALICE,
@@ -105,7 +110,7 @@ def test_a_browser_is_told_apart_by_its_sign_in_and_a_machine_is_its_subject() -
 
 
 def test_without_a_native_client_every_access_token_is_a_machine() -> None:
-    presented = identify(_phone(), ALICE, app_client_ids=frozenset(), native_handle="zitadel_jti")
+    presented = identify(_phone(), ALICE, app_client_ids=frozenset(), native_handle="session")
 
     assert presented.kind == "machine"
 
@@ -156,6 +161,21 @@ async def test_signing_in_again_on_the_same_phone_is_a_new_sign_in() -> None:
     principal = await gate.admit(_alice(), _phone(session="V2_2"), "Pixel 8")
 
     assert principal.sign_in_id == store.rows[("phone", "V2_2")].id
+
+
+@pytest.mark.asyncio
+async def test_a_phone_listed_by_subject_gets_back_in_with_a_later_sign_in() -> None:
+    store = InMemorySignInStore()
+    gate = registry(store, native_handle="subject")
+    signed_in = _now() - 600
+    old = {"sub": "alice", "azp": "native-app", "auth_time": signed_in, "iat": _now()}
+    await gate.admit(_alice(), old, None)
+    store.revoke("phone", "alice")
+
+    with pytest.raises(DeviceRevoked):
+        await gate.admit(_alice(), {**old, "iat": _now() + 3600}, None)
+
+    await gate.admit(_alice(), {**old, "auth_time": _now() + 1}, None)
 
 
 @pytest.mark.asyncio

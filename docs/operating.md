@@ -7,6 +7,7 @@ backing up and getting it back. An evening is enough for a small server.
 - [The parts](#the-parts)
 - [Installing](#installing)
 - [The sign-in in front](#the-sign-in-in-front)
+- [Phone apps](#phone-apps)
 - [People](#people)
 - [What locks people, and what does not](#what-locks-people-and-what-does-not)
 - [Updating](#updating)
@@ -72,8 +73,8 @@ server has not been measured like that.
 Before you start:
 
 - A name such as `mail.example.com` pointing at your server, and a reverse proxy that gets a
-  certificate for it.
-- An OpenID Connect sign-in service (Zitadel, Keycloak, Authentik, …) with a web client for the
+  certificate for it. With compose, one [comes along](#the-sign-in-in-front).
+- An OpenID Connect sign-in service (Zitadel, Keycloak, authentik, …) with a web client for the
   sign-in proxy. From it you need the issuer's address, the address of its key set (JWKS), the
   client's id, and your own *subject*, the `sub` it puts into your tokens.
 - An API key of a model provider, if you want the AI features. It can wait.
@@ -89,7 +90,7 @@ export COMPOSE_ENV_FILES=.prod.env     # or give every command --env-file .prod.
 ```
 
 Fill in the three secrets (`openssl rand -hex 32` for each) and the four `MAIL_VERDICT_AUTH_*`
-values. **Store `ENCRYPTION_KEY` somewhere else as well, now**: [Backing up](#backing-up) says why.
+values, and for the proxy and sign-in the lines [below](#the-sign-in-in-front). **Store `ENCRYPTION_KEY` somewhere else as well, now**: [Backing up](#backing-up) says why.
 
 ```bash
 docker compose up -d
@@ -113,7 +114,28 @@ Traefik.
 
 The app asks for a token of your sign-in service on every request and has no sign-in page. For a
 browser, a sign-in proxy (oauth2-proxy, for one) signs the person in and hands their ID token on;
-phones and agents bring their own. The proxy in front has these things to get right:
+phones and agents bring their own.
+
+**With compose** both can run beside the app: [Caddy](https://caddyserver.com/), which gets the
+certificate for your name, and oauth2-proxy. Ports 80 and 443 of the machine have to be reachable
+under that name. At your sign-in service, make a web client with the redirect URI
+`https://mail.example.com/oauth2/callback` that may use `offline_access`, and name its id in
+`MAIL_VERDICT_AUTH_AUDIENCES`. Then add to `.prod.env` and run `docker compose up -d`:
+
+```bash
+COMPOSE_PROFILES=signin
+MAIL_VERDICT_HOSTNAME=mail.example.com
+MAIL_VERDICT_SIGNIN_CLIENT_ID=<the web client's id>
+MAIL_VERDICT_SIGNIN_CLIENT_SECRET=<its secret>
+MAIL_VERDICT_SIGNIN_COOKIE_SECRET=<openssl rand -hex 16>
+```
+
+- A person needs an email address in their token that the service does not mark as unverified.
+- The sign-in is renewed after four minutes. If your service's ID tokens live shorter than that,
+  set `MAIL_VERDICT_SIGNIN_REFRESH` below their lifetime, `60s` for example.
+
+**With a proxy of your own** (the profile's part of `compose.yaml` is a working example), these
+have to be right:
 
 - **Reach the app with TLS**, and accept its own certificate, or give the app one the proxy can check
   (`server.tls_certificate` and `server.tls_key` in `config/config.yaml`, `tls.secretName` in the
@@ -126,54 +148,45 @@ phones and agents bring their own. The proxy in front has these things to get ri
 - **Leave the `Host` header as the browser sent it.** The app uses it to tell requests of its own
   pages from those of others.
 - **Hand the token on** as `Authorization: Bearer …`, and let a request that brings its own token
-  through with it.
-- **Give the sign-in proxy only the headers it needs**: `Accept`, `Authorization`, `Cookie`. By
-  default it is often sent all of them, the device session of a phone and the key of an agent among
-  them. A browser's own secret is a cookie; a proxy that can cut cookies by name should cut those
-  beginning with `mv_`.
+  through with it (oauth2-proxy: `--skip-jwt-bearer-tokens`, and `--oidc-extra-audience` for the
+  audiences of phones and agents).
+- **Renew the sign-in** before the ID token runs out, and see that the renewed cookie reaches the
+  browser. A proxy that only asks the sign-in proxy whether to let a request through has to copy
+  that answer's `Set-Cookie` to the browser.
 
-With [Caddy](https://caddyserver.com/) and oauth2-proxy on the same machine:
+A sign-in proxy that is only asked (forward authentication) needs only the headers `Accept`,
+`Authorization` and `Cookie`; by default it is often sent all of them, the device session of a phone
+and the key of an agent among them. A browser's own secret is a cookie; a proxy that can cut cookies
+by name should cut those beginning with `mv_`. For Traefik the chart has
+[`examples/traefik-access.yaml`](../charts/mail-verdict/examples/traefik-access.yaml).
 
-```caddyfile
-(app) {
-	reverse_proxy https://127.0.0.1:8080 {
-		transport http {
-			tls_insecure_skip_verify
-		}
-		# The app compares it with the page a browser's request comes from.
-		header_up Host {host}
-		flush_interval -1
-	}
-}
+## Phone apps
 
-mail.example.com {
-	@public path /api/unlock /api/unlock/transport /api/auth/config /icon.svg /icon-192.png /icon-512.png /apple-touch-icon.png
-	handle @public {
-		import app
-	}
-	handle /oauth2/* {
-		reverse_proxy 127.0.0.1:4180
-	}
-	handle {
-		forward_auth 127.0.0.1:4180 {
-			uri /oauth2/auth
-			copy_headers Authorization
-			header_up -X-Device-Session
-			header_up -X-Agent-Key
-			header_up Cookie "mv_[a-z]+_[^=;]+=[^;]*;? ?" ""
-			@out status 401
-			handle_response @out {
-				redir * /oauth2/sign_in?rd={scheme}://{host}{uri}
-			}
-		}
-		import app
-	}
-}
+The iPhone and Android apps sign in by themselves. They need, at your sign-in service, a second
+client of their own:
+
+- **public** (no secret, PKCE), with the redirect URI `mailverdict://auth/callback`, allowed the
+  scopes `openid profile email offline_access`;
+- whose **access tokens are JWTs** (in Zitadel a setting of the client);
+- whose access tokens carry an **audience** (`aud`) that `MAIL_VERDICT_AUTH_AUDIENCES`
+  (`auth.audiences` in the chart) names. Keycloak adds one with an audience mapper on the client.
+
+Then give the app its client id: `MAIL_VERDICT_AUTH_NATIVE_CLIENT_ID` in `.prod.env`, or
+`config.auth.native_client_id` in the chart's values. A sign-in proxy of your own has to accept the
+phone's audience too.
+
+A phone is listed, and removed, by the sign-in session its token names. Zitadel, Keycloak and
+authentik name one. If a phone says it was signed out right after signing in and the app's log says
+`names no sign-in session`, your service does not: set this in
+`config-custom/config.override.yaml` (chart: `config.auth`):
+
+```yaml
+auth:
+  native_sign_in_handle: subject
 ```
 
-oauth2-proxy needs `--reverse-proxy`, `--set-authorization-header`, and `--skip-jwt-bearer-tokens`
-for requests that bring their own token. For Traefik the chart has
-[`examples/traefik-access.yaml`](../charts/mail-verdict/examples/traefik-access.yaml).
+Phones are then listed one per person. A person whose phone you removed gets back in only if the
+tokens carry `auth_time`.
 
 ## People
 
@@ -181,15 +194,19 @@ for requests that bring their own token. For Traefik the chart has
   *Mail Key* once. Save it in a password manager or print it. It is needed to set up a device when no
   other is at hand, and nobody can look it up or reset it, you included.
 - **Others** become people of the server at their first sign-in, or when you add them under *Admin →
-  Users* if you turned `auth.auto_provision` off. Each gets their own Mail Key at that moment. Tell
+  Users* if you turned `auth.auto_provision` off. That page says for each how many ways in they
+  have, and for whom the server still holds a key. Each gets their own Mail Key at that moment. Tell
   them to save it and to set up a second device: with one phone as the only way in, a lost phone
   means a lost archive.
 - **Somebody who loses every device and the Mail Key** can start over. Their mailbox is set aside,
   not deleted, and opens again if a key turns up. Mail that is still at the provider is copied anew;
   mail they moved into the archive existed only here.
-- **Setting somebody up before they come** puts them in *custody*: the server itself holds a way in
-  to their mail, encrypted with the instance key, so for that time you could read it. The app shows
-  them so. It ends by itself once they have two proven ways in of their own.
+- **A person in custody** has a way in that the server itself holds, encrypted with the instance
+  key, so for that time you could read their mail; the app shows them so. It ends by itself once
+  they have two proven ways in of their own. No screen puts somebody there: *Pre-create user* only
+  lets them in. The [upgrade from version 10](upgrading.md) does, and so does an admin's request
+  `POST /api/admin/users/{id}/custody` for somebody who has not set anything up, which is how mail
+  can be fetched for them before they come.
 
 ## What locks people, and what does not
 
@@ -207,7 +224,7 @@ unlock does it on its next call.
 | The machine, or all nodes, down at once | everybody is locked until one of their devices unlocks |
 | All keeper copies restarted at once, the app running on | nothing at first: the app keeps the keys it has, and asks each person's devices to refill the keeper |
 
-You need not and cannot unlock anybody else. *Admin* shows who is waiting for a device. Health checks
+You need not and cannot unlock anybody else. *Admin → Users* shows who is waiting for a device. Health checks
 do not depend on anybody being unlocked.
 
 ## Updating
@@ -246,8 +263,8 @@ release of the app does not touch it, and replaces its copies one by one when th
 | **One way in for each person** | with each person: a device they set up, or their Mail Key | **that person's part of the backup cannot be opened, by nobody, ever** |
 
 The last row is the one nobody expects: your backups cannot be read by you, and you cannot make up
-for a person's lost keys. *Admin* shows how many ways in each person has. Ask those with only one to
-save their Mail Key.
+for a person's lost keys. *Admin → Users* shows how many ways in each person has. Ask those with
+only one to try their Mail Key under *Security*, or to set up a second device.
 
 - **Keep the instance key apart from the backup.** Together they still open nobody's mail but that of
   people in custody.
@@ -266,8 +283,9 @@ docker compose exec -T postgres pg_dump -U postimap -d mail_verdict -Fc > mail-v
 
 It runs while people work. Copy the file off the machine, and `.prod.env` to another place.
 
-**Kubernetes:** what your PostgreSQL offers, for CloudNativePG its own backups or a snapshot of one
-instance's volumes (data and WAL together). `pg_dump` works as well.
+**Kubernetes:** what your PostgreSQL offers. For CloudNativePG,
+[`examples/cnpg-backup.yaml`](../charts/mail-verdict/examples/cnpg-backup.yaml) backs up into an
+object store all the time, and says how to install what it needs. `pg_dump` works as well.
 
 **Try it once** before you rely on it: restore into a second install and unlock it with your own
 phone's Mail Key.
@@ -294,8 +312,9 @@ it could still matter.
   `kubectl scale deployment mail-verdict postimap mail-verdict-keeper --replicas=0`, and wait until
   the pods are gone. The keeper has to stop with all copies at once: it remembers the newest version
   of everybody's keys, and copies replaced one by one hand that on and refuse the older database.
-- **Restore the database** the way it was backed up. A dump goes into a new, empty database made from
-  the chart's `examples/cnpg-cluster.yaml`, as the superuser:
+- **Restore the database** the way it was backed up. Backups of `cnpg-backup.yaml` come back with
+  [`examples/cnpg-restore.yaml`](../charts/mail-verdict/examples/cnpg-restore.yaml), which says how.
+  A dump goes into a new, empty database made from `examples/cnpg-cluster.yaml`, as the superuser:
   `kubectl exec -i -c postgres mail-postgres-1 -- pg_restore -U postgres -d postimap --exit-on-error < mail-verdict.dump`.
 - **Start again** with the numbers from before: keeper, PostIMAP, app.
 
@@ -316,6 +335,7 @@ Then, either way:
 | You see | It is |
 |---|---|
 | 423 `locked` in the app's log for somebody | nothing broken: they are waiting for one of their devices. *Admin* lists who |
+| A phone says it was signed out right after signing in | see [Phone apps](#phone-apps) |
 | Nobody is unlocked after a reboot until they open the app | the proxy asks for a sign-in on `/api/unlock` or `/api/unlock/transport` |
 | 503 `unreachable` on unlocking | no keeper copy answers. Look at its log |
 | `keeper exits and forgets every key: a process …` | somebody opened a shell in a keeper container, or a health check runs a command there. The other copies fill it again. Read its log from outside instead, and check who it was |

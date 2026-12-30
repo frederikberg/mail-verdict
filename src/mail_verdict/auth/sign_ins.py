@@ -9,14 +9,15 @@ token check is matched to a sign_ins row, created on first sight:
   equal to auth.native_client_id or one of auth.app_client_ids -- another
   app forwarding its user's own token counts like this server's own
   app). With auth.native_sign_in_handle
-  `zitadel_jti` the handle is the OIDC session id Zitadel puts in front of
-  every access token's jti (`<session>-at_<token>`), which stays the same
-  across every refresh of one sign-in and differs for the next sign-in. A
-  native token whose jti is not in that shape is refused
-  (DeviceUnrecognised) rather than let through unlisted: the shape is
-  Zitadel's internal format, and a change to it must show up as phones
-  refused, never as phones that can no longer be revoked. With `subject`
-  the handle is the token subject, one entry per person.
+  `session` the handle is the provider's sign-in session, which stays the
+  same across every refresh of one sign-in and differs for the next: the OIDC
+  session id Zitadel puts in front of every access token's jti
+  (`<session>-at_<token>`), else the token's `sid` claim (Keycloak,
+  authentik). A native token with neither is refused (DeviceUnrecognised)
+  rather than let through unlisted: phones that can no longer be told apart
+  must show up as phones refused, never as phones that can no longer be
+  revoked. With `subject` the handle is the token subject, one entry per
+  person.
 - **browser**: an ID token, as an authenticating proxy forwards it (one
   carrying `auth_time` or `sid`). The handle is the user with the moment the
   person signed in there (`auth_time`), which every refreshed token repeats
@@ -28,8 +29,10 @@ token check is matched to a sign_ins row, created on first sight:
 A revoked phone or machine handle is refused for good (DeviceRevoked, the
 401 every client treats as signed out). So is a revoked browser: a refreshed
 token does not get past, a fresh sign-in at the identity provider -- a
-password or other factor checked again -- is another entry. Only an entry by
-`sid` is reinstated by one, since the provider may keep the session's id.
+password or other factor checked again -- is another entry. An entry a fresh
+sign-in does not replace is reinstated by one: a browser's by `sid`, which the
+provider may keep, and a phone's by subject, where the token says when the
+person signed in (`auth_time`).
 
 Results are remembered for auth.principal_cache_seconds, which also paces
 how often last_seen_at is written; forget() drops them at once on the
@@ -61,7 +64,7 @@ from mail_verdict.seal.keys import ring_for, unsealed
 logger = logging.getLogger(__name__)
 
 SignInKind = Literal["phone", "browser", "machine"]
-NativeHandle = Literal["zitadel_jti", "subject"]
+NativeHandle = Literal["session", "subject"]
 
 # The header a native app names itself with: UTF-8, at most this many
 # characters. Longer names are cut, not refused.
@@ -94,13 +97,16 @@ class Presented:
     Attributes:
         kind: phone, browser or machine.
         handle: What identifies it among the user's sign-ins.
-        authenticated_at: When the person last proved who they are (a
-            browser's auth_time), else when the token was issued.
+        authenticated_at: When the person last proved who they are (auth_time),
+            else when the token was issued.
+        renewable: Whether a sign-in later than a revocation gets past it under
+            the same handle.
     """
 
     kind: SignInKind
     handle: str
     authenticated_at: datetime
+    renewable: bool = False
 
 
 def zitadel_session(jti: Any) -> str | None:
@@ -144,19 +150,24 @@ def identify(
     client = claims.get("azp") or claims.get("client_id")
     if isinstance(client, str) and client in app_client_ids:
         if native_handle == "subject":
-            return Presented("phone", subject, issued_at)
-        session = zitadel_session(claims.get("jti"))
-        if session is None:
+            signed_in = _instant(claims.get("auth_time"))
+            return Presented(
+                "phone", subject, signed_in or issued_at, renewable=signed_in is not None,
+            )
+        sid = claims.get("sid")
+        session = zitadel_session(claims.get("jti")) or (sid if isinstance(sid, str) else None)
+        if not session:
             logger.error(
-                "Refused a native app token whose jti is not <session>-at_<token>; "
-                "its sign-in cannot be listed or revoked (auth.native_sign_in_handle)"
+                "Refused a phone app's token that names no sign-in session (no sid claim, no "
+                "Zitadel-shaped jti), so this phone could not be listed or removed alone. Set "
+                "auth.native_sign_in_handle to `subject` to list phones one per person instead."
             )
             raise DeviceUnrecognised()
         return Presented("phone", session, issued_at)
     if "auth_time" in claims or "sid" in claims:
         signed_in = _instant(claims.get("auth_time"))
         which = int(signed_in.timestamp()) if signed_in is not None else claims.get("sid")
-        return Presented("browser", f"{user_id}:{which}", signed_in or issued_at)
+        return Presented("browser", f"{user_id}:{which}", signed_in or issued_at, renewable=True)
     return Presented("machine", subject, issued_at)
 
 
@@ -184,7 +195,7 @@ def refuses(presented: Presented, revoked_at: datetime | None) -> bool:
     """Whether a sign-in revoked at `revoked_at` refuses this token."""
     if revoked_at is None:
         return False
-    if presented.kind == "browser":
+    if presented.renewable:
         return presented.authenticated_at <= revoked_at
     return True
 
@@ -197,7 +208,7 @@ class SignInStore(Protocol):
     ) -> Recorded:
         """Create the sign-in on first sight; otherwise, unless it refuses
         this token, mark it seen now, as `user_id`'s, under `name` (when one
-        is given). A browser entry a fresh sign-in got past is reinstated."""
+        is given). An entry a fresh sign-in got past is reinstated."""
 
 
 class DatabaseSignInStore:
@@ -291,7 +302,7 @@ class SignInRegistry:
         if cached is not None and cached[0] > time.monotonic():
             recorded = cached[1]
             # Anything the row does not already say is written through: a
-            # sign-in now someone else's, a new name, or a browser entry a
+            # sign-in now someone else's, a new name, or an entry a
             # fresh sign-in may reinstate.
             if (
                 recorded.user_id != principal.user_id

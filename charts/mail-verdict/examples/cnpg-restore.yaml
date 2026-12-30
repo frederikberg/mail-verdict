@@ -1,0 +1,55 @@
+# The database again, out of the backups of cnpg-backup.yaml. It takes the old one's name, so
+# MailVerdict and PostIMAP find it unchanged. The order of the whole restore, with what to stop
+# first, is docs/operating.md, "Restoring".
+#
+# The Secrets of cnpg-cluster.yaml and the Secret and ObjectStore of cnpg-backup.yaml have to
+# exist. A Cluster of this name has to be gone, and deleting one deletes its volumes:
+#
+#   kubectl delete -n mail cluster mail-postgres
+#   kubectl apply -n mail -f cnpg-restore.yaml
+#   kubectl wait -n mail --for=condition=Ready cluster/mail-postgres --timeout=60m
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: mail-postgres
+spec:
+  # The major version the backup was made with.
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  instances: 3
+  storage:
+    size: 20Gi
+  bootstrap:
+    recovery:
+      source: backup
+      database: postimap
+      owner: postimap
+      secret:
+        name: postimap-db-owner-credentials
+      # Uncomment to go back to a moment instead of as far as the backups reach.
+      # recoveryTarget:
+      #   targetTime: "2027-01-31 12:00:00+00:00"
+  externalClusters:
+    - name: backup
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: mail-backups
+          # The name the database had while these backups were made.
+          serverName: mail-postgres
+  # The restored database backs itself up under a name of its own: the old one's backups stay as
+  # they are, and the operator refuses to write over them. Choose a new one at every restore.
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: mail-backups
+        serverName: mail-postgres-2
+  managed:
+    roles:
+      - name: mailverdict
+        ensure: present
+        login: true
+        inRoles:
+          - postimap_app
+        passwordSecret:
+          name: mailverdict-db-credentials
