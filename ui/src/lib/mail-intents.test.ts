@@ -450,3 +450,10 @@ test("two tabs' ledgers merge to the more advanced copy of each intent", () => {
   assert.deepEqual(ids(merged), [a.id]);
   assert.equal(merged[0].state, "done");
 });
+
+test("an archive that files mail as read adds nothing to the archive's unread count", () => {
+  const taken = intent("archive", [row("m1", 1)], {
+    state: "done", doneAt: 9000, landedFolderId: ARCHIVE, landsRead: true,
+  });
+  assert.deepEqual(folderCountDeltas([taken], 0).get(ARCHIVE), { total: 1, unread: 0 });
+});

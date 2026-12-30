@@ -102,6 +102,9 @@ export interface MailIntent {
   skippedIds?: string[];
   /** Where the server filed the messages -- where an undo expects them. */
   landedFolderId?: string;
+  /** The server marks these read as it files them (the setting for Archive
+   * and Junk), so the folder they land in gains nothing unread. */
+  landsRead?: boolean;
   /** Every message a conversation-expanded bulk action acted on, from its
    * response -- what undoing it moves back. */
   sources?: Array<{ id: string; folderId: string }>;
@@ -491,6 +494,7 @@ function stepMessage(
     if (track.folderId !== null) emit(track.folderId, -1, track.isSeen ? 0 : -1);
     const landed = action === "move" ? intent.targetFolderId : intent.landedFolderId;
     if (landed && action !== "expunge") {
+      if (intent.landsRead) track.isSeen = true;
       emit(landed, 1, track.isSeen ? 0 : 1);
       track.folderId = landed;
     } else {
