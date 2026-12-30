@@ -121,6 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Why a mail did not go out is said in words on the web
 - The mail left open comes back on opening the web app only as long as nobody has clicked or typed anything yet
 - The switch on the search page is called "Search by meaning", like the sentences around it
+- A conversation shows the same number in the list and in the reader: a threaded list row carries `conversation_count`, the messages of every folder
 
 ## [10.9.2] - 2026-12-27
 

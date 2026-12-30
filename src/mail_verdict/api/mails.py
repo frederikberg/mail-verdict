@@ -39,6 +39,7 @@ from sqlalchemy import (
     or_,
     select,
     tuple_,
+    union_all,
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -185,14 +186,54 @@ async def _summaries(session: AsyncSession, rows: Sequence[_ListedRow]) -> list[
     ids = [row.id for row in rows]
     shown = await load_display(session, ids)
     marks = await list_row_marks(session, ids)
+    sizes = await _conversation_sizes(
+        session, [shown[row.id] for row in rows if row.thread_count is not None and row.id in shown],
+    )
     return [
-        _summary(shown[row.id], row, marks[row.id]) for row in rows if row.id in shown
+        _summary(
+            m, row, marks[row.id], sizes.get((m.account_id, m.thread_id)),
+        ) for row in rows if (m := shown.get(row.id)) is not None
     ]
 
 
-def _summary(m: MessageDisplay, row: _ListedRow, marks: RowMarks) -> MessageSummary:
+def _in_conversation(
+    entity: type[Message] | type[GlacierMessage],
+) -> ColumnElement[bool]:
+    """Which messages of a thread its conversation shows, whatever folder they
+    lie in: what GET /messages/{id}/thread returns and a list row counts."""
+    if entity is Message:
+        return Message.expunged_at.is_(None)
+    return GlacierMessage.visible_at.is_not(None)
+
+
+async def _conversation_sizes(
+    session: AsyncSession, messages: Sequence[MessageDisplay],
+) -> dict[tuple[uuid.UUID, uuid.UUID], int]:
+    """How many messages the conversation of each of these holds, by account
+    and thread: one thread id can stand in two accounts."""
+    if not messages:
+        return {}
+    accounts = list({m.account_id for m in messages})
+    threads = list({m.thread_id for m in messages})
+    tables = (Message, GlacierMessage)
+    members = union_all(*(
+        select(table.account_id, table.thread_id).where(
+            table.account_id.in_(accounts), table.thread_id.in_(threads), _in_conversation(table),
+        ) for table in tables
+    )).subquery()
+    counted = await session.execute(
+        select(members.c.account_id, members.c.thread_id, func.count())
+        .group_by(members.c.account_id, members.c.thread_id)
+    )
+    return {(account_id, thread_id): size for account_id, thread_id, size in counted}
+
+
+def _summary(
+    m: MessageDisplay, row: _ListedRow, marks: RowMarks, conversation: int | None,
+) -> MessageSummary:
     counts = {} if row.thread_count is None else {
         "thread_count": row.thread_count, "unread_in_thread": row.unread_in_thread,
+        "conversation_count": conversation,
     }
     return MessageSummary(
         has_attachments=marks.has_attachments,
@@ -1205,7 +1246,7 @@ async def get_thread(
             .options(*_DETAIL_DEFERRED_COLUMNS)
             .where(
                 Message.thread_id == thread_id, Message.account_id == account_id,
-                Message.expunged_at.is_(None),
+                _in_conversation(Message),
             )
         )
         live_messages: list[Message | GlacierMessage] = list(live_result.scalars().all())
@@ -1215,7 +1256,7 @@ async def get_thread(
             .where(
                 GlacierMessage.thread_id == thread_id,
                 GlacierMessage.account_id == account_id,
-                GlacierMessage.visible_at.is_not(None),
+                _in_conversation(GlacierMessage),
             )
         )
         glacier_messages = list(glacier_result.scalars().all())

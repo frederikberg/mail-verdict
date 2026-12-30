@@ -390,9 +390,9 @@ export function MailListItem({
           >
             {mail.subject ?? "(no subject)"}
           </span>
-          {mail.thread_count && mail.thread_count > 1 && (
+          {mail.conversation_count && mail.conversation_count > 1 && (
             <Badge variant="secondary" className="h-4 shrink-0 px-1 text-[10px]">
-              {mail.thread_count}
+              {mail.conversation_count}
             </Badge>
           )}
           {/* Within the subject line's own height, so a row that fails never

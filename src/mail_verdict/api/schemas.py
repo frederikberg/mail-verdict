@@ -96,7 +96,15 @@ class MessageSummary(BaseModel):
     )
     thread_count: int | None = Field(
         default=None,
-        description="Number of messages in the thread, only present when threaded=true",
+        description="Number of messages of the thread that are in this list's folder and "
+        "filter, only present when threaded=true: what an action on the row's conversation "
+        "covers. The number a row shows is conversation_count.",
+    )
+    conversation_count: int | None = Field(
+        default=None,
+        description="Number of messages in the whole conversation, in every folder of the "
+        "account: as many as GET /messages/{id}/thread returns. Only present when "
+        "threaded=true",
     )
     unread_in_thread: int | None = Field(
         default=None,

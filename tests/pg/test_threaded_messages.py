@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mail_verdict.api.mails import _list_messages_threaded
+from mail_verdict.api.mails import _list_messages_threaded, get_thread, list_message_page
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Account, Folder, Message
 from tests.helpers.mail_rows import insert_row
@@ -165,6 +165,44 @@ async def test_thread_count_is_scoped_to_the_filtered_folder(
 
     assert len(rows) == 1
     assert rows[0].thread_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_list_row_counts_the_conversation_as_the_reader_does(
+    migrated_db: DatabaseConnection,
+) -> None:
+    """The answer sent from here lies in Sent: the row of the inbox counts it,
+    as opening the conversation shows it. What can be acted on in this folder
+    stays counted by itself."""
+    async with migrated_db.session() as session:
+        account_id, inbox_id = await _seed_account_and_inbox(session)
+        sent_id = uuid.uuid4()
+        await insert_row(
+            session, Folder, id=sent_id, account_id=account_id, imap_name="Sent",
+            special_use="sent",
+        )
+        thread_id = uuid.uuid4()
+        newest = await _seed_message(
+            session, account_id=account_id, folder_id=inbox_id, thread_id=thread_id,
+            received_at=_BASE_TIME, is_seen=True, uid=1,
+        )
+        await _seed_message(
+            session, account_id=account_id, folder_id=sent_id, thread_id=thread_id,
+            received_at=_BASE_TIME + timedelta(minutes=1), is_seen=True, uid=1,
+        )
+        await session.commit()
+
+    async with migrated_db.session() as session:
+        page = await list_message_page(
+            session, account_id=account_id, folder_id=inbox_id, folder_scope=None,
+            threaded=True, is_seen=None, since=None, before=None, after=None, around=None,
+            limit=50,
+        )
+    shown = await get_thread(newest, load_images=False, appearance="plain")
+
+    row = page.messages[0]
+    assert (row.conversation_count, row.thread_count) == (len(shown.messages), 1)
+    assert len(shown.messages) == 2
 
 
 @pytest.mark.asyncio
