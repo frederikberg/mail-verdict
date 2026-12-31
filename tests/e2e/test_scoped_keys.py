@@ -207,6 +207,10 @@ def test_what_an_admin_changes_takes_effect_on_the_next_request(keys: Keys) -> N
 
     full = keys.change(key, access="full")
     assert full.status_code == 200 and full.json()["scopes"] == []
+    # Its agent key was made for less, and its person makes the one for this.
+    refused = keys.get(key, "/api/accounts")
+    assert (refused.status_code, refused.json()) == (403, {"detail": "device_required"})
+    keys.owner.agent_key(key)
     assert keys.get(key, "/api/accounts").status_code == 200
 
 

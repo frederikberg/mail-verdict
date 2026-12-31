@@ -71,6 +71,7 @@ from mail_verdict.postimap.actions import (
     set_flags_guarded,
     set_folder_idle,
     set_keywords_delta_guarded,
+    switch_accounts,
     update_account,
     update_collection,
     update_dav_account,
@@ -555,6 +556,7 @@ async def test_every_contract_write_survives_the_restricted_grant(
             s, collection_id, display_name="Renamed",
         )),
         ("update_dav_account", lambda s: update_dav_account(s, dav_account_id, is_active=True)),
+        ("switch_accounts", lambda s: switch_accounts(s, [account_id, dav_account_id], on=True)),
         ("acknowledge_dav_notification", lambda s: acknowledge_dav_notification(
             s, dav_notification_id,
         )),

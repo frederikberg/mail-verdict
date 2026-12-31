@@ -12,7 +12,8 @@ few seconds, and at once when something about keys changed,
 - fetches the keys of everybody who is unlocked there and not here, or whose
   keys changed, and hands them to `seal/keys.py`'s `Unlocked`,
 - drops the keys of everybody whose key changed and is not unlocked under the
-  new version, and of people who are gone, whose keys the keeper drops too.
+  new version, of mailboxes their person set aside (auth/parking.py), and of
+  people who are gone, whose keys the keeper drops too.
 
 So a restarted process has everybody's keys again before its first request,
 without a device taking part. Keys are kept when the keeper loses them (all
@@ -80,6 +81,7 @@ _FETCHES_AT_ONCE = 8
 
 _KEY_ROWS = text("""
     SELECT h.id AS person, h.generation, h.key_id AS person_key_id, u.content_version,
+           u.parked_at IS NOT NULL AS is_parked,
            k.account_id, k.kind, k.purpose, k.key_id, k.wrap_id, k.wrapped, k.retired
     FROM key_holders h
     JOIN users u ON u.id = h.id
@@ -116,6 +118,7 @@ class _Person:
 
     version: Version
     content_version: int
+    is_parked: bool
     keys: list[_WrappedKey] = field(default_factory=list)
 
     @property
@@ -248,14 +251,24 @@ class KeyService:
             for gone in self._built.keys() - people.keys():
                 self._overtake(gone, self._built[gone][0])
                 await self._lock(gone)
+            # A mailbox set aside is at rest. The keeper is not told to refuse
+            # it: one of its ways in brings it back.
+            resting = {p for p, state in people.items() if state.is_parked}
+            for person in self._built.keys() & resting:
+                await self._lock(person)
             answers = await self._client.tell({
                 **{str(p): s.version for p, s in people.items()},
                 **{str(p): v for p, v in self._removed.items() if p not in people},
             })
             states = [reply["persons"] for reply in answers.values()]
-            open_ids = {p for p in people if any(s.get(str(p)) == "open" for s in states)}
+            open_ids = {
+                p for p in people.keys() - resting
+                if any(s.get(str(p)) == "open" for s in states)
+            }
             knows = any(reply["filled"] for reply in answers.values())
-            self.without_keys = frozenset(people.keys() - open_ids) if knows else None
+            self.without_keys = (
+                frozenset(people.keys() - resting - open_ids) if knows else None
+            )
             if knows:
                 missing = frozenset(self._built.keys() - open_ids)
                 newly, self.missing_in_keeper = missing - self.missing_in_keeper, missing
@@ -466,7 +479,7 @@ class KeyService:
         for row in rows:
             person = people.setdefault(
                 row.person, _Person(Version(row.generation, row.person_key_id),
-                                    row.content_version),
+                                    row.content_version, row.is_parked),
             )
             if row.wrap_id is not None:
                 person.keys.append(_WrappedKey(

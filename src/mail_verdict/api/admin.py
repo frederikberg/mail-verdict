@@ -47,6 +47,7 @@ from mail_verdict.auth.ownership import (
 )
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal, get_principal_resolver
 from mail_verdict.auth.sign_ins import get_sign_in_registry, revoke_sign_ins
+from mail_verdict.auth.ways_in import end_agent_keys
 from mail_verdict.content import CURRENT_VERSION
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
@@ -365,6 +366,8 @@ async def add_subject(
             await ensure_collections(
                 session, user_id, "addressbook", request.addressbook_write_ids,
             )
+            # An agent key from when the subject was attached before.
+            await end_agent_keys(session, request.subject)
             # The label is the person's, whoever gives it.
             await session.flush()
             with unsealed(ring_for(user_id, frozenset())):
@@ -411,6 +414,8 @@ async def remove_subject(
         )
         if identity is None or identity.user_id != user_id:
             raise HTTPException(status_code=404, detail="Subject not found for this user")
+        # Its agent key opens nothing from here on. Removing what is left of
+        # that takes the person's keys: it stays in their list until they do.
         await session.delete(identity)
         await record_access_key_event(
             session, subject, user_id, "revoked", actor_user_id=principal.user_id,

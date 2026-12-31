@@ -58,6 +58,7 @@ from mail_verdict.api.schemas import (
     PushSubscriptionUpdate,
     VapidPublicKeyResponse,
 )
+from mail_verdict.auth.devices import current_device
 from mail_verdict.auth.principal import current_principal
 from mail_verdict.auth.scope import Scope, ScopeDenied
 from mail_verdict.config.loader import get_config
@@ -202,11 +203,15 @@ async def list_push_subscriptions(
     return [PushSubscriptionResponse.model_validate(row) for row in rows]
 
 
-def _caller_sign_in() -> uuid.UUID | None:
-    """The sign-in making this request, which a device registered now is
-    tied to: revoking that sign-in deletes the device (api/sign_ins.py)."""
-    principal = current_principal()
-    return principal.sign_in_id if principal is not None else None
+def _caller() -> dict[str, uuid.UUID | None]:
+    """The sign-in and the device making this request, which a registration
+    made now is tied to: revoking that sign-in (api/sign_ins.py) or removing
+    that device (auth/ways_in.py) deletes it."""
+    principal, device = current_principal(), current_device()
+    return {
+        "sign_in_id": principal.sign_in_id if principal is not None else None,
+        "opener_id": device.opener_id if device is not None else None,
+    }
 
 
 @router.post("/subscriptions", response_model=PushSubscriptionResponse, status_code=201)
@@ -228,8 +233,7 @@ async def register_push_subscription(
     repo = get_push_subscription_repo()
     row = await repo.upsert(
         scope.require_user(), endpoint=body.endpoint, p256dh=body.keys.p256dh, auth=body.keys.auth,
-        label=body.label, sign_in_id=_caller_sign_in(), read_sync=body.read_sync,
-        time_zone=body.time_zone,
+        label=body.label, read_sync=body.read_sync, time_zone=body.time_zone, **_caller(),
     )
     if body.time_zone is not None:
         _reminders_follow(row.user_id)
@@ -315,7 +319,7 @@ async def register_native_subscription(
         content_key=body.content_key_bytes(),
         label=body.label,
         muted_channels=list(body.muted_channels) if body.muted_channels is not None else None,
-        sign_in_id=_caller_sign_in(), time_zone=body.time_zone,
+        time_zone=body.time_zone, **_caller(),
     )
     if body.time_zone is not None:
         _reminders_follow(row.user_id)

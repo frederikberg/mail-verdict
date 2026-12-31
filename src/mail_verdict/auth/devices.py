@@ -8,7 +8,8 @@ device or an agent of the person holds:
 - a phone the token of its device session, in `X-Device-Session`;
 - a browser the same token in the cookie `mv_session_<way-in id>`;
 - an agent its agent key in `X-Agent-Key`, which works only with the sign-in
-  of the access key it was made for.
+  of the access key it was made for, until somebody else than its person has
+  that one do more (api/access_keys.py).
 
 Each is a `device_sessions` row carrying a check value made with the person's
 key, so a row written into the database is refused. The keeper checks it
@@ -196,6 +197,10 @@ class DeviceGate:
                 agent is None or row.access_subject != principal.subject
                 or not secrets.compare_digest(row.token_hash, token_hash(agent[1]))
             ):
+                continue
+            if is_agent and row.opener_id is None and principal.grant is None:
+                # Made for a limited access key. Whoever gave that one full
+                # access, its person did not make an agent key for it.
                 continue
             if not is_agent and row.token_hash not in hashes:
                 continue

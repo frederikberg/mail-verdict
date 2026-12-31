@@ -599,7 +599,7 @@ page of its own under *Settings → Security*.
   devices once: rename or remove one, and for a lost or stolen one change all locks with it.
 - **With no way in left** you can start over: the screen says what comes back from your mail
   provider and what existed only here. The old mailbox is set aside, not deleted, and opens again
-  with its Mail Key or a device that still holds it.
+  with its Mail Key or a device that still holds it. Until then nothing is fetched, filed or announced for it.
 
 ## Installable
 

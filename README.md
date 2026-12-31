@@ -243,6 +243,7 @@ never admin whatever its user is, and cannot send invitations; a refused request
 alerts the key's user. Everything it may reach is listed in
 [`docs/access-matrix.md`](docs/access-matrix.md), and a route nobody opened for scoped keys stays
 closed to them. Attaching, narrowing, widening and removing a key takes effect within `auth.principal_cache_seconds`.
+A key that an admin widens needs a new agent key, which only its person can make, on a device of theirs.
 
 Several people can share one instance. Each person sees only the mail, calendars and contacts of
 the accounts they added. The owner is the first admin; `auth.owner_subjects` signs them in on a new instance, and after that their subjects are

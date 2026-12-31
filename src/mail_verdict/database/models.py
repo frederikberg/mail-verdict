@@ -1083,6 +1083,12 @@ class User(Base):
         ),
     )
     parked_at: Mapped[datetime | None] = _when("When the mailbox was set aside.")
+    parked_account_ids: Mapped[list[uuid.UUID] | None] = _col(
+        ARRAY(Uuid),
+        "Which mail and calendar accounts were in use when the mailbox was set aside, by id. "
+        "They are switched on again when it is brought back.",
+        nullable=True,
+    )
     asked_to_open_at: Mapped[datetime | None] = _when(
         "When the person was asked by a notification to open the app, because the server is "
         "waiting for one of their devices. Empty once it has their keys again."
@@ -2456,6 +2462,14 @@ class PushSubscription(Base):
         nullable=True,
         index=True,
         info=readable("Which signed-in device it is."),
+    )
+    # Several phones may share one sign-in. What registered goes with its own
+    # way in, so a device that is removed takes nothing more.
+    opener_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("openers.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        info=readable("Which set-up device it is."),
     )
     transport: Mapped[str] = _col(
         Text,

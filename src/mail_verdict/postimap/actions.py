@@ -153,6 +153,24 @@ async def update_account(
         await session.flush()
 
 
+async def switch_accounts(
+    session: AsyncSession, account_ids: Sequence[uuid.UUID], *, on: bool,
+) -> None:
+    """Have PostIMAP sync these mail and DAV accounts, or stop. It needs
+    nobody's keys.
+
+    Args:
+        session: Active AsyncSession (caller commits)
+        account_ids: Ids of either kind; one that is gone is passed over
+        on: Whether they are synced from now on
+    """
+    for model in (Account, DavAccount):
+        await session.execute(
+            update(model).where(model.id.in_(account_ids)).values(is_active=on)
+            .execution_options(synchronize_session=False)
+        )
+
+
 async def delete_account(session: AsyncSession, account_id: uuid.UUID) -> None:
     """
     Permanently delete an account and its entire mirrored mailbox.
