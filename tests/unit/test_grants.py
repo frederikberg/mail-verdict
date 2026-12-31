@@ -23,6 +23,7 @@ from mail_verdict.auth.grants import (
     grant_from_columns,
     refusal_for_route,
     refusal_for_tool,
+    widens,
 )
 from mail_verdict.auth.principal import Principal
 from mail_verdict.auth.scope import Scope, ScopeDenied
@@ -184,6 +185,32 @@ def test_a_key_without_a_limit_may_write_into_any_collection() -> None:
     )
 
 
+def test_a_change_widens_a_key_when_it_can_do_anything_it_could_not_before() -> None:
+    one, two = uuid.uuid4(), uuid.uuid4()
+
+    def writes(*calendars: uuid.UUID) -> Grant:
+        return Grant(frozenset({"calendar:write"}), calendar_write_ids=frozenset(calendars))
+
+    for before, after in (
+        (_grant("calendar:read"), None),
+        (_grant("calendar:read"), _grant("calendar:write")),
+        (_grant("calendar:read", "calendar:write"), _grant("contacts:read")),
+        (writes(one), writes(two)),
+        (writes(one), _grant("calendar:write")),
+        (Grant(frozenset({"contacts:write"}), addressbook_write_ids=frozenset({one})),
+         _grant("contacts:write")),
+    ):
+        assert widens(before, after), (before, after)
+    for before, after in (
+        (None, _grant("calendar:write")), (None, None),
+        (_grant("calendar:write"), _grant("calendar:read")),
+        (_grant("calendar:write"), writes(one)),
+        (writes(one, two), writes(one)),
+        (writes(one), _grant("calendar:read")),
+    ):
+        assert not widens(before, after), (before, after)
+
+
 def test_a_key_may_never_cause_scheduling_mail_and_full_access_may() -> None:
     with pytest.raises(ScopeDenied) as raised:
         Scope(user_id=USER, is_admin=False, grant=_grant("calendar:write")).forbid_scheduling()
@@ -209,8 +236,8 @@ async def test_a_key_change_reaches_its_user_and_the_admins_and_nobody_else(
     await access_keys.announce_access_key_changed(USER, "key-1", "changed")
 
     for audience in (str(USER), ADMIN_RING_KEY):
-        (event,) = await ring.replay_from(0, [audience])
-        assert event["event_type"] == "access_key.changed"
+        events = await ring.replay_from(0, [audience])
+        (event,) = (e for e in events if e["event_type"] == "access_key.changed")
         assert event["data"] == {"subject": "key-1", "user_id": str(USER), "op": "changed"}
     assert await ring.replay_from(0, [str(stranger), "everyone"]) == []
 
