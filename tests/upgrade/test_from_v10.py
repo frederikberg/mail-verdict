@@ -550,8 +550,10 @@ def test_everybody_agreed_to_the_providers_they_had(world: World) -> None:
 
 
 def test_check_names_a_changed_a_missing_and_two_swapped_items(world: World) -> None:
+    # Of one account: a text of another person's would not open at all.
     one, two = (row[0] for row in world.sql(
-        "SELECT id FROM messages WHERE body_text IS NOT NULL ORDER BY id LIMIT 2"
+        "SELECT id FROM messages WHERE body_text IS NOT NULL AND account_id = $1 "
+        "ORDER BY id LIMIT 2", uuid.UUID(world.ids["account"]),
     ))
     gone = world.sql("SELECT * FROM glacier_attachments ORDER BY id LIMIT 1")[0]
     swap = (
