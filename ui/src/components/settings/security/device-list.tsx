@@ -158,7 +158,7 @@ function RemoveDialog({ device, onClose }: { device: OwnDevice; onClose: () => v
         <p className="text-muted-foreground">
           {device.current
             ? "This is the browser you are using. It is out at once, and needs another device or your Mail Key to come back."
-            : "It is out at once and signed out. To use it again, sign in there and let it in."}
+            : "It is out at once. To use it again, let it in there again."}
         </p>
         {!device.current && device.set_up && (
           <p className="text-muted-foreground">
