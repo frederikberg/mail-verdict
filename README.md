@@ -206,13 +206,14 @@ fallback for a deployment that would rather not put a key in the database:
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `CUSTOM_AI_API_KEY` / `EMBEDDING_FALLBACK_API_KEY` / `ELASTIC_USAGE_API_KEY` | Fallback provider, embedding fallback and usage export keys, used only when nothing is stored via the Settings API |
 | `MAIL_VERDICT_DATABASE_URL` | PostgreSQL connection, shared with PostIMAP |
 | `POSTGRES_PASSWORD` / `APP_DB_PASSWORD` | The database's two passwords, PostIMAP's and the app's, used by compose |
-| `ENCRYPTION_KEY` | The instance key, 64 hex characters: encrypts what belongs to no person (provider keys, the key push messages are signed with, devices' push addresses) and the server's own way in to somebody set up by the operator who has not come yet. It opens nobody else's mail. [Keep a copy](docs/operating.md#backing-up) |
+| `ENCRYPTION_KEY` | The instance key, 64 hex characters: encrypts what belongs to no person (provider keys, the key push messages are signed with, devices' push addresses) and the server's own way in to somebody in custody. It opens the mail of those people, also from a backup made during their custody, and nobody else's. [Keep a copy](docs/operating.md#backing-up) |
 
 ## Access
 
 Every request to the API and the MCP server needs two things: an OpenID Connect token, which says who
 is calling, and a device that person set up (or, for an agent, its key), without which a sign-in
-opens nothing ([docs/unlock.md](docs/unlock.md)). MailVerdict validates the token against your
+opens nothing; somebody the operator set up before they came is the exception until they have two ways
+in of their own ([docs/unlock.md](docs/unlock.md)). MailVerdict validates the token against your
 identity provider's published keys: an ID token for a browser, forwarded by an authenticating proxy in front of the web UI (oauth2-proxy, for example, which also handles the
 sign-in), or an access token a native app or an agent sends itself. MailVerdict has no sign-in page
 and no passwords; beside the token, a request shows that it comes from a device or an agent the
@@ -275,7 +276,9 @@ the phone gives itself, and can be revoked on its own ([Access](#access)).
 An iPhone, and an Android phone with Google Play services, receive notifications through a push
 relay run by the apps' publisher, because only the publisher can sign pushes for the apps (Apple
 Push Notification service on the iPhone, Firebase Cloud Messaging on Android). Each notification is
-sealed on this server with a key only the phone holds, so the relay forwards ciphertext:
+encrypted on this server with a key that only the phone and this server have, so the relay forwards
+what it has no key for. The notice sent while the server waits for a device after a restart is not
+encrypted and names no person and no server.
 
 - **The relay sees** the phone's device token, this server's IP address, and the size and timing
   of each push.
