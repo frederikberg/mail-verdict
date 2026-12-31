@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -322,3 +323,27 @@ async def test_a_request_that_makes_no_sense_gets_a_plain_refusal(world: World) 
     version = Version(1, world.rows["p"].version.key_id)
     odd = {"kind": "account", "id": 'a"b', "key": world.rows["p"].wrapped[0]["key"]}
     assert (await rejected(world.client.keys("p", version, [odd]))).status == 400
+
+
+async def test_a_copy_goes_on_filling_itself_after_a_round_that_broke(
+    secrets_folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = Keeper(SharedSecretGate(secrets_folder, "keeper"), [], 3, 0, 5.0)
+    rounds = iter([RuntimeError("unexpected"), ["filled"]])
+
+    async def pull() -> list[str]:
+        """Break once, then find a filled copy."""
+        answer = next(rounds)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(copy, "pull", pull)
+    filling = asyncio.create_task(copy.keep_filled())
+    try:
+        async with asyncio.timeout(5):
+            while not copy.filled and not filling.done():
+                await asyncio.sleep(0.05)
+        assert copy.filled
+    finally:
+        filling.cancel()
