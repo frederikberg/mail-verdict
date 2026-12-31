@@ -49,7 +49,7 @@ the new one, and the old one stays as it was. An evening is enough; the copy its
 
 | Variable | Holds |
 |---|---|
-| `UPGRADE_FROM_URL` | the old database, `postgresql://user:password@host:5432/name`. Reading is all it does; a role that may only read is enough |
+| `UPGRADE_FROM_URL` | the old database, `postgresql://user:password@host:5432/name`. Reading is all it does; a role that may only read is enough, as long as it can read the tables of both services. Where MailVerdict and PostIMAP own their tables with two roles and neither may read the other's, name a role that reads both, the database's superuser for one |
 | `UPGRADE_FROM_POSTIMAP_KEY` | `ENCRYPTION_KEY` of the old PostIMAP: mailbox passwords |
 | `UPGRADE_FROM_SERVER_KEY` | `ENCRYPTION_KEY` of the old MailVerdict: provider keys, push |
 | `UPGRADE_TO_URL` | the new database, as the role MailVerdict 11 connects with |
