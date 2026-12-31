@@ -100,6 +100,8 @@ _AGAIN_SECONDS = (0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0)
 _MODEL_CHECK_SECONDS = 30.0
 _REST_AFTER_MERGE = 3
 _AFTER_ERROR_SECONDS = 30.0
+# How long whoever stops waits for a batch that is being written.
+_BATCH_ENDS_SECONDS = 10.0
 
 
 @dataclass(eq=False)
@@ -610,7 +612,7 @@ class SearchFileWriter:
             ]
             return missing, moved, gone, vectors
 
-        missing, moved, gone, vectors = await asyncio.to_thread(compare)
+        missing, moved, gone, vectors = await _on_a_thread(compare)
         for some in batched(gone, _FILL_BATCH):
             await _write(connection, partial(fill.remove_mail, connection, some))
         for changed in batched(moved, _FILL_BATCH):
@@ -785,7 +787,19 @@ async def _write[T](connection: apsw.Connection, change: Callable[[], T]) -> T:
             raise
         return result
 
-    return await asyncio.to_thread(run)
+    return await _on_a_thread(run)
+
+
+async def _on_a_thread[T](work: Callable[[], T]) -> T:
+    """Run something that uses a file on a thread. A thread cannot be
+    cancelled: whoever is, waits for it, so that the file is free afterwards
+    to be closed or written to."""
+    running = asyncio.create_task(asyncio.to_thread(work))
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        await asyncio.wait({running}, timeout=_BATCH_ENDS_SECONDS)
+        raise
 
 
 def _indexed(connection: apsw.Connection, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
