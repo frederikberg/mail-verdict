@@ -4,7 +4,8 @@ What the web client, the phone apps and an agent need to set a person up, keep t
 unlocked, add and remove devices, and get back in. `docs/api.md` describes every other route;
 [`keeper/docs/protocol.md`](../keeper/docs/protocol.md) describes the service behind this one.
 
-A person's mail is encrypted with keys that open only through something the person holds. The
+A person's mail is encrypted with keys that open only through something the person holds (in
+[custody](#custody), also through a way in the server keeps). The
 server holds those keys in memory while it works for them and loses them when everything
 restarts at once. Then the person is **locked**: nothing is lost, mail waits at the provider,
 and the first of their devices that notices unlocks the server again without anybody doing
@@ -404,7 +405,9 @@ A client may choose an icon by `id` and must show a part whose `id` it does not 
 ## Custody
 
 A person the operator sets up before they have signed in gets keys whose one way in the server
-keeps itself. Their mail is fetched and filed; whoever runs the server could read it.
+keeps itself. Their mail is fetched and filed; whoever runs the server could read it. That way in
+lies in the database, encrypted with the instance key: a copy of the database made during custody
+opens with the instance key also after custody has ended.
 
 - The operator sees `person: "custody"`. The person sees it on the Security page as "not
   protected yet", with the one card that says what is missing.

@@ -20,16 +20,17 @@ backing up and getting it back. An evening is enough for a small server.
 **Whoever runs this server cannot casually read your mail.** Everything a person would recognise as
 theirs is encrypted with keys of that person before it reaches the database: senders, subjects,
 texts, attachments, folder names, mailbox passwords, events, contacts, orders, chats, rules. The
-keys open only with something the person holds: a phone or browser they set up, or their *Mail Key*.
-The running server holds them in memory while it works for that person, and nowhere else.
+keys open only with something the person holds: a phone or browser they set up, their *Mail Key*, or
+the key of an agent they let unlock. For somebody [in custody](#people) the server keeps a way in as
+well. The running server holds them in memory while it works for that person, and nowhere else.
 
 | Somebody who has | Reads |
 |---|---|
-| the disk, a volume, a database dump or a backup | no content. They see that there is mail: when each arrived, its size, a folder's number, read or unread, when events start and end, how many contacts, how often something was used |
+| the disk, a volume, a database dump or a backup | no mail content. They see each person's name and sign-in address, and that there is mail: when each arrived, its size, the kinds of its attachments, a folder's number, read or unread, spam or not, when events start and end, for which days there are tickets, how many contacts, how often something was used |
 | the database administrator's account | the same. They can also delete, and swap two values of one kind within one account; a value changed or put in another person's place no longer opens |
-| the secrets of the install, the instance key included | the same, plus what belongs to nobody in particular (provider keys, push addresses), and the content of anybody still [in custody](#people) |
-| the logs | ids, counts and kinds of errors |
-| the administrator of the sign-in service | nothing by itself: a sign-in without a set-up device opens nothing. They can start an empty mailbox in somebody's name |
+| the secrets of the install, the instance key included | the same, plus what belongs to nobody in particular (provider keys, push addresses), and the content of anybody [in custody](#people), or who was when the copy of the database was made. With compose, the secrets the services prove themselves to the keeper with (volumes `keeper-secrets`, `app-secret`, `sync-secret`) open more: with them, somebody who reaches the running keeper gets the keys it holds |
+| the logs | ids, counts, kinds of errors, and which kind of request came when and from which address |
+| the administrator of the sign-in service | nothing of somebody who has set up a device and is not in custody: a sign-in alone opens nothing of theirs. Somebody still [in custody](#people) can be set up by whoever signs in as them, and their mail read. They can also set up somebody who has not come yet, and start an empty mailbox in somebody's name |
 
 It is hard to get past this unnoticed or by accident. It is not impossible for somebody who runs the
 machine and sets out to:
@@ -200,9 +201,11 @@ tokens carry `auth_time`.
   means a lost archive.
 - **Somebody who loses every device and the Mail Key** can start over. Their mailbox is set aside,
   not deleted, and opens again if a key turns up. Mail that is still at the provider is copied anew;
-  mail they moved into the archive existed only here.
+  mail they moved into the archive existed only here. The keeper's copies hold the key of a mailbox
+  set aside in memory until all of them have restarted.
 - **A person in custody** has a way in that the server itself holds, encrypted with the instance
-  key, so for that time you could read their mail; the app shows them so. It ends by itself once
+  key, so for that time you could read their mail; the app shows them so. A backup made in that time
+  [opens with the instance key](#backing-up) also later. It ends by itself once
   they have two proven ways in of their own. No screen puts somebody there: *Pre-create user* only
   lets them in. The [upgrade from version 10](upgrading.md) does, and so does an admin's request
   `POST /api/admin/users/{id}/custody` for somebody who has not set anything up, which is how mail
@@ -260,14 +263,15 @@ release of the app does not touch it, and replaces its copies one by one when th
 |---|---|---|
 | The database, all of it | compose: volume `mv-pgdata`; Kubernetes: your PostgreSQL | nothing comes back but what the mail provider still has |
 | The instance key, `ENCRYPTION_KEY` | `.prod.env`, or the Secret the chart reads | provider keys have to be entered again and everybody turns notifications on again. **Somebody in custody is lost**: their stored mail cannot be opened by anybody |
-| **One way in for each person** | with each person: a device they set up, or their Mail Key | **that person's part of the backup cannot be opened, by nobody, ever** |
+| **One way in for each person** | with each person: a device they set up, or their Mail Key | **that person's part of the backup cannot be opened, by nobody, ever** (unless they were in custody when it was made: then the instance key opens it) |
 
-The last row is the one nobody expects: your backups cannot be read by you, and you cannot make up
-for a person's lost keys. *Admin → Users* shows how many ways in each person has. Ask those with
-only one to try their Mail Key under *Security*, or to set up a second device.
+The last row is the one nobody expects: apart from people in custody, your backups cannot be read by
+you, and you cannot make up for a person's lost keys. *Admin → Users* shows how many ways in each
+person has. Ask those with only one to try their Mail Key under *Security*, or to set up a second device.
 
-- **Keep the instance key apart from the backup.** Together they still open nobody's mail but that of
-  people in custody.
+- **Keep the instance key apart from the backup.** Together they open nobody's mail but that of
+  people who were in custody when the backup was made, also after their custody has ended. Once it
+  has, and you have a newer backup, delete the ones from before.
 - **Mail in the archive exists only here.** It has left the provider, so your backup is its only
   other copy.
 - **Not needed:** the search files (`mv-data`, the chart's volume), the keeper, which has no disk, and

@@ -202,7 +202,17 @@ _BEYOND = (
     "With enough effort they could read the server's memory while your mail is open there. The "
     "keys themselves are kept where ordinary tools do not find them.",
     "Your mail provider still has your mail as before. MailVerdict encrypts only its own copy.",
-    "Backups made earlier open with the devices and the Mail Key you had at that time.",
+    "Backups made earlier open with the devices and the Mail Key you had at that time. If the "
+    "server held a key to your mail then, whoever runs it can open those backups too.",
+    "They could listen at the entrance of the server while you use it, where the encryption of "
+    "the connection ends.",
+)
+_SEEN = (
+    "Whoever runs this server can see that you have mail, when it arrives and how much it is. "
+)
+_CLOSED = (
+    "They cannot simply open what is in it: that is encrypted with keys that only your devices, "
+    "your Mail Key and agents you gave a key unlock."
 )
 _CUSTODY = (
     "Right now the server itself holds a key to your mail, because your account was prepared for "
@@ -276,11 +286,7 @@ def operator_view(*, custody: bool) -> dict[str, Any]:
         custody: Whether the server still keeps a way in for this person
     """
     return {
-        "summary": (
-            "Whoever runs this server can see that you have mail, when it arrives and how much "
-            "it is. They cannot simply open what is in it: that is encrypted with keys that "
-            "only your devices and your Mail Key unlock."
-        ),
+        "summary": _SEEN + ("What is in it is encrypted." if custody else _CLOSED),
         "now": _CUSTODY if custody else None,
         "parts": _parts(),
         "compares_means": (

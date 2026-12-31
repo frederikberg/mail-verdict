@@ -5,6 +5,10 @@ its keys to the others. An app release, a crash or the loss of a node therefore 
 while the disk, a backup and an ordinary look into a pod show no key. With all copies gone
 everybody is locked until one of their devices unlocks; nothing is lost.
 
+One way in does lie in the database: for a person the operator set up before they came (custody),
+MailVerdict keeps it there, encrypted with its instance key. A backup made in that time opens with the instance key, also after custody has ended
+([Backing up](../docs/operating.md#backing-up)).
+
 It has its own dependencies, image and version, and is built from this folder alone: releasing
 the app never replaces it.
 
@@ -39,7 +43,8 @@ vote, so the last copy standing keeps serving. `store.py` is the rule, `keeper.p
 
 `KEEPER_GATE=secrets` and a folder with one secret file per role (`keeper`, `app`, `sync`, at
 least 32 characters each): the keeper mounts all three, the app and the sync service their own.
-Whoever reads the `keeper` file can ask a copy for every key it holds.
+Whoever reads the `keeper` or `app` file and reaches a copy can ask it for every key it holds; the
+`sync` file gets the keys of mail accounts.
 
 ```bash
 docker run -e KEEPER_GATE=secrets -e KEEPER_SECRETS=/run/keeper -e KEEPER_COPIES=1 \

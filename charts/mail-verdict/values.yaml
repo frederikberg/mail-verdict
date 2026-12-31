@@ -317,8 +317,9 @@ secret:
   openaiApiKey: ""
   # -- The instance key, 64 hex characters: `openssl rand -hex 32`. Required. It encrypts what
   # belongs to nobody in particular (provider keys, the key push messages are signed with, devices'
-  # push addresses) and the server's own way in to somebody the operator set up who has not come
-  # yet. It opens nobody else's mail. Keep a copy outside the cluster: see docs/operating.md.
+  # push addresses) and the server's own way in to somebody in custody, whose mail it therefore
+  # opens, also from a backup made during their custody. It opens nobody else's mail. Keep a copy
+  # outside the cluster: see docs/operating.md.
   encryptionKey: ""
 
 # -- Name of a pre-existing Secret to use instead of `secret.create`. Must

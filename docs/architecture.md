@@ -314,8 +314,8 @@ through `GET /api/pipeline/health`. `POST /api/pipeline/test` (and `.../stages/:
 the definition, or one stage of it, against an existing message with nothing applied — the same
 path `pipeline/runner.py`'s `dry_run`/`dry_run_stage` expose for that purpose alone, never
 registered with the queue manager; the message must be on one of the caller's accounts. An admin
-sees every user's document only as counts (`GET /api/admin/pipeline/overview`: revision, whether it
-is enabled, how many stages, failed runs) — no rule, condition, folder name or mail.
+sees of every user's document only its revision, when it last changed and how many runs failed
+(`GET /api/admin/pipeline/overview`) — no rule, condition, folder name or mail.
 
 A rule change proposed in an assistant chat is built by `rules/proposals.py` from a list of
 add, update and remove edits over the caller's `match` stages and stores nothing. Validation is
@@ -2065,7 +2065,8 @@ it and commits its answers; `api/unlock.py` is the routes.
 - **Starting over parks, never deletes** (`auth/parking.py`): the `users` row with everything
   of the mailbox is set aside and the person's subjects lead to a new row; any device or the Mail Key
   of the parked one swaps them back. A parked mailbox is at rest: its accounts are inactive, `KeyService` holds
-  no keys for it, and its push registrations are deleted. `users.parked_account_ids` keeps which
+  no keys for it (the keeper's copies do until all have restarted), and its push registrations are
+  deleted. `users.parked_account_ids` keeps which
   accounts were in use, so that one the person had paused stays paused when the mailbox comes back.
 
 ### Who owns what

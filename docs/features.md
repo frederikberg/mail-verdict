@@ -202,8 +202,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
 
 - Every user has their own rules, which run only on mail of their own accounts. A new user starts
   with spam classification, moving spam to Junk and marking it read, and order bundling. An
-  administrator sees how many rules each user has and whether they are paused, never what they
-  say.
+  administrator sees the revision of each user's rules, when they last changed and how many runs
+  failed, never what they say.
 - Conditions over incoming mail with actions that move, tag, flag or delete it, or send it to a
   webhook.
 - **The Rules page** (sidebar, `Ctrl+Alt+0`) lists a user's rules grouped by purpose -- Spam,
@@ -559,8 +559,8 @@ Everything MailVerdict does, area by area. The [README](../README.md) has the ov
   the provider: one question above the mail, or one switch at set-up, for each address mail would go
   to. Until then, and after a no, the mail works without the AI features, and what came in meanwhile
   is made up for after a yes. Another model at the same address asks nothing; another address asks
-  again. *Settings → Security → AI providers* has the switches. Whoever runs the server sees how many
-  people have not answered, before saving another address and afterwards, and no names. The
+  again. *Settings → Security → AI providers* has the switches. The app shows whoever runs the server
+  how many people have not answered, before saving another address and afterwards, and no names. The
   assistant sends what the person writes, and everything it reads to answer -- mail text and
   headers, events, contacts, order facts and codes, the rules -- to the model provider, on
   request and only then; a web lookup sends its query out as well and is shown as such. Which
@@ -577,7 +577,8 @@ someone else's answers `forbidden`.
 
 ## Getting into your mailbox
 
-Your mail on the server is encrypted. Your devices and your Mail Key open it.
+Your mail on the server is encrypted. Your devices, your Mail Key and an agent you gave a key for
+full access open it.
 [unlock.md](unlock.md) is the contract behind this; what the server's operator can still see is a
 page of its own under *Settings → Security*.
 
@@ -599,7 +600,9 @@ page of its own under *Settings → Security*.
   devices once: rename or remove one, and for a lost or stolen one change all locks with it.
 - **With no way in left** you can start over: the screen says what comes back from your mail
   provider and what existed only here. The old mailbox is set aside, not deleted, and opens again
-  with its Mail Key or a device that still holds it. Until then nothing is fetched, filed or announced for it.
+  with its Mail Key or a device that still holds it. Until then nothing is fetched,
+  filed or announced for it. The service that holds unlocked keys keeps the old mailbox's in memory
+  until all its copies have restarted.
 
 ## Installable
 

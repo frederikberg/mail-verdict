@@ -159,6 +159,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An agent key whose access key was removed or signed out is listed under *Settings → Security → Access keys* for removal, unlocks nothing, and is no way in that is left when the last device is removed
 - What an access key may do can be changed while its person is locked, also when it has a name
 - The upgrade from version 10 gives a rule's password to the people whose rules name exactly it, as `{{secret:NAME}}` or `{{oauth:NAME}}`. Its check opens each row with the keys of the person it is of and nobody else's, and names one that does not open or is somebody else's. Devices of version 10 get no notifications until they are set up again
+- The Security page, *Change all locks* and *Admin > Processing* say what the server does: an agent key and, during custody, the server itself open mail too; backups made during custody stay open to whoever runs the server; the entrance of the server is named among what remains possible
 
 ## [10.9.2] - 2026-12-27
 

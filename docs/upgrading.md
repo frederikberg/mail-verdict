@@ -33,7 +33,8 @@ the new one, and the old one stays as it was. An evening is enough; the copy its
   interrupted run go on.
 - **Everybody else is placed in [custody](operating.md#people)**: the server holds a way in to their
   mail, so that it is fetched and filed although they have not come yet. They get their own Mail Key
-  at their first sign-in.
+  at their first sign-in. A backup of the new database made while they are in custody
+  [opens with the instance key](operating.md#backing-up) also later.
 
 ## Before you start
 

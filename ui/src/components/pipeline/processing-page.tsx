@@ -68,7 +68,7 @@ export function ProcessingPage() {
       <SectionCard
         icon={Users}
         title="Rule sets"
-        description="One per person: how many rules, whether they are paused, and when they last changed. Counts only; what the rules say stays with their owner."
+        description="One per person: the revision of their rules, when they last changed and how many runs failed. What the rules say stays with their owner."
       >
         {ruleSetsLoading && <Skeleton className="h-16 w-full" />}
         {ruleSets?.length === 0 && <p className="text-sm text-muted-foreground">No users yet.</p>}
