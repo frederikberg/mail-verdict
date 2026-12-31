@@ -58,6 +58,7 @@ from mail_verdict.database.models import (
     DavAccountOwner,
     GlacierMessage,
     KeyHolder,
+    Opener,
     SignIn,
     User,
     UserIdentity,
@@ -326,6 +327,9 @@ async def remove_user(
         for dav_account_id in dav_accounts:
             await forget_dav_account_owner(session, dav_account_id)
             await delete_dav_account(session, dav_account_id)
+        # Ways in first, their sessions with them: the order in which a
+        # request of that person locks the two (auth/devices.py).
+        await session.execute(delete(Opener).where(Opener.user_id.in_(people)))
         for table in _user_owned_tables():
             await session.execute(delete(table).where(table.c.user_id.in_(people)))
         await session.execute(delete(KeyHolder).where(KeyHolder.id.in_(people)))

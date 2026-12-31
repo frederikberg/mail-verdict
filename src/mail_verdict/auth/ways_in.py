@@ -150,6 +150,10 @@ class NotFound(Exception):
 class _Overtaken(Exception):
     """The person's key is another one than the one read: read again."""
 
+    def __init__(self, person: uuid.UUID) -> None:
+        super().__init__()
+        self.person = person
+
 
 @dataclass(frozen=True)
 class SealedSecret:
@@ -308,12 +312,14 @@ def _from_the_start[**P, T](
 
     @wraps(step)
     async def run(self: WaysIn, *args: P.args, **kwargs: P.kwargs) -> T:
+        person = None
         for _ in range(_ATTEMPTS):
             try:
                 return await step(self, *args, **kwargs)
-            except _Overtaken:
-                continue
-        logger.error("The database is behind the keeper about a person's key")
+            except _Overtaken as overtaken:
+                person = overtaken.person
+        logger.error("The database is behind the keeper about a person's key",
+                     extra={"user_id": str(person)})
         raise Unreachable
 
     return run
@@ -360,7 +366,7 @@ class WaysIn:
         except UnreachableError as error:
             raise Unreachable from error
         except OutdatedError as error:
-            raise _Overtaken from error
+            raise _Overtaken(rows.holder.id) from error
         except RejectedError as error:
             if error.status == 421:
                 raise TransportChanged from error
@@ -453,7 +459,7 @@ class WaysIn:
         """
         async with self._db.session() as session:
             if await held_version(session, rows.holder.id) != rows.version:
-                raise _Overtaken
+                raise _Overtaken(rows.holder.id)
             yield session
 
     async def _in_step(self, user_id: uuid.UUID) -> None:

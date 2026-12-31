@@ -12,12 +12,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from mail_verdict.processes import SEARCH_PROCESSES
+from mail_verdict.processes import SEARCH_PROCESSES, STOP_GRACE_SECONDS
 from mail_verdict.processes.search import SearchClient, set_search_client
 
 logger = logging.getLogger(__name__)
 
-_GRACE_SECONDS = 8.0
 _FIRST_PAUSE_SECONDS = 1.0
 _LONGEST_PAUSE_SECONDS = 60.0
 # How long the writer lets the search processes go first.
@@ -120,7 +119,7 @@ async def _end(child: asyncio.subprocess.Process) -> None:
     with contextlib.suppress(ProcessLookupError):
         child.terminate()
         try:
-            await asyncio.wait_for(child.wait(), _GRACE_SECONDS)
+            await asyncio.wait_for(child.wait(), STOP_GRACE_SECONDS)
         except TimeoutError:
             child.kill()
             await child.wait()

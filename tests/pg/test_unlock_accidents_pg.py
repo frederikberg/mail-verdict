@@ -32,6 +32,20 @@ from tests.setup.server_process import ServerProcess
 pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(240)]
 
 _SUBJECT = "Zwiebelkuchen"
+_LEFT_OUT = "A person is left out of unlocking"
+
+
+def _lines(server: ServerProcess, message: str, user_id: str | None) -> int:
+    """How many lines of the server's log say this about this person."""
+    assert user_id is not None
+    return sum(
+        message in line and user_id in line for line in server.log.read_text().splitlines()
+    )
+
+
+async def _execute(db: DatabaseConnection, statement: str, **values: str | None) -> None:
+    async with db.session() as session:
+        await session.execute(text(statement), values)
 
 
 @pytest.fixture(scope="module")
@@ -240,6 +254,10 @@ async def test_one_person_whose_key_was_set_back_keeps_nobody_else_out(
         )
 
     assert (await phone.unlock()).status_code == 503
+    assert _lines(server, "behind the keeper", phone.user_id)
+    async with asyncio.timeout(20):
+        while not _lines(server, _LEFT_OUT, phone.user_id):
+            await asyncio.sleep(0.2)
     unlocked = await other.unlock()
     assert unlocked.status_code == 200, unlocked.text
     assert await _reads(other) == 200
@@ -247,6 +265,23 @@ async def test_one_person_whose_key_was_set_back_keeps_nobody_else_out(
     made = await new.set_up()
     assert made.status_code == 200, made.text
     assert await _reads(new) == 200
+    # Several rounds later, still the one line.
+    await asyncio.sleep(7)
+    assert _lines(server, _LEFT_OUT, phone.user_id) == 1
+
+    # A server that starts anew hears it from the keeper.
+    server.restart()
+    async with asyncio.timeout(20):
+        while _lines(server, _LEFT_OUT, phone.user_id) < 2:
+            await asyncio.sleep(0.2)
+
+    # The way out in docs/operating.md, with nothing restarted.
+    await _execute(
+        db, "UPDATE key_holders SET generation = generation + 100 WHERE id = :u", u=phone.user_id,
+    )
+    let_back = await phone.unlock()
+    assert let_back.status_code == 200, let_back.text
+    assert await _reads(phone) == 200
 
 
 async def test_an_account_whose_key_does_not_open_leaves_the_others_readable(

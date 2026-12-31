@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [11.0.1] - 2026-12-31
+
+### Fixed
+- A person who is left out of unlocking because the database holds an older version of their key than was seen before is named in the app's log, and [the operating guide](docs/operating.md#when-something-is-wrong) says how to let them back in
+- Removing a person while one of their devices sends a request no longer ends in a database deadlock
+- Stopping the app while a search file is being written waits no longer for the write than the process has
+
 ### Changed
 
 - The upgrade guide says that the role in `UPGRADE_FROM_URL` must be able to read the tables of both services.
