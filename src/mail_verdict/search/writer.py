@@ -50,6 +50,7 @@ from mail_verdict.postimap.journal import (
     state_of,
 )
 from mail_verdict.postimap.listener import PostimapEvent
+from mail_verdict.processes import STOP_GRACE_SECONDS
 from mail_verdict.seal.keys import current_ring, unlocked, when_locked
 from mail_verdict.search import fill, rows
 from mail_verdict.search.file import (
@@ -100,8 +101,9 @@ _AGAIN_SECONDS = (0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0)
 _MODEL_CHECK_SECONDS = 30.0
 _REST_AFTER_MERGE = 3
 _AFTER_ERROR_SECONDS = 30.0
-# How long whoever stops waits for a batch that is being written.
-_BATCH_ENDS_SECONDS = 10.0
+# How long whoever stops waits for a batch that is being written; what is left
+# of the process's time goes to what stops after it.
+_BATCH_ENDS_SECONDS = STOP_GRACE_SECONDS - 3.0
 
 
 @dataclass(eq=False)

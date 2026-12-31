@@ -16,3 +16,6 @@ and `children.py` keeps them running.
 """
 
 SEARCH_PROCESSES = 2
+
+# How long a started process has to end before it is killed.
+STOP_GRACE_SECONDS = 8.0

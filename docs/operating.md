@@ -344,8 +344,28 @@ Then, either way:
 | 423 `locked` in the app's log for somebody | nothing broken: they are waiting for one of their devices. *Admin* lists who |
 | A phone says it was signed out right after signing in | see [Phone apps](#phone-apps) |
 | Nobody is unlocked after a reboot until they open the app | the proxy asks for a sign-in on `/api/unlock` or `/api/unlock/transport` |
-| 503 `unreachable` on unlocking | no keeper copy answers. Look at its log |
+| 503 `unreachable` on unlocking | no keeper copy answers. Look at its log. For one person only: the next row |
+| `A person is left out of unlocking` in the app's log, with their id | the database holds an older version of their key than the server has seen, as after a failover that lost the last change. None of their devices can unlock them: [let them back in](#letting-back-in-somebody-who-is-left-out) |
 | `keeper exits and forgets every key: a process …` | somebody opened a shell in a keeper container, or a health check runs a command there. The other copies fill it again. Read its log from outside instead, and check who it was |
 | `refused a caller: pod … is not the chart's … pod: spec…` in the keeper's log | the named field of that pod differs from what its chart rendered: a sidecar or a variable added by something in your cluster, or a real attempt |
 | `A process this server did not start is in its container` in the app's log | a shell or a debug container in the app's pod |
 | The keeper ends at once with a message about locked memory | another container of the same user id on that node uses it up; keep the keeper's user id its own |
+
+### Letting back in somebody who is left out
+
+Raise the number of their key above the newest one the server has seen, with the id from the log
+line. Only the order of the numbers counts, so be generous:
+
+```sql
+UPDATE key_holders SET generation = generation + 100 WHERE id = '<id from the log line>';
+```
+
+Run it in `psql` as the database's owner (compose:
+`docker compose exec postgres psql -U postimap -d mail_verdict`; Kubernetes:
+`kubectl exec -it -c postgres mail-postgres-1 -- psql -U postgres -d postimap`). Nothing is
+restarted. The next of their devices to unlock lets them in. As after [restoring](#restoring), a
+device removed or a Mail Key replaced in the lost change opens again: tell them to look at
+*Devices*.
+
+To remove such a person instead, raise the number first, then remove them, so that the keeper drops
+their key.

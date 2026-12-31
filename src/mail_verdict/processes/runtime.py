@@ -90,7 +90,7 @@ class Runtime:
             db, client, held, dsn=dsn, listener=listener,
             interval_seconds=config.keeper.repeat_seconds * (1 if is_web else _FOLLOWER_FACTOR),
             prepare=settings.load_user, upgrade=upgrade if is_web else None,
-            on_change=on_change, on_missing=on_missing,
+            on_change=on_change, on_missing=on_missing, reports_set_back=is_web,
         )
         set_key_service(keys)
         ways_in = WaysIn(db, keys, encryption_key, event_ring)

@@ -180,6 +180,7 @@ class KeyService:
         upgrade: Callable[[uuid.UUID], Awaitable[bool]] | None = None,
         on_change: Callable[[uuid.UUID, bool], Awaitable[None]] | None = None,
         on_missing: Callable[[uuid.UUID], Awaitable[None]] | None = None,
+        reports_set_back: bool = False,
     ) -> None:
         """
         Args:
@@ -197,11 +198,16 @@ class KeyService:
             on_change: Told that a person was locked (True) or unlocked
             on_missing: Told that the keeper lost the keys of a person this
                 process still holds: one of their devices should unlock
+            reports_set_back: Whether this process logs who is left out of
+                unlocking because the database names an older version of
+                their key than was seen before; one process of a server does
         """
         self._db, self._client, self._unlocked = db, client, unlocked
         self._dsn, self._interval = dsn, interval_seconds
         self._listener, self._prepare = listener, prepare
         self._upgrade, self._on_change, self._on_missing = upgrade, on_change, on_missing
+        self._reports_set_back = reports_set_back
+        self._reported_set_back: set[uuid.UUID] = set()
         self._built: dict[uuid.UUID, Any] = {}
         # Keys of accounts whose rows were not seen yet: a round that read the
         # rows before the account was committed must not take them away.
@@ -289,6 +295,35 @@ class KeyService:
             ))
             for person in self._built.keys() & people.keys():
                 self._note_ready(person, people[person].content_version)
+            if self._reports_set_back and states:
+                await self._report_set_back(people, states)
+
+    async def _report_set_back(
+        self, people: dict[uuid.UUID, _Person], states: list[dict[str, str]],
+    ) -> None:
+        """Log, once per person, who is left out of unlocking: the client
+        tells no copy a version below one it has sent, so no answer names them,
+        and a copy that has heard a newer one says `outdated`."""
+        behind = set()
+        for person in people:
+            said = [s[str(person)] for s in states if str(person) in s]
+            if not said or "outdated" in said:
+                behind.add(person)
+        self._reported_set_back &= behind
+        unreported = behind - self._reported_set_back
+        if not unreported:
+            return
+        # A change committed since `people` was read looks the same: read again.
+        now = await self._read()
+        for person in unreported:
+            told = people[person].version.generation
+            if person in now and now[person].version.generation <= told:
+                logger.error(
+                    "A person is left out of unlocking: the database names an older version "
+                    "of their key than was seen before",
+                    extra={"user_id": str(person)},
+                )
+                self._reported_set_back.add(person)
 
     async def forget(self, people: dict[uuid.UUID, Version]) -> None:
         """Have every copy of the keeper drop the keys of people whose rows were
