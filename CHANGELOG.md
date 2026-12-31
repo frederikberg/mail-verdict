@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The upgrade guide says that the role in `UPGRADE_FROM_URL` must be able to read the tables of both services.
+
 ## [11.0.0] - 2026-12-31
 
 ### Changed
