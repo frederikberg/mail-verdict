@@ -18,11 +18,13 @@ import pytest_asyncio
 from mail_verdict_keeper.client import OutdatedError, RejectedError, Version
 from sqlalchemy import select, text, update
 
+from mail_verdict.auth import devices
 from mail_verdict.auth import ways_in as ways_in_module
+from mail_verdict.auth.devices import DeviceGate
 from mail_verdict.auth.scope import Scope
 from mail_verdict.auth.ways_in import AlreadySetUp, Refused, Unreachable, WaysIn
 from mail_verdict.database.connection import DatabaseConnection
-from mail_verdict.database.models import Opener, PersonKey
+from mail_verdict.database.models import DeviceSession, Opener, PersonKey
 from mail_verdict.seal.keeper import KeyService
 from mail_verdict.seal.keys import KeyRing, Unlocked, unsealed
 from mail_verdict.seal.reseal import reseal
@@ -243,6 +245,37 @@ async def test_a_change_between_two_reads_is_not_half_seen(
     assert (rows.version.generation, rows.openers[0].tag == b"of the next version") in {
         (1, False), (2, True),
     }
+
+
+async def test_a_request_noted_while_the_locks_change_waits_for_the_change(
+    db: DatabaseConnection, service: tuple[KeyService, Unlocked], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keys, _ = service
+    ways = WaysIn(db, keys, "0" * 64, None)
+    person = await insert_user(db)
+    device = await enrol(keys, person)
+    await ways.unlock(device.opener_id, device.secret, want_session=True)
+    rows = await ways.rows(person)
+    assert rows is not None
+    [used] = rows.sessions
+    monkeypatch.setattr(devices, "get_db_connection", lambda: db)
+    async with db.session() as session:
+        # The order in which a change writes: ways in, then sessions.
+        await session.execute(
+            update(Opener).where(Opener.id == device.opener_id).values(tag=b"changed")
+        )
+        noting = asyncio.create_task(DeviceGate()._touch(used))
+        async with asyncio.timeout(10), db.session() as looking:
+            while not await looking.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")):
+                await asyncio.sleep(0.05)
+        await session.execute(
+            update(DeviceSession).where(DeviceSession.id == used.id).values(tag=b"changed")
+        )
+    await noting
+    async with db.session() as session:
+        assert await session.scalar(
+            select(DeviceSession.last_seen_at).where(DeviceSession.id == used.id)
+        )
 
 
 @pytest.mark.parametrize("answer", [OutdatedError(), RejectedError(500, "sealing broken")])

@@ -269,17 +269,19 @@ class DeviceGate:
             raise Locked from error
 
     async def _touch(self, row: DeviceSession) -> None:
-        """Note the use, at most every few minutes."""
+        """Note the use, at most every few minutes. The way in first, as a key
+        change locks them (auth/ways_in.py): the other way round the two could
+        wait for each other."""
         now = time.monotonic()
         if now - self._touched.get(row.id, -_TOUCH_EVERY_S) < _TOUCH_EVERY_S:
             return
         self._touched[row.id] = now
         when = datetime.now(timezone.utc)
         async with get_db_connection().session() as session:
-            await session.execute(
-                update(DeviceSession).where(DeviceSession.id == row.id).values(last_seen_at=when)
-            )
             if row.opener_id is not None:
                 await session.execute(
                     update(Opener).where(Opener.id == row.opener_id).values(last_used_at=when)
                 )
+            await session.execute(
+                update(DeviceSession).where(DeviceSession.id == row.id).values(last_seen_at=when)
+            )
