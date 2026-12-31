@@ -11,7 +11,8 @@ and says so in `account_keys.resealed_at`.
 
 Hashes and digests name no key and stay: the lookup secret is never replaced.
 A value is written back as bytes, so nothing but its sealing changes, and a
-row's `updated_at` is left alone.
+row's `updated_at` is left alone. A row somebody is editing in that moment is
+passed over: the edit seals it anew, or a later round does.
 """
 
 from __future__ import annotations
@@ -126,7 +127,12 @@ async def _reseal_table(
         else table.c.id == user_id if table.name == "users" else None
     )
     wanted = or_(*(_names(column, retired) for column in columns))
-    query = select(*keys, *(stored(c).label(c.name) for c in columns)).where(wanted)
+    # Skipping instead of waiting: a batch that holds some rows and waits for
+    # others could stop an edit for good that does the same the other way round.
+    query = (
+        select(*keys, *(stored(c).label(c.name) for c in columns)).where(wanted)
+        .with_for_update(skip_locked=True)
+    )
     if mine is not None:
         query = query.where(mine)
     while True:
