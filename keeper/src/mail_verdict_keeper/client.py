@@ -159,10 +159,12 @@ class KeeperClient:
     async def tell(self, persons: dict[str, Version]) -> dict[tuple[str, int], Body]:
         """Send the database's versions to every copy; the answers of those that were reached.
 
-        Each answer says who is unlocked at that copy and whether the copy is filled.
+        Each answer says who is unlocked at that copy and whether the copy is filled. A person
+        whose version was set back is left out, so nobody is told the older one and no answer
+        names them; everybody else goes on.
         """
-        for person, version in persons.items():
-            self._not_set_back(person, version)
+        persons = {p: v for p, v in persons.items() if v.generation >= self._newest.get(p, 0)}
+        self._newest |= {person: version.generation for person, version in persons.items()}
 
         async def one(address: tuple[str, int]) -> tuple[tuple[str, int], Body] | None:
             """One copy."""

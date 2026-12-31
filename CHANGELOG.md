@@ -151,7 +151,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Somebody whose key the server holds can repeat a set-up whose answer was lost, on a phone or a browser, any number of times: a device counts as a way in of their own once it came back, and only then can the server's go
 - A person with an account, or whose only device was removed, is never offered to be set up anew: `unfinished` is false, and the Mail Key lets a device in
 - An account, a way in or a session stored while the person's locks change goes with the key that counts afterwards. An account whose stored key does not open leaves the person's other mail readable and a lost device removable
-- A key service that knows a newer key than the database answers 503 `unreachable` instead of `refused`, so browsers and phones keep their secret
+- A key service that knows a newer key than the database answers 503 `unreachable` instead of `refused`, so browsers and phones keep their secret. It keeps nobody else from unlocking or setting up
 - The Mail Key before stays good until its replacement is finished
 - An edit made while the locks change is never replaced by what was there before
 - A copy of the key service goes on filling itself from the others after an unexpected error

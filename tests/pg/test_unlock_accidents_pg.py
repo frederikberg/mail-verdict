@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import pytest
 import pytest_asyncio
 from mail_verdict_keeper.client import Version
+from sqlalchemy import text
 
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import Message
@@ -218,6 +219,34 @@ async def test_a_database_behind_the_keeper_costs_no_device_its_secret(
     keeper.forget()
     assert (await browser.unlock()).status_code == 200
     await _until_reads(browser)
+
+
+async def test_one_person_whose_key_was_set_back_keeps_nobody_else_out(
+    server: ServerProcess, db: DatabaseConnection, auth_issuer: TestIssuer, somebody: str,
+) -> None:
+    other = Browser(server.url, auth_issuer.mint(f"person-{uuid.uuid4()}"))
+    assert (await other.set_up()).status_code == 200
+    phone = Phone(server.url, somebody)
+    assert (await phone.set_up()).status_code == 200
+    replaced = await phone.call("POST", "/api/unlock/mail-key", await phone.proof())
+    assert replaced.status_code == 200, replaced.text
+    async with db.session() as session:
+        # A failover that lost the change the server itself made. The trigger
+        # that lets a generation only grow is no part of one.
+        await session.execute(text("SET LOCAL session_replication_role = replica"))
+        await session.execute(
+            text("UPDATE key_holders SET generation = generation - 1 WHERE id = :u"),
+            {"u": phone.user_id},
+        )
+
+    assert (await phone.unlock()).status_code == 503
+    unlocked = await other.unlock()
+    assert unlocked.status_code == 200, unlocked.text
+    assert await _reads(other) == 200
+    new = Phone(server.url, auth_issuer.mint(f"person-{uuid.uuid4()}"))
+    made = await new.set_up()
+    assert made.status_code == 200, made.text
+    assert await _reads(new) == 200
 
 
 async def test_an_account_whose_key_does_not_open_leaves_the_others_readable(
