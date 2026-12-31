@@ -7,7 +7,8 @@ test("calendarUrl writes the view and the local calendar day", () => {
 });
 
 test("parseCalendarDate is the inverse of calendarUrl's date parameter", () => {
-  const day = new Date(2026, 11, 31);
+  // A day in the past: today's own date stands in no address.
+  const day = new Date(2024, 1, 29);
   const url = new URL(calendarUrl("week", day), "http://x");
   const back = parseCalendarDate(url.searchParams.get("date"));
   assert.equal(back?.getTime(), day.getTime());
