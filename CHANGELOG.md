@@ -153,6 +153,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The Mail Key before stays good until its replacement is finished
 - An edit made while the locks change is never replaced by what was there before
 - A copy of the key service goes on filling itself from the others after an unexpected error
+- An access key that an administrator widens, or attaches anew, needs a new agent key, which its person makes on a device of theirs. An agent key made for a limited access key never serves full access
+- A mailbox set aside by starting over is at rest: its accounts are switched off, the server drops its keys and no device takes notifications for it. Brought back, the accounts that were in use go on, and paused ones stay paused
+- A removed phone takes no more notifications where all phones of a person share one sign-in (`auth.native_sign_in_handle: subject`), and the others go on taking them
+- An agent key whose access key was removed or signed out is listed under *Settings → Security → Access keys* for removal, unlocks nothing, and is no way in that is left when the last device is removed
+- What an access key may do can be changed while its person is locked, also when it has a name
+- The upgrade from version 10 gives a rule's password to the people whose rules name exactly it, as `{{secret:NAME}}` or `{{oauth:NAME}}`. Its check opens each row with the keys of the person it is of and nobody else's, and names one that does not open or is somebody else's. Devices of version 10 get no notifications until they are set up again
 
 ## [10.9.2] - 2026-12-27
 

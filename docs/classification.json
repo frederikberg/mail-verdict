@@ -2482,6 +2482,10 @@
           "form": "readable",
           "reason": "Which signed-in device it is."
         },
+        "opener_id": {
+          "form": "readable",
+          "reason": "Which set-up device it is."
+        },
         "transport": {
           "form": "readable",
           "reason": "Browser push or phone push."
@@ -2931,6 +2935,10 @@
         "parked_at": {
           "form": "readable",
           "reason": "When the mailbox was set aside."
+        },
+        "parked_account_ids": {
+          "form": "readable",
+          "reason": "Which mail and calendar accounts were in use when the mailbox was set aside, by id. They are switched on again when it is brought back."
         },
         "asked_to_open_at": {
           "form": "readable",

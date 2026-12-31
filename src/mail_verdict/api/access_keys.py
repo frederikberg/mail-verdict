@@ -7,6 +7,8 @@ A key is a subject with a grant: `full` (everything its user may do) or
 its writes are confined to. The credential itself is made at the identity
 provider; attaching it to a user, and narrowing, widening or removing what it
 may do, is done here and takes effect within `auth.principal_cache_seconds`.
+A key that somebody else than its person widens needs a new agent key, which
+only that person can make (auth/devices.py).
 
 A subject is listed as a key when it is scoped, has a label, or has signed in
 as a machine client.
@@ -40,12 +42,16 @@ from mail_verdict.auth.grants import (
     CALENDAR_WRITE,
     CONTACTS_WRITE,
     AccessMode,
+    Grant,
     GrantInvalid,
     ScopeName,
     check_fields,
+    grant_from_columns,
+    widens,
 )
 from mail_verdict.auth.principal import Principal, get_principal_resolver
 from mail_verdict.auth.scope import ADMIN_RING_KEY
+from mail_verdict.auth.ways_in import end_agent_keys
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     AccessKeyEvent,
@@ -195,7 +201,8 @@ async def announce_access_key_changed(
     user_id: uuid.UUID, subject: str, op: Literal["created", "changed", "removed"],
 ) -> None:
     """Push access_key.changed to the key's user and to the admins: the
-    access-key list of either may be open in another tab. The tables are
+    access-key list of either may be open in another tab; and devices.changed
+    to the user, whose list of agent keys follows. The tables are
     MailVerdict's own, so nothing upstream announces a write to them. The
     event carries the subject and what happened, never the grant."""
     event_ring = get_event_ring()
@@ -204,11 +211,19 @@ async def announce_access_key_changed(
     data = {"subject": subject, "user_id": str(user_id), "op": op}
     await event_ring.add(user_id, "access_key.changed", data)
     await event_ring.add(ADMIN_RING_KEY, "access_key.changed", data)
+    await event_ring.add(user_id, "devices.changed", {})
 
 
-def _identity_detail(identity: UserIdentity) -> dict[str, Any]:
+def _identity_detail(identity: UserIdentity, label: str | None) -> dict[str, Any]:
     return grant_detail(
-        identity.label, identity.access, list(identity.scopes), identity.calendar_write_ids,
+        label, identity.access, list(identity.scopes), identity.calendar_write_ids,
+        identity.addressbook_write_ids,
+    )
+
+
+def _grant_of(identity: UserIdentity) -> Grant | None:
+    return grant_from_columns(
+        identity.access, identity.scopes, identity.calendar_write_ids,
         identity.addressbook_write_ids,
     )
 
@@ -322,8 +337,9 @@ async def update_access_key(
             status_code=400, detail="this is the subject you are signed in with",
         )
     # Its label is the person's, whoever changes it.
-    with unsealed(ring_for(user_id, frozenset())):
-        await _change(user_id, subject, request, principal)
+    ring = ring_for(user_id, frozenset())
+    with unsealed(ring):
+        await _change(user_id, subject, request, principal, is_locked=ring is None)
     resolver = get_principal_resolver()
     if resolver is not None:
         resolver.forget()
@@ -332,15 +348,21 @@ async def update_access_key(
 
 
 async def _change(
-    user_id: uuid.UUID, subject: str, request: AccessKeyUpdateRequest, principal: Principal,
+    user_id: uuid.UUID, subject: str, request: AccessKeyUpdateRequest, principal: Principal, *,
+    is_locked: bool,
 ) -> None:
-    """Store what update_access_key was asked, with the person's keys bound."""
+    """Store what update_access_key was asked, with the person's keys bound.
+    Those of a locked person are not there: the label then stays unread."""
     fields = request.model_fields_set
     async with get_db_connection().session() as session:
-        identity = await session.get(UserIdentity, subject)
+        identity = await session.get(
+            UserIdentity, subject,
+            options=[defer(UserIdentity.label, raiseload=True)] if is_locked else [],
+        )
         if identity is None or identity.user_id != user_id:
             raise HTTPException(status_code=404, detail="Subject not found for this user")
-        before = _identity_detail(identity)
+        label = None if is_locked else identity.label
+        before, could = _identity_detail(identity, label), _grant_of(identity)
 
         access: AccessMode = request.access if "access" in fields else identity.access  # type: ignore[assignment]
         scopes = list(request.scopes) if "scopes" in fields else list(identity.scopes)
@@ -375,12 +397,17 @@ async def _change(
         )
 
         if "label" in fields:
-            identity.label = request.label
+            identity.label = label = request.label
         identity.access = access
         identity.scopes = scopes
         identity.calendar_write_ids = calendar_ids
         identity.addressbook_write_ids = addressbook_ids
-        after = _identity_detail(identity)
+        after, can = _identity_detail(identity, label), _grant_of(identity)
+        # Its person agreed to less when they made its agent key. Widened by
+        # themselves it goes on, but for full access a limited one never serves.
+        is_own = principal.user_id == user_id
+        if widens(could, can) and (can is None or not is_own):
+            await end_agent_keys(session, subject, limited_only=is_own)
         if after != before:
             await record_access_key_event(
                 session, subject, user_id, "changed", actor_user_id=principal.user_id,

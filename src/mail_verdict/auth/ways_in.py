@@ -58,7 +58,7 @@ from mail_verdict_keeper.client import (
     seal_secret,
 )
 from mail_verdict_keeper.sealing import b64, opener_pair, public_half, unb64
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -200,6 +200,8 @@ class _Rows:
     sessions: list[DeviceSession]
     person_keys: list[PersonKey]
     account_keys: list[AccountKey]
+    # The person's access keys that were not signed out: full or scoped, by subject.
+    access: dict[str, str]
 
     @property
     def version(self) -> Version:
@@ -217,6 +219,14 @@ class _Rows:
         """The newest way in of one kind."""
         found = [o for o in self.openers if o.kind == kind]
         return max(found, key=lambda o: o.created_at) if found else None
+
+    def unlocks(self, way: Opener) -> bool:
+        """Whether a way in still counts as one. An agent's does for as long as
+        its key goes with an access key of the person that has full access."""
+        return way.kind != "agent" or any(
+            s.opener_id == way.id and self.access.get(s.access_subject or "") == "full"
+            for s in self.sessions
+        )
 
     @property
     def is_unfinished(self) -> bool:
@@ -414,8 +424,16 @@ class WaysIn:
                 select(DavAccount.id).where(DavAccount.key_holder_id == user_id)
             ),
         )))
+        access = await session.execute(
+            select(UserIdentity.subject, UserIdentity.access)
+            .where(UserIdentity.user_id == user_id, ~exists().where(
+                SignIn.kind == "machine", SignIn.handle == UserIdentity.subject,
+                SignIn.revoked_at.is_not(None),
+            ))
+        )
         return _Rows(
             holder, list(openers), list(sessions), list(person_keys), list(account_keys),
+            dict(access.tuples().all()),
         )
 
     async def rows(self, user_id: uuid.UUID) -> _Rows | None:
@@ -665,15 +683,19 @@ class WaysIn:
             The person, and the session token with its end if one was issued
 
         Raises:
-            Refused: No such way in, an ended one, or not its secret. A
-                device that is told so forgets its secret
+            Refused: No such way in, an ended one, an agent's whose access
+                key is gone or limited, or not its secret. A device that is
+                told so forgets its secret
             Unreachable: The keeper does not answer, or not for these rows
         """
         async with self._db.session() as session:
             owner = await session.scalar(select(Opener.user_id).where(Opener.id == opener_id))
         rows = None if owner is None else await self.rows(owner)
         way = None if rows is None else next((o for o in rows.openers if o.id == opener_id), None)
-        if way is None or rows is None or way.kind == "custody" or _ended(way):
+        if (
+            way is None or rows is None or way.kind == "custody" or _ended(way)
+            or not rows.unlocks(way)
+        ):
             raise Refused
         user_id = way.user_id
         issue = want_session and way.kind in DEVICE_KINDS
@@ -1139,6 +1161,7 @@ class WaysIn:
             ))
         for old in before:
             await self.remove_agent_key(user_id, old.id)
+        await self.settle(user_id)
         await self._changed(user_id)
         return session_id, f"{AGENT_KEY_PREFIX}.{session_id.hex}.{_url64(secret)}"
 
@@ -1281,6 +1304,8 @@ class WaysIn:
             rows = await self.rows(user_id)
             if rows is None:
                 raise PersonLocked("the person has no keys")
+            if not any(rows.unlocks(o) for o in rows.openers if o.id not in remove):
+                raise LastWayIn
             account_keys = [k for k in rows.account_keys if k.id not in broken]
             fresh = _next_keys(rows.person_keys, account_keys) if renew else []
             try:
@@ -1449,7 +1474,8 @@ class WaysIn:
         lost. They have no device that would."""
         async with self._db.session() as session:
             held = (await session.scalars(
-                select(Opener).where(Opener.kind == "custody")
+                select(Opener).join(User, User.id == Opener.user_id)
+                .where(Opener.kind == "custody", User.parked_at.is_(None))
                 .options(defer(Opener.label, raiseload=True))
             )).all()
         for custody in held:
@@ -1469,15 +1495,20 @@ class WaysIn:
     async def settle(self, user_id: uuid.UUID) -> None:
         """
         What is due once a person's key is at hand: a visit that is over is
-        removed, and custody ends when the person has two proven ways in of
-        their own, with all locks changed. A failure is logged and tried at
-        the next occasion; whatever called this has done its own work.
+        removed, and what `end_agent_keys` left of an agent key; and custody
+        ends when the person has two proven ways in of their own, with all
+        locks changed. A failure is logged and tried at the next occasion;
+        whatever called this has done its own work.
         """
         try:
             rows = await self.rows(user_id)
             if rows is None:
                 return
-            over = {o.id for o in rows.openers if _ended(o)}
+            in_use = {s.opener_id for s in rows.sessions}
+            over = {
+                o.id for o in rows.openers
+                if _ended(o) or (o.kind == "agent" and o.id not in in_use)
+            }
             if over:
                 await self.change(user_id, remove=over)
             custody = rows.way("custody")
@@ -1516,6 +1547,25 @@ def _next_keys(
             )
             fresh.append(_Fresh("account", f"seal-{uuid.uuid4()}", key.id, owner))  # type: ignore[arg-type]
     return fresh
+
+
+async def end_agent_keys(
+    session: AsyncSession, subject: str, *, limited_only: bool = False,
+) -> None:
+    """
+    End the agent keys made for an access key: its person agreed to what it
+    could do when they made them. It needs nobody's keys. A way in that belongs
+    to one opens nothing afterwards, and `settle` removes it.
+
+    Args:
+        session: The caller's transaction
+        subject: The access key
+        limited_only: Leave those that were made for full access
+    """
+    ended = delete(DeviceSession).where(DeviceSession.access_subject == subject)
+    if limited_only:
+        ended = ended.where(DeviceSession.opener_id.is_(None))
+    await session.execute(ended)
 
 
 def _opener(

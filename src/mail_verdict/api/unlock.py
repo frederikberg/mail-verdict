@@ -66,7 +66,6 @@ from mail_verdict.auth.ways_in import (
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import (
     DeviceApproval,
-    DeviceSession,
     KeyHolder,
     Opener,
     SignIn,
@@ -442,7 +441,7 @@ async def state(principal: Principal = Depends(require_principal)) -> dict[str, 
             "devices": sum(1 for o in rows.openers if o.kind in DEVICE_KINDS),
             "mail_key": "none" if mail_key is None
             else "proven" if mail_key.proven_at else "unproven",
-            "agent_keys": sum(1 for s in rows.sessions if s.access_subject is not None),
+            "agent_keys": sum(1 for s in rows.sessions if s.access_subject in rows.access),
             "proven": proven_ways_in(rows.openers),
             "custody": person == "custody",
         }
@@ -757,23 +756,25 @@ async def prove_mail_key(
 @router.get("/agent-keys")
 async def agent_keys(scope: Scope = Depends(current_scope)) -> list[dict[str, Any]]:
     """The person's agent keys, by the access key each goes with."""
+    user_id = scope.require_user()
+    rows = await get_ways_in().rows(user_id)
     async with get_db_connection().session() as session:
-        rows = await session.execute(
-            select(DeviceSession, UserIdentity.label)
-            .outerjoin(UserIdentity, UserIdentity.subject == DeviceSession.access_subject)
-            .where(
-                DeviceSession.user_id == scope.require_user(),
-                DeviceSession.access_subject.is_not(None),
-            ).order_by(DeviceSession.created_at)
-        )
-        return [
-            {
-                "id": row.id, "subject": row.access_subject, "label": label,
-                "can_unlock": row.opener_id is not None, "created_at": row.created_at,
-                "last_used_at": row.last_seen_at,
-            }
-            for row, label in rows
-        ]
+        labels = dict((await session.execute(
+            select(UserIdentity.subject, UserIdentity.label)
+            .where(UserIdentity.user_id == user_id)
+        )).tuples().all())
+    # One whose access key is gone is there too, for its person to remove.
+    return [
+        {
+            "id": row.id, "subject": row.access_subject,
+            "label": labels.get(row.access_subject or ""),
+            "can_unlock": row.opener_id is not None
+            and rows.access.get(row.access_subject or "") == "full",
+            "created_at": row.created_at, "last_used_at": row.last_seen_at,
+        }
+        for row in sorted(rows.sessions, key=lambda s: s.created_at)
+        if row.access_subject is not None
+    ] if rows is not None else []
 
 
 @router.post("/agent-keys")

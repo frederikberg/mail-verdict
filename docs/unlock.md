@@ -205,7 +205,7 @@ These work with a sign-in and no device session.
 | `wanted` | the key service lost the keys and a device should unlock now; also true whenever `locked` is |
 | `locked_since` | the last moment the server worked on this person's mail, for "Mail since 03:02 is still arriving". It survives a restart and is then exact to the minute. `null` while unlocked, and for a person who was never unlocked |
 | `device` | the way in of the device session this request carried, if one counted: `{"opener_id", "kind", "label", "visit", "expires_at", "proof_due"}`. `null` without one, and while locked |
-| `ways_in` | with a device session only: `{"devices": 2, "mail_key": "none" \| "unproven" \| "proven", "agent_keys": 1, "proven": 3, "custody": false}`. `proven` counts the person's own ways in that have shown they open: a device once it came back after it was let in, the Mail Key once it was proven. Fewer than two: show the one card that says so |
+| `ways_in` | with a device session only: `{"devices": 2, "mail_key": "none" \| "unproven" \| "proven", "agent_keys": 1, "proven": 3, "custody": false}`. `agent_keys` counts those whose access key is in use. `proven` counts the person's own ways in that have shown they open: a device once it came back after it was let in, the Mail Key once it was proven. Fewer than two: show the one card that says so |
 | `ai_providers` | the AI providers in use, for the set-up screen of somebody `new` or in `custody`: `[{"address", "name", "purposes", "agreed": null}]` ([api.md](api.md#ai-providers)); `null` for everybody else. Show them there with one switch that is on, and send the answer with `PUT /api/me/ai-providers` once the person goes on. A client that does not is no harm: the person is asked later |
 | `parked` | earlier mailboxes of this person that were set aside: `[{"id", "parked_at"}]` |
 
@@ -282,7 +282,10 @@ For a person with no way in left. `GET` says what starting over means, in number
 ```
 
 `POST {"confirm": true}` sets the mailbox aside and leaves the person `new`. Nothing is deleted:
-the parked mailbox keeps every row and every way in, and opens again with any of them.
+the parked mailbox keeps every row and every way in, and opens again with any of its devices or its
+Mail Key. Until then it is at rest: its mail and calendar accounts are switched off, the server drops
+its keys, and no device takes notifications for it. The key service is not told to refuse it, so its
+copies hold the person's key until they have all restarted.
 
 The person's `user_id` is another one afterwards (the answer names it, `GET /api/me` too). A
 client that remembers it, as a phone does for sealing, reads it again after starting over and
@@ -293,7 +296,9 @@ under the id that mailbox had.
 
 Brings a parked mailbox back when a key turned up: body is a way in of the parked mailbox, as
 `{"mail_key": "..."}`, or `{"opener_id": "...", <sealed secret>}` from a phone, or nothing from
-a browser that still has its cookie. The mailbox in use until then is parked in its place.
+a browser that still has its cookie. The mailbox in use until then is parked in its place, and the
+accounts that were in use when this one was set aside go on. A device registers for notifications
+again, as after every change of person.
 A phone that finds itself `new` while it still holds a secret, and sees an entry in `parked`,
 offers this by itself. Afterwards the client goes on as at start: a device of the reopened
 mailbox unlocks (`POST /api/unlock`), any other sets itself up with the Mail Key.
@@ -329,7 +334,8 @@ Everything below needs sign-in and device session, and the person unlocked.
 - **A removed device** gets 401 `device_revoked` on its next request with the old sign-in and
   403 `refused` when it shows its secret. It signs in again and is a new device. Where another
   device of the person shares the sign-in (an identity provider whose tokens do not tell phones
-  apart), the sign-in stays until the last of them is removed.
+  apart), the sign-in stays until the last of them is removed. Notifications end with the device
+  either way: a registration belongs to the way in of the device that made it.
 - `POST /api/me/sign-ins/{id}/revoke` for a sign-in other than the caller's own removes its
   device too, with the same 409. For the caller's own it is the sign-out it always was: the
   device stays set up.
@@ -342,7 +348,13 @@ Everything below needs sign-in and device session, and the person unlocked.
 - **Agent keys.** An access key with full access gets an agent key that can unlock
   (`can_unlock: true`). An access key limited to calendars or contacts gets one that cannot: it
   is answered 423 while the person is locked, and over MCP, where it connects as ever, by each tool
-  that it is paused.
+  that it is paused. The same goes for one made for full access while its access key is limited.
+  - When somebody else than the person lets an access key do more, or attaches it anew, its agent
+    key ends, and the agent is answered 403 `device_required`. The person makes a new one on a
+    device of theirs. One made for a limited access key never serves full access, whoever gave it.
+  - The agent key of an access key that was removed or signed out opens nothing. It stays in
+    `GET /api/unlock/agent-keys` with `can_unlock: false` until the person removes it, and
+    is no way in that is left when the last device is removed.
 
 ### Operator (admin)
 

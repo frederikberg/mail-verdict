@@ -1722,6 +1722,7 @@ class PushSubscriptionRepository:
         auth: str,
         label: str | None,
         sign_in_id: uuid.UUID | None = None,
+        opener_id: uuid.UUID | None = None,
         read_sync: bool = False,
         time_zone: str | None = None,
     ) -> PushSubscription:
@@ -1732,7 +1733,9 @@ class PushSubscriptionRepository:
         unchanged registration, both look like this rather than a
         second device appearing. A browser someone else signs in on
         becomes theirs. `sign_in_id` is the sign-in registering it
-        (auth/sign_ins.py), recorded on every refresh; so is `read_sync`.
+        (auth/sign_ins.py) and `opener_id` the device's way in, each of which
+        takes it along when it ends; both are recorded on every refresh, and so
+        is `read_sync`.
         A `time_zone` of None leaves the stored zone alone.
 
         Returns:
@@ -1745,6 +1748,7 @@ class PushSubscriptionRepository:
             "last_seen_at": func.now(),
             "user_id": user_id,
             "sign_in_id": sign_in_id,
+            "opener_id": opener_id,
             "read_sync": read_sync,
         }
         same = PushSubscription.endpoint_hash == address["endpoint_hash"]
@@ -1755,7 +1759,7 @@ class PushSubscriptionRepository:
                 .values(
                     **address, label=label,
                     last_seen_at=func.now(), user_id=user_id, sign_in_id=sign_in_id,
-                    read_sync=read_sync, time_zone=time_zone,
+                    opener_id=opener_id, read_sync=read_sync, time_zone=time_zone,
                     time_zone_changed_at=func.now() if time_zone is not None else None,
                 )
                 .on_conflict_do_update(index_elements=["endpoint_hash"], set_=refreshed)
@@ -1775,6 +1779,7 @@ class PushSubscriptionRepository:
         label: str | None,
         muted_channels: list[str] | None,
         sign_in_id: uuid.UUID | None = None,
+        opener_id: uuid.UUID | None = None,
         time_zone: str | None = None,
     ) -> PushSubscription:
         """
@@ -1782,7 +1787,9 @@ class PushSubscriptionRepository:
         under this installation id -- the app re-registers whenever its
         device token or relay ticket changes, and at least daily. A phone
         someone else signs in on becomes theirs. `sign_in_id` is the sign-in
-        registering it (auth/sign_ins.py), recorded on every refresh.
+        registering it (auth/sign_ins.py) and `opener_id` the device's way in,
+        each of which takes it along when it ends; both are recorded on every
+        refresh.
 
         The relay address, ticket and key always take the new values. A
         label, muted_channels or time_zone of None leaves a registered
@@ -1801,6 +1808,7 @@ class PushSubscriptionRepository:
             "last_seen_at": func.now(),
             "user_id": user_id,
             "sign_in_id": sign_in_id,
+            "opener_id": opener_id,
         }
         if label is not None:
             refreshed["label"] = label
@@ -1816,7 +1824,8 @@ class PushSubscriptionRepository:
                     encrypted_relay_ticket=encrypted_relay_ticket,
                     content_key=content_key, label=label,
                     muted_channels=muted_channels or [], last_seen_at=func.now(),
-                    user_id=user_id, sign_in_id=sign_in_id, time_zone=time_zone,
+                    user_id=user_id, sign_in_id=sign_in_id, opener_id=opener_id,
+                    time_zone=time_zone,
                     time_zone_changed_at=func.now() if time_zone is not None else None,
                 )
                 .on_conflict_do_update(

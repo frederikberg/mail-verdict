@@ -35,7 +35,8 @@ import type { AgentKey } from "@/types/unlock";
 type Asking =
   | { about: "sign-out"; key: AccessKey }
   | { about: "replace"; key: AccessKey }
-  | { about: "remove"; key: AccessKey; agentKey: AgentKey };
+  | { about: "remove"; key: AccessKey; agentKey: AgentKey }
+  | { about: "remove-left"; key: AgentKey };
 
 const QUESTIONS = {
   "sign-out": {
@@ -54,6 +55,11 @@ const QUESTIONS = {
     description: "The agent reads nothing any more until it gets a new one.",
     confirm: "Remove",
   },
+  "remove-left": {
+    title: (name: string) => `Remove the agent key of ${name}?`,
+    description: "Its access key is gone, so it opens nothing already. This takes away what is left of it.",
+    confirm: "Remove",
+  },
 };
 
 export function AccessKeys() {
@@ -68,6 +74,9 @@ export function AccessKeys() {
   const busy = signOut.isPending || make.isPending || remove.isPending;
 
   const agentKeyOf = (key: AccessKey) => agentKeys?.find((k) => k.subject === key.subject);
+  const left = agentKeys?.filter(
+    (agentKey) => !keys?.some((key) => key.subject === agentKey.subject && keyState(key) !== "signed-out"),
+  );
   const failed = (err: unknown) =>
     push(unlockProblem(err, "That did not work. Try again in a moment."), "error");
 
@@ -78,6 +87,7 @@ export function AccessKeys() {
   const confirm = async (what: Asking) => {
     if (what.about === "replace") await makeFor(what.key);
     else if (what.about === "remove") await remove.mutateAsync(what.agentKey.id);
+    else if (what.about === "remove-left") await remove.mutateAsync(what.key.id);
     else if (what.key.sign_in_id) await signOut.mutateAsync(what.key.sign_in_id);
   };
 
@@ -156,6 +166,27 @@ export function AccessKeys() {
           }}
         />
       )}
+      {keys &&
+        left?.map((agentKey) => (
+          <div
+            key={agentKey.id}
+            data-testid="agent-key-left"
+            className="flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2 text-sm"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="break-all">{keyName(agentKey)}</p>
+              <p className="mt-1 text-xs">An agent key that belongs to no access key any more. It opens nothing.</p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setAsking({ about: "remove-left", key: agentKey })}
+            >
+              Remove…
+            </Button>
+          </div>
+        ))}
       {asking && (
         <ConfirmDialog
           open

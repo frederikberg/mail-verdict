@@ -112,6 +112,7 @@ def upgrade() -> None:
         sa.Column("last_open_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("parked_for", sa.Uuid(), nullable=True),
         sa.Column("parked_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("parked_account_ids", sa.ARRAY(sa.Uuid()), nullable=True),
         sa.Column("asked_to_open_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "assistant_enabled", sa.Boolean(), server_default=sa.text("true"), nullable=False
@@ -1889,6 +1890,7 @@ def upgrade() -> None:
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("sign_in_id", sa.Uuid(), nullable=True),
+        sa.Column("opener_id", sa.Uuid(), nullable=True),
         sa.Column("transport", sa.Text(), server_default="webpush", nullable=False),
         sa.Column("endpoint", sa.LargeBinary(), nullable=True),
         sa.Column("endpoint_hash", sa.LargeBinary(), nullable=True),
@@ -1931,12 +1933,16 @@ def upgrade() -> None:
         sa.CheckConstraint(
             "transport IN ('webpush', 'native')", name="ck_push_subscriptions_transport"
         ),
+        sa.ForeignKeyConstraint(["opener_id"], ["openers.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["sign_in_id"], ["sign_ins.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("endpoint_hash"),
     )
     with op.batch_alter_table("push_subscriptions", schema=None) as batch_op:
+        batch_op.create_index(
+            batch_op.f("ix_push_subscriptions_opener_id"), ["opener_id"], unique=False
+        )
         batch_op.create_index(
             batch_op.f("ix_push_subscriptions_sign_in_id"), ["sign_in_id"], unique=False
         )

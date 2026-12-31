@@ -198,6 +198,19 @@ def grant_from_columns(
     )
 
 
+def widens(before: Grant | None, after: Grant | None) -> bool:
+    """Whether a change of grant lets a key do anything it could not do before."""
+    if before is None or after is None:
+        return before is not None
+    if any(after.holds(scope) and not before.holds(scope) for scope in SCOPES):
+        return True
+    limits = (
+        (before.calendar_write_ids, after.calendar_write_ids),
+        (before.addressbook_write_ids, after.addressbook_write_ids),
+    )
+    return any(old is not None and (new is None or not new <= old) for old, new in limits)
+
+
 def check_fields(
     access: AccessMode,
     scopes: Iterable[str],

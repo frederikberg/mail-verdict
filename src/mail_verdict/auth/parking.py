@@ -7,8 +7,11 @@ deleting it: the `users` row keeps every account, row and way in, and is
 marked as parked for a new, empty row the person's sign-ins lead to from then
 on. Whenever one of the old ways in turns up, `open_parked` swaps the two.
 
-A parked row is nobody's sign-in. Its accounts stay locked, so nothing is
-fetched or filed for it, and nothing at the mail provider is touched.
+A parked row is nobody's sign-in, and at rest: its accounts are switched off,
+so nothing is fetched for it and nothing at the mail provider is touched; no
+process of this server holds its keys (seal/keeper.py), so nothing is filed or
+sent anywhere for it; and no device takes notifications for it. Brought back,
+the accounts that were in use go on.
 """
 
 from __future__ import annotations
@@ -17,23 +20,29 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, union_all, update
 
 from mail_verdict.auth.principal import OWNER_USER_ID, get_principal_resolver
 from mail_verdict.auth.sign_ins import get_sign_in_registry
 from mail_verdict.content import CURRENT_VERSION
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import (
+    Account,
     AccountOwner,
     AssistantChat,
+    DavAccount,
+    DavAccountOwner,
     GlacierMessage,
     KeyHolder,
     Message,
     Order,
     PipelineRevision,
+    PushSubscription,
     User,
     UserIdentity,
 )
+from mail_verdict.postimap.actions import switch_accounts
+from mail_verdict.seal.keeper import get_key_service
 
 
 class NotParked(Exception):
@@ -92,11 +101,8 @@ async def start_over(db: DatabaseConnection, user_id: uuid.UUID) -> uuid.UUID:
         ))
         await session.flush()
         await _hand_over(session, user_id, new_id)
-        await session.execute(
-            update(User).where(User.id == user_id)
-            .values(parked_for=new_id, parked_at=datetime.now(timezone.utc))
-        )
-    _forget()
+        await _put_to_rest(session, user_id, new_id)
+    await _settle_down()
     return new_id
 
 
@@ -114,17 +120,16 @@ async def open_parked(db: DatabaseConnection, user_id: uuid.UUID, parked_id: uui
         if parked is None or parked.parked_for != user_id:
             raise NotParked
         await _hand_over(session, user_id, parked_id)
+        await switch_accounts(session, parked.parked_account_ids or [], on=True)
         await session.execute(
-            update(User).where(User.id == parked_id).values(parked_for=None, parked_at=None)
+            update(User).where(User.id == parked_id)
+            .values(parked_for=None, parked_at=None, parked_account_ids=None)
         )
         if await session.get(KeyHolder, user_id) is None:
             await session.execute(delete(User).where(User.id == user_id))
         else:
-            await session.execute(
-                update(User).where(User.id == user_id)
-                .values(parked_for=parked_id, parked_at=datetime.now(timezone.utc))
-            )
-    _forget()
+            await _put_to_rest(session, user_id, parked_id)
+    await _settle_down()
 
 
 async def _hand_over(session: Any, from_id: uuid.UUID, to_id: uuid.UUID) -> None:
@@ -141,10 +146,33 @@ async def _hand_over(session: Any, from_id: uuid.UUID, to_id: uuid.UUID) -> None
     )
 
 
-def _forget() -> None:
-    """Drop what this process remembers about who signs in as whom."""
+async def _put_to_rest(session: Any, user_id: uuid.UUID, now_id: uuid.UUID) -> None:
+    """Park a mailbox for the row its person uses from now on."""
+    own = union_all(
+        select(Account.id).join(AccountOwner, AccountOwner.account_id == Account.id)
+        .where(AccountOwner.user_id == user_id, Account.is_active),
+        select(DavAccount.id)
+        .join(DavAccountOwner, DavAccountOwner.dav_account_id == DavAccount.id)
+        .where(DavAccountOwner.user_id == user_id, DavAccount.is_active),
+    )
+    in_use = list(await session.scalars(own))
+    await switch_accounts(session, in_use, on=False)
+    await session.execute(delete(PushSubscription).where(PushSubscription.user_id == user_id))
+    await session.execute(
+        update(User).where(User.id == user_id).values(
+            parked_for=now_id, parked_at=datetime.now(timezone.utc), parked_account_ids=in_use,
+        )
+    )
+
+
+async def _settle_down() -> None:
+    """After the rows changed: have this process forget who signs in as whom,
+    and every process drop or fetch the keys that go with it."""
     resolver, registry = get_principal_resolver(), get_sign_in_registry()
     if resolver is not None:
         resolver.forget()
     if registry is not None:
         registry.forget()
+    keys = get_key_service()
+    await keys.announce()
+    await keys.refresh()

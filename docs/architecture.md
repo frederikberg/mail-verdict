@@ -1907,7 +1907,9 @@ for the person it belongs to, so an admin's list shows other people's sign-ins w
 A revoked row stays, so the same handle is refused when it comes back. Revoking it also deletes
 the push subscriptions registered under it: a subscription records the sign-in that registered or
 last refreshed it (`push_subscriptions.sign_in_id`), so a lost phone signed out remotely stops
-receiving notifications even though its push service would still deliver them. A phone app signing
+receiving notifications even though its push service would still deliver them. It also records the
+way in of the device (`push_subscriptions.opener_id`) and goes with that, which is what ends it where
+several phones share one sign-in (`auth.native_sign_in_handle: subject`). A phone app signing
 itself out calls `POST /api/me/sign-ins/current/revoke` while it still holds its token; a machine
 client cannot sign itself out that way. The identity provider is
 not told: Zitadel offers no per-session revocation to anyone but the token's holder, so a revoked
@@ -1928,7 +1930,11 @@ user); attaching it to a user, and what it may do from then on, is MailVerdict's
 database like roles are rather than in a token claim: `user_identities` carries `access`, `scopes`,
 an optional `label`, and two optional write limits (`calendar_write_ids`, `addressbook_write_ids`),
 and every existing subject is full. A change takes effect within `auth.principal_cache_seconds`, or
-at once on the replica that made it.
+at once on the replica that made it. A change by somebody else than the key's person that lets it do
+more (`auth/grants.py`'s `widens`) ends its agent key in the same transaction (`end_agent_keys`),
+since the person agreed to less when they made it. An agent key made for a limited access key has no
+way in, which its check value covers, and `DeviceGate` refuses it for a subject with full access: a
+grant changed in the database opens no mail either.
 
 | Scope | Opens |
 |---|---|
@@ -2057,8 +2063,10 @@ it and commits its answers; `api/unlock.py` is the routes.
   person has two proven ways in of their own (`WaysIn.settle`), never earlier. A device counts when
   it came back: the answer that set it up may never have arrived.
 - **Starting over parks, never deletes** (`auth/parking.py`): the `users` row with everything
-  of the mailbox is set aside and the person's subjects lead to a new row; any way in of the
-  parked one swaps them back.
+  of the mailbox is set aside and the person's subjects lead to a new row; any device or the Mail Key
+  of the parked one swaps them back. A parked mailbox is at rest: its accounts are inactive, `KeyService` holds
+  no keys for it, and its push registrations are deleted. `users.parked_account_ids` keeps which
+  accounts were in use, so that one the person had paused stays paused when the mailbox comes back.
 
 ### Who owns what
 
