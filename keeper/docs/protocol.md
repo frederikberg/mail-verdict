@@ -53,7 +53,7 @@ Each person has a **version** in the database: `generation`, an integer that onl
   never one remembered. A copy hands out keys only under exactly the version it holds the key
   for, remembers the newest version anybody named, and answers 409 to anything older.
 - A client keeps the highest generation it has sent per person and refuses to send a lower one:
-  the database was set back.
+  the database was set back. `/state` goes out without that person.
 - **`/state` is sent to every copy every few seconds, and at once when a copy appears**, with
   all persons' versions. It tells a copy that missed a key change, and it shows who is unlocked.
 
