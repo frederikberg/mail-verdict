@@ -246,7 +246,8 @@ async def test_an_account_can_be_written_while_the_keys_are_read_again(
     async with key_service(db, database_url, keeper) as (keys, held):
         person = await insert_user(db)
         await enrol(keys, person)
-        second = await keys.new_account(person, uuid.uuid4())
+        async with db.session() as session:
+            second = await keys.new_account(session, person, uuid.uuid4())
         await mailbox(db, keys, held, person)
         await keys.refresh()
 

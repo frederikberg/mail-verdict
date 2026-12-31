@@ -14,12 +14,13 @@ import os
 import uuid
 
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.database.connection import get_db_connection
 from mail_verdict.database.models import AccountKey, KeyHolder
 from mail_verdict.seal.codec import SealKey
-from mail_verdict.seal.keeper import NewAccount, NewProbe
+from mail_verdict.seal.keeper import NewAccount, NewProbe, held_version
 from mail_verdict.seal.keys import KeyRing, KeySet, Unlocked, Vault
 
 
@@ -128,10 +129,12 @@ class SeededKeyService:
             )
 
     async def new_account(
-        self, user_id: uuid.UUID, account_id: uuid.UUID, *, dav: bool = False,
+        self, session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, *,
+        dav: bool = False,
     ) -> NewAccount:
         """As `KeyService.new_account`; the person becomes a key holder."""
         await self._hold_keys(user_id)
+        await held_version(session, user_id)
         key = TEST_KEYS.account_key(account_id)
         vault = TEST_KEYS.vault_of(user_id)
         assert vault is not None

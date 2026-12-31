@@ -93,8 +93,8 @@ class TestCreateAccount:
     async def test_the_connection_is_stored_as_the_contract_names_it(
         self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
-        keys = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4())
         async with migrated_db.session() as session:
+            keys = await get_key_service().new_account(session, OWNER_USER_ID, uuid.uuid4())
             with keys.unsealed():
                 account = await create_account(
                     session, keys, owner=OWNER_USER_ID,
@@ -310,8 +310,8 @@ class TestForceReconnect:
         need a live postimap_events listener, out of scope for the pg layer) -- only
         that force_reconnect issues at least one real UPDATE.
         """
-        keys = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4())
         async with migrated_db.session() as session:
+            keys = await get_key_service().new_account(session, OWNER_USER_ID, uuid.uuid4())
             with keys.unsealed():
                 account = await create_account(
                     session, keys, owner=OWNER_USER_ID,
@@ -343,8 +343,10 @@ class TestForceReconnectDavAccount:
     async def test_bounces_back_to_active_and_actually_writes(
         self, migrated_db: DatabaseConnection, owner_keys: None,
     ) -> None:
-        keys = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4(), dav=True)
         async with migrated_db.session() as session:
+            keys = await get_key_service().new_account(
+                session, OWNER_USER_ID, uuid.uuid4(), dav=True,
+            )
             with keys.unsealed():
                 account = await create_dav_account(
                     session, keys, owner=OWNER_USER_ID, name=f"dav-reconnect-{uuid.uuid4()}",

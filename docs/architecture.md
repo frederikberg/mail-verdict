@@ -2036,14 +2036,26 @@ it and commits its answers; `api/unlock.py` is the routes.
 - **A browser's secret and session are cookies its page cannot read**, named by way in, the
   secret limited to `/api/unlock`. That is why every step that shows the secret again is a
   route under that path.
-- **Removing a way in changes the person's key** (`WaysIn.change`): committed where
-  `key_holders.generation` is still the one read, with every way in, wrapped key and session
-  check value made anew. "Change all locks" also retires the key the person's content is sealed
+- **Removing a way in changes the person's key** (`WaysIn.change`): committed where the version in
+  `key_holders` and the set of ways in, sessions and keys are still the ones read, with every
+  wrapped key and check value made anew. "Change all locks" also retires the key the person's content is sealed
   with and each account's; `seal/reseal.py` seals this server's rows again and deletes a
   retired key once no value names it, and the sync service does the same for its tables.
+- **What is wrapped or tagged with a person's key is stored under that key's version.** The
+  transaction holds the `key_holders` row (`held_version`, `FOR SHARE`), so a key change waits for
+  it and then finds the new row. The keys of an account are made in the transaction that writes the
+  account (`KeyService.new_account` takes its session). A way in or a session is made first and
+  stored through `WaysIn._storing`, which starts the step again if the key changed meanwhile, so no
+  connection is kept while the keeper is asked.
+- **Only a secret that does not open is refused.** A database behind the keeper, or any other
+  answer of the keeper than "does not open", is 503: a device that hears `refused` forgets its
+  secret.
+- **An account whose stored key does not open** is left out of its owner's scope and out of key
+  changes (`Vault.broken`), and logged; the person and their other accounts go on.
 - **Custody** is a way in whose secret the server keeps under the instance key, for somebody
-  the operator set up before they came. It ends, with all locks changed, in the request that
-  gives the person a second proven way in of their own (`WaysIn.settle`), never earlier.
+  the operator set up before they came. It ends, with all locks changed, once the
+  person has two proven ways in of their own (`WaysIn.settle`), never earlier. A device counts when
+  it came back: the answer that set it up may never have arrived.
 - **Starting over parks, never deletes** (`auth/parking.py`): the `users` row with everything
   of the mailbox is set aside and the person's subjects lead to a new row; any way in of the
   parked one swaps them back.

@@ -107,7 +107,8 @@ async def create_mail_account(
     """
     Create a mail account owned by `owner` with its keys, its preferences and
     default sending address. PostIMAP starts syncing it once the caller commits.
-    The keeper is asked first, so `session` should hold nothing locked yet.
+    The person's key is held first (`KeyService.new_account`), so `session`
+    has nothing locked yet.
 
     Args:
         session: Database session; the caller commits
@@ -133,7 +134,7 @@ async def create_mail_account(
     Raises:
         PersonLocked: The owner is not unlocked
     """
-    keys = await get_key_service().new_account(owner, uuid.uuid4())
+    keys = await get_key_service().new_account(session, owner, uuid.uuid4())
     with keys.unsealed():
         account = await create_account(
             session, keys, owner=owner,

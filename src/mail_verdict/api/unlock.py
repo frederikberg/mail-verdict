@@ -368,6 +368,7 @@ async def unlock(request: Request, response: Response, body: UnlockRequest) -> d
     )
     from_browser = sealed is None
     people, sessions = [], []
+    unanswered: Unreachable | None = None
     for opener_id, secret in shown.items():
         try:
             user_id, token, expires = await get_ways_in().unlock(
@@ -377,12 +378,19 @@ async def unlock(request: Request, response: Response, body: UnlockRequest) -> d
             if from_browser and not await _still_waiting(opener_id):
                 _forget(response, opener_id, secret=True)
             continue
+        except Unreachable as error:
+            # Nothing was said about this secret, and another person's in the
+            # same browser may open.
+            unanswered = error
+            continue
         people.append(user_id)
         if from_browser and isinstance(secret, bytes):
             _keep(response, Issued(user_id, opener_id, token, expires, secret))
         elif token is not None:
             sessions.append({"opener_id": opener_id, "session": token, "expires_at": expires})
     if not people:
+        if unanswered is not None:
+            raise unanswered
         response.status_code = 403
         return {"detail": "refused"}
     return {"unlocked": people, "sessions": sessions}
@@ -582,16 +590,20 @@ async def open_parked(
             shown = {body.opener_id: sealed}
         else:
             shown = dict(_cookie_secrets(request))
+        unanswered: Unreachable | None = None
         for opener_id, secret in shown.items():
             try:
                 user_id, _, _ = await ways_in.unlock(opener_id, secret)
             except Refused:
                 continue
+            except Unreachable as error:
+                unanswered = error
+                continue
             if user_id == parked_id:
                 await parking.open_parked(db, principal.user_id, parked_id)
                 await _announce(principal.user_id)
                 return
-        raise Refused
+        raise unanswered or Refused()
     except Refused:
         _refusals.note(principal.user_id)
         raise
@@ -860,7 +872,8 @@ async def people() -> list[dict[str, Any]]:
         openers: dict[uuid.UUID, list[Opener]] = {}
         # Not the label: it is sealed with the person's key.
         for way in await session.scalars(select(Opener).options(load_only(
-            Opener.user_id, Opener.kind, Opener.proven_at, Opener.expires_at,
+            Opener.user_id, Opener.kind, Opener.proven_at, Opener.last_used_at,
+            Opener.expires_at,
         ))):
             openers.setdefault(way.user_id, []).append(way)
         parked: dict[uuid.UUID, int] = {}

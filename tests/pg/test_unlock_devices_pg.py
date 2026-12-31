@@ -360,7 +360,9 @@ async def test_a_removed_person_leaves_nothing_that_opens(
                 # The sign-ins are gone as well; a way in does not need its own.
                 r=json.dumps({**json.loads(row), "sign_in_id": None}),
             )
-    assert (await phone.unlock()).status_code == 403
+    # To the server that is a database behind the keeper: nothing opens, and
+    # nothing is said about the secret.
+    assert (await phone.unlock()).status_code == 503
     for table, column in (("person_keys", "user_id"), ("openers", "user_id"), ("users", "id"),
                           ("key_holders", "id")):
         await _rows(db, f"DELETE FROM {table} WHERE {column} IN (:a, :b)", **people)

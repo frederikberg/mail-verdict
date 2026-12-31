@@ -330,8 +330,8 @@ async def test_create_dav_account_succeeds_under_the_restricted_grant(
 ) -> None:
     """create_dav_account writes the dav_accounts insert grant and the keys."""
     name = f"Nextcloud-{uuid.uuid4()}"
-    keys = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4(), dav=True)
     async with restricted_db.session() as session:
+        keys = await get_key_service().new_account(session, OWNER_USER_ID, uuid.uuid4(), dav=True)
         with keys.unsealed():
             account = await create_dav_account(
                 session, keys, owner=OWNER_USER_ID, name=name,
@@ -453,8 +453,10 @@ async def test_every_contract_write_survives_the_restricted_grant(
         ).scalar_one()
         await session.commit()
 
-    new_mail = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4())
-    new_dav = await get_key_service().new_account(OWNER_USER_ID, uuid.uuid4(), dav=True)
+    async with restricted_db.session() as session:
+        service = get_key_service()
+        new_mail = await service.new_account(session, OWNER_USER_ID, uuid.uuid4())
+        new_dav = await service.new_account(session, OWNER_USER_ID, uuid.uuid4(), dav=True)
 
     probes: list[uuid.UUID] = []
     writes: list[tuple[str, Any]] = [

@@ -80,11 +80,11 @@ async def mailbox(
     stands behind it, so rows seeded into it stay; `active` has PostIMAP look
     for one all the same."""
     account_id, folder_id = uuid.uuid4(), uuid.uuid4()
-    new = await service.new_account(user_id, account_id)
-    vault = held.vault_of(user_id)
-    assert vault is not None
-    TEST_KEYS.adopt(user_id, vault)
     async with db.session() as session:
+        new = await service.new_account(session, user_id, account_id)
+        vault = held.vault_of(user_id)
+        assert vault is not None
+        TEST_KEYS.adopt(user_id, vault)
         await insert_row(
             session, Account, id=account_id, name=name, key_holder_id=user_id, is_active=active,
             imap_host="imap.invalid",
