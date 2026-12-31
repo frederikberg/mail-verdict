@@ -16,6 +16,12 @@ and what that secret opens: the person's key, sealed to it. Only the keeper
 - `place_in_custody` and `settle` hold a person the operator set up until
   they have two proven ways in of their own.
 
+What the keeper makes goes with one version of the person's key, and the locks
+may change while it is made. So it is stored through `_storing`, which holds
+that version until the transaction ends or raises `_Overtaken`, and
+`_from_the_start` runs the step again. `change` looks the other way: it is
+committed only if the rows it was made from are still all there are.
+
 A secret arrives sealed to the keeper (phones), or readable and is sealed here
 (a browser's cookie, a Mail Key, an agent key). The rows carry check values
 made with the person's key, so one written into the database from outside is
@@ -36,10 +42,12 @@ import os
 import re
 import secrets
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any
+from functools import wraps
+from typing import TYPE_CHECKING, Any, Concatenate
 
 from mail_verdict_keeper.client import (
     LockedError,
@@ -49,7 +57,7 @@ from mail_verdict_keeper.client import (
     Version,
     seal_secret,
 )
-from mail_verdict_keeper.sealing import b64, unb64
+from mail_verdict_keeper.sealing import b64, opener_pair, public_half, unb64
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,7 +84,13 @@ from mail_verdict.database.models import (
 )
 from mail_verdict.seal.codec import KEY_ID_LEN
 from mail_verdict.seal.errors import PersonLocked
-from mail_verdict.seal.keeper import KeyService, key_items, key_rows, new_key_names
+from mail_verdict.seal.keeper import (
+    KeyService,
+    held_version,
+    key_items,
+    key_rows,
+    new_key_names,
+)
 from mail_verdict.seal.keys import ring_for, unlocked, unsealed
 
 if TYPE_CHECKING:
@@ -92,7 +106,7 @@ WAITING_AT_ONCE = 5
 AGENT_KEY_PREFIX = "mvk1"
 _SECRET_BYTES = 32
 _CHANGED = re.compile(r"^(?:way in|entry) '([0-9a-f-]{36})' was changed$")
-_CHANGE_ATTEMPTS = 6
+_ATTEMPTS = 6
 # What a second set-up of the same person, or of the same device, runs into.
 _ONE_PERSON = ("key_holders_pkey", "uq_person_keys_current", "openers_pkey")
 
@@ -131,6 +145,10 @@ class WrongDigits(Exception):
 
 class NotFound(Exception):
     """No such approval, device or key of this person."""
+
+
+class _Overtaken(Exception):
+    """The person's key is another one than the one read: read again."""
 
 
 @dataclass(frozen=True)
@@ -187,6 +205,14 @@ class _Rows:
     def version(self) -> Version:
         return Version(self.holder.generation, self.holder.key_id)
 
+    @property
+    def ids(self) -> set[uuid.UUID]:
+        """Every row a key change has to reach."""
+        return {
+            *(o.id for o in self.openers), *(s.id for s in self.sessions),
+            *(k.id for k in self.person_keys), *(k.id for k in self.account_keys),
+        }
+
     def way(self, kind: str) -> Opener | None:
         """The newest way in of one kind."""
         found = [o for o in self.openers if o.kind == kind]
@@ -195,8 +221,14 @@ class _Rows:
     @property
     def is_unfinished(self) -> bool:
         """Whether a set-up was made that no device ever came back from: a new
-        set-up takes its place."""
-        return self.way("custody") is None and not any(o.last_used_at for o in self.openers)
+        set-up takes its place. Never so once the person has an account, or
+        after its device was removed: what is stored then opens with the ways
+        in that are left and with nothing else."""
+        return (
+            not self.account_keys and self.way("custody") is None
+            and any(o.kind in DEVICE_KINDS for o in self.openers)
+            and not any(o.last_used_at for o in self.openers)
+        )
 
 
 def _now() -> datetime:
@@ -257,6 +289,26 @@ def parse_agent_key(text: str) -> tuple[uuid.UUID, bytes] | None:
         return None
 
 
+def _from_the_start[**P, T](
+    step: Callable[Concatenate[WaysIn, P], Awaitable[T]],
+) -> Callable[Concatenate[WaysIn, P], Awaitable[T]]:
+    """Run a step again when the person's key changed under it. A database
+    that stays behind the keeper, as after a failover that lost a change, is
+    no word about anybody's secret: `Unreachable`, try later."""
+
+    @wraps(step)
+    async def run(self: WaysIn, *args: P.args, **kwargs: P.kwargs) -> T:
+        for _ in range(_ATTEMPTS):
+            try:
+                return await step(self, *args, **kwargs)
+            except _Overtaken:
+                continue
+        logger.error("The database is behind the keeper about a person's key")
+        raise Unreachable
+
+    return run
+
+
 class WaysIn:
     """Every person's ways in, through the keeper."""
 
@@ -283,7 +335,12 @@ class WaysIn:
     # --- what the keeper is asked ----------------------------------------------------------
 
     async def _ask(self, path: str, rows: _Rows, **fields: Any) -> dict[str, Any]:
-        """One request about a person, with the keeper's answers as this module's errors."""
+        """One request about a person, with the keeper's answers as this module's errors.
+
+        Raises:
+            RejectedError: 422 alone: something shown does not open or fit
+            _Overtaken: The rows are of an earlier version of the key
+        """
         try:
             return await self._keys.client.request(
                 path, str(rows.holder.id), rows.version, **fields,
@@ -292,9 +349,15 @@ class WaysIn:
             raise PersonLocked("the person's keys are locked") from error
         except UnreachableError as error:
             raise Unreachable from error
+        except OutdatedError as error:
+            raise _Overtaken from error
         except RejectedError as error:
             if error.status == 421:
                 raise TransportChanged from error
+            if error.status != 422:
+                logger.error("The keeper did not take a request",
+                             extra={"path": path, "status": error.status})
+                raise Unreachable from error
             raise
 
     async def _seal(
@@ -323,10 +386,16 @@ class WaysIn:
         one = await self._seal(person, *first, named)
         return one, await self._seal(person, *second, one.copy)
 
-    async def _load(self, session: AsyncSession, user_id: uuid.UUID) -> _Rows | None:
+    async def _load(
+        self, session: AsyncSession, user_id: uuid.UUID, *, changing: bool = False,
+    ) -> _Rows | None:
         """A person's key rows, or None for somebody who has none. Labels stay
-        unread: they are sealed, and this runs for locked people too."""
-        holder = await session.get(KeyHolder, user_id)
+        unread: they are sealed, and this runs for locked people too. With
+        `changing`, what others are storing for the person is waited for and
+        nothing more is stored until the transaction ends."""
+        holder = await session.get(
+            KeyHolder, user_id, with_for_update={"key_share": True} if changing else None,
+        )
         if holder is None:
             return None
         openers = await session.scalars(
@@ -350,9 +419,24 @@ class WaysIn:
         )
 
     async def rows(self, user_id: uuid.UUID) -> _Rows | None:
-        """A person's key rows as they are now."""
+        """A person's key rows as they are now, all of one moment: a change
+        committed between two reads would look like altered rows."""
         async with self._db.session() as session:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             return await self._load(session, user_id)
+
+    @asynccontextmanager
+    async def _storing(self, rows: _Rows) -> AsyncIterator[AsyncSession]:
+        """The transaction for what the keeper made from `rows`. No key change
+        is committed until it ends.
+
+        Raises:
+            _Overtaken: One was, since `rows` were read
+        """
+        async with self._db.session() as session:
+            if await held_version(session, rows.holder.id) != rows.version:
+                raise _Overtaken
+            yield session
 
     async def _in_step(self, user_id: uuid.UUID) -> None:
         """Have every process fetch what changed, this one before it answers."""
@@ -434,61 +518,71 @@ class WaysIn:
         """
         rows = await self.rows(user_id)
         if rows is not None:
-            custody = rows.way("custody")
-            if custody is not None:
-                issued = await self.add_device(
-                    user_id, custody.id, self._held(custody), kind, label, opener_id, secret,
-                    sign_in_id=sign_in_id,
-                )
-                text = await self._make_mail_key(user_id, custody.id, self._held(custody))
-                return Issued(**{**vars(issued), "mail_key": text})
             if secret is not None and any(o.id == opener_id for o in rows.openers):
                 user, token, expires = await self.unlock(opener_id, secret, want_session=True)
                 return Issued(user, opener_id, token, expires)
+            custody = rows.way("custody")
+            if custody is not None:
+                try:
+                    issued = await self._let_in(
+                        user_id, custody.id, self._held(custody), kind, label, opener_id, secret,
+                        sign_in_id=sign_in_id,
+                    )
+                    text = await self._make_mail_key(user_id, custody.id, self._held(custody))
+                except (Refused, ProofRefused) as error:
+                    # Another device of theirs ended the custody in this very moment.
+                    raise AlreadySetUp from error
+                await self.settle(user_id)
+                return Issued(**{**vars(issued), "mail_key": text})
             if not rows.is_unfinished:
                 raise AlreadySetUp
         own = None if secret is not None else os.urandom(_SECRET_BYTES)
         made: Secret = secret if own is None else own  # type: ignore[assignment]
         text, mail_secret = mail_key.new()
         mail_id, session_id, token = uuid.uuid4(), uuid.uuid4(), secrets.token_urlsafe(32)
-        first, second = await self._seal_two(user_id, (opener_id, made), (mail_id, mail_secret))
-        entry, tagged, version, wrapped = await self._create(
-            user_id, opener_id, first,
-            [session_entry(session_id, opener_id, token_hash(token), None, None)],
-            1 if rows is None else rows.holder.generation + 1,
-        )
-        names = wrapped["names"]
-        try:
-            added = await self._keys.client.request(
-                "/openers/add", str(user_id), version, opener=str(mail_id), tag=[],
-                approver={"entry": entry, "secret": first.secret, "classic": first.classic},
-                **second.fields(),
-            )
-        except (OutdatedError, LockedError) as error:
-            raise AlreadySetUp from error
-        except RejectedError as error:
-            raise TransportChanged from error
         try:
             async with self._db.session() as session:
+                if rows is not None:
+                    # A set-up nobody ever used gives way to this one. Held
+                    # before the keeper is asked: from then on it refuses the
+                    # version before, so there is no way back.
+                    rows = await self._load(session, user_id, changing=True)
+                    if rows is None or not rows.is_unfinished:
+                        raise AlreadySetUp
+                first, second = await self._seal_two(
+                    user_id, (opener_id, made), (mail_id, mail_secret),
+                )
+                entry, tagged, version, wrapped = await self._create(
+                    user_id, opener_id, first,
+                    [session_entry(session_id, opener_id, token_hash(token), None, None)],
+                    1 if rows is None else rows.holder.generation + 1,
+                )
+                try:
+                    added = await self._keys.client.request(
+                        "/openers/add", str(user_id), version, opener=str(mail_id), tag=[],
+                        approver={
+                            "entry": entry, "secret": first.secret, "classic": first.classic,
+                        },
+                        **second.fields(),
+                    )
+                except (OutdatedError, LockedError) as error:
+                    raise AlreadySetUp from error
+                except RejectedError as error:
+                    raise TransportChanged from error
                 if rows is None:
                     session.add(KeyHolder(
                         id=user_id, generation=version.generation, key_id=version.key_id,
                     ))
                 else:
-                    # A set-up nobody ever used gives way to this one.
                     await session.execute(delete(Opener).where(Opener.user_id == user_id))
                     await session.execute(delete(PersonKey).where(PersonKey.user_id == user_id))
-                    moved = await session.execute(
-                        update(KeyHolder).where(
-                            KeyHolder.id == user_id,
-                            KeyHolder.generation == rows.holder.generation,
-                        ).values(generation=version.generation, key_id=version.key_id)
+                    await session.execute(
+                        update(KeyHolder).where(KeyHolder.id == user_id)
+                        .values(generation=version.generation, key_id=version.key_id)
                     )
-                    if not moved.rowcount:  # type: ignore[attr-defined]
-                        raise AlreadySetUp
                 session.add_all(
                     PersonKey(user_id=user_id, **row)
-                    for row in key_rows(names, wrapped["wrapped"])
+                    for row in key_rows(wrapped["names"], wrapped["wrapped"])
                 )
                 session.add(_opener(
                     opener_id, user_id, kind, entry, proven_at=_now(), sign_in_id=sign_in_id,
@@ -555,6 +649,7 @@ class WaysIn:
 
     # --- unlocking -------------------------------------------------------------------------
 
+    @_from_the_start
     async def unlock(
         self, opener_id: uuid.UUID, secret: Secret, *, want_session: bool = False,
     ) -> tuple[uuid.UUID, str | None, datetime | None]:
@@ -570,14 +665,14 @@ class WaysIn:
             The person, and the session token with its end if one was issued
 
         Raises:
-            Refused: No such way in, an ended one, or not its secret
+            Refused: No such way in, an ended one, or not its secret. A
+                device that is told so forgets its secret
+            Unreachable: The keeper does not answer, or not for these rows
         """
         async with self._db.session() as session:
-            way = await session.scalar(
-                select(Opener).where(Opener.id == opener_id)
-                .options(defer(Opener.label, raiseload=True))
-            )
-            rows = None if way is None else await self._load(session, way.user_id)
+            owner = await session.scalar(select(Opener.user_id).where(Opener.id == opener_id))
+        rows = None if owner is None else await self.rows(owner)
+        way = None if rows is None else next((o for o in rows.openers if o.id == opener_id), None)
         if way is None or rows is None or way.kind == "custody" or _ended(way):
             raise Refused
         user_id = way.user_id
@@ -590,9 +685,9 @@ class WaysIn:
         sealed = await self._seal(user_id, way.id, secret)
         try:
             reply = await self._ask("/unlock", rows, entry=_entry(way), tag=tags, **sealed.fields())
-        except (RejectedError, OutdatedError) as error:
+        except RejectedError as error:
             raise Refused from error
-        async with self._db.session() as session:
+        async with self._storing(rows) as session:
             await session.execute(
                 update(Opener).where(Opener.id == way.id).values(last_used_at=_now())
             )
@@ -614,6 +709,7 @@ class WaysIn:
         await self.settle(user_id)
         return user_id, token if issue else None, way.expires_at
 
+    @_from_the_start
     async def prove(self, user_id: uuid.UUID, opener_id: uuid.UUID, secret: Secret) -> bool:
         """
         Have a way in show that it still opens, and repair its entry if not.
@@ -632,7 +728,7 @@ class WaysIn:
         sealed = await self._seal(user_id, way.id, secret)
         try:
             reply = await self._ask("/drill", rows, entry=_entry(way), **sealed.fields())
-        except (RejectedError, OutdatedError) as error:
+        except RejectedError as error:
             raise ProofRefused from error
         values: dict[str, Any] = {"proven_at": _now(), "last_used_at": _now()}
         if not reply["opens"]:
@@ -640,7 +736,7 @@ class WaysIn:
             values |= {"sealed": unb64(repaired["sealed"]), "tag": unb64(repaired["tag"])}
             logger.warning("A way in did not open and was sealed again",
                            extra={"user_id": str(user_id)})
-        async with self._db.session() as session:
+        async with self._storing(rows) as session:
             await session.execute(update(Opener).where(Opener.id == way.id).values(**values))
         return bool(reply["opens"])
 
@@ -681,7 +777,7 @@ class WaysIn:
                     "entry": _entry(approver), "secret": shown.secret, "classic": shown.classic,
                 },
             )
-        except (RejectedError, OutdatedError) as error:
+        except RejectedError as error:
             raise Refused from error
         return reply["opener"], reply["tagged"]
 
@@ -697,6 +793,20 @@ class WaysIn:
         Raises:
             Refused: No such approver, or not its secret
         """
+        issued = await self._let_in(
+            user_id, approver_id, approver_secret, kind, label, opener_id, secret, visit=visit,
+            sign_in_id=sign_in_id,
+        )
+        await self.settle(user_id)
+        return issued
+
+    @_from_the_start
+    async def _let_in(
+        self, user_id: uuid.UUID, approver_id: uuid.UUID, approver_secret: Secret, kind: str,
+        label: str | None, opener_id: uuid.UUID, secret: Secret | None, *, visit: bool = False,
+        sign_in_id: uuid.UUID | None = None,
+    ) -> Issued:
+        """`add_device`, with nothing settled yet."""
         rows = await self.rows(user_id)
         approver = None if rows is None else next(
             (o for o in rows.openers if o.id == approver_id), None,
@@ -713,7 +823,7 @@ class WaysIn:
             [session_entry(session_id, opener_id, token_hash(token), None, expires)],
         )
         try:
-            async with self._db.session() as session:
+            async with self._storing(rows) as session:
                 session.add(_opener(
                     opener_id, user_id, kind, entry, proven_at=_now(), expires_at=expires,
                     sign_in_id=sign_in_id,
@@ -741,11 +851,12 @@ class WaysIn:
         await self._in_step(user_id)
         await self._label(user_id, opener_id, label)
         await self._changed(user_id)
-        await self.settle(user_id)
         return Issued(user_id, opener_id, token, expires, own)
 
     async def by_mail_key(self, user_id: uuid.UUID, text: str) -> tuple[uuid.UUID, bytes]:
         """The person's Mail Key way in and the secret a typed key stands for.
+        There are two for as long as a replacement is not finished, and either
+        opens: the public half says whose secret it is.
 
         Raises:
             Refused: Not a Mail Key, or the person has none
@@ -755,10 +866,15 @@ class WaysIn:
         except mail_key.NotAMailKey as error:
             raise Refused from error
         rows = await self.rows(user_id)
-        way = None if rows is None else rows.way("mail_key")
-        if way is None:
-            raise Refused
-        return way.id, secret
+        arena = self._keys.client.arena
+        with arena.scratch(len(secret)) as shown:
+            shown.view[:] = secret
+            with opener_pair(arena, shown, str(user_id)).dropping() as pair:
+                public = public_half(pair)
+        for way in rows.openers if rows is not None else ():
+            if way.kind == "mail_key" and way.public == public:
+                return way.id, secret
+        raise Refused
 
     async def request_approval(
         self, user_id: uuid.UUID, sign_in_id: uuid.UUID | None, kind: str, label: str | None,
@@ -803,6 +919,7 @@ class WaysIn:
         self.approvals_changed(user_id)
         return Asked(opener_id, digits, sealed.copy, expires, own)
 
+    @_from_the_start
     async def approve(
         self, user_id: uuid.UUID, approval_id: uuid.UUID, digits: str, approver_id: uuid.UUID,
         approver_secret: Secret,
@@ -853,7 +970,7 @@ class WaysIn:
             raise
         expires = _now() + VISIT if visit else None
         label = decrypt(raw_label, self._instance_key) if raw_label else None
-        async with self._db.session() as session:
+        async with self._storing(rows) as session:
             session.add(_opener(
                 approval_id, user_id, kind, entry, proven_at=_now(), expires_at=expires,
                 label=label, sign_in_id=sign_in_id,
@@ -901,10 +1018,11 @@ class WaysIn:
 
     # --- the Mail Key ----------------------------------------------------------------------
 
-    async def _make_mail_key(
+    @_from_the_start
+    async def _store_mail_key(
         self, user_id: uuid.UUID, approver_id: uuid.UUID, approver_secret: Secret,
-    ) -> str:
-        """A new Mail Key in place of any before; not proven yet."""
+    ) -> tuple[str, set[uuid.UUID]]:
+        """A new Mail Key beside any before, and the ids of those."""
         rows = await self.rows(user_id)
         approver = None if rows is None else next(
             (o for o in rows.openers if o.id == approver_id), None,
@@ -917,9 +1035,15 @@ class WaysIn:
             entry, _ = await self._add(rows, approver, approver_secret, new_id, secret, [])
         except Refused as error:
             raise ProofRefused from error
-        async with self._db.session() as session:
+        async with self._storing(rows) as session:
             session.add(_opener(new_id, user_id, "mail_key", entry))
-        older = {o.id for o in rows.openers if o.kind == "mail_key"}
+        return text, {o.id for o in rows.openers if o.kind == "mail_key"}
+
+    async def _make_mail_key(
+        self, user_id: uuid.UUID, approver_id: uuid.UUID, approver_secret: Secret,
+    ) -> str:
+        """A new Mail Key in place of any before; not proven yet."""
+        text, older = await self._store_mail_key(user_id, approver_id, approver_secret)
         if older:
             await self.change(user_id, remove=older)
         await self._changed(user_id)
@@ -958,6 +1082,7 @@ class WaysIn:
 
     # --- agent keys ------------------------------------------------------------------------
 
+    @_from_the_start
     async def new_agent_key(
         self, user_id: uuid.UUID, subject: str, device_id: uuid.UUID, device_secret: Secret,
     ) -> tuple[uuid.UUID, str]:
@@ -1002,9 +1127,9 @@ class WaysIn:
                 tagged = (await self._ask(
                     "/unlock", rows, entry=_entry(device), tag=tags, **shown.fields(),
                 ))["tagged"]
-        except (Refused, RejectedError, OutdatedError) as error:
+        except (Refused, RejectedError) as error:
             raise ProofRefused from error
-        async with self._db.session() as session:
+        async with self._storing(rows) as session:
             if opener_id is not None:
                 session.add(_opener(opener_id, user_id, "agent", entry, proven_at=_now()))
                 await session.flush()
@@ -1134,15 +1259,20 @@ class WaysIn:
         their accounts: what is stored is sealed again with them afterwards
         (seal/reseal.py here, the sync service for what it shares).
 
-        Committed where the key's generation is still the one read; a change
-        made meanwhile is read again. A way in or session whose check value
-        the keeper refuses was written from outside and is deleted.
+        Committed where the person's rows are still the ones read; whatever
+        was changed or added meanwhile is read again. A way in or session whose
+        check value the keeper refuses was written from outside and is deleted.
+        An account whose key does not open keeps it as it is: it is unreadable
+        already, and must not keep a lost device from being removed.
 
         Raises:
             LastWayIn: No way in would be left
             PersonLocked: The keeper is without the person's key
+            Unreachable: The keeper does not answer, or the database stays
+                behind it
         """
-        for _ in range(_CHANGE_ATTEMPTS):
+        broken: set[uuid.UUID] = set()
+        for _ in range(_ATTEMPTS):
             async with self._db.session() as session:
                 await session.execute(delete(DeviceSession).where(
                     DeviceSession.user_id == user_id,
@@ -1151,7 +1281,8 @@ class WaysIn:
             rows = await self.rows(user_id)
             if rows is None:
                 raise PersonLocked("the person has no keys")
-            fresh = _next_keys(rows) if renew else []
+            account_keys = [k for k in rows.account_keys if k.id not in broken]
+            fresh = _next_keys(rows.person_keys, account_keys) if renew else []
             try:
                 reply = await self._ask(
                     "/change", rows,
@@ -1162,12 +1293,12 @@ class WaysIn:
                         for k in rows.person_keys
                     ] + [
                         {"kind": "account", "id": k.wrap_id, "key": b64(bytes(k.wrapped))}
-                        for k in rows.account_keys
+                        for k in account_keys
                     ],
                     new=[{"kind": f.kind, "id": f.wrap_id} for f in fresh],
                     tagged=[entry_of(s) for s in rows.sessions],
                 )
-            except OutdatedError:
+            except _Overtaken:
                 continue
             except RejectedError as error:
                 altered = _CHANGED.match(error.state)
@@ -1176,31 +1307,55 @@ class WaysIn:
                     continue
                 if error.state.startswith("no way in"):
                     raise LastWayIn from error
-                raise
+                try:
+                    found = await self._broken(rows, account_keys)
+                except _Overtaken:
+                    continue
+                if not found:
+                    raise
+                broken |= found
+                continue
             if await self._commit(rows, remove, fresh, reply):
                 await self._in_step(user_id)
                 await self._end_sign_ins(user_id, [o for o in rows.openers if o.id in remove])
                 if renew and self.on_renewed is not None:
                     self.on_renewed(user_id)
                 return
-        raise RuntimeError("a person's key could not be changed")
+        logger.error("A person's key could not be changed", extra={"user_id": str(user_id)})
+        raise Unreachable
+
+    async def _broken(self, rows: _Rows, account_keys: Sequence[AccountKey]) -> set[uuid.UUID]:
+        """Those of the account keys that do not open with the person's key."""
+        found = set()
+        for key in account_keys:
+            try:
+                await self._ask("/check", rows, openers=[], tagged=[], wrapped=[
+                    {"kind": "account", "id": key.wrap_id, "key": b64(bytes(key.wrapped))},
+                ])
+            except RejectedError:
+                logger.error(
+                    "The key of an account does not open",
+                    extra={"account_id": str(key.account_id or key.dav_account_id)},
+                )
+                found.add(key.id)
+        return found
 
     async def _commit(
         self, rows: _Rows, remove: set[uuid.UUID] | frozenset[uuid.UUID], fresh: list[_Fresh],
         reply: dict[str, Any],
     ) -> bool:
-        """Store a key change, if nobody changed the key meanwhile."""
+        """Store a key change, if it reaches every row there is: nobody
+        changed the key meanwhile, or stored something that goes with it."""
         user_id = rows.holder.id
         wrapped = {item["id"]: unb64(item["key"]) for item in reply["wrapped"]}
         async with self._db.session() as session:
-            moved = await session.execute(
-                update(KeyHolder)
-                .where(KeyHolder.id == user_id, KeyHolder.generation == rows.holder.generation)
+            now = await self._load(session, user_id, changing=True)
+            if now is None or now.version != rows.version or now.ids != rows.ids:
+                return False
+            await session.execute(
+                update(KeyHolder).where(KeyHolder.id == user_id)
                 .values(generation=reply["generation"], key_id=reply["key_id"])
             )
-            if not moved.rowcount:  # type: ignore[attr-defined]
-                await session.rollback()
-                return False
             if remove:
                 await session.execute(delete(Opener).where(
                     Opener.user_id == user_id, Opener.id.in_(remove),
@@ -1221,10 +1376,11 @@ class WaysIn:
                     .values(wrapped=wrapped[key.wrap_id])
                 )
             for account_key in rows.account_keys:
-                await session.execute(
-                    update(AccountKey).where(AccountKey.id == account_key.id)
-                    .values(wrapped=wrapped[account_key.wrap_id])
-                )
+                if account_key.wrap_id in wrapped:
+                    await session.execute(
+                        update(AccountKey).where(AccountKey.id == account_key.id)
+                        .values(wrapped=wrapped[account_key.wrap_id])
+                    )
             for new in fresh:
                 model = PersonKey if new.kind == "person" else AccountKey
                 await session.execute(
@@ -1344,13 +1500,15 @@ class _Fresh:
     owner: dict[str, uuid.UUID]
 
 
-def _next_keys(rows: _Rows) -> list[_Fresh]:
+def _next_keys(
+    person_keys: Sequence[PersonKey], account_keys: Sequence[AccountKey],
+) -> list[_Fresh]:
     """A successor for every key content is sealed with now."""
     fresh = [
         _Fresh("person", f"seal-{uuid.uuid4()}", key.id, {"user_id": key.user_id})
-        for key in rows.person_keys if key.purpose == "seal" and key.retired_at is None
+        for key in person_keys if key.purpose == "seal" and key.retired_at is None
     ]
-    for key in rows.account_keys:
+    for key in account_keys:
         if key.purpose == "seal" and key.retired_at is None:
             owner = (
                 {"account_id": key.account_id} if key.account_id is not None
@@ -1384,10 +1542,12 @@ def _ended(way: Opener) -> bool:
 
 def proven_ways_in(openers: Sequence[Opener]) -> int:
     """How many ways in of their own a person has that have shown they open:
-    set-up devices that stay, and the Mail Key once it was proven."""
+    set-up devices that stay and came back after they were let in, and the
+    Mail Key once it was proven. A device that never came back may have been
+    set up by an answer it did not get, and then holds nothing."""
     return sum(
         1 for o in openers
-        if o.proven_at is not None and o.expires_at is None
+        if o.proven_at is not None and o.last_used_at is not None and o.expires_at is None
         and o.kind in (*DEVICE_KINDS, "mail_key")
     )
 

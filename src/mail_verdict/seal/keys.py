@@ -59,16 +59,18 @@ class Vault:
 
     def __init__(
         self, person: KeySet, accounts: Mapping[uuid.UUID, KeySet],
-        search_file_key: bytes | None = None,
+        search_file_key: bytes | None = None, broken: frozenset[uuid.UUID] = frozenset(),
     ) -> None:
         self.person: KeySet | None = person
         self.accounts: Mapping[uuid.UUID, KeySet] = accounts
         self.search_file_key = search_file_key
+        # Accounts of the person whose stored keys do not open.
+        self.broken = broken
 
     def take_over(self, newer: Vault) -> None:
         """Hold what `newer` holds from now on."""
         self.person, self.accounts = newer.person, newer.accounts
-        self.search_file_key = newer.search_file_key
+        self.search_file_key, self.broken = newer.search_file_key, newer.broken
 
     def lock(self) -> None:
         """Drop the keys. Every ring over this vault is locked at once."""
@@ -313,3 +315,10 @@ def ring_for(user_id: uuid.UUID, account_ids: frozenset[uuid.UUID]) -> KeyRing |
     """The ring of a person's scope, or None while they are locked."""
     vault = _unlocked.vault_of(user_id)
     return None if vault is None else KeyRing(vault, account_ids)
+
+
+def broken_accounts(user_id: uuid.UUID) -> frozenset[uuid.UUID]:
+    """The accounts of a person whose keys do not open. Nothing of theirs can
+    be read, and a list that named one would fail as a whole."""
+    vault = _unlocked.vault_of(user_id)
+    return frozenset() if vault is None else vault.broken

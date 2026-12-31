@@ -196,8 +196,8 @@ async def add_dav_account(
     """
     password = await _value(db, chat_id, password_secret)
     try:
-        keys = await get_key_service().new_account(owner, uuid.uuid4(), dav=True)
         async with db.session() as session:
+            keys = await get_key_service().new_account(session, owner, uuid.uuid4(), dav=True)
             with keys.unsealed():
                 account = await create_dav_account(
                     session, keys, owner=owner, name=display_name,

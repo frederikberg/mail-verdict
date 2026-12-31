@@ -110,11 +110,11 @@ class _Run:
             way_in = await enrol(keys, OWNER_USER_ID)
             account_id, folder_id = await mailbox(self.db, keys, held, OWNER_USER_ID)
             dav_account_id = uuid.uuid4()
-            new = await keys.new_account(OWNER_USER_ID, dav_account_id, dav=True)
-            vault = held.vault_of(OWNER_USER_ID)
-            assert vault is not None
-            TEST_KEYS.adopt(OWNER_USER_ID, vault)
             async with self.db.session() as session:
+                new = await keys.new_account(session, OWNER_USER_ID, dav_account_id, dav=True)
+                vault = held.vault_of(OWNER_USER_ID)
+                assert vault is not None
+                TEST_KEYS.adopt(OWNER_USER_ID, vault)
                 await insert_row(
                     session, DavAccount, id=dav_account_id, name="calendar", is_active=False,
                 )

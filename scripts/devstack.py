@@ -362,9 +362,9 @@ async def _add_mailbox(stack: Stack, keys: KeyService, owner: uuid.UUID, address
 async def _add_calendars(stack: Stack, keys: KeyService, owner: uuid.UUID, address: str) -> None:
     """The calendar account, and its Personal calendar linked to the mailbox's
     address, so that an invitation in it is the person's to answer."""
-    new = await keys.new_account(owner, uuid.uuid4(), dav=True)
     async with stack.database() as db:
         async with db.session() as session:
+            new = await keys.new_account(session, owner, uuid.uuid4(), dav=True)
             with new.unsealed():
                 await create_dav_account(
                     session, new, owner=owner, name=DEFAULT_DAV_USER,

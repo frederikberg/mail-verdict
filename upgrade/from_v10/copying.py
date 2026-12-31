@@ -354,7 +354,11 @@ class Copy:
         for row in rows:
             if row["id"] in there:
                 continue
-            made = await self.people.keys.new_account(row["_user"], row["id"], dav=dav)
+            # Nobody else is at work here, so the key stays the one it is made with.
+            async with self.people.db.session() as session:
+                made = await self.people.keys.new_account(
+                    session, row["_user"], row["id"], dav=dav,
+                )
             values = self.account_values(row, dav=dav)
             async with self.owner_engine.begin() as connection:
                 await connection.execute(text(f"ALTER TABLE {name} DISABLE TRIGGER USER"))

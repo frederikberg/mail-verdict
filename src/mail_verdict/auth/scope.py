@@ -51,7 +51,7 @@ from mail_verdict.auth.grants import CALENDAR_READ, CONTACTS_READ, Grant
 from mail_verdict.auth.principal import OWNER_USER_ID, Principal
 from mail_verdict.database.connection import DatabaseConnection
 from mail_verdict.database.models import AccountOwner, DavAccountOwner, User
-from mail_verdict.seal.keys import KeyRing, ring_for, unsealed
+from mail_verdict.seal.keys import KeyRing, broken_accounts, ring_for, unsealed
 
 # The event-ring key admin-only events go to (see ring_keys()).
 ADMIN_RING_KEY = "admin"
@@ -262,7 +262,9 @@ def admin_user_ids() -> Select[uuid.UUID]:
 async def _owned(
     db: DatabaseConnection, user_id: uuid.UUID,
 ) -> tuple[frozenset[uuid.UUID], frozenset[uuid.UUID]]:
-    """The mail and DAV accounts a user owns, in one round trip."""
+    """The mail and DAV accounts a user owns, in one round trip. One whose keys
+    do not open is left out: the others go on."""
+    broken = broken_accounts(user_id)
     async with db.session() as session:
         rows = (
             await session.execute(
@@ -276,6 +278,6 @@ async def _owned(
             )
         ).all()
     return (
-        frozenset(row[0] for row in rows if row[1]),
-        frozenset(row[0] for row in rows if not row[1]),
+        frozenset(row[0] for row in rows if row[1]) - broken,
+        frozenset(row[0] for row in rows if not row[1]) - broken,
     )

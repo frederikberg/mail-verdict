@@ -144,8 +144,8 @@ async def create_dav_account_endpoint(
     await require_dav_support()
     owner = scope.require_user()
     db = get_db_connection()
-    keys = await get_key_service().new_account(owner, uuid.uuid4(), dav=True)
     async with db.session() as session:
+        keys = await get_key_service().new_account(session, owner, uuid.uuid4(), dav=True)
         with keys.unsealed():
             account = await create_dav_account(
                 session, keys, owner=owner, name=request.name,

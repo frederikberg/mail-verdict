@@ -52,6 +52,7 @@ from mail_verdict_keeper.memory import Arena
 from mail_verdict_keeper.recipient import Recipient
 from mail_verdict_keeper.sealing import b64, unb64
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mail_verdict.config.loader import KeeperConfig
 from mail_verdict.content import CURRENT_VERSION
@@ -127,8 +128,8 @@ class _Person:
 class NewAccount:
     """The keys of a mail or DAV account that is about to be written.
 
-    In one transaction, inside `with new.unsealed():`, insert the account, its
-    owner row, and `rows` after them.
+    In the transaction they were made in, inside `with new.unsealed():`, insert
+    the account, its owner row, and `rows` after them.
     """
 
     account_id: uuid.UUID
@@ -355,15 +356,20 @@ class KeyService:
         await self.refresh()
 
     async def new_account(
-        self, user_id: uuid.UUID, account_id: uuid.UUID, *, dav: bool = False,
+        self, session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, *,
+        dav: bool = False,
     ) -> NewAccount:
         """Make the keys of an account that is about to be created.
+
+        They are wrapped with the person's key of this moment, so `session` is
+        the one the account is written in: until its transaction ends, a change
+        of that key waits, and then finds the account.
 
         Raises:
             PersonLocked: The person is not unlocked
         """
         names = new_key_names()
-        wrapped, keys = await self._make(user_id, account_id, names)
+        wrapped, keys = await self._make(session, user_id, account_id, names)
         vault = self._unlocked.vault_of(user_id)
         if vault is None:
             raise PersonLocked("the person's keys are locked")
@@ -371,7 +377,7 @@ class KeyService:
         assert account is not None
         holds = Vault(
             KeyRing(vault, frozenset()).person_keys(), {**vault.accounts, account_id: account},
-            vault.search_file_key,
+            vault.search_file_key, vault.broken,
         )
         vault.take_over(holds)
         self._just_made.setdefault(user_id, {})[account_id] = account
@@ -393,7 +399,8 @@ class KeyService:
         """
         probe_id, key_id = uuid.uuid4(), os.urandom(KEY_ID_LEN)
         names = [(_SEAL, key_id, f"probe-{probe_id}")]
-        wrapped, [(_, secret)] = await self._make(user_id, probe_id, names)
+        async with self._db.session() as session:
+            wrapped, [(_, secret)] = await self._make(session, user_id, probe_id, names)
         [row] = key_rows(names, wrapped)
         # The sync service makes the same key of it. No hash is made with it.
         key = SealKey.from_secrets(key_id, secret, secret)
@@ -405,16 +412,14 @@ class KeyService:
         )
 
     async def _make(
-        self, user_id: uuid.UUID, owner_id: uuid.UUID,
+        self, session: AsyncSession, user_id: uuid.UUID, owner_id: uuid.UUID,
         names: Sequence[tuple[str, bytes | None, str]],
     ) -> tuple[list[dict[str, str]], list[tuple[_WrappedKey, bytes]]]:
         """New keys for something of a person's that both services read: as
         the keeper wrapped them, and opened."""
-        async with self._db.session() as session:
-            holder = await session.get(KeyHolder, user_id)
-        if holder is None or self._unlocked.vault_of(user_id) is None:
+        version = await held_version(session, user_id)
+        if version is None or self._unlocked.vault_of(user_id) is None:
             raise PersonLocked("the person's keys are locked")
-        version = Version(holder.generation, holder.key_id)
         try:
             reply = await self._client.request(
                 "/keys/new", str(user_id), version, items=key_items(_ACCOUNT, names),
@@ -473,7 +478,7 @@ class KeyService:
     async def _fetch(self, user_id: uuid.UUID, person: _Person) -> None:
         """Fetch one person's keys and hold them."""
         try:
-            opened = await self._open(user_id, person.version, person.keys)
+            opened = await self._open_what_opens(user_id, person)
         except LockedError, OutdatedError, UnreachableError, RefusedError, RejectedError:
             # The next round reads the row again; what is held stays held.
             logger.warning("Could not fetch a person's keys", extra={"user_id": str(user_id)},
@@ -495,7 +500,9 @@ class KeyService:
         made = self._just_made.get(user_id, {})
         for seen in made.keys() & accounts.keys():
             del made[seen]
-        vault = Vault(own, {**made, **accounts}, search_file_key(current))
+        held = {**made, **accounts}
+        broken = {k.account_id for k in person.keys if k.account_id is not None} - held.keys()
+        vault = Vault(own, held, search_file_key(current), frozenset(broken))
         if self._prepare is not None:
             with unsealed(KeyRing(vault, frozenset(accounts))):
                 await self._prepare(user_id)
@@ -504,6 +511,32 @@ class KeyService:
         self._built[user_id] = person.fingerprint
         if was_locked and self._on_change is not None:
             await self._on_change(user_id, False)
+
+    async def _open_what_opens(
+        self, user_id: uuid.UUID, person: _Person,
+    ) -> list[tuple[_WrappedKey, bytes]]:
+        """A person's keys. The keeper opens all that it is shown or nothing,
+        so where it refuses it is asked account by account: a key that does not
+        open costs its account and not the person."""
+        try:
+            return await self._open(user_id, person.version, person.keys)
+        except RejectedError as error:
+            if error.status != 422:
+                raise
+        opened = await self._open(
+            user_id, person.version, [k for k in person.keys if k.account_id is None],
+        )
+        for account_id in {k.account_id for k in person.keys if k.account_id is not None}:
+            try:
+                opened += await self._open(
+                    user_id, person.version, [k for k in person.keys if k.account_id == account_id],
+                )
+            except RejectedError as error:
+                if error.status != 422:
+                    raise
+                logger.error("The keys of an account do not open",
+                             extra={"account_id": str(account_id)})
+        return opened
 
     async def _open(
         self, user_id: uuid.UUID, version: Version, keys: Sequence[_WrappedKey],
@@ -549,6 +582,15 @@ class KeyService:
                              extra={"user_id": str(user_id)})
         finally:
             del self._upgrading[user_id]
+
+
+async def held_version(session: AsyncSession, user_id: uuid.UUID) -> Version | None:
+    """The version of a person's key, which stays the current one until this
+    transaction ends. Whatever is stored wrapped or tagged with that key is
+    stored in such a transaction. Asked before anything else is locked in it,
+    or it could wait for a key change that waits for it."""
+    holder = await session.get(KeyHolder, user_id, with_for_update={"read": True})
+    return None if holder is None else Version(holder.generation, holder.key_id)
 
 
 def new_key_names() -> list[tuple[str, bytes | None, str]]:
@@ -633,5 +675,6 @@ def get_key_service() -> KeyService:
 
 
 __all__ = [
-    "KeyService", "NewAccount", "connect_keeper", "get_key_service", "set_key_service",
+    "KeyService", "NewAccount", "connect_keeper", "get_key_service", "held_version",
+    "set_key_service",
 ]

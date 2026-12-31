@@ -170,10 +170,11 @@ needed: a notification extension or a service worker can call it.
   share the stored session; only the app asks for a new one.
 - Asked while the person is unlocked it changes nothing and still answers, so a client never
   needs to know whether it is needed.
-- Every failure is 403 `{"detail": "refused"}`: unknown way in, wrong secret, a removed or ended
-  one. A client that gets it has no way in any more: forget the secret and go to
-  `GET /api/unlock/state`.
-- 503 `{"detail": "unreachable"}`: the key service does not answer. Try again with a pause.
+- 403 `{"detail": "refused"}`: unknown way in, wrong secret, a removed or ended one. A client that
+  gets it has no way in any more: forget the secret and go to `GET /api/unlock/state`.
+- 503 `{"detail": "unreachable"}`: the key service does not answer, or knows a newer key than the
+  database, as after a database failover that lost a change. It says nothing about the secret: keep
+  it and try again with a pause. Every route that shows a secret or a Mail Key answers this way.
 
 ### Sign-in only
 
@@ -199,12 +200,12 @@ These work with a sign-in and no device session.
 | Field | Meaning |
 |---|---|
 | `person` | `new`: no keys yet, go to set-up. `custody`: the operator set this person up; go to set-up, it adds this device. `set_up`: has keys. |
-| `unfinished` | `set_up`, and no device ever came back after the set-up. A device without a way in may offer to set the person up anew (`POST /api/unlock/setup`): the Mail Key shown in the first set-up then opens nothing |
+| `unfinished` | `set_up`, no device ever came back after the set-up, and there is nothing to lose: no account, and the device of that set-up was not removed. A device without a way in may offer to set the person up anew (`POST /api/unlock/setup`): the Mail Key shown in the first set-up then opens nothing |
 | `locked` | the server holds no keys of the person |
 | `wanted` | the key service lost the keys and a device should unlock now; also true whenever `locked` is |
 | `locked_since` | the last moment the server worked on this person's mail, for "Mail since 03:02 is still arriving". It survives a restart and is then exact to the minute. `null` while unlocked, and for a person who was never unlocked |
 | `device` | the way in of the device session this request carried, if one counted: `{"opener_id", "kind", "label", "visit", "expires_at", "proof_due"}`. `null` without one, and while locked |
-| `ways_in` | with a device session only: `{"devices": 2, "mail_key": "none" \| "unproven" \| "proven", "agent_keys": 1, "proven": 3, "custody": false}`. `proven` counts the person's own ways in that have shown they open. Fewer than two: show the one card that says so |
+| `ways_in` | with a device session only: `{"devices": 2, "mail_key": "none" \| "unproven" \| "proven", "agent_keys": 1, "proven": 3, "custody": false}`. `proven` counts the person's own ways in that have shown they open: a device once it came back after it was let in, the Mail Key once it was proven. Fewer than two: show the one card that says so |
 | `ai_providers` | the AI providers in use, for the set-up screen of somebody `new` or in `custody`: `[{"address", "name", "purposes", "agreed": null}]` ([api.md](api.md#ai-providers)); `null` for everybody else. Show them there with one switch that is on, and send the answer with `PUT /api/me/ai-providers` once the person goes on. A client that does not is no harm: the person is asked later |
 | `parked` | earlier mailboxes of this person that were set aside: `[{"id", "parked_at"}]` |
 
@@ -227,14 +228,16 @@ First set-up: makes the person's keys with this device as the first way in, and 
   (`POST /api/unlock/mail-key/prove`). A client that lost the answer makes a new one
   (`POST /api/unlock/mail-key`).
 - **A phone that lost the answer** repeats the request with the same `opener_id` and secret: it
-  gets its session again and `"mail_key": null`.
-- **A set-up nobody ever used** (no device session of the person was ever presented) is replaced
-  by a new set-up request, so a browser that lost the answer, and with it the cookie, starts
-  again without anybody noticing.
+  gets its session again and `"mail_key": null`, in custody too.
+- **A set-up nobody ever used** (`unfinished` of `GET /api/unlock/state`) is replaced by a new
+  set-up request, so a browser that lost the answer, and with it the cookie, starts again without
+  anybody noticing.
 - Otherwise a person who is set up gets 409 `{"detail": "already_set_up"}`: this is a new
   device, see below. Two devices setting up at once: one wins, the other gets this.
-- **Custody:** the same request adds this device and makes the Mail Key. The person can read at
-  once; custody ends later, see *Custody*.
+- **Custody:** the same request adds this device and makes the Mail Key, in place of the one
+  before. The person can read at once; custody ends later, see *Custody*. A browser that lost the
+  answer sends the request again, any number of times; the devices of the lost answers stay in the
+  list until somebody removes them.
 
 #### New device, approved on another one
 
@@ -396,8 +399,9 @@ keeps itself. Their mail is fetched and filed; whoever runs the server could rea
 - At their first sign-in the client runs `POST /api/unlock/setup` like for anybody new. The
   person reads at once.
 - **Custody ends when the person has two proven ways in of their own**: this device and the
-  proven Mail Key, or two devices. The request that proves the second one removes the server's
-  way in and changes all locks. Until then nothing is taken away, however long they stop
+  proven Mail Key, or two devices that each came back after they were set up. The proof of the
+  Mail Key or the next `POST /api/unlock` then removes the server's way in and changes all locks,
+  the server by itself within the hour. Until then nothing is taken away, however long they stop
   half-way.
 - A person in custody is unlocked by the server after every restart; they are never `locked`.
 
