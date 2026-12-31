@@ -9,13 +9,11 @@ from __future__ import annotations
 # renovate: datasource=docker depName=postgres versioning=docker
 POSTGRES_IMAGE = "postgres:18"
 
-# PostIMAP. No published image carries contract version 2, so the tests build one from
-# POSTIMAP_REF of its repository (tests/setup/built_images.py). With a release, POSTIMAP_IMAGE
-# names it, `ghcr.io/frederikberg/postimap:<version>`, below the line
-#   renovate: datasource=docker depName=ghcr.io/frederikberg/postimap versioning=docker
-# and POSTIMAP_REF is its tag, `v<version>`: the contract copies are compared with that.
-POSTIMAP_IMAGE = ""
-POSTIMAP_REF = "v2"
+# PostIMAP, and the tag of its repository the contract copies are compared with
+# (tests/setup/postimap_contract.py): the same version, moved together.
+# renovate: datasource=docker depName=ghcr.io/frederikberg/postimap versioning=docker
+POSTIMAP_IMAGE = "ghcr.io/frederikberg/postimap:2.0.0"
+POSTIMAP_REF = "v2.0.0"
 
 # renovate: datasource=docker depName=dovecot/dovecot versioning=docker
 DOVECOT_IMAGE = "dovecot/dovecot:2.4.5"

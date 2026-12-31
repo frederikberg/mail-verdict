@@ -142,9 +142,9 @@ def test_something(stack: Stack) -> None:
 The images of PostIMAP and the keeper are built when they are missing and named after the source
 they came from (`postimap:src-<commit>`, `mail-verdict-keeper:src-<digest>`), so only a changed
 source costs a build. `docker images '*:src-*'` lists what has accumulated. The keeper comes from
-`keeper/` of the checkout. PostIMAP comes from the version `tests/setup/images.py` names: its
-published image, or, while there is none, that branch of a clone called `postimap` beside this
-repository, else of GitHub.
+`keeper/` of the checkout. PostIMAP is the published image `tests/setup/images.py` names; a version
+asked for by `MAIL_VERDICT_TEST_POSTIMAP_REF` is built from a clone called `postimap` beside this
+repository, else from GitHub.
 
 | Variable | What it changes |
 |---|---|

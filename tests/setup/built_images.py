@@ -1,20 +1,18 @@
 """
 Images the tests build themselves: the keeper from this checkout, and PostIMAP
-from its repository for as long as the version the tests need is not published.
+from its repository where another version than the published one is wanted.
 
 An image is named after the content it was built from (`:src-<digest>`), so a
 second run, or another worktree with the same source, starts at once, and two
 worktrees with different sources never run each other's.
 
-PostIMAP's source is `images.POSTIMAP_REF`, taken from a clone named `postimap`
-beside this repository where there is one that has it, else from GitHub.
-Two environment variables point a local run elsewhere:
+PostIMAP's published image is `images.POSTIMAP_IMAGE`, its source
+`images.POSTIMAP_REF`, taken from a clone named `postimap` beside this
+repository where there is one that has it, else from GitHub. Two environment
+variables point a local run elsewhere:
 
-    MAIL_VERDICT_TEST_POSTIMAP_REF     another branch, tag or commit
+    MAIL_VERDICT_TEST_POSTIMAP_REF     another branch, tag or commit, built
     MAIL_VERDICT_TEST_POSTIMAP_IMAGE   a finished image, nothing is built
-
-Once a release carries it, `images.POSTIMAP_IMAGE` names that and nothing is
-built any more (tests/setup/images.py says how).
 """
 
 from __future__ import annotations
@@ -54,9 +52,10 @@ def keeper_image() -> str:
 def postimap_image() -> str:
     """The PostIMAP the tests run: a given or published image, or one built
     from its source."""
-    finished = os.environ.get("MAIL_VERDICT_TEST_POSTIMAP_IMAGE") or POSTIMAP_IMAGE
-    if finished:
+    if finished := os.environ.get("MAIL_VERDICT_TEST_POSTIMAP_IMAGE"):
         return finished
+    if not os.environ.get("MAIL_VERDICT_TEST_POSTIMAP_REF"):
+        return POSTIMAP_IMAGE
     commit = _postimap_commit()
     if _exists(tag := _tag("postimap", commit)):
         return tag
