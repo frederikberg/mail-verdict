@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -301,6 +302,33 @@ async def test_the_running_writer_finds_what_changes(
         await _until(lambda: _is(lambda: _complete(path, ring, 1)))
     finally:
         await search_files.writer.stop()
+
+
+async def test_whoever_is_cancelled_waits_for_the_batch_being_written(
+    migrated_db: DatabaseConnection, search_files: SearchFiles, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    person = await _Person(migrated_db).make()
+    await person.mail("Quokka")
+    add_mail, writing, go = writer.fill.add_mail, threading.Event(), threading.Event()
+
+    def held(*arguments: Any) -> int:
+        writing.set()
+        go.wait(20)
+        return add_mail(*arguments)
+
+    monkeypatch.setattr(writer.fill, "add_mail", held)
+    settling = asyncio.create_task(search_files.writer.settle([person.account_id]))
+    try:
+        assert await asyncio.to_thread(writing.wait, 20)
+        settling.cancel()
+        await asyncio.wait({settling}, timeout=0.3)
+        assert not settling.done(), "the file is still in use"
+    finally:
+        go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await settling
+    # It closes the files, which fails for one another thread is using.
+    await search_files.writer.stop()
 
 
 async def _finds(person: _Person, query: str, wanted: set[uuid.UUID]) -> bool:
