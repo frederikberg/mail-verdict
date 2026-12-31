@@ -146,7 +146,11 @@ class Keeper:
         """
         rounds = 0
         while not self.filled:
-            answers = await self.pull()
+            try:
+                answers = await self.pull()
+            except Exception as error:  # noqa: BLE001 -- a bad round is like copies that stay silent
+                say(f"asking the other copies failed: {type(error).__name__}")
+                answers = []
             rounds += 1
             heard = [answer for answer in answers if answer in ("filled", "filling")]
             complete = "filled" in answers or len(heard) >= self.copies - 1
