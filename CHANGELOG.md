@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [11.0.0] - 2026-12-31
+
 ### Changed
 - **The schema is sealed.** Every column holding something a person would recognise as theirs is encrypted before it reaches the database: with the mail account's key where the sync service reads it too, with the person's own key everywhere else. Ids, folder membership, marks, dates, sizes and queue states stay readable, and each readable column carries the reason in words that person can be shown. `docs/classification.json` lists every column of every owned table; a test fails on a column that is neither sealed nor explained. A database of an earlier version cannot be upgraded in place
 - The models follow PostIMAP's contract version 2: one sealed `envelope` per list row, `msg_key` as a keyed hash, sealed connection details and keys per account. `src/mail_verdict/postimap/classification.json` is PostIMAP's own list of its columns, and the mirrored models are tested against it
