@@ -30,14 +30,19 @@ from typing import Any
 import asyncpg  # type: ignore[import-untyped]
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 
-from mail_verdict.database.models import GlacierAttachment, GlacierMessage, Message
+from mail_verdict.database.models import (
+    GlacierAttachment,
+    GlacierMessage,
+    Message,
+    UnifiedView,
+)
 from mail_verdict.seal.codec import msg_key_content
-from mail_verdict.seal.keys import unsealed
+from mail_verdict.seal.keys import KeyRing, KeySet, Vault, unsealed
 from mail_verdict.settings.agreements import agreed_by, providers_of
 from mail_verdict.settings.credentials import CREDENTIAL_ENV_VARS, ProviderCredentialRepository
 from mail_verdict.settings.service import SettingsService
@@ -331,6 +336,15 @@ def _says_what_happened(world: World, request: pytest.FixtureRequest) -> Iterato
         print(world.report()[-12000:])
 
 
+async def _everything(people: People) -> KeyRing:
+    """Everybody's keys on one ring, to look at all rows at once."""
+    vaults = [people.ring(person).vault for person in await people.with_keys()]
+    own = [vault.person for vault in vaults if vault.person is not None]
+    accounts = {a: keys for vault in vaults for a, keys in vault.accounts.items()}
+    everybody = KeySet(own[0].current, tuple(keys.current for keys in own[1:]))
+    return KeyRing(Vault(everybody, accounts), frozenset(accounts))
+
+
 def test_refuses_while_the_old_version_runs(world: World) -> None:
     status, said = world.run("plan")
     assert status == 1, said
@@ -383,6 +397,7 @@ def test_plan_says_what_it_would_do_and_writes_nothing(world: World) -> None:
     for table in world.old.sql("SELECT tablename FROM pg_tables WHERE schemaname = 'public'"):
         assert re.search(rf"^{table[0]} +(moved|rebuilt|left) ", said, re.M), table[0]
     assert world.rows_everywhere() == before
+    assert re.search(r"^push_subscriptions +left +1 ", said, re.M), said
 
 
 def test_keys_are_not_made_for_a_server_with_another_secret(world: World) -> None:
@@ -458,6 +473,53 @@ def test_check_finds_both_sides_equal(world: World) -> None:
         "SELECT count(*) FROM alerts WHERE account_id IS NOT NULL "
         "AND account_id NOT IN (SELECT id FROM accounts)"
     ) == 1
+
+
+def test_no_device_of_version_10_takes_notifications(world: World) -> None:
+    assert world.old.one("SELECT count(*) FROM push_subscriptions") == 1
+    assert world.one("SELECT count(*) FROM push_subscriptions") == 0
+
+
+def test_check_names_a_row_that_does_not_open_for_the_person_it_is_of(world: World) -> None:
+    """The same words, sealed for somebody else: only their owner's keys tell."""
+    owner = uuid.UUID(world.ids["owner"])
+
+    async def seal_for(whose: str) -> uuid.UUID:
+        async with People.open(world.new) as people:
+            await people.unlock(KeysFile.at(world.keys_file, None), owner)
+            [other] = await people.with_keys() - {owner}
+            async with people.db.session() as session:
+                sealed_for = {"owner": owner, "other": other}
+                with unsealed(people.ring(sealed_for["other" if whose == "owner" else "owner"])):
+                    view = (await session.execute(
+                        select(UnifiedView.id, UnifiedView.name)
+                        .where(UnifiedView.user_id == owner).limit(1)
+                    )).one()
+                with unsealed(people.ring(sealed_for[whose])):
+                    await session.execute(
+                        update(UnifiedView).where(UnifiedView.id == view.id)
+                        .values(name=view.name).execution_options(synchronize_session=False)
+                    )
+        return uuid.UUID(str(view.id))
+
+    view = asyncio.run(seal_for("other"))
+    other_id = world.one("SELECT id FROM users WHERE id <> $1", owner)
+    account = uuid.UUID(world.ids["account"])
+    world.sql("UPDATE account_prefs SET user_id = $1 WHERE account_id = $2", other_id, account)
+    world.sql("UPDATE secrets SET user_id = $1", other_id)
+    try:
+        status, said = world.run("check", "--keys-file", str(world.keys_file))
+        assert status == 1, said
+        assert f"unified_views {view}: does not open with the keys of person {owner}" in said
+        assert f"account_prefs {account}: changed in whose" in said
+        assert "1 of these do not open to the same value, for the same people" in said
+        assert "Everything" not in said
+    finally:
+        asyncio.run(seal_for("owner"))
+        world.sql("UPDATE account_prefs SET user_id = $1 WHERE account_id = $2", owner, account)
+        world.sql("UPDATE secrets SET user_id = $1", owner)
+    status, said = world.run("check", "--keys-file", str(world.keys_file))
+    assert status == 0, said
 
 
 def test_everybody_agreed_to_the_providers_they_had(world: World) -> None:
@@ -716,7 +778,7 @@ def test_what_was_halfway_into_the_archive_or_out_of_it_ends_where_it_would_have
             await people.unlock(
                 KeysFile.at(world.keys_file, None), uuid.UUID(world.ids["owner"]),
             )
-            with unsealed(people.everything()):
+            with unsealed(await _everything(people)):
                 async with people.db.session() as session:
                     for row in await session.execute(
                         select(Message.envelope, Message.raw_source)
@@ -799,7 +861,7 @@ def test_a_message_the_new_sync_copied_has_the_key_the_upgrade_computes(world: W
                 KeysFile.at(world.keys_file, None), uuid.UUID(world.ids["owner"]),
             )
 
-            with unsealed(people.everything()):
+            with unsealed(await _everything(people)):
                 async with people.db.session() as session:
                     rows = (await session.execute(select(
                         Message.account_id, Message.msg_key, Message.message_id,

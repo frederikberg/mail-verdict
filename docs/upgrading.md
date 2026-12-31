@@ -121,7 +121,8 @@ anybody's mail.
    ```
 
    It opens both databases and compares every mail, attachment, archived mail, event, contact,
-   order, chat, rule and setting, each under its id. It ends with `EQUAL` and status 0, or it names
+   order, chat, rule and setting, each under its id, and opens each person's with the keys of that
+   person alone. It ends with `EQUAL` and status 0, or it names
    the table, the id and the fields that differ.
 
 6. **Start version 11**, only after `EQUAL`: keeper, PostIMAP 2, MailVerdict 11. Everybody is locked, as after a restart
@@ -195,7 +196,7 @@ spec:
 | Do | Because |
 |---|---|
 | Save the Mail Key from the keys file in your password manager, then delete the file | it is the one way back in when no device is at hand |
-| Install the new app and set up each phone and browser with the Mail Key | a device of version 10 holds nothing that opens the new mailbox |
+| Install the new app and set up each phone and browser with the Mail Key, then turn its notifications on | a device of version 10 holds nothing that opens the new mailbox, and gets no notification until it is set up again |
 | Open *Security* afterwards and make a new Mail Key, and a new agent key for the one the upgrade made | both passed through a file during the upgrade |
 
 **Everybody else:**
@@ -214,8 +215,7 @@ spec:
 **Nobody has to do again:** mail accounts and their passwords, calendar and contacts accounts,
 identities and signatures, folder settings and the order of folders, unified views, tags, rules in
 every earlier version, spam decisions, orders with their files, chats with the assistant and its
-notes, archived mail, the provider keys, webhooks and their secrets, each device's notification
-switches.
+notes, archived mail, the provider keys, webhooks and their secrets.
 
 ## What is not moved
 
@@ -226,6 +226,8 @@ switches.
   included, and a search says that it is still catching up until they are complete.
 - **Sign-in tests, PostIMAP's log of its own work, the state of provider circuit breakers and
   alerts for whoever runs the server** only said what was going on at the moment.
+- **Which devices get notifications.** A phone or browser of version 10 gets nothing until it is set
+  up again; it registers then, and its notification switches are chosen anew.
 - **Changes that still waited for a mail or calendar server** are not carried over; step 2 lets the
   old PostIMAP finish them, and the tool refuses to run while one waits.
 - **A row about a mail that no longer exists anywhere** (a tag, a folder's setting) is left out and

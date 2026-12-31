@@ -2,10 +2,12 @@
 Compares the old database with the new one, item by item.
 
 It shares nothing with the copy but the two databases: the old side is read
-with its own queries, the new side through the models, opened with each
-person's keys, and both are reduced to a fingerprint per item. An item is a
-row under its id, so a row that is missing, one whose content changed, and two
-rows that swapped content are each found and named by id.
+with its own queries, the new side through the models, each person's rows
+opened with the keys of that person alone, and both are reduced to a
+fingerprint per item. An item is a row under its id, so a row that is missing,
+one whose content changed, one of another person than before, one that does
+not open for its person, and two rows that swapped content are each found and
+named by id.
 
 Printed are tables, ids and counts. No content, and no fingerprint.
 """
@@ -15,16 +17,19 @@ from __future__ import annotations
 import enum
 import hashlib
 import json
+import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import ColumnElement, Select, Table, Uuid, cast, func, null, or_, select, text
 
+from mail_verdict.auth.principal import OWNER_USER_ID
 from mail_verdict.core.encryption import decrypt
 from mail_verdict.database import models as m
+from mail_verdict.seal.errors import SealError
 from mail_verdict.seal.keys import unsealed
 from upgrade.from_v10.people import People
 from upgrade.from_v10.source import Source
@@ -90,8 +95,10 @@ class Kind:
         new: The same fields read off an opened row of the new side
         alive: SQL over `t` that is false for a row of the old side whose
             mail, folder or account no longer exists. Such rows are not moved
-        whose: SQL over `t` naming the row's bucket on the old side, and the
+        bucket: SQL over `t` naming the row's bucket on the old side, and the
             new side's column for it
+        whose: SQL over `t` naming the person the row is of on the old side,
+            where neither a `user_id` nor an `account_id` of its own says it
     """
 
     name: str
@@ -102,6 +109,7 @@ class Kind:
     new: Callable[[Any], Fields] | None = None
     alive: str = "true"
     bucket: tuple[str, str] | None = None
+    whose: str = ""
 
 
 _MAIL_SKIP = frozenset({"msg_key", "keywords", "references", "created_at", "updated_at"})
@@ -192,15 +200,24 @@ _STARTER = (
 
 def _kind(row: Any) -> Fields:
     return {"kind_of_file": row.content_type}
+
+
 _ACCOUNT_OWNER = "(SELECT user_id FROM account_owners WHERE account_id = {})"
 _DAV_OWNER = "(SELECT user_id FROM dav_account_owners WHERE dav_account_id = {})"
 # An account that was removed left rows of the server's own tables behind.
 _OWNED = "EXISTS (SELECT 1 FROM account_owners o WHERE o.account_id = {}.account_id)"
 _OF_AN_ACCOUNT = _OWNED.format("t")
 _OF_MESSAGE = "(SELECT account_id FROM messages WHERE id = t.message_id)"
+# Whose a row is that names neither a person nor an account itself.
+_VIA = "(SELECT o.user_id FROM {} p JOIN account_owners o ON o.account_id = p.account_id " \
+    "WHERE p.id = t.{})"
+_OF_AN_ORDER = "(SELECT user_id FROM orders WHERE id = t.order_id)"
+_OF_A_CHAT = "(SELECT user_id FROM assistant_chats WHERE id = t.chat_id)"
+_NOBODY = "NULL::uuid"
 
 KINDS: tuple[Kind, ...] = (
-    Kind("accounts", m.Account, skip=frozenset({"name", "state", "state_error", "updated_at"}),
+    Kind("accounts", m.Account, whose=_ACCOUNT_OWNER.format("t.id"),
+         skip=frozenset({"name", "state", "state_error", "updated_at"}),
          old={"host": "t.imap_host", "port": "t.imap_port", "user": "t.imap_user",
               "smtp_host": "t.smtp_host", "smtp_port": "t.smtp_port", "smtp_user": "t.smtp_user",
               "_name": "t.name", "_imap": "t.imap_password", "_smtp": "t.smtp_password"},
@@ -218,34 +235,39 @@ KINDS: tuple[Kind, ...] = (
     Kind("messages", m.Message, skip=_MAIL_SKIP, old=_ENVELOPE, new=_envelope,
          bucket=("t.folder_id", "folder_id")),
     Kind("attachments", m.Attachment, bucket=(_OF_MESSAGE, ""), skip=_TYPED,
+         whose=_VIA.format("messages", "message_id"),
          old={"kind_of_file": _KIND}, new=_kind,
          alive="EXISTS (SELECT 1 FROM messages e WHERE e.id = t.message_id)"),
     Kind("outbox", m.Outbox, skip=frozenset({"error", "updated_at"}), new=_outgoing,
          old={**_DRAFT, "marks": "coalesce(to_jsonb(t.flags), '[]')"},
          bucket=("t.account_id", "account_id")),
-    Kind("outbox_attachments", m.OutboxAttachment, old=_META, new=_meta),
+    Kind("outbox_attachments", m.OutboxAttachment, old=_META, new=_meta,
+         whose=_VIA.format("outbox", "outbox_id")),
     Kind("glacier_messages", m.GlacierMessage, alive=_OF_AN_ACCOUNT,
          skip=_MAIL_SKIP | {"last_error", "visible_at"},
          old={**_ENVELOPE, "shown": _SHOWN},
          new=lambda row: {**_envelope(row), "shown": row.visible_at},
          bucket=("t.folder_id", "folder_id")),
     Kind("glacier_attachments", m.GlacierAttachment, skip=_TYPED,
+         whose=_VIA.format("glacier_messages", "glacier_message_id"),
          alive="EXISTS (SELECT 1 FROM glacier_messages g WHERE g.id = t.glacier_message_id "
                f"AND {_OWNED.format('g')})",
          old={"kind_of_file": _KIND}, new=_kind),
-    Kind("dav_accounts", m.DavAccount,
+    Kind("dav_accounts", m.DavAccount, whose=_DAV_OWNER.format("t.id"),
          skip=frozenset({"name", "state", "state_error", "error_count", "updated_at"}),
          old={"url": "t.url", "username": "t.username", "_name": "t.name",
               "_password": "t.password"},
          new=lambda row: {"url": row.connection["url"], "username": row.connection["username"],
                           "_name": row.name, "_password": row.connection["password"]}),
-    Kind("dav_collections", m.DavCollection, bucket=("t.account_id", "account_id"),
+    Kind("dav_collections", m.DavCollection, whose=_DAV_OWNER.format("t.account_id"),
+         bucket=("t.account_id", "account_id"),
          skip=frozenset({"total_count", "sync_error", "updated_at", "color",
                          "supported_components"}),
          old={"colour": "CASE WHEN btrim(t.color) ~ '^#[0-9A-Fa-f]{3,8}$' THEN btrim(t.color) END",
               "components": _COMPONENTS},
          new=lambda row: {"colour": row.color, "components": row.supported_components}),
-    Kind("dav_objects", m.DavObject, bucket=("t.collection_id", "collection_id"),
+    Kind("dav_objects", m.DavObject, whose=_DAV_OWNER.format("t.account_id"),
+         bucket=("t.collection_id", "collection_id"),
          skip=frozenset({"updated_at"}),
          old={"uid": "t.uid", "summary": "t.summary", "tz": "t.dtstart_tz",
               "organizer": "t.organizer", "attendees": "t.attendees",
@@ -258,15 +280,20 @@ KINDS: tuple[Kind, ...] = (
     Kind("user_settings", m.UserSetting, key=("user_id", "category")),
     Kind("account_prefs", m.AccountPrefs, key=("account_id",), alive=_OF_AN_ACCOUNT),
     Kind("folder_prefs", m.FolderPrefs, key=("folder_id",),
+         whose=_VIA.format("folders", "folder_id"),
          alive="EXISTS (SELECT 1 FROM folders f WHERE f.id = t.folder_id)"),
     Kind("unified_views", m.UnifiedView),
     Kind("identities", m.Identity, alive=_OF_AN_ACCOUNT),
     Kind("image_exceptions", m.ImageException, alive=_OF_AN_ACCOUNT),
     Kind("calendar_prefs", m.CalendarPrefs, key=("collection_id",),
+         whose="(SELECT o.user_id FROM dav_collections c JOIN dav_account_owners o "
+               "ON o.dav_account_id = c.account_id WHERE c.id = t.collection_id)",
          alive="EXISTS (SELECT 1 FROM dav_collections c WHERE c.id = t.collection_id)"),
     Kind("retention_entries", m.RetentionEntry, key=("message_id",), alive=_OF_AN_ACCOUNT),
     Kind("verdicts", m.Verdict, skip=frozenset({"msg_key"}), alive=_OF_AN_ACCOUNT),
     Kind("mail_tags", m.MailTag,
+         whose=f"coalesce({_VIA.format('messages', 'mail_id')}, "
+               f"{_VIA.format('glacier_messages', 'mail_id')})",
          alive="EXISTS (SELECT 1 FROM messages e WHERE e.id = t.mail_id) OR "
                "EXISTS (SELECT 1 FROM glacier_messages g WHERE g.id = t.mail_id "
                f"AND {_OWNED.format('g')})"),
@@ -281,13 +308,12 @@ KINDS: tuple[Kind, ...] = (
          alive=_OF_AN_ACCOUNT),
     Kind("pending_sends", m.PendingSend, old=_DRAFT, new=_draft, alive=_OF_AN_ACCOUNT),
     Kind("pending_send_attachments", m.PendingSendAttachment, old=_META, new=_meta,
+         whose=_VIA.format("pending_sends", "pending_send_id"),
          alive="EXISTS (SELECT 1 FROM pending_sends p WHERE p.id = t.pending_send_id "
                f"AND {_OWNED.format('p')})"),
     Kind("alerts", m.Alert, skip=frozenset({"dedupe_key", "recurrence_id"}),
          alive="t.user_id IS NOT NULL", old={"which_date": _DATE},
          new=lambda row: {"which_date": row.recurrence_id}),
-    Kind("push_subscriptions", m.PushSubscription,
-         skip=frozenset({"endpoint", "p256dh", "auth", "encrypted_relay_ticket"})),
     Kind("calendar_intake", m.CalendarIntake, alive=_OF_AN_ACCOUNT,
          skip=frozenset({"msg_key", "recurrence_id"}),
          old={"which_date": _DATE}, new=lambda row: {"which_date": row.recurrence_id}),
@@ -301,15 +327,18 @@ KINDS: tuple[Kind, ...] = (
              "merchant", "subject", "status", "preview")}),
     Kind("order_files", m.OrderFile, skip=_TYPED, old={"kind_of_file": _KIND_OR_NONE},
          new=_kind),
-    Kind("order_documents", m.OrderDocument, skip=frozenset({"msg_key", "content_type"}),
+    Kind("order_documents", m.OrderDocument, whose=_OF_AN_ORDER,
+         skip=frozenset({"msg_key", "content_type"}),
          old={"kind_of_file": _KIND_OR_NONE}, new=_kind),
-    Kind("order_facts", m.OrderFact,
+    Kind("order_facts", m.OrderFact, whose=_OF_AN_ORDER,
          old={"label": "t.label", "value": "t.value", "carrier": "t.carrier"},
          new=lambda row: {name: row.content.get(name) for name in ("label", "value", "carrier")}),
-    Kind("order_mails", m.OrderMail, skip=frozenset({"msg_key"}),
+    Kind("order_mails", m.OrderMail, whose=_OF_AN_ORDER, skip=frozenset({"msg_key"}),
          old={"subject": "t.subject", "from": "t.from_addr"},
          new=lambda row: {name: (row.snapshot or {}).get(name) for name in ("subject", "from")}),
     Kind("order_jobs", m.OrderJob, skip=frozenset({"msg_key"}),
+         whose=f"coalesce({_ACCOUNT_OWNER.format('t.account_id')}, {_OF_AN_ORDER}, "
+               "(SELECT user_id FROM order_files WHERE id = t.file_id))",
          # Whose a job is, its mail account, its order or its file says. With all three
          # gone it is nobody's.
          alive=f"{_OF_AN_ACCOUNT} OR EXISTS (SELECT 1 FROM orders r WHERE r.id = t.order_id) "
@@ -320,13 +349,13 @@ KINDS: tuple[Kind, ...] = (
              **{name: (row.headline or {}).get(name) for name in ("title", "preview")},
              "opened_from": row.starter_kind,
          }),
-    Kind("assistant_items", m.AssistantItem),
-    Kind("assistant_model_messages", m.AssistantModelMessage),
-    Kind("assistant_runs", m.AssistantRun),
-    Kind("assistant_attachments", m.AssistantAttachment, skip=_TYPED,
+    Kind("assistant_items", m.AssistantItem, whose=_OF_A_CHAT),
+    Kind("assistant_model_messages", m.AssistantModelMessage, whose=_OF_A_CHAT),
+    Kind("assistant_runs", m.AssistantRun, whose=_OF_A_CHAT),
+    Kind("assistant_attachments", m.AssistantAttachment, whose=_OF_A_CHAT, skip=_TYPED,
          old={"kind_of_file": _KIND_OR_NONE}, new=_kind),
     Kind("assistant_notes", m.AssistantNotes, key=("user_id",)),
-    Kind("settings", m.Setting, key=("category",)),
+    Kind("settings", m.Setting, key=("category",), whose=_NOBODY),
     Kind("llm_usage", m.LlmUsage),
 )
 
@@ -357,7 +386,11 @@ async def _old_side(
     source: Source, kind: Kind, columns: Iterable[str],
 ) -> tuple[dict[str, bytes], list[str]]:
     names = [name for name in columns if name not in kind.skip]
-    extra = "".join(f', {expr} AS "x_{name}"' for name, expr in (kind.old or {}).items())
+    whose = kind.whose or (
+        "t.user_id" if "user_id" in names else _ACCOUNT_OWNER.format("t.account_id")
+    )
+    more = {**(kind.old or {}), "whose": whose}
+    extra = "".join(f', {expr} AS "x_{name}"' for name, expr in more.items())
     query = (
         "SELECT " + ", ".join(f't."{name}"' for name in names) + extra
         + f' FROM "{kind.name}" t WHERE {kind.alive}'
@@ -365,41 +398,108 @@ async def _old_side(
     found = {}
     async for row in source.stream(query, large=True):
         fields = {name: row[name] for name in names}
-        fields |= {name: row[f"x_{name}"] for name in kind.old or {}}
+        fields |= {name: row[f"x_{name}"] for name in more}
         for name in ("_imap", "_smtp", "_password"):
             if name in fields:
                 fields[name] = source.mailbox_password(fields[name])
         if "_name" in fields:
             fields["_name"] = fields["_name"].partition("/")[2] or fields["_name"]
         found["|".join(str(row[name]) for name in kind.key)] = fingerprint(fields)
-    return found, [*names, *(kind.old or {})]
+    return found, [*names, *more]
 
 
-async def _rows_of(people: People, kind: Kind, names: list[str]) -> AsyncIterator[Any]:
-    """Every row of the new side, opened."""
+# Which row a row belongs to that names neither a person nor an account itself.
+_PARENTS: Mapping[str, tuple[Any, str]] = {
+    "attachments": (m.Message, "message_id"),
+    "outbox_attachments": (m.Outbox, "outbox_id"),
+    "glacier_attachments": (m.GlacierMessage, "glacier_message_id"),
+    "pending_send_attachments": (m.PendingSend, "pending_send_id"),
+}
+
+
+def _person_of(table: Table) -> ColumnElement[Any]:
+    """Whose a row of the new side is."""
+    if "user_id" in table.c:
+        return table.c.user_id
+    if "key_holder_id" in table.c:
+        return table.c.key_holder_id
+    if "account_id" in table.c:
+        return func.coalesce(*(
+            select(owner.key_holder_id).where(owner.id == table.c.account_id)
+            .correlate(table).scalar_subquery()
+            for owner in (m.Account, m.DavAccount)
+        ))
+    if table.name in _PARENTS:
+        model, column = _PARENTS[table.name]
+        parent = model.__table__
+        return (
+            select(_person_of(parent)).where(parent.c.id == table.c[column])
+            .correlate(table).scalar_subquery()
+        )
+    return cast(null(), Uuid)
+
+
+async def _rows_of(
+    people: People, kind: Kind, names: list[str], unopened: dict[str, uuid.UUID | None],
+) -> AsyncIterator[tuple[uuid.UUID | None, Any]]:
+    """Every row of the new side with the person it is of, opened with that
+    person's keys alone. One that does not open is noted in `unopened`."""
     table = kind.model.__table__
     wanted = [table.c[name] for name in dict.fromkeys([*names, *kind.key])]
     if kind.new is not None:
         have = {column.name for column in wanted}
         wanted += [c for c in table.c if c.name in _RESHAPED and c.name not in have]
-    with unsealed(people.everything()):
-        async with people.db.session() as session:
-            result = await session.stream(
-                select(*wanted).execution_options(yield_per=20)
-            )
-            async for row in result:
-                yield row
+    whose = _person_of(table)
+    everybody = sorted(await people.with_keys())
+    for person in (*everybody, None):
+        mine = whose == person if person is not None else or_(
+            whose.is_(None), whose.not_in(everybody),
+        )
+        with unsealed(None if person is None else people.ring(person)):
+            read: set[str] = set()
+            try:
+                async for row in _stream(people, select(*wanted).where(mine)):
+                    read.add(_id_of(kind, row))
+                    yield person, row
+                continue
+            except SealError:
+                pass
+            # Which of them it is: each by itself.
+            keys = [table.c[name] for name in kind.key]
+            async with people.db.session() as session:
+                ids = (await session.execute(select(*keys).where(mine))).all()
+            for key in ids:
+                if _id_of(kind, key) in read:
+                    continue
+                one = select(*wanted).where(*(c == v for c, v in zip(keys, key, strict=True)))
+                try:
+                    async for row in _stream(people, one):
+                        yield person, row
+                except SealError:
+                    unopened[_id_of(kind, key)] = person
 
 
-async def _new_side(people: People, kind: Kind, columns: Iterable[str]) -> dict[str, bytes]:
+async def _stream(people: People, query: Select[Any]) -> AsyncIterator[Any]:
+    async with people.db.session() as session:
+        async for row in await session.stream(query.execution_options(yield_per=20)):
+            yield row
+
+
+def _id_of(kind: Kind, row: Any) -> str:
+    return "|".join(str(getattr(row, name)) for name in kind.key)
+
+
+async def _new_side(
+    people: People, kind: Kind, columns: Iterable[str], unopened: dict[str, uuid.UUID | None],
+) -> dict[str, bytes]:
     table = kind.model.__table__
     names = [name for name in columns if name not in kind.skip and name in table.c]
     found = {}
-    async for row in _rows_of(people, kind, names):
+    async for person, row in _rows_of(people, kind, names, unopened):
         fields = {name: getattr(row, name) for name in names}
         if kind.new is not None:
             fields |= kind.new(row)
-        found["|".join(str(getattr(row, name)) for name in kind.key)] = fingerprint(fields)
+        found[_id_of(kind, row)] = fingerprint({**fields, "whose": person})
     return found
 
 
@@ -426,11 +526,13 @@ async def run(source: Source, people: People, say: Say) -> int:
         # Same-named columns only: a column one side lacks is in `old`/`new` or skipped.
         shared = [name for name in columns[kind.name] if name in table.c]
         old, names = await _old_side(source, kind, shared)
-        new = await _new_side(people, kind, shared)
+        unopened: dict[str, uuid.UUID | None] = {}
+        new = await _new_side(people, kind, shared, unopened)
         found = Difference(
             equal=sum(1 for key, value in old.items() if new.get(key) == value),
             changed=sorted(k for k, v in old.items() if k in new and new[k] != v),
-            only_old=sorted(old.keys() - new.keys()), only_new=sorted(new.keys() - old.keys()),
+            only_old=sorted(old.keys() - new.keys() - unopened.keys()),
+            only_new=sorted(new.keys() - old.keys()),
         )
         say(
             f"{kind.name:28} {found.equal:>8} {len(found.changed or []):>8} "
@@ -440,6 +542,11 @@ async def run(source: Source, people: People, say: Say) -> int:
             f'SELECT count(*) FROM "{kind.name}" t WHERE NOT ({kind.alive})'
         )):
             say(f"  {gone} more in the old database are about something that is gone, not moved")
+        for row_id, person in sorted(unopened.items())[:SHOWN]:
+            say(f"  {kind.name} {row_id}: does not open with the keys of person {person}")
+        if unopened:
+            failed = True
+            say(f"  {len(unopened)} rows do not open for the person they are of")
         if not found.clean:
             failed = True
             for what, ids in (("changed", found.changed), ("only in the old database",
@@ -491,7 +598,8 @@ async def _archive_bytes(source: Source, people: People, say: Say) -> bool:
     new = 0
     for model, column in ((m.GlacierMessage, "raw_source"), (m.GlacierAttachment, "data")):
         kind = Kind(model.__tablename__, model)
-        async for row in _rows_of(people, kind, [column]):
+        # One that does not open was named with its table.
+        async for _, row in _rows_of(people, kind, [column], {}):
             new += len(getattr(row, column) or b"")
     say(f"archive: {old} bytes old, {new} bytes new")
     return bool(old != new)
@@ -520,19 +628,31 @@ async def _instance_values(source: Source, people: People, say: Say) -> bool:
         names = old.keys() if table == "vapid_keypair" else old.keys() | new.keys()
         different += sum(1 for name in names if old.get(name) != new.get(name))
         say(f"{table}: {len(old)} old, {len(new)} new")
+    # A secret of the instance is one of each person whose current rules use it, else the owner's.
     old_secrets = {
-        row["name"]: source.server_secret(row["encrypted_value"])
-        for row in await source.all("SELECT name, encrypted_value FROM secrets")
+        (row["name"], str(person)): source.server_secret(row["encrypted_value"])
+        for row in await source.all(
+            "WITH current AS (SELECT DISTINCT ON (user_id) user_id, document::text AS rules "
+            "FROM pipeline_revisions ORDER BY user_id, revision DESC) "
+            "SELECT s.name, s.encrypted_value, ARRAY(SELECT c.user_id FROM current c "
+            "WHERE position('{{secret:' || s.name || '}}' IN c.rules) > 0 "
+            "OR position('{{oauth:' || s.name || '}}' IN c.rules) > 0) AS people FROM secrets s"
+        ) for person in row["people"] or [OWNER_USER_ID]
     }
-    found: dict[str, set[str | None]] = {}
-    kind = Kind("secrets", m.Secret)
-    async for row in _rows_of(people, kind, ["name", "value"]):
-        found.setdefault(row.name, set()).add(row.value)
-    different += sum(1 for name, value in old_secrets.items() if found.get(name) != {value})
-    different += len(found.keys() - old_secrets.keys())
-    say(f"secrets: {len(old_secrets)} old, {len(found)} new")
+    unopened: dict[str, uuid.UUID | None] = {}
+    new_secrets = {
+        (row.name, str(person)): row.value
+        async for person, row in _rows_of(
+            people, Kind("secrets", m.Secret), ["name", "value"], unopened,
+        )
+    }
+    different += sum(
+        1 for key in old_secrets.keys() | new_secrets.keys()
+        if old_secrets.get(key) != new_secrets.get(key)
+    )
+    say(f"secrets: {len(old_secrets)} old, {len(new_secrets) + len(unopened)} new")
     if different:
-        say(f"  {different} of these do not open to the same value")
+        say(f"  {different} of these do not open to the same value, for the same people")
     return bool(different)
 
 

@@ -47,7 +47,7 @@ from mail_verdict.database.models import DeviceSession, KeyHolder
 from mail_verdict.postimap.listener import parse_dsn_from_sqlalchemy_url
 from mail_verdict.seal.codec import SealKey
 from mail_verdict.seal.keeper import KeyService, connect_keeper
-from mail_verdict.seal.keys import KeyRing, KeySet, Unlocked, Vault, set_unlocked
+from mail_verdict.seal.keys import KeyRing, Unlocked, Vault, set_unlocked
 from upgrade.from_v10.settings import New
 
 _READY_SECONDS = 30.0
@@ -331,17 +331,6 @@ class People:
         """A person's keys with every account of theirs in reach."""
         vault = self._vault(user_id)
         return KeyRing(vault, frozenset(vault.accounts))
-
-    def everything(self) -> KeyRing:
-        """A ring that opens whatever anybody's keys open, for reading both
-        databases side by side. Nothing is ever written with it."""
-        vaults = [self._vault(person) for person in self._held.people()]
-        own = [vault.person for vault in vaults if vault.person is not None]
-        accounts = {a: keys for vault in vaults for a, keys in vault.accounts.items()}
-        everybody = KeySet(own[0].current, tuple(
-            key for keys in own for key in (keys.current, *keys.older)
-        )[1:])
-        return KeyRing(Vault(everybody, accounts), frozenset(accounts))
 
     def account_key(self, user_id: uuid.UUID, account_id: uuid.UUID) -> SealKey:
         """The key of one mail or DAV account."""

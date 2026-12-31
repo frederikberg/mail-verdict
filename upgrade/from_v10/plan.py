@@ -32,8 +32,8 @@ from mail_verdict.calendar.vcard import is_group
 from mail_verdict.core.encryption import EncryptionError, decrypt, encrypt
 from mail_verdict.database import models as m
 from mail_verdict.embeddings.vectors import pack
-from mail_verdict.push.browser import endpoint_hash
 from mail_verdict.seal.codec import msg_key_content
+from mail_verdict.webhooks.spec import OAUTH_REFERENCE, SECRET_REFERENCE
 from upgrade.from_v10.people import People
 from upgrade.from_v10.source import Row, Source
 
@@ -512,22 +512,6 @@ def _alert(ctx: Context, row: Row, values: Values) -> Values:
     return values
 
 
-def _push(ctx: Context, row: Row, values: Values) -> Values:
-    """What wakes a device is encrypted with the instance's key, what a
-    notification is encrypted with is sealed with the person's."""
-    values = _drop(values, "encrypted_content_key")
-    for column in ("endpoint", "p256dh", "auth"):
-        values[column] = None if row[column] is None else encrypt(row[column], ctx.instance_key)
-    values["endpoint_hash"] = None if row["endpoint"] is None else endpoint_hash(row["endpoint"])
-    ticket = ctx.source.server_secret(row["encrypted_relay_ticket"])
-    values["encrypted_relay_ticket"] = None if ticket is None else encrypt(
-        ticket, ctx.instance_key
-    )
-    key = ctx.source.server_secret(row["encrypted_content_key"])
-    values["content_key"] = None if key is None else bytes.fromhex(key)
-    return values
-
-
 def _again(column: str) -> Shape:
     """A value of the instance's, encrypted with its new key."""
 
@@ -673,7 +657,8 @@ TABLES: tuple[Table, ...] = (
     ),
     _moved(
         "vapid_keypair", m.VapidKeypair, _NOBODY,
-        "The same signing key, so browsers that registered for notifications stay registered.",
+        "The same signing key, so that a browser set up again can go on with the push address "
+        "it has.",
         replace=True, shape=_again("encrypted_private_key"),
     ),
     _moved("queue_state", m.QueueState, _NOBODY, key=("name",), replace=True),
@@ -802,7 +787,7 @@ TABLES: tuple[Table, ...] = (
         large=True, shape=_file_meta,
     ),
     _moved("outbox_submissions", m.OutboxSubmission, _OWN, key=("idempotency_key",)),
-    # Alerts and devices.
+    # Alerts.
     _moved(
         "alerts", m.Alert,
         "SELECT {cols}, t.user_id AS _user, NULL::uuid AS _account FROM {table} t "
@@ -811,8 +796,6 @@ TABLES: tuple[Table, ...] = (
         "whoever runs the server is raised again if its cause lasts.",
         shape=_alert,
     ),
-    _moved("push_subscriptions", m.PushSubscription, _OWN, "Each device's notification "
-           "switches.", shape=_push),
     # Calendar.
     _moved("calendar_intake", m.CalendarIntake, _OF_ACCOUNT, "So that no invitation is "
            "imported again.", shape=_intake),
@@ -873,6 +856,8 @@ TABLES: tuple[Table, ...] = (
           "mail into their search file."),
     Table("correspondent_cursors", "rebuilt", "How far that reading has come."),
     # Left behind.
+    Table("push_subscriptions", "left", "A device of version 10 is not let in, so it takes no "
+          "notifications either; each registers again once it is set up."),
     Table("sync_queue", "left", "Changes waiting for the mail server. The run refuses to "
           "start while one waits; finished ones are history."),
     Table("dav_sync_queue", "left", "The same for calendars and contacts."),
@@ -916,7 +901,12 @@ async def secret_owners(source: Source, owner_id: uuid.UUID) -> tuple[list[str],
         "FROM pipeline_revisions ORDER BY user_id, revision DESC"
     )
     pairs: list[tuple[str, uuid.UUID]] = []
+    named = {
+        row["user_id"]: {
+            *SECRET_REFERENCE.findall(row["document"]), *OAUTH_REFERENCE.findall(row["document"]),
+        } for row in current
+    }
     for name in names:
-        users = [row["user_id"] for row in current if f"secret:{name}" in row["document"]]
+        users = [user for user, used in named.items() if name in used]
         pairs += [(name, user) for user in users or [owner_id]]
     return [name for name, _ in pairs], [user for _, user in pairs]
