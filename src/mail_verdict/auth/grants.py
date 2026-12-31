@@ -205,10 +205,13 @@ def widens(before: Grant | None, after: Grant | None) -> bool:
     if any(after.holds(scope) and not before.holds(scope) for scope in SCOPES):
         return True
     limits = (
-        (before.calendar_write_ids, after.calendar_write_ids),
-        (before.addressbook_write_ids, after.addressbook_write_ids),
+        (CALENDAR_WRITE, before.calendar_write_ids, after.calendar_write_ids),
+        (CONTACTS_WRITE, before.addressbook_write_ids, after.addressbook_write_ids),
     )
-    return any(old is not None and (new is None or not new <= old) for old, new in limits)
+    return any(
+        after.holds(scope) and old is not None and (new is None or not new <= old)
+        for scope, old, new in limits
+    )
 
 
 def check_fields(
