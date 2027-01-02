@@ -146,7 +146,7 @@ services:
   # seed a calendar and an address book before any dav_account exists,
   # the same role LMTP delivery plays for mail.
   radicale:
-    image: docker.io/tomsquest/docker-radicale:3.8.3.0
+    image: docker.io/tomsquest/docker-radicale:3.9.3.1
     container_name: mv-radicale-dev
     ports:
       - "15232:5232"
