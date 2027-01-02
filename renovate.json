@@ -12,6 +12,7 @@
   },
   "osvVulnerabilityAlerts": true,
   "labels": ["dependencies", "renovate"],
+  "ignorePaths": ["**/node_modules/**"],
   "packageRules": [
     {
       "description": "Patch updates: no delay",
@@ -30,6 +31,16 @@
       "matchUpdateTypes": ["major"],
       "automerge": false,
       "minimumReleaseAge": "30 days"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The images and releases the tests run, pinned in Python behind a renovate annotation",
+      "managerFilePatterns": ["/^tests/setup/images\\.py$/"],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>[a-z-]+?)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[A-Z_]+ = \"(?:[^\":]+:)?(?<currentValue>[^\":\\s]+)\""
+      ]
     }
   ]
 }

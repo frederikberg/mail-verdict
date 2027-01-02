@@ -10,19 +10,19 @@ from __future__ import annotations
 POSTGRES_IMAGE = "postgres:18"
 
 # PostIMAP, and the tag of its repository the contract copies are compared with
-# (tests/setup/postimap_contract.py): the same version, moved together.
+# (tests/setup/postimap_contract.py): always the image's version.
 # renovate: datasource=docker depName=ghcr.io/frederikberg/postimap versioning=docker
 POSTIMAP_IMAGE = "ghcr.io/frederikberg/postimap:2.0.2"
-POSTIMAP_REF = "v2.0.0"
+POSTIMAP_REF = "v" + POSTIMAP_IMAGE.rpartition(":")[2]
 
-# renovate: datasource=docker depName=dovecot/dovecot versioning=docker
+# renovate: datasource=docker depName=docker.io/dovecot/dovecot versioning=docker
 DOVECOT_IMAGE = "dovecot/dovecot:2.4.5"
 
-# renovate: datasource=docker depName=axllent/mailpit versioning=docker
-MAILPIT_IMAGE = "axllent/mailpit:v1.28.3"
+# renovate: datasource=docker depName=docker.io/axllent/mailpit versioning=docker
+MAILPIT_IMAGE = "axllent/mailpit:v1.35.2"
 
-# renovate: datasource=docker depName=tomsquest/docker-radicale versioning=docker
-RADICALE_IMAGE = "tomsquest/docker-radicale:3.7.6.0"
+# renovate: datasource=docker depName=docker.io/tomsquest/docker-radicale versioning=docker
+RADICALE_IMAGE = "tomsquest/docker-radicale:3.9.4.0"
 
 # CloudNativePG, the operator the chart's example database needs: the release whose manifest the
 # Kubernetes install test applies.
