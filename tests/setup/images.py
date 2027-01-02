@@ -12,7 +12,7 @@ POSTGRES_IMAGE = "postgres:18"
 # PostIMAP, and the tag of its repository the contract copies are compared with
 # (tests/setup/postimap_contract.py): the same version, moved together.
 # renovate: datasource=docker depName=ghcr.io/frederikberg/postimap versioning=docker
-POSTIMAP_IMAGE = "ghcr.io/frederikberg/postimap:2.0.0"
+POSTIMAP_IMAGE = "ghcr.io/frederikberg/postimap:2.0.2"
 POSTIMAP_REF = "v2.0.0"
 
 # renovate: datasource=docker depName=dovecot/dovecot versioning=docker
