@@ -41,7 +41,7 @@ services:
     restart: "no"
 
   postimap:
-    image: ghcr.io/frederikberg/postimap:2.0.0
+    image: ghcr.io/frederikberg/postimap:2.0.2
     container_name: mv-postimap-dev
     environment:
       POSTIMAP_DATABASE_HOST: postgres
