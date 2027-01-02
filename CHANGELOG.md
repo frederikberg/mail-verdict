@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [11.0.2] - 2027-01-02
+
+### Changed
+- Next.js 16.5.3, Tiptap 3.35.4, Base UI 1.10, TanStack Query 5.108, Jotai 3.1, virtua 0.56, pdf.js 6.5, Tailwind CSS 4.3.5 and Lucide 1.94
+- The compose file and the chart's example run PostIMAP 2.0.2
+- `opentelemetry-api` is no longer held below 1.46: its later patches take FastAPI's calls again
+
+### Fixed
+- A mail whose text sits beside an HTML comment keeps that text (DOMPurify 3.5.3)
+- In the composer, a code block inside a numbered list no longer gains a space each time the draft is opened, and a link or image whose title holds a quotation mark survives saving
+
 ## [11.0.1] - 2026-12-31
 
 ### Fixed

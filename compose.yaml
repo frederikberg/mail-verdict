@@ -83,7 +83,7 @@ services:
 
   postimap:
     <<: *service
-    image: ghcr.io/frederikberg/postimap:2.0.0
+    image: ghcr.io/frederikberg/postimap:2.0.2
     container_name: mv-postimap
     user: "10002:10002"
     tmpfs: [/tmp]

@@ -113,7 +113,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         run: uv pip install --system -e ".[dev]"
@@ -141,7 +141,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       # The OCR tests need Tesseract with every language in config.yaml's
       # extraction.ocr_languages, as the image has.
@@ -173,7 +173,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         run: uv pip install --system -e ".[dev]"
@@ -206,7 +206,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         run: uv pip install --system -e ".[dev]"
@@ -280,7 +280,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         run: uv pip install --system -e ".[dev]"
@@ -370,7 +370,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         run: uv pip install --system -e ".[dev]"
@@ -398,7 +398,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         run: uv pip install --system -e ".[dev]"
@@ -431,7 +431,7 @@ jobs:
         with:
           node-version: "26"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install the locked dependencies
         run: uv sync --frozen --extra server --extra dev
@@ -463,7 +463,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install the locked dependencies
         run: uv sync --frozen --extra server --extra dev
@@ -487,7 +487,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install the locked dependencies
         run: uv sync --frozen --extra server --extra dev

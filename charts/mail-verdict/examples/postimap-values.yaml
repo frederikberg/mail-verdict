@@ -2,7 +2,7 @@
 # same namespace, before or after this chart: each waits for the other.
 #
 #   helm install postimap oci://ghcr.io/frederikberg/charts/postimap \
-#     --version 2.0.0 --namespace mail -f postimap-values.yaml
+#     --version 2.0.2 --namespace mail -f postimap-values.yaml
 
 config:
   database:
